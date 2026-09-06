@@ -1,0 +1,11 @@
+{
+  "name": "@cocurrent/runner",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Runner-owned preparatory primitives. Package-local manifest only; it adds no dependency and pins no shared version.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test src/*.test.mjs proof/*.test.mjs"
+  }
+}

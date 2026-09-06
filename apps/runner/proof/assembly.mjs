@@ -57,6 +57,9 @@ export function validatePath(p) {
   if (typeof p !== 'string' || p.length === 0) throw new TypeError('path must be a non-empty string');
   // Control characters are rejected outright: they break the `update-index
   // --index-info` record format and have no place in a project source path.
+  // The control-character class is the whole point of this check, so the lint
+  // rule against matching them is disabled here deliberately.
+  // oxlint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(p)) throw new TypeError(`path contains a control character: ${JSON.stringify(p)}`);
   // An unpaired surrogate has no UTF-8 encoding: Buffer.from would replace it
   // with U+FFFD, silently renaming the file exactly as the quoting defect did,
@@ -332,17 +335,57 @@ export function assemble(store, snapshotCommits) {
 }
 
 /**
- * `ls-tree -r -z` entries as {mode, type, oid, path}. NUL-delimited so a path
- * containing quotes, spaces or non-ASCII bytes is returned verbatim; the
- * newline form would hand back a re-quoted approximation of the real name.
+ * `ls-tree -r -z` entries as {mode, type, oid, path, pathBytes, pathValid}.
+ *
+ * The listing is parsed as BYTES. Decoding the whole listing as UTF-8 first
+ * would silently rewrite any name that is not valid UTF-8 into U+FFFD, which
+ * changes the identity of the entry: raw bytes `78 ff` would come back as
+ * `78 ef bf bd` and a caller could then create a file under a name the tree
+ * never contained.
+ *
+ * Names are decoded strictly. A name that is not valid UTF-8 yields
+ * `path: null` and `pathValid: false`, with the raw bytes preserved in
+ * `pathBytes` so a caller can refuse it explicitly rather than act on a
+ * corrupted string. A name that legitimately CONTAINS U+FFFD is valid UTF-8
+ * and decodes normally, so the two cases stay distinguishable.
  */
+// `fatal` refuses invalid UTF-8. `ignoreBOM: true` is required as well and its
+// name is the opposite of what it does: WITHOUT it the decoder silently strips
+// a leading EF BB BF, so a tree entry named "\uFEFFsource.ts" would come back as
+// "source.ts" and materialize under a filename the tree never contained. With
+// it, U+FEFF is treated as an ordinary character and the bytes round-trip.
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 export function treeEntries(store, treeish) {
-  const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish]).stdout.toString('utf8');
-  return raw.split('\0').filter(Boolean).map((record) => {
-    const tab = record.indexOf('\t');
-    const [mode, type, oid] = record.slice(0, tab).split(' ');
-    return { mode, type, oid, path: record.slice(tab + 1) };
-  });
+  const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish]).stdout;
+  const entries = [];
+  let start = 0;
+  while (start < raw.length) {
+    let end = raw.indexOf(0, start);
+    if (end === -1) end = raw.length;
+    if (end > start) {
+      const record = raw.subarray(start, end);
+      const tab = record.indexOf(0x09);
+      // The header is `<mode> <type> <oid>` and is always ASCII.
+      const [mode, type, oid] = record.subarray(0, tab).toString('ascii').split(' ');
+      const pathBytes = record.subarray(tab + 1);
+      // Named `decodedPath`, not `path`: `path` is the imported node:path module
+      // in this file, and shadowing it here would be a genuine hazard.
+      let decodedPath = null;
+      try {
+        const candidate = STRICT_UTF8.decode(pathBytes);
+        // Re-encode and compare: a decode that is not byte-exact has invented a
+        // name, whatever the reason. Treat that as unrepresentable rather than
+        // trusting the decoder's defaults.
+        decodedPath = Buffer.from(candidate, 'utf8').equals(pathBytes) ? candidate : null;
+      } catch {
+        decodedPath = null; // not representable; the caller must refuse it
+      }
+      entries.push({ mode, type, oid, path: decodedPath, pathBytes, pathValid: decodedPath !== null });
+    }
+    start = end + 1;
+  }
+  return entries;
 }
 
 /**

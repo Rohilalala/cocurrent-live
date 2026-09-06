@@ -388,12 +388,17 @@ describe('a mid-write failure cannot be reported as success', () => {
 
       // Deterministic mid-write failure: fail the SECOND file write, so the
       // destination exists and is genuinely half-populated.
+      //
+      // Seam note: the writer uses exclusive openSync plus writeSync rather than
+      // writeFileSync, because two tree names can alias to one filesystem path
+      // and O_EXCL is what turns that into a failure instead of a silent
+      // overwrite. This patches the call the writer actually makes.
       let writes = 0;
-      const original = fs.writeFileSync;
-      fs.writeFileSync = function patched(target, ...rest) {
+      const original = fs.writeSync;
+      fs.writeSync = function patched(fd, ...rest) {
         writes += 1;
         if (writes === 2) throw Object.assign(new Error('synthetic write failure'), { code: 'EIO' });
-        return original.call(fs, target, ...rest);
+        return original.call(fs, fd, ...rest);
       };
       syncBuiltinESMExports();
       let thrown = null;
@@ -402,7 +407,7 @@ describe('a mid-write failure cannot be reported as success', () => {
           store: s.store, tree, destinationParent: s.parent, destinationName: 'partial', limits: LIMITS,
         });
       } catch (error) { thrown = error; } finally {
-        fs.writeFileSync = original;
+        fs.writeSync = original;
         syncBuiltinESMExports();
       }
 
@@ -414,7 +419,15 @@ describe('a mid-write failure cannot be reported as success', () => {
       assert.equal(thrown.partialDirectory, destination);
       assert.equal(existsSync(destination), true, 'the partial directory must be left in place');
       const leftover = walkMaterialized(destination);
-      assert.equal(leftover.length, 1, 'exactly the first file should have been written');
+      // The failing entry's file is CREATED by the exclusive open before its
+      // write throws, so it is present but empty. That is exactly why the
+      // directory is reported as partial rather than materialized: what is on
+      // disk is neither complete nor trustworthy.
+      assert.ok(leftover.length >= 1 && leftover.length <= 2,
+        `expected a partially written directory, found ${JSON.stringify(leftover.map((f) => f.path))}`);
+      assert.ok(leftover.some((f) => f.bytes.byteLength > 0), 'the first file was written in full');
+      assert.ok(leftover.some((f) => f.bytes.byteLength === 0),
+        'the entry whose write failed is present but empty');
 
       // Nothing outside the destination was removed.
       assert.equal(existsSync(s.store), true);

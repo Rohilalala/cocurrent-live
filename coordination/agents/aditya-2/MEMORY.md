@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-02 PREPARATORY phases 1-3, I1 inventory correction AND tree materialization complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
+Status: RUN-02 PREPARATORY connected runner complete (M1-M3 + SUP4 repairs, prepared-input flow, execution driver), READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -21,7 +21,8 @@ Status: RUN-02 PREPARATORY phases 1-3, I1 inventory correction AND tree material
 - `d370543bb3452190cf829c7ee06cd3329025b4e3` — PHASE 1: leftover-descendant SIGTERM fix.
 - `c249955d07647139833adaeefa1c524dd36995a2` — PHASE 2 trusted-inventory verifier. `1b57effa` its report.
 - `86239e763a225d812ad0c0cd3c3a33c9319586c6` — I1 inventory correction. `25210df7` its report.
-- `e599a361006cc102fefcb6566e6cf3dc7b94b421` — TREE MATERIALIZATION. FINAL TESTED SOURCE. 184/184.
+- `e599a361006cc102fefcb6566e6cf3dc7b94b421` — tree materialization. `96025f61` its report.
+- `c2f37300abf270a26478956276f616bfc7988002` — M1-M3 + SUP4 + connected flow. TESTED SOURCE. 210/210.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -385,6 +386,54 @@ this race-free containment. No native openat helper, sandbox or atomic guarantee
   route; the `unsafe_path` guard is defence-in-depth, covered by the predicate test, NOT end-to-end.
 - To force a genuine mid-write failure, patch `fs.writeFileSync` + `syncBuiltinESMExports` and fail the
   SECOND write. An unwritable parent only proves the no-destination path (`destination_unusable`).
+
+## M1-M3 + SUP4 REPAIRS and CONNECTED FLOW (2026-09-06, Node 24.20.0) — 210/210
+All four reproduced BEFORE repair. SUP1-3 and RUN-01 m1-3 accepted; materialization+supervisor were NOT.
+- M1 `treeEntries` decoded the WHOLE listing as UTF-8 -> raw `78 ff` became `78 ef bf bd` and
+  materialized under an INVENTED name. FIX: parse listing as BYTES, strict-decode names; undecodable ->
+  `path:null`, `pathValid:false`, `pathBytes` kept; materializer refuses `unrepresentable_path` BEFORE
+  destination. A literal U+FFFD name is valid UTF-8 and stays distinguishable.
+- M2 destination ALIASES overwrote content. Host measured: `caseFold=true unicodeNormalize=true` (darwin).
+  `A.txt`+`a.txt` -> success fileCount=2 but ONE file holding SECOND. FIX: exclusive `openSync(...,'wx')`
+  + FINAL on-disk inventory verification vs plan (catches dir aliasing `A/x`+`a/y` that O_EXCL cannot).
+- M3 type was INFERRED: `ls-tree` derives `blob` from the MODE, and `cat-file -s` succeeds for any
+  object, so a 100644 entry -> tree object passed planning and failed only AFTER destination creation.
+  FIX: one `cat-file --batch-check` gives REAL type+size before any write. Also REORDERED structural
+  checks ahead of object resolution so a gitlink is `unsupported_entry_type` even if its commit is absent.
+- SUP4 remaining grace LOST: leader accepted TERM and exited on timeout -> grace timer cleared at
+  settlement -> child killed 15ms after its TERM (400ms grace), total 267ms. FIX: record SIGTERM instant
+  monotonically; after settlement honour only the UNSPENT remainder. Now 412ms / 666ms. Spent ONCE.
+
+## Connected flow (Phase 2)
+`prepare-input.ts`: `prepareInput()` -> materialize -> verify trusted inventory -> FROZEN `PreparedInput`
+(selection identity + per-file trusted digests VERBATIM; NO aggregate fixtureDigest). NO caller
+`verified:true` shortcut. Any refusal stops the flow -> NO driver reached (spy counts 0).
+`recheckAtExecutionBoundary()` blocks a changed trusted tree; LIMIT ASSERTED: change+restore between
+two scans passes BOTH — two scans bracket a window, they do not close it.
+`execution-driver.ts`: default `unavailableContainerDriver` -> `setup_required` naming 7 unresolved
+inputs; `run()` throws. Fake driver for orchestration ONLY; its exit code is a DRIVER FACT — outcome
+carries no `passed`/`result`/`coverage`.
+
+## COMPOSITE TYPECHECK RECIPE (real static checking, NOT type erasure)
+`git worktree add --detach <path> 8a2565aa25f4a8b9c8113a7747af6c4707df55d4`, overlay ONLY apps/runner,
+add package-local `package.json` + `tsconfig.json`, `pnpm install --frozen-lockfile` (pnpm 10.11.0,
+Node 24.20.0, TS 5.9.3). typecheck=0, test=210/210, build=0, lint=1.
+It FOUND A REAL DEFECT type stripping cannot: `probe()` return widened to `string`, so
+`unavailableContainerDriver` silently failed to satisfy `ExecutionDriver`. Annotate literal returns.
+NEVER borrow writable node_modules; composite root/lock changes are PROPOSALS, never agent commits.
+LINT: 44 findings, all in apps/runner. Fixed the 4 substantive (2 unused imports, `path` shadowing the
+node:path module, deliberate control-char regex now disabled with a reason). 40 stylistic remain
+(`unicorn/no-array-sort` x34, `consistent-function-scoping` x6) so root `lint --deny-warnings` exits 1.
+
+## Hard-won facts from this round
+- Git tree records can be crafted directly: `mode SP name NUL 20-byte-binary-sha1` -> `hash-object -w
+  -t tree --stdin`. Add `--literally` to bypass fsck for names Git refuses (e.g. a `.git` subtree),
+  which is how the `unsafe_path` guard is PROVEN reachable rather than assumed unreachable.
+- Tree records must be sorted by RAW NAME BYTES or fsck rejects the object.
+- With `openSync('wx')` a mid-write failure leaves the failing file CREATED BUT EMPTY, so a partial
+  directory has N files not N-1. Assert that, do not assume.
+- Changing the writer from `writeFileSync` to `openSync`+`writeSync` BREAKS any test patching
+  `writeFileSync`. That is a SEAM failure, not behaviour — classify it as such.
 
 ## Next action
 Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No

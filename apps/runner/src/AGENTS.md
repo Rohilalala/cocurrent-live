@@ -1,8 +1,10 @@
 # Purpose
-Runner-owned executable primitives in strict TypeScript ESM. Three modules:
+Runner-owned executable primitives in strict TypeScript ESM. Five modules:
 `process-supervisor.ts`, a bounded host-subprocess supervisor; `trusted-inventory.ts`, a byte-exact
-trusted-file inventory verifier; and `materialize-tree.ts`, which writes an assembled tree from the
-private bare store into a new private directory. Both are PREPARATORY work for later runner integration,
+trusted-file inventory verifier; `materialize-tree.ts`, which writes an assembled tree from the
+private bare store into a new private directory; `prepare-input.ts`, which joins those into one
+preparation flow; and `execution-driver.ts`, the bounded driver boundary whose production driver is
+deliberately unavailable. Both are PREPARATORY work for later runner integration,
 separate from the private-assembly proof in `apps/runner/proof/`.
 
 # Ownership
@@ -13,7 +15,8 @@ From repository root, on Node 24.20.0:
 ```sh
 node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
   apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs \
-  apps/runner/src/materialize-tree.test.mjs
+  apps/runner/src/materialize-tree.test.mjs apps/runner/src/materialize-boundaries.test.mjs \
+  apps/runner/src/prepare-input.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
@@ -131,6 +134,27 @@ tree's raw blob bytes and modes into a NEW private directory.
   defence in depth and is covered directly by the predicate test.
 - Caller-owned private storage must not be mutated by a participant during materialization. There is
   no portable atomic openat sandbox here and none is claimed.
+
+## prepare-input.ts and execution-driver.ts
+
+`prepareInput()` runs materialization then trusted-inventory verification and returns a FROZEN
+`PreparedInput` carrying the selection identity and the per-file trusted digests verbatim.
+
+- A `PreparedInput` is not evidence, not a passing check and not coverage.
+- No aggregate `fixtureDigest` is computed or invented; per-file digests are not that rollup.
+- There is NO caller-supplied `verified: true` shortcut. Verification happens here or not at all.
+- Any refusal, conflict or partial-directory failure stops the flow; a failed preparation reaches no
+  driver, asserted by a spy that counts probe and run invocations.
+- `recheckAtExecutionBoundary()` re-verifies before execution. LIMIT, tested explicitly: two scans
+  BRACKET a window, they do not close it. A change-and-restore between them passes both. Neither the
+  recheck nor a read-only mount stops another host writer from touching the backing tree; only storage
+  the runner exclusively owns, or genuinely immutable storage, does.
+- `unavailableContainerDriver` is the default and reports `setup_required`, naming every unresolved
+  input. Its `run()` throws if invoked. A driver's exit code is a DRIVER FACT and must never be mapped
+  into shared passed/failed coverage.
+- Orchestration is tested with a clearly labelled FAKE driver that executes nothing. Never run a
+  candidate, participant script or the acceptance harness on the host; the real supervisor is exercised
+  separately against repository-authored synthetic control programs.
 
 # Last updated
 2026-09-06

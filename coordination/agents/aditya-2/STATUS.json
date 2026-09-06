@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "e599a361006cc102fefcb6566e6cf3dc7b94b421",
+  "headCommit": "c2f37300abf270a26478956276f616bfc7988002",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 tree materialization, PREPARATORY_TREE_MATERIALIZATION_ONLY. materializeTree copies an assembled tree's raw blob bytes and modes from the private bare store into a new exclusively created private directory, requiring a full object id rather than a symbolic name, validating the complete entry inventory before the destination exists, enforcing caller-local file-count and byte limits, and throwing with partialDirectory on a mid-write failure without deleting anything. 14 new tests with real stores and participant fixtures; 184/184 total. Inventory and supervisor modules untouched. Pushed e599a36 to origin agent/aditya-2/w0.",
-  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. No polling, no further task. Next dependent step is the container stage with a separate read-only trusted mount and in-container inventory verification.",
+  "lastCheckpoint": "2026-09-06 PREPARATORY_CONNECTED_RUNNER_ONLY. Phase 1 reproduced and repaired M1 lenient path decoding that changed entry identity, M2 destination aliasing that overwrote content while reporting success, M3 inferred rather than checked object type, and SUP4 loss of the remaining SIGTERM grace across settlement. Phase 2 connected assembly, materialization, trusted verification and a frozen PreparedInput to a bounded execution driver whose production default reports setup_required. 210/210 tests locally and in a composite worktree at the shared candidate, where a real TypeScript typecheck also found a widened literal defect. Pushed c2f3730 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. The container stage is blocked on the itemised decision request in RUN-02-PRE-06-decision-request.md.",
   "uncommittedPaths": [],
   "blockers": []
 }

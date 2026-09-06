@@ -24,7 +24,7 @@
  *
  * Node builtins plus the existing bounded Git helpers. No dependency.
  */
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { git } from '../proof/git.mjs';
 import { treeEntries } from '../proof/assembly.mjs';
@@ -107,52 +107,86 @@ function assertPositiveSafeInteger(value: unknown, label: string): void {
  * leaves a half-written destination behind.
  */
 function planEntries(store: string, tree: string, limits: MaterializationLimits): MaterializedFile[] {
-  const entries = treeEntries(store, tree) as { mode: string; type: string; oid: string; path: string }[];
+  const entries = treeEntries(store, tree) as {
+    mode: string; type: string; oid: string; path: string | null; pathBytes: Buffer; pathValid: boolean;
+  }[];
 
   if (entries.length > limits.maxFiles) {
     throw new MaterializationError('too_many_files',
       `tree holds ${entries.length} entries, limit is ${limits.maxFiles}`);
   }
 
-  const planned: MaterializedFile[] = [];
-  const seen = new Set<string>();
-  let totalBytes = 0;
-
+  // M1: a name that is not valid UTF-8 has no representable form here. Writing
+  // it after replacement would create a file the tree never named, so it is
+  // refused before the destination exists. This is a LOCAL restriction of this
+  // preparatory materializer, not a wire-policy change.
   for (const entry of entries) {
-    if (!isSafeTreePath(entry.path)) {
-      throw new MaterializationError('unsafe_path', `refusing unsafe tree path: ${JSON.stringify(entry.path)}`);
+    if (!entry.pathValid) {
+      throw new MaterializationError('unrepresentable_path',
+        `tree entry name is not valid UTF-8 and cannot be materialized: raw bytes ${entry.pathBytes.toString('hex')}`);
     }
-    if (seen.has(entry.path)) {
-      throw new MaterializationError('duplicate_path', `tree lists ${entry.path} more than once`);
-    }
-    seen.add(entry.path);
+  }
 
+  // Structural refusals first, so they never depend on whether a referenced
+  // object happens to exist: a gitlink is an unsupported entry type whether or
+  // not its commit is present in this store.
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const entryPath = entry.path as string;
+    if (!isSafeTreePath(entryPath)) {
+      throw new MaterializationError('unsafe_path', `refusing unsafe tree path: ${JSON.stringify(entryPath)}`);
+    }
+    if (seen.has(entryPath)) {
+      throw new MaterializationError('duplicate_path', `tree lists ${entryPath} more than once`);
+    }
+    seen.add(entryPath);
     // A gitlink lists as type `commit`; a symlink is mode 120000. Neither is a
     // regular file, and neither may be turned into one.
     if (entry.type !== 'blob') {
       throw new MaterializationError('unsupported_entry_type',
-        `${entry.path} is a ${entry.type} entry (mode ${entry.mode}); only blobs are materialized`);
+        `${entryPath} is a ${entry.type} entry (mode ${entry.mode}); only blobs are materialized`);
     }
     if (!SUPPORTED_MODES.has(entry.mode)) {
       throw new MaterializationError('unsupported_mode',
-        `${entry.path} has unsupported mode ${entry.mode}; only 100644 and 100755 are supported`);
+        `${entryPath} has unsupported mode ${entry.mode}; only 100644 and 100755 are supported`);
     }
     if (!FULL_OID.test(entry.oid)) {
-      throw new MaterializationError('invalid_object_id', `${entry.path} has a malformed object id`);
+      throw new MaterializationError('invalid_object_id', `${entryPath} has a malformed object id`);
     }
+  }
 
-    const size = blobSize(store, entry.oid, entry.path);
+  const objects = resolveObjects(store, entries.map((e) => e.oid));
+
+  const planned: MaterializedFile[] = [];
+  let totalBytes = 0;
+
+  for (const entry of entries) {
+    const entryPath = entry.path as string;
+
+    // M3: the OBJECT's real type, not the type inferred from the tree record.
+    const object = objects.get(entry.oid);
+    if (object === undefined) {
+      throw new MaterializationError('object_missing', `object ${entry.oid} for ${entryPath} is not present`);
+    }
+    if (object.type !== 'blob') {
+      throw new MaterializationError('object_not_blob',
+        `${entryPath} is recorded as a blob but object ${entry.oid} is a ${object.type}`);
+    }
+    const size = object.size;
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new MaterializationError('invalid_object_size', `could not size ${entryPath} (${entry.oid})`);
+    }
     if (size > limits.maxFileBytes) {
       throw new MaterializationError('file_too_large',
-        `${entry.path} is ${size} bytes, per-file limit is ${limits.maxFileBytes}`);
+        `${entryPath} is ${size} bytes, per-file limit is ${limits.maxFileBytes}`);
     }
     totalBytes += size;
     if (totalBytes > limits.maxTotalBytes) {
       throw new MaterializationError('total_too_large',
-        `tree exceeds the total limit of ${limits.maxTotalBytes} bytes at ${entry.path}`);
+        `tree exceeds the total limit of ${limits.maxTotalBytes} bytes at ${entryPath}`);
     }
 
-    planned.push({ path: entry.path, mode: entry.mode as '100644' | '100755', oid: entry.oid, size });
+    planned.push({ path: entryPath, mode: entry.mode as '100644' | '100755', oid: entry.oid, size });
   }
 
   // A file and a directory cannot occupy the same name. Git trees cannot
@@ -172,13 +206,77 @@ function planEntries(store: string, tree: string, limits: MaterializationLimits)
   return planned;
 }
 
-function blobSize(store: string, oid: string, path: string): number {
-  const raw = git(store, ['cat-file', '-s', oid]).stdout.toString('utf8').trim();
-  const size = Number.parseInt(raw, 10);
-  if (!Number.isSafeInteger(size) || size < 0) {
-    throw new MaterializationError('invalid_object_size', `could not size ${path} (${oid})`);
+/**
+ * Resolve the ACTUAL type and size of every referenced object in one call.
+ *
+ * `ls-tree` reports a type derived from the tree record's mode, not from the
+ * object itself, so a mode-100644 entry pointing at a tree still lists as
+ * `blob`. Sizing it alone succeeds too, because every object has a size. Only
+ * the object's real type distinguishes them, and it must be known BEFORE the
+ * destination is created.
+ */
+function resolveObjects(store: string, oids: readonly string[]): Map<string, { type: string; size: number }> {
+  const resolved = new Map<string, { type: string; size: number }>();
+  if (oids.length === 0) return resolved;
+  const unique = [...new Set(oids)];
+  const out = git(store, ['cat-file', '--batch-check'], {
+    input: `${unique.join('\n')}\n`,
+    maxBytes: 1 << 20,
+  }).stdout.toString('utf8');
+  for (const line of out.split('\n')) {
+    if (line.length === 0) continue;
+    const [oid, type, size] = line.split(' ');
+    if (type === undefined || type === 'missing') {
+      throw new MaterializationError('object_missing', `object ${oid} is not present in the private store`);
+    }
+    resolved.set(oid as string, { type: type as string, size: Number.parseInt(size as string, 10) });
   }
-  return size;
+  return resolved;
+}
+
+/** Every regular file actually present under `root`, as relative POSIX paths. */
+function walkMaterialized(root: string, rel = ''): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
+    const next = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) found.push(...walkMaterialized(root, next));
+    else found.push(next);
+  }
+  return found;
+}
+
+/**
+ * Confirm the destination holds EXACTLY the planned inventory: same paths, same
+ * sizes, same modes, nothing extra and nothing missing.
+ *
+ * This is the backstop for filesystem aliasing that exclusive creation cannot
+ * catch on its own, such as two entries whose parent directories collapse to
+ * one directory.
+ */
+function verifyMaterialized(destination: string, planned: readonly MaterializedFile[]): void {
+  const onDisk = walkMaterialized(destination).sort();
+  const expected = planned.map((f) => f.path).sort();
+  if (onDisk.length !== expected.length || onDisk.some((p, i) => p !== expected[i])) {
+    throw new MaterializationError('inventory_mismatch',
+      `materialized inventory does not match the plan; expected ${expected.length} paths `
+      + `${JSON.stringify(expected)} but found ${onDisk.length} ${JSON.stringify(onDisk)}`);
+  }
+  for (const file of planned) {
+    const target = join(destination, file.path);
+    const stat = lstatSync(target);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new MaterializationError('inventory_mismatch', `${file.path} is not a regular file after writing`);
+    }
+    if (stat.size !== file.size) {
+      throw new MaterializationError('inventory_mismatch',
+        `${file.path} is ${stat.size} bytes on disk, plan declared ${file.size}`);
+    }
+    const mode = (stat.mode & 0o111) !== 0 ? '100755' : '100644';
+    if (mode !== file.mode) {
+      throw new MaterializationError('inventory_mismatch',
+        `${file.path} has mode ${mode} on disk, plan declared ${file.mode}`);
+    }
+  }
 }
 
 /**
@@ -260,10 +358,36 @@ export function materializeTree(options: {
       }
       const target = join(destination, file.path);
       mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, bytes);
+      // M2: EXCLUSIVE creation. Two tree names that are distinct to Git can
+      // alias to one filesystem name (case folding, Unicode normalization), and
+      // a plain write would silently let the second entry overwrite the first
+      // while both were still reported as materialized. O_EXCL turns that into
+      // an explicit failure instead.
+      let fd: number;
+      try {
+        fd = openSync(target, 'wx');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new MaterializationError('destination_path_collision',
+            `${file.path} collides with an already written entry on this filesystem; `
+            + 'two distinct tree names alias to one path here');
+        }
+        throw error;
+      }
+      try {
+        writeSync(fd, bytes);
+      } finally {
+        closeSync(fd);
+      }
       chmodSync(target, file.mode === '100755' ? 0o755 : 0o644);
       totalBytes += bytes.byteLength;
     }
+
+    // M2: the plan is not evidence. Verify what is ACTUALLY on disk before
+    // reporting success, so an alias that slipped past exclusive creation (for
+    // example two entries whose parent DIRECTORIES alias) cannot be reported as
+    // a complete materialization.
+    verifyMaterialized(destination, planned);
   } catch (error) {
     // The partial directory is REPORTED, never silently deleted and never
     // presented as materialized. Cleanup stays an explicit operator decision so
