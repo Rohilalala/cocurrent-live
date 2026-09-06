@@ -7,9 +7,11 @@ import { createPool } from '../apps/server/dist/pool.js';
 import { migrate } from '../apps/server/dist/migrate.js';
 import { createDemoRuntime } from '../apps/server/dist/demo-runtime.js';
 import { signManifest } from '../packages/contracts/dist/index.js';
+import { projectDemoStatus } from '../packages/analysis/dist/index.js';
 const root = resolve(process.argv[2]);
 const config = JSON.parse(await readFile(join(root, 'config.json'), 'utf8'));
 const profile = JSON.parse(await readFile(config.profileFile, 'utf8'));
+const graph = JSON.parse(await readFile(config.graphFile, 'utf8'));
 const pool = createPool((await readFile(join(root, 'database-url'), 'utf8')).trim());
 const checks = [];
 const check = (name, passed, actual) => checks.push({ name, passed, actual });
@@ -73,6 +75,30 @@ try {
   stale.runtime.events.on('result', data => events.push(data));
   const duplicate = await stale.runtime.recordResult({ ...oldResult, status: 'passed', checks: [{ checkId: 'check.email', result: 'passed', exitCode: 0 }] });
   check('contradictory duplicate result refused and not broadcast', !duplicate.ok && events.length === 0, { duplicate, events });
+  let simulatedStatus = 'failed';
+  const linked = await setup(
+    async input => outcome({ ...input, digest: candidateDigest(input.job) }, simulatedStatus),
+    input => projectDemoStatus({ ...input, profile,
+      approvedGraph: { projectId: input.job.projectId, specRevision: 1, nodes: graph.nodes, edges: graph.edges },
+      snapshots: input.snapshots.map(snapshot => snapshot.manifest),
+      scopes: config.bindings.map(binding => ({ sessionId: binding.sessionId, taskIds: [binding.taskId], requirementIds: ['req.email'], contractIds: ['ctr.email'],
+        plannedPaths: [binding.taskId === 'task.api' ? 'src/producer.ts' : 'src/consumer.ts'], expectedSpecRevision: 1, expectedIntentRevision: 1 })),
+      result: { ...input.result, logs: `runner://${input.result.candidateDigest}/${input.attemptId}` },
+    }),
+  );
+  await linked.runtime.runCurrent();
+  const failed = (await linked.runtime.readStatus('session.ui')).status;
+  const affected = failed.projection.findings.flatMap(finding => finding.affectedIds);
+  check('real server and projection map failure to approved graph', failed.projection.state === 'current_failed' && affected.includes('ctr.email') && affected.includes('req.email'), { state: failed.projection.state, affected });
+  simulatedStatus = 'passed';
+  await linked.capture('session.api', 2);
+  await linked.runtime.prepareCurrent();
+  await linked.runtime.runCurrent();
+  const passed = (await linked.runtime.readStatus('session.ui')).status;
+  check('real server and projection preserve scoped pass and failure history', passed.projection.state === 'current_passed' &&
+    JSON.stringify(passed.projection.coveredAcceptanceIds) === '["ac.email"]' && passed.projection.unverifiedAcceptanceIds.includes('ac.manual') &&
+    passed.historical.some(record => record.attemptId === failed.attempt.attemptId && record.status === 'failed'),
+    { state: passed.projection.state, covered: passed.projection.coveredAcceptanceIds, manual: passed.projection.unverifiedAcceptanceIds, historical: passed.historical });
   console.log(JSON.stringify({ kind: 'orchestration-integration-with-injected-runner', checks, allPassed: checks.every(check => check.passed) }, null, 2));
   process.exitCode = checks.every(check => check.passed) ? 0 : 1;
 } finally { await pool.end(); }

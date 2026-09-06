@@ -115,10 +115,19 @@ function activate(binding) {
 }
 runtime = createDemoRuntime({
   pool, projectId: config.projectId, epochId: config.epochId, baseCommit: config.baseCommit,
-  specRevision: approval.specRevision, bindings: config.bindings,
+  specRevision: approval.specRevision, intentRevision: 1, bindings: config.bindings, scopes,
   approved: { graph, approvedRef, profile, checkProfileDigest: config.checkProfileDigest, runnerImageDigest: profile.runnerImageDigest, imageIdentityKind: 'registry-manifest', policyVersion: '0.2.0' },
   runDemoCandidate: input => runDemoCandidate({ ...input, baselineRepository: config.baselineRepository, privateRoot: config.privateRoot, trustedRoot: config.trustedRoot, profile, imageRef: config.imageRef, signal: abort.signal }),
-  projectDemoStatus: input => projectDemoStatus({ ...input, approvedGraph, profile, scopes }),
+  projectDemoStatus: input => {
+    if (!Array.isArray(input.snapshots)) throw new Error('Dispatched snapshots are required for projection.');
+    return projectDemoStatus({
+      ...input, approvedGraph, profile, scopes,
+      snapshots: input.snapshots.map(snapshot => snapshot.manifest),
+      // The raw runner stdout/stderr stay in the persisted server result. This
+      // opaque locator names that attempt record; it is not log text or proof.
+      result: { ...input.result, logs: `runner://${input.result.candidateDigest}/${input.attemptId}` },
+    });
+  },
   resolveDemoContext: async input => {
     const binding = config.bindings.find(binding => binding.taskId === input.taskId);
     if (!binding) throw new Error('Task not bound.');
