@@ -142,5 +142,32 @@ export function replyThrowing(err: unknown): RecordingTransport {
 }
 
 export function neverReplies(): RecordingTransport {
-  return new RecordingTransport(() => new Promise<unknown>(() => {}));
+  return new RecordingTransport(() => new Promise<unknown>(() => undefined));
+}
+
+/**
+ * A transport whose replies are released by the test, in whatever order it likes. Used for
+ * supersession and out-of-order cases without leaving a placeholder no-op behind.
+ */
+export class DeferredTransport {
+  calls: unknown[] = [];
+  readonly #pending: Array<(value: unknown) => void> = [];
+
+  async send(request: unknown): Promise<unknown> {
+    this.calls.push(request);
+    return new Promise<unknown>((resolve) => {
+      this.#pending.push(resolve);
+    });
+  }
+
+  /** Release the reply for the call at `index` (0 = first call issued). */
+  release(index: number, value: unknown): void {
+    const resolve = this.#pending[index];
+    if (resolve === undefined) throw new Error(`no pending call at index ${index}`);
+    resolve(value);
+  }
+
+  get pendingCount(): number {
+    return this.#pending.length;
+  }
 }

@@ -4,6 +4,7 @@ import { DefineGateway, defineToolName, resolveDefineTool } from "../src/define-
 import type { DefineOutcome } from "../src/define-gateway.js";
 import {
   BINDING,
+  DeferredTransport,
   HASH,
   OTHER_BINDING,
   RecordingTransport,
@@ -312,44 +313,35 @@ describe("transport failure never becomes permission", () => {
   });
 
   it("refuses a reply that lands after a rebind", async () => {
-    let release: (v: unknown) => void = () => {};
-    const transport = new RecordingTransport(
-      () => new Promise<unknown>((resolve) => { release = resolve; }),
-    );
+    const transport = new DeferredTransport();
     const gw = new DefineGateway({ transport, binding: BINDING, timeoutMs: 5_000 });
     const pending = gw.define(validInput());
     gw.rebind(OTHER_BINDING);
-    release(validSuccess());
+    transport.release(0, validSuccess());
     const r = expectRefused(await pending);
     expect(r.reason).toBe("ADAPTER_SUPERSEDED");
   });
 
   it("refuses a reply that lands after an explicit cancellation", async () => {
-    let release: (v: unknown) => void = () => {};
-    const transport = new RecordingTransport(
-      () => new Promise<unknown>((resolve) => { release = resolve; }),
-    );
+    const transport = new DeferredTransport();
     const gw = new DefineGateway({ transport, binding: BINDING, timeoutMs: 5_000 });
     const pending = gw.define(validInput());
     gw.cancelInFlight();
-    release(validSuccess());
+    transport.release(0, validSuccess());
     expect(expectRefused(await pending).reason).toBe("ADAPTER_SUPERSEDED");
   });
 
   it("supersedes an out-of-order earlier reply while the newer one succeeds", async () => {
-    const releases: Array<(v: unknown) => void> = [];
-    const transport = new RecordingTransport(
-      () => new Promise<unknown>((resolve) => { releases.push(resolve); }),
-    );
+    const transport = new DeferredTransport();
     const gw = new DefineGateway({ transport, binding: BINDING, timeoutMs: 5_000 });
 
     const first = gw.define(validInput());
     const second = gw.define(validInput({ requestId: "req.2" }));
 
     // The newer request answers first, then the older one arrives late.
-    releases[1]?.(validSuccess({}, {}, { requestId: "req.2" }));
+    transport.release(1, validSuccess({}, {}, { requestId: "req.2" }));
     const secondOutcome = await second;
-    releases[0]?.(validSuccess());
+    transport.release(0, validSuccess());
     const firstOutcome = await first;
 
     expect(secondOutcome.kind).toBe("context_ready");
