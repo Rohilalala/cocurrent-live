@@ -6,7 +6,7 @@
 // script, no network, no process-name kills.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runProcess } from './process-supervisor.ts';
@@ -43,6 +43,15 @@ function pidGone(pid) {
   } catch (error) {
     return error.code === 'ESRCH';
   }
+}
+
+async function waitUntil(predicate, budgetMs = 3000) {
+  const deadline = Date.now() + budgetMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return predicate();
 }
 
 // ---------------------------------------------------------------------------
@@ -227,6 +236,93 @@ describe('leftover cleanup after a NORMAL leader exit', () => {
       // it is small rather than exactly zero; the meaningful claim is that no
       // signal was needed at all.
       assert.ok(r.cleanup.confirmMs >= 0 && r.cleanup.confirmMs < 50);
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('SUP4: the remaining grace survives leader and stdio settlement', () => {
+  // The leader dies on the timeout while a same-group child is still inside its
+  // grace window. Clearing the grace timer at settlement and killing at once
+  // would spend a 400ms budget in about 15ms; the remainder still belongs to
+  // the surviving group.
+
+  test('a timeout preserves the unspent grace instead of killing immediately', async () => {
+    const w = workspace();
+    try {
+      const started = Date.now();
+      const r = await runProcess({
+        ...base(w.dir),
+        timeoutMs: 250,
+        graceMs: 400,
+        pipeSettleMs: 250,
+        cleanupConfirmMs: 900,
+        argv: [w.programs['grace-leader.mjs'], w.dir, w.programs['grace-child.mjs'], '3000'],
+      });
+      const settledAt = Date.now();
+
+      assert.equal(r.terminationReason, 'timeout');
+      assert.equal(existsSync(path.join(w.dir, 'grace-child-ready')), true, 'fixture precondition');
+      const termFile = path.join(w.dir, 'grace-child-term');
+      assert.equal(existsSync(termFile), true, 'the child must have received SIGTERM');
+
+      const termAt = Number(readFileSync(termFile, 'utf8'));
+      const graceHonoured = settledAt - termAt;
+      // The whole point: measured from the ACTUAL SIGTERM, not restarted.
+      assert.ok(graceHonoured >= 380,
+        `the child must keep its unspent grace; only ${graceHonoured}ms elapsed after its SIGTERM`);
+      // And the grace is spent ONCE, not restarted after settlement.
+      assert.ok(settledAt - started < 250 + 400 + 900,
+        `total ${settledAt - started}ms must stay within the documented deadline`);
+      assert.equal(r.cleanup.confirmedGone, true);
+      assert.equal(r.cleanup.escalatedToKill, true, 'the child outlives its grace, so escalation is real');
+      assert.ok(r.pid !== null && await waitUntil(() => pidGone(r.pid)));
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+
+  test('cancellation preserves the unspent grace the same way', async () => {
+    const w = workspace();
+    try {
+      const controller = new AbortController();
+      const pending = runProcess({
+        ...base(w.dir),
+        timeoutMs: 5000,
+        graceMs: 400,
+        pipeSettleMs: 250,
+        cleanupConfirmMs: 900,
+        argv: [w.programs['grace-leader.mjs'], w.dir, w.programs['grace-child.mjs'], '3000'],
+        signal: controller.signal,
+      });
+      await waitUntil(() => existsSync(path.join(w.dir, 'grace-child-ready')));
+      controller.abort();
+      const r = await pending;
+      const settledAt = Date.now();
+
+      assert.equal(r.terminationReason, 'cancelled');
+      const termAt = Number(readFileSync(path.join(w.dir, 'grace-child-term'), 'utf8'));
+      assert.ok(settledAt - termAt >= 380,
+        `cancellation must also preserve the grace; only ${settledAt - termAt}ms elapsed`);
+      assert.equal(r.cleanup.confirmedGone, true);
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+
+  test('a child that stops politely inside the grace is not waited out', async () => {
+    const w = workspace();
+    try {
+      // The polite descendant exits on SIGTERM, so the grace must END EARLY
+      // rather than always burning its full budget.
+      const started = Date.now();
+      const r = await runProcess({
+        ...base(w.dir),
+        timeoutMs: 4000,
+        graceMs: 900,
+        cleanupConfirmMs: 900,
+        argv: [w.programs['normal-exit-leftover.mjs'], w.dir, '3000', w.programs['polite-descendant.mjs']],
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(existsSync(path.join(w.dir, 'descendant-saw-term')), true);
+      assert.equal(r.cleanup.escalatedToKill, false, 'a polite exit needs no escalation');
+      assert.ok(elapsed < 900 + 500, `the grace must end early, took ${elapsed}ms`);
     } finally { rmSync(w.dir, { recursive: true, force: true }); }
   });
 });

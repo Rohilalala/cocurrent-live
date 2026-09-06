@@ -175,6 +175,33 @@ writeFileSync(dir + '/descendant-ready', 'ready');
 setTimeout(() => process.exit(0), Number(liveMs));
 `,
 
+  // SUP4 leader: starts a same-group child with ignored stdio, waits until the
+  // child has installed its SIGTERM handler, then stays alive and ACCEPTS
+  // SIGTERM itself. The leader therefore dies on the timeout while the child is
+  // still inside its grace window.
+  'grace-leader.mjs': `
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+const [dir, childPath, liveMs] = process.argv.slice(2);
+const child = spawn(process.execPath, [childPath, dir, liveMs], { stdio: 'ignore' });
+child.unref();
+const wait = (deadline) => {
+  if (existsSync(dir + '/grace-child-ready')) { setInterval(() => {}, 1000); return; }
+  if (Date.now() > deadline) { process.exit(3); }
+  setTimeout(() => wait(deadline), 5);
+};
+wait(Date.now() + 4000);
+`,
+
+  // SUP4 child: records WHEN it was asked to stop, keeps running, self-exits.
+  'grace-child.mjs': `
+import { writeFileSync } from 'node:fs';
+const [dir, liveMs] = process.argv.slice(2);
+process.on('SIGTERM', () => { writeFileSync(dir + '/grace-child-term', String(Date.now())); });
+writeFileSync(dir + '/grace-child-ready', 'ready');
+setTimeout(() => process.exit(0), Number(liveMs));
+`,
+
   // Sleeps a chosen time, then exits cleanly. Used to prove a later invocation
   // outlives the previous invocation's timer windows undisturbed.
   'sleep-then-exit.mjs': `

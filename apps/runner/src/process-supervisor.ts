@@ -268,6 +268,10 @@ function groupIsGone(pid: number): boolean {
  *
  *     timeoutMs + graceMs + pipeSettleMs + cleanupConfirmMs
  *
+ * The grace is spent ONCE. If SIGTERM was already delivered during shutdown,
+ * only the unspent remainder is honoured after the leader settles, measured
+ * monotonically from that SIGTERM; it is never restarted and never skipped.
+ *
  * plus scheduling slack. Every component is validated to a 32-bit timer range,
  * so no component can silently become 1ms. These are Node timers on a single
  * event loop: they are not real-time guarantees, and a blocked event loop or a
@@ -328,6 +332,8 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
 
   let shutdownCause: TerminationReason | null = null;
   let groupSignalled = false;
+  /** Monotonic instant SIGTERM was delivered, so remaining grace can be computed. */
+  let termSentAt: bigint | null = null;
   let escalatedToKill = false;
   let cleanupDetail: string | null = null;
   let killTimer: NodeJS.Timeout | null = null;
@@ -342,6 +348,7 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
     try {
       process.kill(-pid, 'SIGTERM');
       groupSignalled = true;
+      termSentAt = process.hrtime.bigint();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       // ESRCH simply means the group already left; that is not a failure.
@@ -446,12 +453,25 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
         try {
           process.kill(-pid, 'SIGTERM');
           groupSignalled = true;
+          termSentAt = process.hrtime.bigint();
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
           if (code !== 'ESRCH') cleanupDetail = `leftover SIGTERM failed: ${code ?? String(error)}`;
         }
         // Bounded: at most graceMs, and it exits early once the group is gone.
         await confirmGroupGone(pid, options.graceMs);
+      } else if (termSentAt !== null) {
+        // A SIGTERM was already delivered during shutdown, and its grace timer
+        // was cleared when the leader settled. The REMAINING grace still belongs
+        // to the surviving group: a descendant that is handling SIGTERM must not
+        // lose the rest of its budget merely because its leader exited first.
+        // Measured monotonically from the actual SIGTERM, so the grace is
+        // neither restarted from zero nor skipped.
+        const elapsedSinceTerm = Number(process.hrtime.bigint() - termSentAt) / 1e6;
+        const remainingGraceMs = Math.ceil(options.graceMs - elapsedSinceTerm);
+        if (remainingGraceMs > 0) {
+          await confirmGroupGone(pid, Math.min(remainingGraceMs, options.graceMs));
+        }
       }
       if (!groupIsGone(pid)) {
         try {
