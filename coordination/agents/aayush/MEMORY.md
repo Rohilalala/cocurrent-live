@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 first milestone implemented and tested locally. Not integrated, not reviewed, not accepted.
+Status: CTX-01 first milestone corrected under FIX-01 after coordinator review. Tested locally, uploaded. Not integrated, not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -10,6 +10,14 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Branch `agent/aayush/w0`, own laptop, worktree `cocurrent-aayush` created from the primary clone `cocurrent-live`. No other worktrees existed on this machine; nothing belonging to another agent was touched.
 - Implementation commit: see coordination/reports/aayush/CTX-01-001.json (`headCommit`). Branch `agent/aayush/w0` is pushed to `origin` (Rohilalala/cocurrent-live) under the updated repository instruction; reuse this same branch for corrections. No PR, no push to main, no force-push.
 - Local-only, untracked and ignored: `.venv-planning/` (planning Python dependencies). Not shared with any other worktree.
+
+## FIX-01 corrections (2026-09-06), tested at `155cb5aa24aeeffd556b08dd55da27ef409a5536`
+- Q1 fixed: no prepared source manifest now yields `SOURCE_MANIFEST_REQUIRED` and `approvable: false`. `valid` keeps the narrower meaning of structural/graph correctness, and that code sits in the approval-only set with BLOCKING_QUESTION and EMPTY_GRAPH.
+- Q2 fixed: `requirementIds`/`contractIds` are checked per field against the node's approved kind (`INTENT_ID_WRONG_KIND`), before the closure check; `plannedPaths` reuse `isSafePath`, so backslash, `C:/`, NUL, absolute and `..` are rejected, never rewritten.
+- Q3 fixed: a `## CHECKS` block renders each selected check's title, description, profile and covered acceptance IDs once; rendering version is now `ctx-render-0.2.0`, so a description-only change moves `bundleHash`.
+- Suite is 36 tests, passing on Node v24.6.0 (`/opt/homebrew/bin/node`) and v22.20.0. Node 24.20.0 is NOT installed here.
+- Coordinator handoff files (`aayush-CTX-01-001-REVIEW.md`, `aayush-CTX-01-001-diagnostic.mjs`) were never supplied to this laptop; the five failures were reproduced from the prompt instead.
+- Coordinator replies recorded: C4 confirmed; C1 stays provisional and local (blocked:false is NOT canStart; proposal baseRevision is NOT the approved revision); C2/C3 wait for an approved FND integration step, so the shape guard stays and is marked provisional.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

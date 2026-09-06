@@ -15,3 +15,12 @@ Next: wait for coordinator review and an accepted baseline. Full CTX-01 gates li
 
 ## 2026-09-06 — upload
 Pushed `agent/aayush/w0` to `origin` (https://github.com/Rohilalala/cocurrent-live.git) per the updated repository instruction; verified `git ls-remote` matched the local HEAD. Same branch is reused for corrections: no branch per iteration, no push to main, no force-push, no merge of another agent's work. Uploading is not acceptance; the review gate is unchanged.
+
+## 2026-09-06 — FIX-01 correction
+Started from clean HEAD `5fc76744bbeb4accb691428134f17cef12e705c6` on `agent/aayush/w0`; no local advance beyond the reviewed source, so all three findings reproduced exactly as described. Fixed in one implementation commit `155cb5aa24aeeffd556b08dd55da27ef409a5536`: approval now requires a prepared source manifest (`SOURCE_MANIFEST_REQUIRED`, `approvable:false`, `valid` unchanged in meaning); `requirementIds`/`contractIds` validated per field by node kind (`INTENT_ID_WRONG_KIND`) with `plannedPaths` reusing `isSafePath`; selected checks render title, description, profile and covered acceptance IDs, rendering version bumped to `ctx-render-0.2.0` so description-only edits move `bundleHash`.
+
+Evidence: `node --test packages/context/test/context.test.ts` 36/36 on Node v24.6.0 and v22.20.0; `scripts/validate_pack.py`, `scripts/simulate_graph.py`, `.venv-planning/bin/python scripts/validate_schemas.py` and `git diff --check c525557..155cb5a` all exit 0; CTX-01-002.json validates against the AgentReport schema. `pnpm typecheck`/`lint`/`test` remain not_run (no FND toolchain), and the coordinator's diagnostic script was never supplied, so it was not run.
+
+Positive controls preserved: exact frontend/backend mandatory sets, contract boundary identity, order invariance, the eight malformed-fixture diagnostics, no truncation over budget.
+
+Next: wait for coordinator review of CTX-01-002. No W1/CTX-02 work without a dispatch.
