@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "6c4e17dbf361190b1d307cd4ef3ab2505a3a682c",
+  "headCommit": "2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 O1 correction: optional records render only together with the approved rules that govern them; 52 tests passing on Node v24.6.0 and v22.20.0",
-  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-004; no further work without a dispatch.",
+  "lastCheckpoint": "2026-09-06 isolated revision-impact checkpoint: pure graph diff and computeImpact; 66 tests passing on Node v24.6.0 and v22.20.0",
+  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-005; no further implementation or shared-interface adoption without a dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }

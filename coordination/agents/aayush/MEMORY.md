@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint (pure diff + computeImpact) implemented at 2ec9094. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -36,6 +36,17 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Unit that does not fit defers only itself; the next unit in rank order is still tried (no optimizer). includedIds now includes supporting rules; includedIds and deferredIds are disjoint.
 - `RENDERING_VERSION` is `ctx-render-0.4.0`; README gained a "Required supporting context" section.
 - Suite is 52 tests. Three earlier expectations changed only because dec.a11y/dec.forms now render inside req.email.audit's unit; nothing was weakened.
+
+## Isolated revision-impact checkpoint (2026-09-06), tested at `2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f`
+- `packages/context/src/impact.ts`: `diffGraphs` + `computeImpact(previous, next)`; policy documented in README before coding. Authorized as an isolated advance on the CTX-02 revision-impact portion only — NOT the W1 wave.
+- Preconditions: both graphs shape-valid and same `projectId`, else `ImpactInputError` (`INVALID_INPUT` / `PROJECT_MISMATCH`). Semantically invalid but structurally sound proposals are still analysable.
+- Node compare fields: kind, title, description, priority, verification, paths, tags, sourceRefs, all three details fields. `paths`/`tags`/`sourceRefs` compare as SETS (schema uniqueItems); everything else verbatim. Canonical JSON, so array/key order never manufactures a change.
+- Edge identity = (from,type,to); rationale/sourceRefs changes are modified edges. `changedIds` = changed nodes + BOTH endpoints of changed edges (including endpoints gone from next). Traversal = reverse over UNION of old+new edges, visited set. Affected components = reached components + affects targets of affected tasks (reporting step, not traversed).
+- Conservative whole-graph fallback: global-constraint change (incl. adding/dropping the `global` tag) and graph-wide metadata (`sources`, `retiredIds`, `openQuestions`, `assumptions`). `baseRevision` alone = no impact.
+- `computeImpact` exported; `contextService` now implements the full local `ContextService`. `diffGraphs`/`GraphDiff`/`EdgeKey`/`ImpactInputError` stay local, no wire operation.
+- `UNIMPLEMENTED_UPDATE_VALIDATION` guard deliberately KEPT and asserted: a diff is not retirement/provenance validation.
+- Fixtures `impact-base.json` / `impact-next-contract-text.json` with a disconnected control island (`task.iso`/`req.iso`/`cmp.iso`). Suite is 66 tests.
+- Watch out: a changed backend record reaches `task.ui` through the approved `task.ui depends_on task.api` edge; that is correct, not overreach.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

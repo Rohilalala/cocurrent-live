@@ -44,3 +44,14 @@ Implementation: candidate plus its `governed_by` records form one indivisible un
 Evidence: 52/52 on Node v24.6.0 and v22.20.0; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..6c4e17d` all exit 0; CTX-01-004.json validates. `pnpm typecheck`/`lint`/`build` still not_run.
 
 Next: wait for coordinator review of CTX-01-004.
+
+## 2026-09-06 — isolated revision-impact checkpoint
+Coordinator accepted CTX-01 milestone 2 and closed O1, then authorized an isolated advance on the revision-impact portion of CTX-02 (not the W1 wave). Started from clean HEAD `89df9badb5410cf02432149727d17703a38da9ea`.
+
+Documented the diff and impact policy in `packages/context/README.md` first, then implemented `packages/context/src/impact.ts`: `diffGraphs` and `computeImpact(previous, next)`. Preconditions throw `ImpactInputError` rather than returning an empty impact; set-like schema fields compare as sets while prose compares verbatim; edge identity is the triple; `changedIds` seeds both endpoints of every changed edge; traversal is reverse over the union of old and new edges; global-constraint and graph-wide metadata changes fall back to a documented conservative whole-graph answer. `computeImpact` is exported and `contextService` now implements the full local interface, while the `UNIMPLEMENTED_UPDATE_VALIDATION` guard stays in place and is asserted — a diff is not retirement or provenance validation.
+
+Two committed fixtures (`impact-base.json`, `impact-next-contract-text.json`) carry a disconnected control island so overreach would be visible.
+
+Evidence at `2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f`: 66/66 tests on Node v24.6.0 and v22.20.0 (52 earlier checks preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..2ec9094` all exit 0; both fixtures and CTX-01-005.json validate against their schemas. `pnpm typecheck`/`lint`/`build` and server/runner/native integration remain not_run.
+
+Next: wait for coordinator review of CTX-01-005.
