@@ -10,5 +10,5 @@ PY=${1:-"$ROOT/.venv-planning/bin/python"}
 
 cd "$ROOT"
 node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs \
-  apps/runner/proof/layout.test.mjs
+  apps/runner/proof/layout.test.mjs apps/runner/proof/modes.test.mjs
 "$PY" apps/runner/proof/schema_parity.py

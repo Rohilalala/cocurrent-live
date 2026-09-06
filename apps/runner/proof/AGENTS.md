@@ -9,9 +9,9 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 # Run / test
 From repository root:
 ```sh
-apps/runner/proof/run-proof.sh          # all three suites, then the schema parity gate
+apps/runner/proof/run-proof.sh          # all four suites, then the schema parity gate
 node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs \
-  apps/runner/proof/layout.test.mjs
+  apps/runner/proof/layout.test.mjs apps/runner/proof/modes.test.mjs
 .venv-planning/bin/python apps/runner/proof/schema_parity.py
 ```
 The Node suites have no dependencies, no network and no Docker. They create synthetic
@@ -55,6 +55,14 @@ Fixture repositories are removed on success — comment out the `rmSync` in the 
   Conflicting renames of one baseline file surface as `CONFLICT (rename/rename)` with no tree.
 - On a file/directory conflict Git relocates the loser to `<path>~<commit sha>`. That suffix is NOT
   stable across runs — assert the involved path prefix and the conflict class, never the mangled name.
+- Only `100644` and `100755` are wire modes. `120000` (symlink) and `160000` (gitlink) are refused by
+  schema admission for BOTH upsert and delete. That is admission coverage, NOT symlink or submodule
+  support, and it says nothing about the filesystem the bytes came from: a sender relabelling a
+  symlink's bytes as a regular file is not detectable from these fields. Never turn an unsupported
+  source type into a deletion, and never add a wire mode to make one assemble.
+- A mode-only change keeps the SAME blob oid, so byte equality cannot prove it. Assert the tree mode
+  and the blob oid. `participantState` records the executable bit as well as the digest, because a
+  chmod with unchanged bytes is a real participant-visible change.
 - Manifest path order is Unicode CODE POINT order, not JavaScript's `<`, which compares UTF-16
   code units. The two disagree whenever a BMP character above U+D7FF meets an astral one:
   `src/\uFFFD.ts` sorts BEFORE `src/\u{1F600}.ts` by code point and AFTER it by code unit.

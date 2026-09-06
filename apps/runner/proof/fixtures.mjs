@@ -5,7 +5,7 @@
 // worktree). Only the functions in assembly.mjs represent runner behaviour.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { manifestHash, sha256Hex } from './candidate.mjs';
 import { comparePathsByCodePoint } from './assembly.mjs';
@@ -20,16 +20,30 @@ function run(cwd, args, input) {
   return res.stdout.toString('utf8').trim();
 }
 
+/**
+ * Write one fixture file. A value may be a plain string, or
+ * `{ content, executable: true }` to record mode 100755 in the baseline.
+ */
+function writeFixtureFile(root, relPath, value) {
+  const { content, executable = false } = typeof value === 'string' ? { content: value } : value;
+  const abs = path.join(root, relPath);
+  mkdirSync(path.dirname(abs), { recursive: true });
+  writeFileSync(abs, content);
+  chmodSync(abs, executable ? 0o755 : 0o644);
+}
+
 export function createParticipantRepo(dir, baseFiles) {
   mkdirSync(dir, { recursive: true });
   run(dir, ['init', '-q', '-b', 'main']);
-  for (const [p, content] of Object.entries(baseFiles)) {
-    mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
-    writeFileSync(path.join(dir, p), content);
-  }
+  for (const [p, value] of Object.entries(baseFiles)) writeFixtureFile(dir, p, value);
   run(dir, ['add', '-A']);
   run(dir, ['commit', '-q', '-m', 'baseline']);
   return { repoPath: dir, baseCommit: run(dir, ['rev-parse', 'HEAD']) };
+}
+
+/** Deliberate fixture chmod of a saved file. Setup only, never runner behaviour. */
+export function setExecutableBit(repoPath, relPath, executable) {
+  chmodSync(path.join(repoPath, relPath), executable ? 0o755 : 0o644);
 }
 
 /** Participant commits work on their own descendant branch. */
@@ -138,8 +152,16 @@ export function resolveGitDirs(repoPath) {
  * is located through the resolved Git dir rather than assumed.
  */
 export function participantState(repoPath) {
+  // Content AND the regular-file executable bit: a chmod with unchanged bytes
+  // is a real participant-visible change and must not be invisible here.
   const files = {};
-  for (const p of walk(repoPath)) files[p] = sha256Hex(readFileSync(path.join(repoPath, p)));
+  for (const p of walk(repoPath)) {
+    const abs = path.join(repoPath, p);
+    files[p] = {
+      sha256: sha256Hex(readFileSync(abs)),
+      mode: (statSync(abs).mode & 0o111) ? '100755' : '100644',
+    };
+  }
   const dirs = resolveGitDirs(repoPath);
   return {
     head: run(repoPath, ['rev-parse', 'HEAD']),
