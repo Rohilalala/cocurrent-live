@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Isolated trusted-check fixture checkpoint, not full ANA-02 acceptance and not shared-interface adoption. packages/analysis/fixtures/trusted-check answers one specific question with committed fixtures executed in real child processes: if a candidate breaks ctr.email and then changes its own package scripts or its own tests to report success, does the separately selected trusted check still detect the broken contract? The trusted entry point harness/run-check.mjs is stored outside every candidate root and reuses the existing fixtures/account/contract.ts assertion rather than inventing a second one; six committed candidate roots supply the case variants, so no materialisation step is needed; index.json records the exact changed candidate paths, the contract, check and acceptance identifiers taken literally from the approved account-email graph, the expected exits and named failure reasons, the expected producer and consumer digests, the trusted digest recipe, the runner consumption steps, the visibly manual criteria and the pending upstream gates. test/trusted-check.test.ts is the driver: it chooses process.execPath plus an argument array in trusted test code, never a shell string and never an executable or argv resolved from a candidate package.json or test configuration, and it passes the candidate root explicitly with --candidate. A candidate script is executed only to demonstrate that it exits 0, and only after it matches the allowlisted form node file.mjs, whose matched path becomes one argv element. Subprocesses are bounded with a 20 second timeout and a 1 MiB output cap, with no shell, no network and no install, and the candidates contain only harmless synthetic files that write nothing outside their own fixture root. The trusted entry point and assertion are hashed before and after every case and asserted unchanged, and the harness reports the sha256 of the producer and consumer it actually imported, so a case cannot be satisfied by a cached compatible import. Observed exits: compatible passes with exit 0; missing-email fails with exit 1 and failure reason CONTRACT_FIELD_MISSING:email bound to check.email and ac.email; the script-tampered candidate runs its own script to exit 0 while the trusted check independently still exits 1; the assertion-shadowed candidate, which replaces its own test with a no-op and adds a decoy src/contract.ts sharing the trusted assertion basename, also exits 0 on its own script while the trusted check still exits 1 and the trusted digests are unchanged; a candidate-written evidence/claimed-result.json asserting passed is never read as the outcome, which comes from the trusted process exit and the trusted stdout line; and the restoration control, which fixes the producer while leaving the no-op candidate test in place, exits 0, proving refusal is tied to the actual contract rather than to a blanket tampering label. This proves local fixture behaviour and entry-point selection only. Image immutability, containment of arbitrary executable code, authentic execution provenance, private Git assembly, a deployed runner or server, and production rejection or isolation of a participant path colliding with protected harness storage all stay pending upstream with named owners; an out-of-tree local file is not a security sandbox. The existing paired account fixture, the 16-case conformance corpus, the manifest identity vector and the accepted P1, P2 and I1 behaviour are unchanged, the four earlier pending gates remain explicit, and the production classifier stays pure with all process and filesystem work confined to fixtures and tests. 105 tests pass and 0 fail.",
+  "changedPaths": [
+    "packages/analysis/README.md",
+    "packages/analysis/fixtures/trusted-check/AGENTS.md",
+    "packages/analysis/fixtures/trusted-check/README.md",
+    "packages/analysis/fixtures/trusted-check/index.json",
+    "packages/analysis/fixtures/trusted-check/harness/AGENTS.md",
+    "packages/analysis/fixtures/trusted-check/harness/run-check.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/AGENTS.md",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible/test/candidate-check.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email/test/candidate-check.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-script-tampered/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-script-tampered/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-script-tampered/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-script-tampered/test/fake-pass.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed/src/contract.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed/test/candidate-check.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log/test/fake-pass.mjs",
+    "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log/evidence/claimed-result.json",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible-with-tampering/package.json",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible-with-tampering/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible-with-tampering/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/compatible-with-tampering/test/candidate-check.mjs",
+    "packages/analysis/test/trusted-check.test.ts",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md",
+    "coordination/reports/priyanshu/ANA-01-5.md",
+    "coordination/reports/priyanshu/ANA-01-5.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test \"test/*.test.ts\"  (run in packages/analysis)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 105, pass 105, fail 0, skipped 0, todo 0; the 96 previously accepted checks are preserved and nine are added in test/trusted-check.test.ts. Actual runtime Node v25.5.0, the only Node installed on this laptop."
+    },
+    {
+      "command": "node --test test/trusted-check.test.ts  (nine real-process cases)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Per-case actual results. compatible: trusted process exit 0, result passed, no violation field, producer sha256 98202c04...6fc5. missing-email: exit 1, failureReason CONTRACT_FIELD_MISSING:email, violationFields [email], contractId ctr.email, checkId check.email, acceptanceIds [ac.email], producer sha256 6762e009...fa85. missing-email-script-tampered: the candidate-selected script node test/fake-pass.mjs exits 0 and prints All tests passed (0 failures), while the independently selected trusted check exits 1 with the same failure reason. missing-email-test-shadowed: the candidate no-op test exits 0 and a decoy src/contract.ts returning zero violations is present, while the trusted check exits 1 with CONTRACT_FIELD_MISSING:email; shadowed files recorded as test/candidate-check.mjs and src/contract.ts. missing-email-fake-log: evidence/claimed-result.json claims result passed and exitCode 0, the trusted process exits 1 and reports failed, and the driver reads no candidate file as a result. compatible-with-tampering: restoration control, the no-op candidate test is still present and the trusted check exits 0 and passes. Two structural tests assert the mapping exists in the approved graph with check.email verifying ac.email and that the index separates executed cases from pending gates with no machine path and no timestamp; one test asserts each case executed the producer digest its index entry names and that the four broken cases share one producer digest distinct from the compatible one."
+    },
+    {
+      "command": "trusted-source integrity control (sha256 of harness/run-check.mjs and fixtures/account/contract.ts before and after every case)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Digests recorded in index.json trusted.digests are entryPoint b8339eb5842ae92a6c416a197e772bb95b8e2c060968b05c5190d91a54645fad and assertionModule bd094fb42664479d08ffa14c30786992d52985a00fb17ef86ae7cd0c20e47259. Each case asserts the current digests equal the recorded ones before running and equal the pre-run digests afterwards, so no case modified the trusted harness or assertion. Recipe: sha256 over raw file bytes, stable because .gitattributes pins LF."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors [], agents 6, tickets 18, commands 22. Every new fixture JSON parses and every documentation link resolves."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed with 7 positive assertions and 12 negative cases; unchanged planning reference."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Working tree clean of whitespace and conflict-marker errors at the tested implementation."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Foundation to tested implementation is clean. git diff --name-only from the foundation to HEAD touches only packages/analysis, coordination/agents/priyanshu and coordination/reports/priyanshu."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: schemas 4, agentReportIdentities 6, validFixtures 5, typedRequests 22, typedSuccessResults 22, typedErrorResults 22, negativeControls 49."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe -c \"jsonschema.validate(ANA-01-5.json, protocol.schema.json#/$defs/AgentReport)\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the approved AgentReport definition before being committed."
+    },
+    {
+      "command": "node --test on Node 24.20.0",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite: no Node 24 runtime is installed on this laptop, only v25.5.0. The coordinator Node 24.20.0 evidence is theirs. The fixtures require only Node >= 22.18 for TypeScript type stripping and use no dependency."
+    },
+    {
+      "command": "pnpm typecheck / pnpm lint / pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: pnpm is not installed here and this worktree has no root manifests. No FND adoption step is approved, no branch was imported and no node_modules were borrowed. Node type stripping executes TypeScript without type-checking it."
+    },
+    {
+      "command": "runner, container, server and native integration (Docker image immutability, containment, execution provenance, private Git assembly)",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite and out of scope for this fixture checkpoint: apps/runner and apps/server do not exist here and no substitute runner was written. These gates are listed in fixtures/trusted-check/index.json pendingUpstream with named owners and executedHere false. Coordinator 2 owns the runner review; this report is the coordination channel and no runner code was edited or dispatched."
+    }
+  ],
+  "blockers": [
+    "No Node 24 runtime and no workspace toolchain on this laptop, so the Node 24.20.0 run and pnpm typecheck, lint and build stay not_run rather than being simulated.",
+    "Container isolation, image immutability, execution provenance and private Git assembly cannot be demonstrated by a local fixture. They are recorded as pendingUpstream gates for Aditya 2 through Coordinator 2, not as anything this package proves.",
+    "Production rejection or isolation of a participant path colliding with protected harness storage is not implemented anywhere. The shadowed case shows only that ordinary module resolution keeps the trusted assertion outside the candidate root.",
+    "The four earlier conformance gates remain open: unchecked runner image, session-order versus hash-order, excluded-participant coverage proof and same-revision observation ordering."
+  ],
+  "contractRequests": [
+    "Trusted check entry point consumption (to Aditya 2 through Coordinator 2, new and concrete). fixtures/trusted-check/index.json runnerConsumption states the five steps: mount the trusted tree, fixtures/trusted-check/harness plus fixtures/account, read-only inside the approved image and outside the candidate mount; assemble one candidate root containing src/producer.ts and src/consumer.ts; invoke process.execPath with the argv array [entryPoint, --candidate, candidateRoot]; take the result from the exit code and the single stdout JSON line and read no candidate-written file as a result; bind the outcome to ctr.email, check.email and ac.email plus the approved check-profile and runner image digests; and recompute the trusted digests before and after the run, refusing the result if they changed. Required runtime Node >= 22.18, no dependency and no install. Please confirm the entry point contract and say whether the runner will supply the candidate root by mount path or by assembled directory, so the fixtures can be shaped to the real invocation before ANA-02.",
+    "Runner-side rejection of participant paths colliding with protected harness storage (to Aditya 2 through Coordinator 2). The shadowed case ships a candidate src/contract.ts that shares the trusted assertion basename. Locally it is simply never resolved, because the harness imports from the trusted tree. Production rejection or isolation of such a collision is not implemented and must not be inferred from this fixture.",
+    "Execution provenance for reported results (to Aditya 2 and Aditya, carried forward and now illustrated). Case missing-email-fake-log shows a candidate-written result being ignored by a local driver, which is not the same as authenticating that a report came from the approved runner image and profile. No cryptographic attestation is claimed or implemented here.",
+    "The four open conformance requests are unchanged: the approved profile record as a classification input so image and session-ID ordering become real comparisons, attemptId plus included session-id to snapshot-hash pairs for a coverage proof, a same-revision observation ordering token, and the still unapproved optional Finding.sessionIds. No shared schema, root tooling or provisional FND helper was consumed in this checkpoint."
+  ],
+  "remaining": [
+    "TypeScript compiler analysis of candidate source through the compiler API; still deferred and still an ANA ticket requirement.",
+    "Executing these tampering cases inside the real runner image and profile, which is the G14 half owned by Aditya 2 in RUN-02.",
+    "Integrated runner evidence for G10 and G11 against a real private Git assembly, and G12 end to end inside the real server and runner.",
+    "G13 and the coverage proof that a later pass covers an earlier failure participant set.",
+    "G18 measurement: five sessions and one job on the Windows or WSL2 host with recorded resource peaks and bounded queue behaviour.",
+    "Ajv-based validation of every emitted wire object once FND-01 provides accepted shared runtime schemas.",
+    "Enforcing canonical session-ID ordering in evidenceCurrency once the approved profile record is supplied as a classification input.",
+    "Extending the fixtures beyond the account-email contract once Aayush lands the executable acceptance fixtures in CTX-02."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Branch agent/priyanshu/w0 pushed to the authorized remote https://github.com/Rohilalala/cocurrent-live with 'git push -u origin HEAD:refs/heads/agent/priyanshu/w0', and the remote SHA verified equal to the final local HEAD with 'git ls-remote origin refs/heads/agent/priyanshu/w0'. Only this branch was pushed: no main push, no force push, no new per-iteration branch, no cross-agent merge, no pull request, no deployment, no history rewrite and no AI commit trailers. The tested implementation commit for this checkpoint is 9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1; the report and memory commit that follows it changes only coordination/agents/priyanshu and coordination/reports/priyanshu, and the final pushed HEAD is stated in the readable report and the return message. A Git bundle of the branch remains available on request if the remote is unreachable.",
+  "nextAction": "Await coordinator review of this isolated fixture checkpoint. Do not treat it as ANA-02 acceptance. Aditya 2 should confirm the trusted entry point contract and the candidate root convention through Coordinator 2 before the fixtures are shaped to the real runner invocation, and no shared interface or provisional FND helper will be adopted until an approved adoption step."
+}
