@@ -13,6 +13,7 @@ import {
   checkOutcomeProblems,
   compareSourcePosition,
   coverageAuthority,
+  evidenceAuthority,
   decideFailureClearing,
   executionEvidenceProblems,
 } from "../src/evidence.js";
@@ -1228,5 +1229,119 @@ describe("S1: the whole-attempt entry points refuse malformed rows too", () => {
       expect(coverage.authority).toBe("current");
       expect(coverage.covered).toEqual(["acc.compiles"]);
     }
+  });
+});
+
+describe("a failed label does not prove a complete selection", () => {
+  const mixedFailed = (excludedSessions: string[]): ExecutionEvidence => ({
+    ...base,
+    status: "failed",
+    excludedSessions,
+    checks: mixedChecks(),
+  });
+
+  it("makes a failed record with an expected-participant exclusion coverage-limited", () => {
+    // `failed` says a check failed; it says nothing about whether every
+    // expected participant was in the selection.
+    const evidence = mixedFailed(["session.expected"]);
+    expect(executionEvidenceProblems(evidence, job, profile)).toEqual([]);
+
+    const coverage = acceptanceCoverage(evidence, job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("limited");
+      expect(coverage.covered).toEqual([]);
+      // The observation is real and preserved, just not verification.
+      expect(coverage.observedPassedAcceptanceIds).toEqual(["acc.compiles"]);
+      expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
+      expect(coverage.authorityReason).toContain("session.expected");
+    }
+  });
+
+  it("keeps current scoped coverage for a genuinely complete failed candidate", () => {
+    const coverage = acceptanceCoverage(mixedFailed([]), job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("current");
+      expect(coverage.covered).toEqual(["acc.compiles"]);
+    }
+  });
+
+  it("keeps passed with exclusions inconsistent rather than merely limited", () => {
+    expect(
+      executionEvidenceProblems(
+        { ...base, excludedSessions: ["session.expected"] },
+        job,
+        profile,
+      ).map((p) => p.code),
+    ).toContain("PASSED_WITH_EXCLUDED_PARTICIPANTS");
+  });
+
+  it("separates status classification from whole-evidence eligibility", () => {
+    // coverageAuthority answers only "what does this status imply"; the record
+    // itself can still be ineligible.
+    const evidence = mixedFailed(["session.expected"]);
+    expect(coverageAuthority("failed")).toBe("current");
+    expect(evidenceAuthority(evidence)).toBe("limited");
+    expect(evidenceAuthority(mixedFailed([]))).toBe("current");
+    // An empty exclusion list is the record's claim, not proof of completeness;
+    // no universe is invented to check it against.
+    expect(evidenceAuthority({ ...base, status: "incomplete" })).toBe("limited");
+    expect(evidenceAuthority({ ...base, status: "superseded" })).toBe("none");
+  });
+
+  it("refuses to clear a failure from a record that excluded a participant", () => {
+    const position = positionOf(job);
+    const decision = decideFailureClearing({
+      evidence: { ...base, excludedSessions: [] },
+      job,
+      profile,
+      existingFailure: {
+        candidateDigest: candidateDigest(job),
+        attemptId: "attempt.0",
+        failedCheckIds: ["check.contracts"],
+        uncoveredAcceptanceIds: ["acc.alpha", "acc.zeta"],
+        excludedSessions: ["session.expected"],
+      },
+      failureSelection: {
+        candidateDigest: candidateDigest(job),
+        includedSessionIds: ["session.api", "session.ui"],
+        excludedSessionIds: ["session.expected"],
+      },
+      ordering: { attemptId: base.attemptId, ordinal: 2, currentOrdinal: 2 },
+      evidencePosition: position,
+      currentPosition: position,
+    });
+    // The new record is complete, so it may clear the older narrower failure.
+    expect(decision.cleared).toBe(true);
+
+    // But a record that itself excluded a participant cannot clear anything.
+    const limited = decideFailureClearing({
+      evidence: {
+        ...base,
+        status: "failed",
+        checks: mixedChecks(),
+        excludedSessions: ["session.expected"],
+      },
+      job,
+      profile,
+      existingFailure: {
+        candidateDigest: candidateDigest(job),
+        attemptId: "attempt.0",
+        failedCheckIds: ["check.contracts"],
+        uncoveredAcceptanceIds: [],
+        excludedSessions: ["session.expected"],
+      },
+      failureSelection: {
+        candidateDigest: candidateDigest(job),
+        includedSessionIds: ["session.api", "session.ui"],
+        excludedSessionIds: ["session.expected"],
+      },
+      ordering: { attemptId: base.attemptId, ordinal: 2, currentOrdinal: 2 },
+      evidencePosition: position,
+      currentPosition: position,
+    });
+    expect(limited.cleared).toBe(false);
+    expect(limited.reasons.map((r) => r.code)).toContain("COVERAGE_LIMITED");
   });
 });

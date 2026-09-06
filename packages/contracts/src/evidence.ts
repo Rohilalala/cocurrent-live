@@ -78,9 +78,18 @@ export const COVERAGE_LIMITED_STATES: readonly CandidateStatus[] = Object.freeze
 /** A completed candidate over the full selection. */
 export const AUTHORITATIVE_STATES: readonly CandidateStatus[] = Object.freeze(["passed", "failed"]);
 
-/** How much authority this status grants over CURRENT verification. */
+/** How much authority a record grants over CURRENT verification. */
 export type CoverageAuthority = "current" | "limited" | "none";
 
+/**
+ * Authority implied by the STATUS ALONE.
+ *
+ * This is a status classification, NOT whole-evidence eligibility. A record can
+ * carry an authoritative status and still be ineligible — a `failed` candidate
+ * that excluded an expected participant is the case that matters, because the
+ * `failed` label says a check failed, not that the selection was complete. Use
+ * `evidenceAuthority` for a decision about a specific record.
+ */
 export function coverageAuthority(status: CandidateStatus): CoverageAuthority {
   if (AUTHORITATIVE_STATES.includes(status)) return "current";
   if (COVERAGE_LIMITED_STATES.includes(status)) return "limited";
@@ -653,7 +662,36 @@ export type CoverageResult =
       readonly unmapped: string[];
     };
 
-function authorityReasonFor(status: CandidateStatus): string {
+/**
+ * Authority of a SPECIFIC RECORD, combining its status with what it observed.
+ *
+ * A `failed` label proves that a check failed; it proves nothing about whether
+ * the selection was complete. A failed candidate that excluded an expected
+ * participant therefore yields `limited`, exactly as `incomplete` does: its
+ * observations are real and are preserved separately, but they are not current
+ * project verification and cannot clear a failure. `passed` with exclusions
+ * never reaches this function, because it is refused as inconsistent.
+ *
+ * Completeness beyond the declared exclusions is NOT inferred here. Whether a
+ * participant was expected at all is a server selection and provenance fact; an
+ * empty `excludedSessions` is a claim by the record, not proof, and this
+ * function does not invent a universe to check it against.
+ */
+export function evidenceAuthority(evidence: ExecutionEvidence): CoverageAuthority {
+  const byStatus = coverageAuthority(evidence.status);
+  if (byStatus === "current" && evidence.excludedSessions.length > 0) return "limited";
+  return byStatus;
+}
+
+function authorityReasonFor(evidence: ExecutionEvidence): string {
+  const status = evidence.status;
+  if (coverageAuthority(status) === "current" && evidence.excludedSessions.length > 0) {
+    return `status ${status} excluded expected participants (${[...evidence.excludedSessions].join(", ")}), so its observations are not current project verification`;
+  }
+  return statusAuthorityReason(status);
+}
+
+function statusAuthorityReason(status: CandidateStatus): string {
   if (PRE_EXECUTION_STATES.includes(status)) {
     return `status ${status} is pre-execution; nothing has run`;
   }
@@ -705,8 +743,8 @@ export function acceptanceCoverage(
   const problems = executionEvidenceProblems(evidence, job, profile);
   if (problems.length > 0) return { ok: false, problems };
 
-  const authority = coverageAuthority(evidence.status);
-  const authorityReason = authorityReasonFor(evidence.status);
+  const authority = evidenceAuthority(evidence);
+  const authorityReason = authorityReasonFor(evidence);
 
   const observed = new Set<string>();
   for (const check of evidence.checks) {
@@ -914,11 +952,11 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
   // Authority is checked here as well as inside acceptanceCoverage, because a
   // status that merely fails to contradict itself must not clear anything: a
   // superseded or coverage-limited record is consistent and still ineligible.
-  const authority = coverageAuthority(evidence.status);
+  const authority = evidenceAuthority(evidence);
   if (authority !== "current") {
     reasons.push({
       code: authority === "limited" ? "COVERAGE_LIMITED" : "NOT_AUTHORITATIVE",
-      detail: authorityReasonFor(evidence.status),
+      detail: authorityReasonFor(evidence),
     });
   }
   if (evidence.candidateDigest !== candidateDigest(job)) {
