@@ -1,7 +1,7 @@
 {
   "fixtureId": "cap-01-context-before-edit",
   "fixtureKind": "SYNTHETIC_PROOF_FIXTURE_NOT_PRODUCTION",
-  "note": "Synthetic records only. Not approved product context. Deliberately uses non-default identifiers so that their appearance in a native edit proves the context text reached the model.",
+  "note": "Synthetic records only. Not approved product context. Deliberately uses non-default identifiers so that their appearance in a native edit is strong evidence that the context text reached the model before the edit. canStart below is a SYNTHETIC TEST CONDITION, never coordination authorization: real permission to code comes from the server define/lease/context gates.",
   "specRevision": 7,
   "bundleHash": "sha256:cap01f1xture0000000000000000000000000000000000000000000000000000",
   "canStart": true,

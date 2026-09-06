@@ -5,23 +5,40 @@
 // call a local stdio MCP tool, and that the returned approved-contract text reaches the
 // model BEFORE its first code edit.
 //
+// A fixture `canStart` is a SYNTHETIC TEST CONDITION. It is never server coordination
+// authorization. Real coding permission requires the server define/lease/context gates.
+//
 // Deliberate constraints, per docs/ADAPTERS.md and docs/TECH-STACK.md:
 //   * Node builtins only. The product bridge must use MCP TypeScript SDK v2, whose exact
 //     version is an FND-01 deliverable owned by Aditya. This fixture must not create a
 //     second root toolchain, so it hand-rolls the minimum protocol surface instead.
 //   * stdout carries newline-delimited JSON-RPC only. All diagnostics go to stderr.
 //   * Read-only tools. No write effects, no shell, no URL fetch, no filesystem traversal.
-//   * Bounded input and output. Unknown methods and unknown tool names are rejected.
+//   * Bounded input and output. Unknown methods, tools, arguments and task IDs are rejected.
 
 import { readFileSync } from 'node:fs';
 
 const SERVER_NAME = 'cocurrent-cap01-proof-fixture';
-const SERVER_VERSION = '0.0.1';
+const SERVER_VERSION = '0.2.0';
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 
-const MAX_LINE_BYTES = 1_048_576; // reject oversized frames rather than buffering without bound
-const MAX_RESULT_BYTES = 65_536; // bounded tool output
+// --- Declared size contract (C2) --------------------------------------------------------
+// MAX_RECORD_TEXT_BYTES bounds the *rendered record text* of a single tool result, measured
+// in UTF-8 bytes (not UTF-16 code units, and not characters).
+// MAX_REPLY_BYTES bounds the *entire encoded JSON-RPC reply line*, also in UTF-8 bytes.
+// Exceeding either is a REFUSAL, never a truncation: mandatory context is all-or-nothing.
+// Silently dropping mandatory records while keeping canStart would hand out coding
+// permission on a partial bundle, which docs/PRODUCT-RULES.md R05 forbids and
+// docs/CONTRACTS.md requires to yield canStart=false.
+const MAX_RECORD_TEXT_BYTES = 65_536;
+const MAX_REPLY_BYTES = 131_072;
+
+const MAX_LINE_BYTES = 1_048_576; // reject oversized input frames rather than buffering unbounded
+const MAX_IDS_PER_REQUEST = 64;
+const SHUTDOWN_DRAIN_MS = 2_000; // bounded wait for queued stdout on EOF (C3)
+
+const utf8 = (s) => Buffer.byteLength(s, 'utf8');
 
 const log = (...parts) => {
   process.stderr.write(`[${new Date().toISOString()}] ${SERVER_NAME}: ${parts.join(' ')}\n`);
@@ -40,25 +57,45 @@ try {
   log(`fatal: cannot read fixture records at ${recordsPath}: ${err.message}`);
   process.exit(2);
 }
-log(`loaded fixture records fixtureId=${RECORDS.fixtureId} specRevision=${RECORDS.specRevision}`);
+
+// Known task selection (C1). The fixture serves exactly the tasks its records define.
+const TASKS_BY_ID = new Map();
+for (const task of RECORDS.tasks ?? (RECORDS.task ? [RECORDS.task] : [])) {
+  TASKS_BY_ID.set(task.id, task);
+}
+if (TASKS_BY_ID.size === 0) {
+  log('fatal: fixture records define no tasks');
+  process.exit(2);
+}
+log(
+  `loaded fixture records fixtureId=${RECORDS.fixtureId} specRevision=${RECORDS.specRevision} ` +
+    `knownTasks=${[...TASKS_BY_ID.keys()].join(',')}`,
+);
 
 // ---------------------------------------------------------------------------
 // Tool surface. Names and arg shapes come from specs/commands.json (read-only subset).
+// Advertised bounds must match what validateArgs actually enforces.
 // ---------------------------------------------------------------------------
+
+const ID_PATTERN = '^[a-zA-Z][a-zA-Z0-9._-]{0,95}$';
+const ID_REGEX = new RegExp(ID_PATTERN);
 
 const TOOLS = [
   {
     name: 'cocurrent_tasks_inspect',
     description:
-      'PROOF FIXTURE. Return the fixed synthetic task record for the given approved IDs.',
+      'PROOF FIXTURE. Return the fixed synthetic task records for the given approved IDs. ' +
+      'Unknown or duplicate IDs are rejected; no unrelated record is ever substituted.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         ids: {
           type: 'array',
-          items: { type: 'string', pattern: '^[a-zA-Z][a-zA-Z0-9._-]{0,95}$' },
+          items: { type: 'string', pattern: ID_PATTERN },
           uniqueItems: true,
+          minItems: 1,
+          maxItems: MAX_IDS_PER_REQUEST,
         },
       },
       required: ['ids'],
@@ -68,7 +105,7 @@ const TOOLS = [
     name: 'cocurrent_context',
     description:
       'PROOF FIXTURE. Return the fixed mandatory approved-contract context bundle and canStart. ' +
-      'Must be called before the first edit.',
+      'Must be called before the first edit. Oversized mandatory context is refused, never truncated.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -95,15 +132,24 @@ function validateArgs(tool, args) {
   for (const key of tool.inputSchema.required) {
     if (!Object.hasOwn(args, key)) return `missing required argument: ${key}`;
   }
+
   if (tool.name === 'cocurrent_tasks_inspect') {
-    if (!Array.isArray(args.ids) || args.ids.length === 0 || args.ids.length > 64) {
-      return 'ids must be a non-empty array of at most 64 strings';
+    const { ids } = args;
+    if (!Array.isArray(ids)) return 'ids must be an array';
+    if (ids.length === 0) return 'ids must contain at least 1 id';
+    if (ids.length > MAX_IDS_PER_REQUEST) {
+      return `ids must contain at most ${MAX_IDS_PER_REQUEST} ids, received ${ids.length}`;
     }
-    const idPattern = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
-    if (!args.ids.every((id) => typeof id === 'string' && idPattern.test(id))) {
-      return 'ids must all match the approved ID pattern';
+    if (!ids.every((id) => typeof id === 'string' && ID_REGEX.test(id))) {
+      return 'ids must all be strings matching the approved ID pattern';
+    }
+    // Enforce the advertised uniqueItems rather than only claiming it.
+    const duplicates = [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))];
+    if (duplicates.length > 0) {
+      return `ids must be unique, duplicated: ${duplicates.join(', ')}`;
     }
   }
+
   if (tool.name === 'cocurrent_context') {
     if (args.knownBundleHash !== null && typeof args.knownBundleHash !== 'string') {
       return 'knownBundleHash must be a string or null';
@@ -112,14 +158,18 @@ function validateArgs(tool, args) {
   return null;
 }
 
-function renderTaskRecord() {
-  return [
-    'COCURRENT PROOF FIXTURE - TASK RECORD (synthetic, not approved product context)',
-    `task: ${RECORDS.task.id} - ${RECORDS.task.title}`,
-    `summary: ${RECORDS.task.summary}`,
-    `plannedPaths: ${RECORDS.task.plannedPaths.join(', ')}`,
-    `status: ${RECORDS.task.status}`,
-  ].join('\n');
+function renderTaskRecords(ids) {
+  const lines = ['COCURRENT PROOF FIXTURE - TASK RECORDS (synthetic, not approved product context)'];
+  for (const id of ids) {
+    const task = TASKS_BY_ID.get(id);
+    lines.push(
+      `task: ${task.id} - ${task.title}`,
+      `summary: ${task.summary}`,
+      `plannedPaths: ${task.plannedPaths.join(', ')}`,
+      `status: ${task.status}`,
+    );
+  }
+  return lines.join('\n');
 }
 
 function renderContextBundle() {
@@ -156,39 +206,85 @@ function renderContextBundle() {
   return lines.join('\n');
 }
 
+const ok = (text) => ({ content: [{ type: 'text', text }], isError: false });
+const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
+
 function callTool(name, args) {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
     log(`rejected unknown tool name: ${JSON.stringify(name)}`);
-    return {
-      content: [{ type: 'text', text: `UNKNOWN_OPERATION: ${name} is not a registered tool.` }],
-      isError: true,
-    };
+    return fail(`UNKNOWN_OPERATION: ${name} is not a registered tool.`);
   }
   const invalid = validateArgs(tool, args ?? {});
   if (invalid) {
     log(`rejected invalid args for ${name}: ${invalid}`);
-    return {
-      content: [{ type: 'text', text: `INVALID_ARGUMENTS: ${invalid}` }],
-      isError: true,
-    };
+    return fail(`INVALID_ARGUMENTS: ${invalid}`);
   }
 
-  const text = name === 'cocurrent_tasks_inspect' ? renderTaskRecord() : renderContextBundle();
-  const bounded =
-    Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES
-      ? `${text.slice(0, MAX_RESULT_BYTES)}\n[TRUNCATED: bounded fixture output]`
-      : text;
-  log(`served ${name} (${Buffer.byteLength(bounded, 'utf8')} bytes)`);
-  return { content: [{ type: 'text', text: bounded }], isError: false };
+  let text;
+  if (name === 'cocurrent_tasks_inspect') {
+    // C1: never substitute an unrelated record for an unknown ID.
+    const unknown = args.ids.filter((id) => !TASKS_BY_ID.has(id));
+    if (unknown.length > 0) {
+      log(`rejected unknown task ids: ${unknown.join(',')}`);
+      return fail(
+        `UNKNOWN_TASK_ID: no approved record for ${unknown.join(', ')}. ` +
+          `Known task ids: ${[...TASKS_BY_ID.keys()].join(', ')}. No partial or substitute record returned.`,
+      );
+    }
+    text = renderTaskRecords(args.ids);
+  } else {
+    text = renderContextBundle();
+  }
+
+  // C2: refuse oversized content. Never truncate a mandatory bundle and never keep canStart.
+  const textBytes = utf8(text);
+  if (textBytes > MAX_RECORD_TEXT_BYTES) {
+    log(`refused ${name}: record text ${textBytes} bytes exceeds ${MAX_RECORD_TEXT_BYTES}`);
+    return fail(
+      `CONTEXT_TOO_LARGE: mandatory content is ${textBytes} UTF-8 bytes, over the ` +
+        `${MAX_RECORD_TEXT_BYTES} byte limit. Refused whole: no partial context and no start ` +
+        `authorization. Do not edit. Reduce the approved records or raise the limit by review.`,
+    );
+  }
+  log(`served ${name} (${textBytes} UTF-8 bytes)`);
+  return ok(text);
 }
 
 // ---------------------------------------------------------------------------
 // JSON-RPC 2.0 over newline-delimited stdio.
 // ---------------------------------------------------------------------------
 
+let pendingWrites = 0;
+let shuttingDown = false;
+
+function exitWhenDrained() {
+  if (!shuttingDown) return;
+  if (pendingWrites === 0) {
+    log('stdout drained, exiting');
+    process.exit(0);
+  }
+}
+
 function send(message) {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
+  let line = `${JSON.stringify(message)}\n`;
+  // C2: the whole encoded reply is bounded too, so a large payload can never be emitted
+  // as a partial line. If a reply somehow exceeds the cap, replace it with a short error.
+  if (utf8(line) > MAX_REPLY_BYTES && message.id !== undefined && message.id !== null) {
+    log(`replaced oversized reply for id=${message.id} (${utf8(line)} bytes)`);
+    line = `${JSON.stringify({
+      jsonrpc: '2.0',
+      id: message.id,
+      result: fail(
+        `REPLY_TOO_LARGE: encoded reply exceeded ${MAX_REPLY_BYTES} UTF-8 bytes and was refused whole.`,
+      ),
+    })}\n`;
+  }
+  pendingWrites += 1;
+  process.stdout.write(line, () => {
+    pendingWrites -= 1;
+    exitWhenDrained();
+  });
 }
 
 function handle(msg) {
@@ -253,7 +349,7 @@ process.stdin.on('data', (chunk) => {
     const line = buffer.slice(0, newlineIndex).trim();
     buffer = buffer.slice(newlineIndex + 1);
     if (!line) continue;
-    if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
+    if (utf8(line) > MAX_LINE_BYTES) {
       log('dropped oversized frame');
       continue;
     }
@@ -274,15 +370,24 @@ process.stdin.on('data', (chunk) => {
       }
     }
   }
-  if (Buffer.byteLength(buffer, 'utf8') > MAX_LINE_BYTES) {
+  if (utf8(buffer) > MAX_LINE_BYTES) {
     log('dropped oversized partial buffer');
     buffer = '';
   }
 });
 
+// C3: do not exit while replies are still queued. process.exit() abandons pending async
+// stdout writes, which can emit a half-written JSON line (possibly cut mid-UTF-8 character).
+// Wait for the write callbacks, but bound the wait so a stuck consumer cannot hang the process.
 process.stdin.on('end', () => {
-  log('stdin closed, exiting');
-  process.exit(0);
+  log(`stdin closed, draining ${pendingWrites} pending write(s)`);
+  shuttingDown = true;
+  const forceExit = setTimeout(() => {
+    log(`drain timeout after ${SHUTDOWN_DRAIN_MS}ms with ${pendingWrites} pending, exiting anyway`);
+    process.exit(0);
+  }, SHUTDOWN_DRAIN_MS);
+  forceExit.unref();
+  exitWhenDrained();
 });
 
 log('ready on stdio');

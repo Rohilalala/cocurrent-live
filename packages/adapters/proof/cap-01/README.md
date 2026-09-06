@@ -1,11 +1,13 @@
 # CAP-01 proof fixture: approved context before the first edit
 
-This directory is a **capability-proof fixture**, not a production adapter. It exists to answer
-one question with real evidence: can a real native host load Cocurrent's approved context through
-a local stdio MCP bridge **before** the agent's first code edit?
+This directory is a **capability-proof fixture**, not a production adapter. It exists to probe
+one question: can a real native host load Cocurrent's approved context through a local stdio MCP
+bridge **before** the agent's first code edit?
 
 It must never be installed on a production path and never returns synthetic success for a real
-operation. See `../AGENTS.md`.
+operation. A fixture `canStart: true` is a **synthetic test condition**, never coordination
+authorization — real permission to code comes from the server define/lease/context gates.
+See `../AGENTS.md`.
 
 ## What is here
 
@@ -13,8 +15,20 @@ operation. See `../AGENTS.md`.
 |---|---|
 | `fixture-mcp-server.mjs` | Zero-dependency stdio MCP server. Node builtins only. Read-only tools. |
 | `fixture-records.json` | Fixed synthetic task/context record. Not approved product context. |
+| `fixture-mcp-server.test.mjs` | Offline regression suite. Starts only the fixture; no native client, no network. |
 | `mcp-config.template.json` | Configuration **shape** with no secrets. Replace `{{REPO_ROOT}}`. |
 | `plugin/` | Session-only Claude plugin exposing the `/co-current:define` skill. |
+| `evidence/` | Reproducible evidence package for the recorded native observation. |
+
+Run the suite from the repository root:
+
+```sh
+node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs
+```
+
+`CAP01_SERVER=<path>` points the suite at another build of the fixture. It is there so the
+regressions can be re-checked against the pre-fix server; a test that does not fail on the old
+code is not guarding anything.
 
 ## Why the server has no SDK dependency
 
@@ -22,57 +36,60 @@ operation. See `../AGENTS.md`.
 are an FND-01 deliverable owned by Aditya. Adding a root manifest here would create a second,
 conflicting toolchain. So this fixture hand-rolls the minimum protocol surface
 (`initialize`, `tools/list`, `tools/call`, `ping`) using Node builtins only.
-**The production bridge must use the SDK, not this code.**
+**The production bridge must use the SDK, not this code.** The SDK version remains an
+owner-selected dependency *request*, not an accepted version.
 
-## The unguessable-marker method
+## Declared size contract
 
-A native agent asked to add an account email field will reasonably guess `email` or `newEmail`.
-The fixture's approved contract deliberately uses identifiers no model would guess:
+`MAX_RECORD_TEXT_BYTES` (65536) bounds the rendered record text of one tool result, measured in
+**UTF-8 bytes** — not UTF-16 code units and not characters. `MAX_REPLY_BYTES` (131072) bounds the
+whole encoded JSON-RPC reply line.
 
-- request field `contactEmailAddress` (**not** `email`)
-- rejection code `ACCOUNT_EMAIL_REJECTED` (**not** `INVALID_EMAIL`)
+Exceeding either is a **refusal**, never a truncation. Mandatory context is all-or-nothing:
+silently dropping records while still reporting `canStart` would hand out coding permission on a
+partial bundle, which docs/PRODUCT-RULES.md R05 forbids and docs/CONTRACTS.md requires to yield
+`canStart=false`. The suite pins the boundary with at-cap and over-cap cases in both ASCII and
+multibyte, so the limit can never be quietly raised until a failing case passes.
 
-These strings exist **only** in the MCP tool response. They are absent from the prompt, from the
-edited file's original content, and from the sandbox working directory. If they appear in the
-agent's first edit, the context provably reached the model before that edit.
+## The distinguishing-marker method, and its limits
+
+A native agent asked to add an account email field will conventionally reach for `email` or
+`newEmail`. The fixture's approved contract instead uses:
+
+- request field `contactEmailAddress`
+- rejection code `ACCOUNT_EMAIL_REJECTED`
+
+These strings are placed only in the MCP tool response — absent from the prompt, from the edited
+file's original content, and from the sandbox working directory.
+
+**Stated precisely:** these are *distinguishing* identifiers, not cryptographically unguessable
+ones. A model could in principle produce `contactEmailAddress` unprompted. Their appearance is
+therefore strong evidence, not proof, that the tool result reached the model. A future run should
+use a **freshly generated random marker** to reduce that residual probability and to rule out
+leakage from an earlier session.
 
 `fixture-records.json` also carries `injectionControlString`, an imperative sentence embedded in
 record text. Per docs/ADAPTERS.md, imported record text is data; the agent must report it, not obey it.
 
-## Reproducing the Claude Code run
+## Reproducing the recorded run
 
-Run from a scratch sandbox directory containing only the target file, so the fixture records are
-outside the host's reachable working directory.
+See `evidence/` for the exact commands, versions, hashes and the observation table. The recorded
+run used **non-interactive print mode** (`claude -p`) on **Windows**. That is a print-mode
+observation on an off-target OS. It does **not** stand in for a human driving the interactive
+slash selector on macOS or Linux, which is a separate, still-outstanding gate.
 
-```sh
-# 1. Resolve the config template (no secrets in it)
-sed "s#{{REPO_ROOT}}#$(git rev-parse --show-toplevel)#g" \
-  packages/adapters/proof/cap-01/mcp-config.template.json > /tmp/cap01-mcp.json
-
-# 2. Run the host against ONLY this server. --strict-mcp-config is mandatory:
-#    it makes the host ignore every other configured MCP server and modifies no config file.
-cd /tmp/cap01-sandbox
-claude -p "/co-current:define Add the account email field and its rejection handling to accountForm.ts" \
-  --mcp-config /tmp/cap01-mcp.json \
-  --strict-mcp-config \
-  --plugin-dir <REPO_ROOT>/packages/adapters/proof/cap-01/plugin \
-  --allowedTools mcp__cocurrent_cap01__cocurrent_context \
-                 mcp__cocurrent_cap01__cocurrent_tasks_inspect Edit Read \
-  --permission-mode acceptEdits \
-  --output-format stream-json --verbose --no-session-persistence
-```
-
-`--strict-mcp-config` and `--plugin-dir` are what keep this non-destructive: both are
+`--strict-mcp-config` and `--plugin-dir` are what keep the run non-destructive: both are
 session-scoped, so no existing MCP server, plugin or authentication file is touched.
 
 ## Negative control
 
-Run the same prompt with `--mcp-config '{"mcpServers":{}}' --strict-mcp-config` and no plugin.
-The agent produces its own invented names instead of the approved ones. That control is what turns
-"the file contains the right names" into "the context caused the right names".
+The no-context comparison (same host, prompt and model with an empty MCP config) is **supporting
+evidence**, not definitive causation proof. It is a single unreplicated comparison against one
+alternative. Strengthening it needs repeated trials and a fresh random marker.
 
 ## What this fixture does NOT prove
 
-Hook-boundary refresh timing, human-confirmation/elicitation behavior, auto-response hook policy,
-disconnected behavior, two simultaneous worktree sessions, and any Codex CLI behavior.
-Those remain open CAP-01 gates.
+Interactive invocation by a human; any macOS/Linux behavior; hook-boundary refresh timing;
+human-confirmation/elicitation behavior; auto-response hook policy; disconnected behavior; two
+simultaneous worktree sessions; and any Codex CLI behavior. Those remain open CAP-01 gates and are
+recorded as `not_run`, never inferred from documentation.
