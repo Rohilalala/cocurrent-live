@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "c2f37300abf270a26478956276f616bfc7988002",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_CONNECTED_RUNNER_ONLY: not product completion, not RUN-02 acceptance and no container execution. Continued from source e599a361006cc102fefcb6566e6cf3dc7b94b421 and HEAD 96025f61cfa8bd9b092f4eff4fb4777caedeed0e with a clean tree, correct origin and all seven worktrees preserved; the accepted I1 inventory open flags are byte-untouched. Phase 1 reproduced each defect before repairing it. M1: treeEntries decoded the whole ls-tree listing as UTF-8, so raw name bytes 78 ff became 78 ef bf bd and materialized under a name the tree never contained; the listing is now parsed as bytes with strict decoding, an undecodable name yields pathValid false with the raw bytes preserved and is refused before the destination exists, while a name that legitimately contains U+FFFD remains valid and distinguishable and tabs, newlines, quotes and astral names round-trip verbatim. M2: on this filesystem, measured as caseFold true and unicodeNormalize true rather than assumed, a tree with A.txt holding FIRST and a.txt holding SECOND reported success with fileCount 2 while leaving one file holding SECOND; files are now created exclusively and the complete on-disk inventory is verified against the plan before success, which also catches directory aliasing such as A/x and a/y collapsing, and on a case-sensitive host the same cases become ordinary successes with the same invariant asserted. M3: ls-tree derives blob from the record mode and sizing succeeds for any object, so a mode-100644 entry pointing at a tree passed planning and failed only after the destination was created; every referenced object's real type and size now come from one cat-file --batch-check before any write, structural refusals were reordered ahead of object resolution so a gitlink is refused as unsupported entry type whether or not its commit exists, and a real .git subtree built with hash-object --literally is refused as unsafe_path, proving that guard is reachable. SUP4: a leader that accepted SIGTERM and exited on the timeout caused the grace timer to be cleared at settlement and the surviving same-group child to be killed 15ms after its TERM marker against a 400ms grace; the SIGTERM instant is now recorded monotonically and only the unspent remainder is honoured after settlement, so the child survives 412ms, the budget is spent once rather than restarted, and a politely exiting descendant still ends the wait early. Phase 2 connects the primitives: prepareInput joins materialization and trusted-inventory verification into a frozen PreparedInput carrying the selection identity and per-file trusted digests verbatim with no aggregate fixtureDigest invented, there is no caller-supplied verified shortcut, and any refusal, conflict or partial-directory failure stops the flow so no driver is reached. recheckAtExecutionBoundary re-verifies before execution and its limit is asserted rather than merely documented, since a change and restore between two scans passes both. executePrepared defaults to a driver that reports setup_required naming every unresolved container input and whose run throws if invoked; orchestration is exercised only with a clearly labelled fake driver whose exit code is recorded as a driver fact and never mapped into shared passed or failed coverage.",
+  "changedPaths": [
+    "apps/runner/package.json",
+    "apps/runner/proof/assembly.mjs",
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/execution-driver.ts",
+    "apps/runner/src/materialize-boundaries.test.mjs",
+    "apps/runner/src/materialize-tree.test.mjs",
+    "apps/runner/src/materialize-tree.ts",
+    "apps/runner/src/prepare-input.test.mjs",
+    "apps/runner/src/prepare-input.ts",
+    "apps/runner/src/process-supervisor.ts",
+    "apps/runner/src/supervisor-lifecycle.test.mjs",
+    "apps/runner/src/synthetic-children.mjs",
+    "apps/runner/src/tree-crafting.mjs",
+    "apps/runner/tsconfig.json"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 210, pass 210, fail 0: 184 previously reported tests retained plus 26 new across M1 to M3 boundaries, SUP4 grace preservation and the connected preparation flow, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Isolated TMPDIR, offline, no installs or network inside the run."
+    },
+    {
+      "command": "node --test apps/runner/src/materialize-boundaries.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "12/12 M1 to M3 boundary cases built from RAW tree records so names and object references that git update-index would sanitize can actually be presented. M1: raw bytes 78 ff refused as unrepresentable_path with no destination created, a name legitimately containing U+FFFD accepted and distinguishable, and astral, tab, newline and quote names round-tripping verbatim. M2: host aliasing first measured and printed as caseFold true and unicodeNormalize true on darwin, then case-folded and Unicode-normalized pairs refused as explicit partial-directory failures, aliasing directories caught by the final inventory check, and an ordinary distinct-name tree unaffected; on a case-sensitive host those cases assert ordinary success instead of being skipped. M3: a 100644 entry pointing at a tree object and at a commit object each refused as object_not_blob with no destination created, a real .git subtree built with hash-object --literally refused as unsafe_path, and unsupported mode plus file, total and count limits still refused with a valid control still materializing."
+    },
+    {
+      "command": "node --test apps/runner/src/supervisor-lifecycle.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "19/19 including three new SUP4 cases. A timeout now preserves the unspent grace: the child receives SIGTERM and is not killed until at least 380ms later, measured from the actual SIGTERM rather than restarted, and the total stays inside the documented timeout plus grace plus confirmation deadline. Cancellation preserves the grace the same way. A descendant that stops politely inside the grace ends the wait early with no escalation, so the budget is honoured rather than always burned. Before the repair the same fixture showed the child killed 15ms after its TERM marker with a 400ms grace and a 267ms total; after it, 412ms and 666ms."
+    },
+    {
+      "command": "node --test apps/runner/src/prepare-input.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "11/11. A successful preparation joins assembly, materialization and trusted verification, preserves the selected tree and store identity end to end, carries per-file trusted digests verbatim, asserts no aggregate fixtureDigest field exists and asserts the record is frozen. A caller passing verified true alongside a tampered trusted tree is still refused, so there is no shortcut. A materialization refusal stops before verification, an unverified inventory yields no prepared input, an occupied destination is left untouched, and a spy driver counting probe and run invocations proves a failed preparation reaches no driver at all. The default driver reports setup_required naming all seven unresolved container inputs and throws if its run is invoked. A clearly labelled fake driver exercises orchestration only, and the outcome is asserted to carry no passed, result or coverage field. The execution-boundary recheck blocks a trusted tree changed after preparation, and a further test records that a change and restore between two scans passes both, so two scans bracket a window rather than closing it."
+    },
+    {
+      "command": "node <targeted reproductions> against e599a361006cc102fefcb6566e6cf3dc7b94b421",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Before-state evidence captured prior to any change. M1: treeEntries decoded 78 ff to 78 ef bf bd and materialization SUCCEEDED under that invented name. M2: A.txt and a.txt returned success with fileCount 2 while the directory held one file containing SECOND, and the NFD versus NFC pair collapsed the same way. M3: the mode-100644 entry pointing at the empty tree failed only as materialization_failed AFTER the destination had been created. SUP4: the child received SIGTERM at 252ms and was killed 15ms later for a 267ms total against a 400ms grace."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner typecheck   # composite worktree at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Real static checking, not Node type erasure. A separate DETACHED composite worktree was created at exactly the shared integration candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4, only the owned apps/runner package was overlaid, and its own toolchain was used: pnpm 10.11.0, Node 24.20.0, TypeScript 5.9.3, with isolated dependencies installed by pnpm install --frozen-lockfile at exit 0. No writable node_modules was borrowed from any other worktree and no composite root or lock change is committed to this branch. The typecheck found a genuine defect that type stripping cannot see: the default driver's probe return type widened to string so unavailableContainerDriver silently failed to satisfy ExecutionDriver; it was fixed with an explicit return annotation and the typecheck then passed."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner test   # composite worktree",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "210 of 210 in the composite, matching the local run, using the candidate's own Node 24.20.0."
+    },
+    {
+      "command": "pnpm build   # composite worktree",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Root recursive build succeeds with the owned package overlaid."
+    },
+    {
+      "command": "pnpm lint   # composite worktree, oxlint --deny-warnings apps packages",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "44 findings, all inside apps/runner and none elsewhere. The four substantive ones were fixed: two unused imports, a path identifier shadowing the node:path module in assembly.mjs, and a deliberate control-character regex that now carries a targeted disable comment with its reason. Forty remain and are purely stylistic in test files, unicorn/no-array-sort thirty-four times and unicorn/consistent-function-scoping six times. The root lint script uses --deny-warnings so it still exits 1. Mass-rewriting thirty-four sort calls across currently passing tests was not undertaken at the end of this work; this is reported as a named outstanding gap rather than a silent one."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible planning virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-06.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 c2f37300abf270a26478956276f616bfc7988002",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit, and changed-path ownership over the same range stays within apps/runner and this agent's own coordination paths. trusted-inventory.ts is byte-untouched, so the accepted I1 open flags O_RDONLY, O_NOFOLLOW and O_NONBLOCK are preserved. The same check was repeated after the final report commit and also passed."
+    },
+    {
+      "command": "Docker or image pull, build and run; container isolation; trusted-harness or candidate execution on the host; end-to-end verification",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None authorized by this prompt and none performed. No container was created, no image pulled, built or run, and no candidate, participant script or acceptance harness was executed. The only subprocesses launched are repository-authored synthetic control programs used by the supervisor suites, and a clearly labelled fake driver that executes nothing was used for orchestration. Node type stripping is execution and never typechecking; the composite worktree above is what actually typechecked."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Container execution inputs, itemised in coordination/reports/aditya-2/RUN-02-PRE-06-decision-request.md and each marked UNRESOLVED rather than filled with a guess: the approved per-platform registry manifest digest and architecture, noting that on the observed containerd-backed daemon docker image inspect .Id returns an OCI image index rather than a config digest or a per-platform manifest and must not be recorded as the image identity; the approved check argv and timeout, since the sample profile says pnpm test:integration while the accepted trusted harness is a node invocation; trusted root provenance and which host process owns writes to it; candidate and trusted mount roles with the trusted tree read-only and separate and its relative layout preserved; non-root UID; network none; read-only root filesystem; dropped capabilities and no-new-privileges; CPU, memory and PID limits and a bounded writable scratch; and the container cancellation and removal identity, since killing a Docker CLI process is not cancelling a container. The exact three-file inventory already pinned in apps/runner/src/fixtures/trusted-inventory-source.json is restated there with its full digests.",
+    "Whole-tree fixtureDigest semantics remain a decision and were deliberately left unfilled. Per-file digests are carried verbatim and are not that rollup; no aggregate formula has been invented and none should be inferred from the decision request.",
+    "Recorded for whoever specifies materialization: restricting a materializer to representable UTF-8 names is a local refusal of this preparatory component and not a wire-policy expansion. A name that is not valid UTF-8 has no representable destination, and decoding it leniently silently changes the entry's identity."
+  ],
+  "remaining": [
+    "Container execution and isolation, approved-check execution and the trusted-harness invocation; all blocked on the decision request above.",
+    "Read-only and immutable trusted-root mounting, which is what actually closes the window that two verification scans only bracket.",
+    "Verifying the trusted inventory inside the container rather than only on the host.",
+    "Container cancellation and removal, distinct from bounding a host process.",
+    "Forty stylistic oxlint warnings in apps/runner test files, unicorn/no-array-sort and unicorn/consistent-function-scoping, which keep the root lint script failing under --deny-warnings.",
+    "Server-resolved job, attempt identity, persistence, evidence ingestion with current-attempt checks, stale-evidence freshness for gate G12 and excluded-participant visibility for gate G13.",
+    "Queueing, concurrency scheduling and retries, and adapting the existing assembly callers to these primitives, which would become an unrelated async migration.",
+    "Result-to-Finding mapping, which stays with Priyanshu; local process lifecycle is never mapped into shared passed or failed coverage.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; this slice is preparatory and asserts neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit c2f37300abf270a26478956276f616bfc7988002 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, followed by the report-only commit. The existing branch is reused, never forked. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message with both GitHub commit links. The composite worktree used for static checking is detached at the shared candidate, was never committed to and holds no agent-branch commit. No force push, no push to main, no cross-agent merge, no history rewrite, no cleanup of existing data and no peer dispatch.",
+  "nextAction": "Stop at READY_FOR_REVIEW; no monitor and no peer dispatch. The next dependent step is the container stage, which is blocked on the itemised decision request: mount the materialized candidate and a separate read-only trusted tree, verify the inventory inside the container before execution, and invoke the approved harness there rather than on the host."
+}

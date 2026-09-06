@@ -428,3 +428,44 @@ Untouched: the corrected inventory open flags, the supervisor lifecycle behaviou
 implementation, all confirmed by an empty diff against the prior source.
 
 Stopping here. New observations are mine, not coordinator acceptance.
+
+## 2026-09-06 — M1-M3 and SUP4 repairs, plus the connected preparation flow — READY_FOR_REVIEW
+
+Foundation `c525557a`, branch `agent/aditya-2/w0`. Prior source `e599a361`, prior HEAD `96025f61`.
+Implementation `c2f37300abf270a26478956276f616bfc7988002`; report commit follows. Node v24.20.0.
+210/210.
+
+Four defects, each reproduced before being touched. The one I find most instructive is M1: I had
+written a comment describing `treeEntries` as a faithful parser while it decoded the whole listing as
+UTF-8, so raw bytes `78 ff` came back as `78 ef bf bd` and a file was created under a name the tree
+never contained. That is the same shape as the earlier `O_NOFOLLOW` mistake — a confident comment
+sitting on top of a lenient default — and it is the failure mode to watch for hardest in my own code.
+
+M2 was a good reminder that a plan is not evidence. The materializer reported `fileCount: 2` while the
+filesystem held one file, because two distinct Git names fold to one path here. Exclusive creation
+catches the direct case; only comparing the final on-disk inventory against the plan catches aliasing
+parent directories. I measured this host's folding rather than assuming it, and wrote the tests so they
+assert the same invariant on a case-sensitive host instead of quietly skipping.
+
+M3 was ordering: I checked the type `ls-tree` reports, which is derived from the record's mode, not the
+object's real type. Fixing it also let me reorder structural refusals ahead of object resolution, so a
+gitlink is refused as an unsupported entry type whether or not its commit exists.
+
+SUP4 was mine to have caught: clearing the grace timer at settlement and then killing immediately spent
+a 400ms budget in 15ms. Recording the SIGTERM instant monotonically and honouring only the remainder
+keeps the budget spent exactly once.
+
+Phase 2's discipline was mostly about what NOT to build. No aggregate `fixtureDigest`. No
+caller-supplied `verified` flag. A default driver that refuses to run and says why, rather than a stub
+returning success. And a test that deliberately demonstrates the limit of the boundary recheck — change
+and restore between two scans, both pass — because that limit is easy to forget once the happy path
+works.
+
+Standing up the composite worktree was worth it beyond compliance: the real typecheck found that
+`probe()`'s literal return widened to `string`, so the default driver silently failed to satisfy its own
+interface. Runtime type stripping cannot see that.
+
+Lint handled proportionately: fixed the four substantive findings, reported the forty stylistic ones as
+a named gap rather than mass-rewriting `sort()` across passing tests at the end of a long task.
+
+Stopping here. The container stage is blocked on decisions that are not mine.
