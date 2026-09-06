@@ -1,0 +1,200 @@
+/**
+ * Shared shapes for the deterministic requirements-graph core.
+ *
+ * These types mirror specs/requirements.schema.json (v0.2.0) and
+ * specs/relations.json. They are hand written for CTX-01 because the generated
+ * shared types are an FND-01 deliverable owned by Aditya; see the contract
+ * request in coordination/reports/aayush/.
+ *
+ * Nothing here may import HTTP, database, filesystem or native-model modules.
+ */
+
+export type NodeKind =
+  | 'requirement'
+  | 'constraint'
+  | 'component'
+  | 'contract'
+  | 'task'
+  | 'acceptance'
+  | 'check'
+  | 'decision';
+
+export type RelationType =
+  | 'implements'
+  | 'affects'
+  | 'depends_on'
+  | 'provides'
+  | 'consumes'
+  | 'governed_by'
+  | 'accepted_by'
+  | 'verified_by';
+
+export type Priority = 'must' | 'should' | 'could';
+export type Verification = 'automated' | 'manual' | 'not_applicable';
+
+export interface NodeDetails {
+  contractText: string;
+  checkProfileId: string;
+  acceptanceText: string;
+}
+
+export interface GraphNode {
+  id: string;
+  kind: NodeKind;
+  title: string;
+  description: string;
+  sourceRefs: string[];
+  paths: string[];
+  tags: string[];
+  priority: Priority;
+  verification: Verification;
+  details: NodeDetails;
+}
+
+export interface GraphEdge {
+  from: string;
+  type: RelationType;
+  to: string;
+  rationale: string;
+  sourceRefs: string[];
+}
+
+export interface SourceRecord {
+  id: string;
+  path: string;
+  sha256: string;
+}
+
+export interface OpenQuestion {
+  id: string;
+  question: string;
+  blocking: boolean;
+  affectedIds: string[];
+}
+
+export interface Assumption {
+  id: string;
+  text: string;
+  affectedIds: string[];
+  requiresLeadReview: true;
+}
+
+export interface RequirementsGraph {
+  schemaVersion: '0.2.0';
+  projectId: string;
+  baseRevision: number;
+  sources: SourceRecord[];
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  retiredIds: string[];
+  openQuestions: OpenQuestion[];
+  assumptions: Assumption[];
+}
+
+/**
+ * Source facts supplied by the local prepare step, never by the converting
+ * model. `anchors` is the exact set of document anchors found in the file.
+ * When no manifest is supplied, source hashes and anchors stay unverified and
+ * the result reports sourceVerification: 'skipped'.
+ */
+export interface SourceManifestEntry {
+  id: string;
+  path: string;
+  sha256: string;
+  anchors: string[];
+}
+
+export interface SourceManifest {
+  entries: SourceManifestEntry[];
+}
+
+export type Severity = 'error' | 'warning';
+
+export interface Diagnostic {
+  code: string;
+  severity: Severity;
+  message: string;
+  /** Offending record IDs, sorted. Empty when the defect is document level. */
+  ids: string[];
+  /** JSON pointer into the proposal document. */
+  path: string;
+}
+
+export interface ValidationResult {
+  /** No error diagnostics: shape and semantics both hold. */
+  valid: boolean;
+  /** valid, non-empty, and no blocking open question. Approval remains a human act. */
+  approvable: boolean;
+  diagnostics: Diagnostic[];
+  sourceVerification: 'verified' | 'skipped';
+}
+
+/** Explicit declaration submitted by a native agent; never inferred text. */
+export interface Intent {
+  taskIds: string[];
+  requirementIds?: string[];
+  contractIds?: string[];
+  plannedPaths?: string[];
+  summary?: string;
+}
+
+export interface ContextLimits {
+  /** Rendered UTF-8 bytes. Server budgets bytes; native token counts differ. */
+  budgetBytes?: number;
+}
+
+export interface ContractBoundary {
+  contractId: string;
+  providerComponentIds: string[];
+  providerTaskIds: string[];
+  consumerComponentIds: string[];
+  consumerTaskIds: string[];
+}
+
+export interface BlockedReason {
+  code: string;
+  message: string;
+  ids: string[];
+}
+
+export interface ContextBundle {
+  revision: number;
+  renderingVersion: string;
+  mandatoryIds: string[];
+  includedIds: string[];
+  /** Optional relevance ranking is CTX-02 scope; always empty in this revision. */
+  deferredIds: string[];
+  prerequisiteTaskIds: string[];
+  contractBoundaries: ContractBoundary[];
+  renderedContext: string;
+  renderedBytes: number;
+  budgetBytes: number;
+  bundleHash: string;
+  blocked: boolean;
+  blockedReasons: BlockedReason[];
+}
+
+export interface ImpactResult {
+  changedIds: string[];
+  affectedTaskIds: string[];
+  affectedComponentIds: string[];
+}
+
+/**
+ * Proposed narrow boundary for apps/server and packages/adapters.
+ * Names follow docs/CONTRACTS.md "Internal module contracts to freeze".
+ * computeImpact is declared but NOT implemented in CTX-01 milestone 1.
+ */
+export interface ContextService {
+  validateProposal(
+    proposal: unknown,
+    previous: RequirementsGraph | null,
+    sourceManifest: SourceManifest | null,
+  ): ValidationResult;
+  buildContext(
+    approvedGraph: RequirementsGraph,
+    intent: Intent,
+    limits?: ContextLimits,
+  ): ContextBundle;
+  computeImpact(previous: RequirementsGraph, next: RequirementsGraph): ImpactResult;
+}
