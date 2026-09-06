@@ -1,6 +1,6 @@
 # priyanshu durable memory
 
-Status: first milestone ACCEPTED (P1/P2 closed); interface conformance checkpoint ACCEPTED with correction I1 closed. Trusted-check fixture checkpoint implemented and pushed, awaiting review. Do not adopt a shared interface, consume the provisional FND milestone 2 helpers, or start ANA-02 without a dispatch.
+Status: first milestone ACCEPTED (P1/P2 closed); interface conformance checkpoint ACCEPTED with correction I1 closed. Trusted-check fixture checkpoint returned FIX (T1); the correction is implemented and pushed, awaiting review. Do not adopt a shared interface, consume the provisional FND milestone 2 helpers, or start ANA-02 without a dispatch.
 
 ## Ownership
 Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shared schemas/root dependencies; Aditya 2 owns runner execution; Priyanshu owns analysis/test cases. No overlapping write ownership.
@@ -8,7 +8,7 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 ## Verified source state (2026-09-06)
 - Laptop: own Windows machine. Primary clone `cocurrent-live`, assigned worktree `cocurrent-priyanshu` beside it. Do not use another agent's absolute paths.
 - baseCommit `c525557a59b91c36652052776110afe033afdf37` = `git rev-parse launch-v0.2.1^{commit}` (matches the published main head at clone time).
-- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`, FIX-01 report `c4da1f6`. Conformance checkpoint implementation `2371c6c7d940faeb0ec644108df70468c9c533fe` (accepted with correction I1), I1 correction implementation `d23fc9cf2ebff9afddbb776a84da81a61e467aee` (accepted). Trusted-check fixture implementation `9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1`.
+- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`, FIX-01 report `c4da1f6`. Conformance checkpoint implementation `2371c6c7d940faeb0ec644108df70468c9c533fe` (accepted with correction I1), I1 correction implementation `d23fc9cf2ebff9afddbb776a84da81a61e467aee` (accepted). Trusted-check fixture implementation `9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1`; T1 correction implementation `b151386125eb5c4b2a99a0dd05b659d653040fcd`.
 - Toolchain actually present: Node v25.5.0 (runs .ts directly, `node --test`), python3 3.10.11, git. pnpm and tsc are NOT installed; `pnpm typecheck` cannot run until FND-01.
 
 ## Verified decisions and facts
@@ -33,7 +33,7 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 - Currency compares manifest hashes as a multiset in session-ID order (duplicates preserved) and compares the runner image only when the approved digest is supplied; everything unchecked is listed in `AnalysisResult.identityGaps`. Complete identity validation and execution provenance belong upstream.
 
 ## Commands and exits actually run (worktree root unless noted)
-- `node --test "test/*.test.ts"` in packages/analysis -> 0, 105 pass / 0 fail (96 retained, 9 added by the trusted-check fixtures). Local Node v25.5.0 is the ONLY runtime installed here; Node 24.20.0 runs are the coordinator evidence, never a local claim.
+- `node --test "test/*.test.ts"` in packages/analysis -> 0, 113 pass / 0 fail (105 retained, 8 added by the T1 acceptance controls). Local Node v25.5.0 is the ONLY runtime installed here; Node 24.20.0 runs are the coordinator evidence, never a local claim.
 - `python3 scripts/validate_pack.py` -> 0; `python3 scripts/simulate_graph.py` -> 0; `git diff --check` -> 0.
 - `.venv-planning/Scripts/python.exe scripts/validate_schemas.py` -> 0 (Windows path; ENGINEERING.md documents the POSIX `bin/python` form).
 - `pnpm typecheck` -> not run, pnpm is not installed and FND-01 has not created the workspace.
@@ -45,6 +45,14 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 - The restoration control (compatible producer with the tampering left in place gives exit 0) must stay: refusal is tied to the contract, never to a blanket tampering label.
 - NOT proven and never to be claimed: image immutability, containment of arbitrary code, execution provenance, private Git assembly, deployed runner or server, and production rejection or isolation of participant paths colliding with protected harness storage. An out-of-tree local file is not a sandbox.
 
+- T1 DEFECT, found by Coordinator 1 and fixed: the trusted check validated each response in isolation and only counted consumer outputs, so a candidate could satisfy every field rule, break ac.email, and still report passed. Reproduced before fixing (always-invalid producer, always-accepts producer, silent consumer: all exit 0 / passed / renderedCount 2), refused after (UNEXPECTED_STATUS:success:422, UNEXPECTED_STATUS:invalid_email:200, ACCEPTANCE_OUTPUT_MISMATCH:success).
+- `fixtures/account/scenario.ts` is now the SINGLE definition of the approved acceptance, shared by the in-process check and the child-process entry point. It binds both halves of ac.email: valid request -> status 200 and the trusted literal `Email updated to user@example.com`; invalid request -> status 422 and `Invalid email; the field stays editable.` Those literals are trusted source, never derived from candidate output. Never let the two harnesses hold separate scenario definitions again.
+- `fixtures/account/contract.ts` is a response SHAPE validator only, renamed `assertEmailUpdateResponseShape`. Shape validation is not acceptance verification.
+- Fixture failure reasons (not wire codes): UNEXPECTED_STATUS:<path>:<status>, CONTRACT_FIELD_MISSING:<field>, CONTRACT_FIELD_INVALID:<field>, CONSUMER_CONTRACT_ERROR:<stepId>, ACCEPTANCE_OUTPUT_MISMATCH:<stepId>. Never label a status or output failure a missing contract field.
+- Trusted integrity inventory has THREE entries now (entryPoint, assertionModule, scenarioModule); digests regenerated deliberately and asserted before/after every case.
+- The index records each candidate script REAL exit code. acceptance-always-accepts passes the candidate own test and is refused only by the trusted scenario.
+- Practical limit to keep stating: a matching string represents the editable field error in this fixture vocabulary only; it proves nothing about browser interactivity, focus, persistence or authentication.
+
 ## Outstanding assumptions and requests
 - `packages/analysis/package.json` is provisional and dependency-free; FND-01 owns workspace wiring, package name and script names.
 - Full-ticket gates still open: TypeScript compiler analysis, trusted-harness tampering cases (RUN-02), integrated runner/server evidence (G11/G12/G14/G18), Ajv-based wire validation.
@@ -53,4 +61,4 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 Push of this agent's own branch is authorized after every iteration and was performed again for FIX-01: `git push -u origin HEAD:refs/heads/agent/priyanshu/w0`, remote `https://github.com/Rohilalala/cocurrent-live.git`, remote SHA verified equal to local HEAD each time (iteration 1: `7060a5f`/`fc73672`). `refs/heads/main` was untouched at `c525557a59b91c36652052776110afe033afdf37`. The Git bundle `cocurrent-priyanshu-ANA-01.bundle` beside the clones remains a valid offline copy. Push only this branch; never main, never force, never a merge of another agent's branch.
 
 ## Next action
-Wait for coordinator review of `coordination/reports/priyanshu/ANA-01-5.md` (trusted-check fixture checkpoint). Adopt no shared interface and no provisional FND helper; do not start ANA-02. The withdrawn `uniqueItems` request must not be acted on. Aditya 2 owns the runner side; coordinate only through reports via Coordinator 2. On resume, verify branch/HEAD/status against this file before editing.
+Wait for coordinator review of `coordination/reports/priyanshu/ANA-01-6.md` (correction T1). Adopt no shared interface and no provisional FND helper; do not start ANA-02. The withdrawn `uniqueItems` request must not be acted on. Aditya 2 owns the runner side; coordinate only through reports via Coordinator 2. On resume, verify branch/HEAD/status against this file before editing.

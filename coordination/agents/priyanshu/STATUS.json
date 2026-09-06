@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
+  "headCommit": "b151386125eb5c4b2a99a0dd05b659d653040fcd",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 trusted-check fixtures",
-  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-5; adopt no shared interface or provisional FND helper and do not start ANA-02 without a dispatch.",
+  "lastCheckpoint": "2026-09-06 correction T1",
+  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-6; adopt no shared interface or provisional FND helper and do not start ANA-02 without a dispatch.",
   "uncommittedPaths": [],
   "blockers": [
     "No Node 24 runtime and no workspace toolchain on this laptop; Node 24.20.0, pnpm typecheck, lint and build stay not_run.",
@@ -14,19 +14,21 @@
     "Production rejection or isolation of participant paths colliding with protected harness storage is not implemented anywhere.",
     "Four conformance gates remain open: unchecked runner image, session-order versus hash-order, excluded-participant coverage proof, same-revision observation ordering."
   ],
-  "milestone": "First milestone and interface conformance checkpoint accepted (P1, P2, I1 closed). This checkpoint adds the trusted-check tampering fixtures executed in real child processes. Runner, container, provenance and assembly gates stay pending upstream.",
+  "milestone": "Correction T1: the trusted check now verifies the mapped acceptance ac.email through one shared scenario, not response shape alone. Runner, container, provenance and assembly gates stay pending upstream.",
   "pushedBranchSha": "7060a5f0d2fa20d8570be6c77cbb43a3a66696d6",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
     "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
     "9542388eae45906a64b15673ec832dfda1c24dd2",
     "2371c6c7d940faeb0ec644108df70468c9c533fe",
-    "d23fc9cf2ebff9afddbb776a84da81a61e467aee"
+    "d23fc9cf2ebff9afddbb776a84da81a61e467aee",
+    "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1"
   ],
   "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json",
   "withdrawnContractRequests": [
     "Remove Candidate.snapshotHashes uniqueItems (ANA-01-3) - premise was wrong; the manifest pre-image includes sessionId, so identical overlays from distinct sessions hash differently."
   ],
   "manifestIdentityVector": "packages/analysis/fixtures/manifest-identity/vector.json",
-  "trustedCheckFixture": "packages/analysis/fixtures/trusted-check/index.json"
+  "trustedCheckFixture": "packages/analysis/fixtures/trusted-check/index.json",
+  "trustedAcceptanceScenario": "packages/analysis/fixtures/account/scenario.ts"
 }
