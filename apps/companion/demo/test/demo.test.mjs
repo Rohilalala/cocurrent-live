@@ -10,7 +10,7 @@
 // native client delivery, persistence of the sequence counter (injected), or an
 // atomic filesystem snapshot. Only synthetic worktrees are used.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, describe } from 'node:test';
@@ -361,39 +361,195 @@ describe('demo publication: coherence, refusal and isolation', () => {
     await ctx.handle.stop();   // repeat stop is safe
   });
 
-  test('stateDir inside the worktree, or inside a git dir, is refused outright', async () => {
+  test('FIX-2: physical containment - a symlinked alias into the source is refused', async () => {
+    // The reported defect. `<external>/alias/state` where `alias -> <worktree>`
+    // passed a LEXICAL guard and created the blob store inside the participant's
+    // own source, where it would also have fed itself back into the next capture.
     const fixture = createFixture(); fixtures.push(fixture);
-    const root = fixture.worktrees.a;
-    const base = {
-      projectId: 'proj.pilot',
-      sessionId: 'session.bad',
-      epochId: 'epoch.demo',
-      baseCommit: fixture.baseCommit,
-      specRevision: 1,
-      intentRevision: 1,
-      worktree: root,
+    const worktree = fixture.worktrees.a;
+    const binding = {
+      projectId: 'proj.pilot', sessionId: 'session.alias', epochId: 'epoch.demo',
+      baseCommit: fixture.baseCommit, specRevision: 1, intentRevision: 1, worktree,
     };
+    const participant = resolveWorktree(worktree, 'demo.containment');
+    const before = observeParticipantState(participant);
+
+    const external = mkdtempSync(path.join(tmpdir(), 'cocurrent-demo-alias-'));
+    stateDirs.push(external);
+    symlinkSync(worktree, path.join(external, 'alias'));
+
     await assert.rejects(
       () => startDemoCapture({
-        binding: base,
-        stateDir: path.join(root, '.cocurrent-local'),
+        binding,
+        stateDir: path.join(external, 'alias', 'unexpected-demo-state'),
         nextSequence: async () => 1,
         onSnapshot: async () => {},
       }),
       /outside the participant worktree/,
     );
-    const gitState = path.join(mkdtempSync(path.join(tmpdir(), 'cocurrent-demo-git-')), '.git', 'state');
-    mkdirSync(gitState, { recursive: true });
+    // Nothing was created inside the participant, and its Git state is untouched.
+    assert.equal(existsSync(path.join(participant.root, 'unexpected-demo-state')), false,
+      'the refusal must happen BEFORE any state or blob write');
+    assert.deepEqual(observeParticipantState(participant), before);
+  });
+
+  test('FIX-2: an alias into the private git dir or the common git dir is refused', async () => {
+    // Git storage is resolved THROUGH GIT, not by looking for a literal `.git`
+    // path segment: a linked worktree's `.git` is a FILE, its private git dir
+    // lives under the common dir, and neither is findable by string matching.
+    const fixture = createFixture(); fixtures.push(fixture);
+    const worktree = fixture.worktrees.a;
+    const participant = resolveWorktree(worktree, 'demo.containment');
+    const binding = {
+      projectId: 'proj.pilot', sessionId: 'session.git', epochId: 'epoch.demo',
+      baseCommit: fixture.baseCommit, specRevision: 1, intentRevision: 1, worktree,
+    };
+    assert.notEqual(participant.gitDir, participant.gitCommonDir, 'fixture precondition: linked worktree');
+
+    for (const [label, target] of [
+      ['private git dir', participant.gitDir],
+      ['common git dir', participant.gitCommonDir],
+    ]) {
+      const external = mkdtempSync(path.join(tmpdir(), 'cocurrent-demo-gitalias-'));
+      stateDirs.push(external);
+      symlinkSync(target, path.join(external, 'alias'));
+      const before = observeParticipantState(participant);
+      await assert.rejects(
+        () => startDemoCapture({
+          binding,
+          stateDir: path.join(external, 'alias', 'demo-state'),
+          nextSequence: async () => 1,
+          onSnapshot: async () => {},
+        }),
+        /Git directory/,
+        `an alias into the ${label} must be refused`,
+      );
+      assert.equal(existsSync(path.join(target, 'demo-state')), false, `${label} untouched`);
+      assert.deepEqual(observeParticipantState(participant), before);
+    }
+  });
+
+  test('FIX-2: CONTROL - an ordinary external stateDir is still accepted and publishes', async () => {
+    // The refusals above must not be a blanket ban. On macOS the OS temp
+    // directory itself reaches through `/var -> /private/var`, so a design that
+    // refused symlinked ancestors outright would reject every legitimate state
+    // directory on this platform. Physical resolution accepts it correctly.
+    const fixture = createFixture(); fixtures.push(fixture);
+    const ctx = await startDemo(fixture);
+    await waitFor(() => ctx.snapshots.length >= 1, 'an external stateDir publishes normally');
+    assertBlobsMatchManifest(ctx.snapshots[0]);
+    assert.ok(ctx.handle.blobsDir.startsWith(realpathSync(tmpdir())) || path.isAbsolute(ctx.handle.blobsDir));
+    assert.equal(existsSync(ctx.handle.blobsDir), true);
+  });
+
+  test('missing nextSequence is refused: there is no process-local fallback', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
     await assert.rejects(
       () => startDemoCapture({
-        binding: base, stateDir: gitState, nextSequence: async () => 1, onSnapshot: async () => {},
+        binding: {
+          projectId: 'proj.pilot', sessionId: 'session.noseq', epochId: 'epoch.demo',
+          baseCommit: fixture.baseCommit, specRevision: 1, intentRevision: 1,
+          worktree: fixture.worktrees.a,
+        },
+        stateDir: mkdtempSync(path.join(tmpdir(), 'cocurrent-demo-noseq-')),
+        onSnapshot: async () => {},
       }),
-      /inside a git directory/,
-    );
-    await assert.rejects(
-      () => startDemoCapture({ binding: base, stateDir: mkdtempSync(path.join(tmpdir(), 'ok-')), onSnapshot: async () => {} }),
       /nextSequence/,
-      'there is no process-local sequence fallback',
     );
   });
+
+  test('FIX-1: stop() awaits a publication held inside nextSequence', async () => {
+    // The reported defect: scheduler.stop() is synchronous and returns no
+    // in-flight promise, so stop() resolved while a capture was still running.
+    const fixture = createFixture(); fixtures.push(fixture);
+    let release; const gate = new Promise((r) => { release = r; });
+    let entered = false; let sequence = 0;
+    const ctx = await startDemo(fixture, 'a', {
+      nextSequence: async () => { entered = true; await gate; return ++sequence; },
+    });
+    await waitFor(() => entered, 'the publication reached nextSequence');
+
+    let stopResolved = false;
+    const stopping = ctx.handle.stop().then(() => { stopResolved = true; });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(stopResolved, false, 'stop must NOT resolve while a publication is in flight');
+
+    release();
+    await stopping;
+    assert.equal(stopResolved, true);
+    assert.equal(ctx.handle.state().watcher.scheduler.busy, false, 'the capture drained before stop resolved');
+  });
+
+  test('FIX-1: stop() awaits an onSnapshot that had already been entered', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    let release; const gate = new Promise((r) => { release = r; });
+    let entered = false; let completed = 0;
+    const ctx = await startDemo(fixture, 'a', {
+      onSnapshot: async () => { entered = true; await gate; completed += 1; },
+    });
+    await waitFor(() => entered, 'onSnapshot was entered');
+
+    let stopResolved = false;
+    const stopping = ctx.handle.stop().then(() => { stopResolved = true; });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(stopResolved, false, 'stop must NOT resolve while a handoff is running');
+    assert.equal(completed, 0);
+
+    release();
+    await stopping;
+    // An already-entered callback cannot be undone. What IS guaranteed is that
+    // it finished before stop resolved, and that nothing new starts after.
+    assert.equal(completed, 1, 'the already-entered handoff finished before stop resolved');
+    const settled = completed;
+    writeFileSync(path.join(ctx.root, 'src/alpha.ts'), 'export const alpha = "after-stop";\n');
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(completed, settled, 'no handoff begins after stop resolves');
+  });
+
+  test('FIX-1: repeated and concurrent stop() share one completion promise', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    let release; const gate = new Promise((r) => { release = r; });
+    let entered = false; let completed = 0;
+    const ctx = await startDemo(fixture, 'a', {
+      onSnapshot: async () => { entered = true; await gate; completed += 1; },
+    });
+    await waitFor(() => entered, 'onSnapshot was entered');
+
+    const flags = [false, false, false];
+    const stops = [0, 1, 2].map((i) => ctx.handle.stop().then(() => { flags[i] = true; }));
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(flags, [false, false, false],
+      'a second or third stop must wait for the same drain, not return early');
+
+    release();
+    await Promise.all(stops);
+    assert.deepEqual(flags, [true, true, true]);
+    assert.equal(completed, 1);
+    // A stop issued after everything settled is still safe and immediate.
+    await ctx.handle.stop();
+  });
+
+  test('FIX-1: stop() called from INSIDE onSnapshot does not deadlock on itself', async () => {
+    // Documented limit: a reentrant stop cannot await the publication it is
+    // running within. Scheduling still stops and the watcher still closes.
+    const fixture = createFixture(); fixtures.push(fixture);
+    let reentrantStopResolved = false;
+    let handleRef = null;
+    const ctx = await startDemo(fixture, 'a', {
+      onSnapshot: async () => {
+        if (handleRef && !reentrantStopResolved) {
+          await handleRef.stop();
+          reentrantStopResolved = true;
+        }
+      },
+    });
+    handleRef = ctx.handle;
+    writeFileSync(path.join(ctx.root, 'src/alpha.ts'), 'export const alpha = "reentrant-stop";\n');
+
+    await waitFor(() => reentrantStopResolved, 'the reentrant stop resolved instead of deadlocking', 8000);
+    assert.equal(ctx.handle.state().stopped, true);
+    await ctx.handle.stop();
+    assert.equal(ctx.handle.state().watcher.watcher, 'closed');
+  });
+
 });

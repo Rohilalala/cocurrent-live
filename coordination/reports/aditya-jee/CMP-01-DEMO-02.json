@@ -1,0 +1,144 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01-DEMO",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "37739ca0a220008de5ccbdb23c9be8f0daa342d7",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Aditya 3 - CMP-01-DEMO correction 02: publication shutdown and physical state-directory containment - READY_FOR_REVIEW. Appends to CMP-01-DEMO-01, which is preserved unrewritten. Both reported defects were reproduced against d65ff12 with my own run of the coordinator's probe shape BEFORE any edit, and my numbers match theirs exactly. FIX-1, stop() did not drain publication: watcher.stop awaits Chokidar close but scheduler.stop is synchronous and returns no in-flight promise, so with nextSequence held stop resolved while scheduler busy stayed true (stopResolvedBeforeRelease true), and with onSnapshot held stop resolved and the callback then completed afterwards (callbackCompletedAfterRelease 1 after stop had already returned). The wrapper now tracks the in-flight capture as a non-throwing promise and awaits it in stop(). Order is load-bearing: stopped and the generation bump land FIRST so a handoff not yet entered is suppressed, the watcher closes SECOND so nothing new starts, and the in-flight work is awaited LAST. All callers share one stopPromise, so repeated or concurrent stop waits for the same drain instead of returning early because stopped was already true. Reentrancy is detected with AsyncLocalStorage, not a boolean: a boolean only says a publication is running, which is equally true for a stop called from inside onSnapshot and for an external stop made while one runs, and skipping the drain for the second is precisely the defect. After the fix stopResolvedBeforeRelease is false for both held cases. Two limits are documented rather than papered over: an already-entered onSnapshot is awaited, not undone, and a reentrant stop cannot await the publication it runs within. FIX-2, containment was only lexical: path.resolve normalises text, so <external>/alias/unexpected-demo-state where alias -> worktree passed the guard and created the blob store physically INSIDE the participant source, where it would also have fed itself back into the next capture. Containment is now physical and checked before any state or blob write: resolvePhysicalPath walks up to the deepest existing ancestor, canonicalises it with realpath, then re-appends the not-yet-created suffix. Git storage is resolved THROUGH GIT via resolveWorktree rather than by matching a literal .git path segment, because a linked worktree's .git is a FILE, its private git dir lives under the common dir, and neither is findable by string matching; an unrelated directory merely named .git elsewhere is correctly no longer refused. Symlinked ancestors are RESOLVED rather than refused, because on macOS the OS temp directory itself reaches through /var -> /private/var and a blanket refusal would reject every legitimate state directory on this platform; the resolution is point-in-time and no portable ancestor-race fix is claimed. Capture eligibility and the wire contract are untouched: 131 proof tests pass with both snapshot manifest hashes byte-identical, and the package suite is 36 with all 17 watcher tests and every prior demo case retained.",
+  "changedPaths": [
+    "apps/companion/demo/index.mjs",
+    "apps/companion/demo/test/demo.test.mjs",
+    "apps/companion/demo/AGENTS.md",
+    "coordination/agents/aditya-jee/MEMORY.md",
+    "coordination/agents/aditya-jee/JOURNAL.md",
+    "coordination/agents/aditya-jee/STATUS.json",
+    "coordination/reports/aditya-jee/CMP-01-DEMO-02.md",
+    "coordination/reports/aditya-jee/CMP-01-DEMO-02.json"
+  ],
+  "tests": [
+    {
+      "command": "BEFORE: my own run of the coordinator's probe shape against d65ff12 (held nextSequence, held onSnapshot, symlink-alias stateDir)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both defects reproduced, matching the coordinator's numbers exactly. held-nextSequence: entered true, stopResolvedBeforeRelease TRUE, busyAfterStop true, callbackCompletedAfterRelease 0, elapsed 203ms. held-onSnapshot: entered true, stopResolvedBeforeRelease TRUE, busyAfterStop true, callbackCompletedAfterRelease 1 - the handoff finished AFTER stop had returned. symlink-state-inside-source: startAccepted TRUE and wroteBlobsDirectoryInsideParticipant TRUE. Synthetic fixtures only; no real participant source involved. This is my run, not a restatement of coordinator evidence."
+    },
+    {
+      "command": "AFTER: the identical probe against the corrected source",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "held-nextSequence: stopResolvedBeforeRelease FALSE - stop now blocks until the held sequence call releases. held-onSnapshot: stopResolvedBeforeRelease FALSE, and callbackCompletedAfterRelease 1 now means the already-entered handoff finished BEFORE stop resolved. symlink-state-inside-source: startAccepted FALSE, refused with a message naming the physical resolution and the containing worktree."
+    },
+    {
+      "command": "INTERMEDIATE FINDING, recorded because it changed the design: a boolean reentrancy flag did NOT fix FIX-1",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "My first attempt guarded the drain with an insidePublication boolean. Re-running the probe still showed stopResolvedBeforeRelease TRUE, because that boolean is also true for an EXTERNAL stop made while a publication runs, so the drain was skipped in exactly the case that matters. Replaced with AsyncLocalStorage, whose store follows the publication's own awaits and is absent on any other caller's stack; the probe then flipped to false. Reported because a fix that appeared plausible was measurably wrong."
+    },
+    {
+      "command": "cd apps/companion && pnpm test   (composite, real chokidar 5.0.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "36 tests, 7 suites, 36 pass, 0 fail: the 17 retained real-watcher tests plus 19 demo tests (12 retained from CMP-01-DEMO-01, 7 new regressions). No prior demo case was weakened."
+    },
+    {
+      "command": "FIX-1 regressions: stop held at nextSequence, stop held at onSnapshot, repeated/concurrent stop, reentrant stop",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "stop() does not resolve for 150ms while a publication is held at nextSequence, then resolves after release with scheduler busy false. stop() does not resolve while an onSnapshot is held, the already-entered handoff completes exactly once before stop resolves, and a subsequent real save produces NO further handoff over 900ms. Three concurrent stop() calls all stay unresolved until the one shared drain completes, then all resolve. A stop() issued from INSIDE onSnapshot resolves instead of deadlocking, and the watcher still ends closed."
+    },
+    {
+      "command": "FIX-2 regressions: alias into source, alias into private git dir, alias into common git dir, external control",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "An <external>/alias -> worktree stateDir is refused, and the refusal happens BEFORE any write: no unexpected-demo-state directory exists inside the participant, and observeParticipantState is deepEqual before and after. Aliases into the worktree's private git dir and into the shared common git dir are both refused, with those directories verified untouched and participant state unchanged; the fixture asserts gitDir !== gitCommonDir so this really is the linked-worktree case. The CONTROL asserts an ordinary external stateDir is still accepted and publishes normally, so the refusals are not a blanket ban."
+    },
+    {
+      "command": "CORRECTED PRIOR TEST: the old '.git path segment' assertion",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "CMP-01-DEMO-01 asserted that a stateDir containing a literal .git segment was refused. That assertion encoded the defective lexical rule: an unrelated directory named .git elsewhere is NOT the participant's Git storage. It is replaced by the three physical cases above, which check the participant's ACTUAL git dirs resolved through Git. This is a deliberate, reported behaviour change, not a silent relaxation."
+    },
+    {
+      "command": "TMPDIR=\"$(mktemp -d)\" apps/companion/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "131 tests, 131 pass at implementation HEAD 37739ca. Validator allPassed true, negativeControlRejected true. session.a 014bd3b79b412be9f469bd27a215cefff2eb56b2f285fb4067f552d510e450e1 and session.b daac3e32b6c32946c78205a3366113cd5bf0325e253053348f514a9ddfdf24dd, byte-identical to every accepted run: capture eligibility and the wire contract are untouched by this correction."
+    },
+    {
+      "command": "oxlint --deny-warnings apps packages ; prettier --check \"apps/companion/*.json\"   (composite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both clean. One warning appeared during this work - Array#reverse in resolvePhysicalPath - and was changed to toReversed."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py ; python3 scripts/simulate_graph.py ; .venv-planning/bin/python scripts/validate_schemas.py ; git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All exit 0 at implementation HEAD 37739ca. The foundation-to-final-report-HEAD whitespace recheck runs after this report is committed and is recorded in MEMORY.md and the handoff."
+    },
+    {
+      "command": "AgentReport validation with Draft202012Validator and FormatChecker",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "CMP-01-DEMO-02.json validates against the real specs/protocol.schema.json#/$defs/AgentReport."
+    },
+    {
+      "command": "Version record",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "node 24.20.0, pnpm 10.11.0, chokidar 5.0.0 with readdirp 5.1.1, git 2.50.1, Python 3.14.7 with jsonschema 4.26.0, macOS. Composite worktree detached at candidate 8a2565aa with apps/companion overlaid; private pnpm store. Synthetic Git worktrees only."
+    },
+    {
+      "command": "REPLAY of the new regressions against the pre-fix demo/index.mjs",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Attempted and abandoned honestly. Swapping the pre-fix module into the composite made the suite hang rather than fail: on the old code a stop() that does not drain leaves a watcher and an in-flight capture alive, so node --test never exits. That is itself a symptom of the defect, but it is not a clean pass/fail signal, so I do not present it as one. The before/after probe above is the direct evidence and is stronger, because it measures the exact behaviour rather than a test outcome."
+    },
+    {
+      "command": "Ancestor-swap race between the containment check and the first write",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not closed and not claimed. resolvePhysicalPath is point-in-time resolution; no portable userspace check closes a directory swapped between the check and the write, exactly as the existing capture-side ancestor race remains narrowed rather than eliminated."
+    },
+    {
+      "command": "Server transport, admission, durable sequence, blob retention or GC, IPC, native client, UI",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Unchanged by this correction and still absent. onSnapshot remains a LOCAL handoff. C2's connected run against runner 33a0a61 with real containers is coordinator evidence, not mine, and claims no server, DB, native or durable-sequence coverage."
+    },
+    {
+      "command": "Chokidar behaviour on Linux and Windows/WSL2",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Real-event and boundary coverage remain macOS only."
+    },
+    {
+      "command": "TypeScript compilation / Vitest",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No TypeScript sources and no Vitest adoption in this package. Running .mjs under node --test does not establish a TypeScript check."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "CMP-01-03-CONTRACT-REQUEST.md (revision 3) and CMP-01-01-CONTRACT-REQUEST.md request 2 remain PENDING and unapproved; unchanged. They are what makes the demo publish nothing for an ineligible capture.",
+    "chokidar 5.0.0 package-local proposal with its 20-line root lockfile delta remains Coordinator 1's decision; nothing about it changed here.",
+    "Previously reported and still not implemented: a full lead-controlled CAPTURE-SCOPE policy."
+  ],
+  "remaining": [
+    "An onSnapshot already entered cannot be cancelled. stop() awaits it; it does not undo it. What is guaranteed is that it has finished before stop resolves and that no new handoff begins.",
+    "A stop() called from inside a consumer callback cannot await the publication it runs within. Scheduling still stops and the watcher still closes.",
+    "Physical containment is point-in-time. An ancestor swapped between the check and the first write is not closed, and no portable fix is claimed.",
+    "The double startup reconciliation is retained as previously disclosed, and the 30s full sweep and injected sequence design are unchanged.",
+    "No transport, admission, durable sequence, blob retention or GC, IPC, native client or UI.",
+    "macOS only; Linux and Windows/WSL2 unproven.",
+    "A coherent manifest-plus-blob pair is still NOT an atomic filesystem snapshot.",
+    "Baseline-unrepresentable source still blocks eligibility entirely under fixed B.",
+    "The replay of new regressions against pre-fix source is not_run with a stated reason; all mutation and old-source evidence in prior reports remains agent-reported."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya-jee/w0 in the worktree /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/cocurrent-aditya-jee, pushed to the verified remote origin https://github.com/Rohilalala/cocurrent-live.git. The fix was committed and pushed promptly at 37739ca0a220008de5ccbdb23c9be8f0daa342d7 so C1 could take it immediately; reports and memory follow in a separate metadata commit with no companion source. CMP-01-DEMO-01 and all earlier reports are preserved unrewritten. Only apps/companion/** and coordination/{agents,reports}/aditya-jee/** were staged: no root manifest, workspace file, lockfile, shared schema, peer file or coordinator state. The composite worktree at candidate 8a2565aa is a test bed only and was restored to the fixed source after the abandoned replay; its lockfile change stays uncommitted as a proposal. The push is force-free and targets refs/heads/agent/aditya-jee/w0 only. Remote equality verified with git ls-remote. Upload is source transport, NOT acceptance.",
+  "nextAction": "C1 takes 37739ca directly; the export, dependency and invocation are unchanged from CMP-01-DEMO-01, so no integration change is required beyond picking up the SHA. Remaining companion work needs its own dispatch: Linux real-event and boundary coverage, blob-store retention, and anything touching transport, durable sequence, IPC or the native client. Root lockfile adoption of chokidar 5.0.0 remains Coordinator 1's decision. The revision-3 omission/coverage and deletion-mode contract requests remain pending. Aditya Jee may not resume writes without a new dispatch; ownership is sequential, not concurrent."
+}

@@ -39,5 +39,34 @@ Never put blob bytes or local paths into a wire manifest; a test asserts both.
 A failed or obsolete `onSnapshot` is reported and never counted as a publication, and there is no immediate
 retry: the next trigger or the 30s sweep handles it.
 
+`stop()` must DRAIN, not merely stop scheduling. `scheduler.stop()` is synchronous and hands back no
+promise, so closing the watcher alone leaves a capture, its blob writes and its `onSnapshot` still running
+after `stop()` resolved. The wrapper therefore tracks the in-flight capture promise and awaits it. Order is
+load-bearing: set `stopped` and bump the generation FIRST (suppressing any handoff not yet entered), close
+the watcher SECOND (so nothing new starts), await the in-flight work LAST. Every caller shares one
+`stopPromise`, so a repeated or concurrent `stop()` waits for the same drain instead of returning early
+because `stopped` was already true.
+Two limits, documented rather than pretended away: an `onSnapshot` already entered cannot be cancelled - it
+is awaited, not undone, and is guaranteed only to have finished before `stop()` resolves; and a `stop()`
+called from INSIDE a consumer callback cannot await the publication it runs within.
+Reentrancy is detected with `AsyncLocalStorage`, NOT a boolean. A boolean says "a publication is running",
+which is true both for a reentrant call and for an external call made while one runs - and skipping the
+drain for the second is exactly the defect. The store follows the publication's own awaits and is absent on
+any other caller's stack.
+
+Containment must be PHYSICAL, checked before any state or blob write. `path.resolve` only normalises text,
+so `<external>/alias/state` where `alias -> <worktree>` reads as outside and is physically inside, which
+puts the blob store in the participant's source where it also feeds back into the next capture.
+`resolvePhysicalPath` walks up to the deepest existing ancestor, realpaths it, and re-appends the
+not-yet-created suffix.
+Git storage is resolved THROUGH GIT via `resolveWorktree`, never by looking for a literal `.git` path
+segment: a linked worktree's `.git` is a FILE, its private git dir lives under the common dir, and neither
+is findable by string matching. An unrelated directory merely NAMED `.git` elsewhere is not the
+participant's storage and is not refused.
+Do NOT refuse symlinked ancestors outright. On macOS the OS temp directory reaches through
+`/var -> /private/var`, so that would reject every legitimate state directory on this platform. Resolve
+physically instead. The resolution is point-in-time: an ancestor swapped between the check and the first
+write is a race no portable userspace check closes, and none is claimed.
+
 # Last updated
 2026-09-06
