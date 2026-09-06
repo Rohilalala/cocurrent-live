@@ -1,0 +1,88 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "6be72b2901f2309f5ef16d428f81df96e89247f0",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Adds renderDemoStatus(projection: DemoProjection): string, exported from @cocurrent/analysis and implemented in packages/analysis/src/render-demo-status.ts, so the demo audience reads a failed contract check, its exact candidate, the approved records it bears on, and a subsequent current pass instead of JSON. It is presentation only: no filesystem, clock, network, ANSI colour, stdout write or model call, the same input produces the identical string, and the input is never mutated. It is NOT a second classifier or currentness gate: it re-derives nothing, re-validates nothing and never reinterprets job identity, because every value shown is copied from a projection projectDemoStatus already produced and validated. It marks no finding resolved and keeps no history, so rendering can never make an old event current; arrival ordering and stale invalidation remain server concerns. The heading comes from projection.state alone, so incomplete, setup_required, conflict and cancelled keep their own identity and are never collapsed into a pass or a failure, and a historical passed result renders as HISTORICAL / NOT CURRENT with empty authoritative lists so it cannot look like current verification. It shows the full candidate digest, attempt, ordinal, approved revision and every session sequence unshortened; the actual check ids with their outcomes, the numeric exit when present and the termination when present, with an absent exit reported as absent and never as zero; the deduplicated affected approved records taken from the findings, so the real failure names req.email and ctr.email through the approved graph mapping rather than from hardcoded ids or id spelling; verified checks and covered acceptance criteria as authoritative only, with a real passing observation that is not coverage printed separately and explicitly labelled so missing coverage never renders green; uncovered and manual criteria including ac.manual; non-current reason codes with bounded detail; the setup reason; and an evidence-record locator only when one was supplied, which is not a log file, retrieval endpoint or execution provenance. A current pass says mapped checks passed for this candidate and never that the project is verified. Terminal safety is handled without inventing a formatting framework: every control character in externally supplied text is escaped, including ESC, carriage return and embedded newline, so a value cannot erase or repaint earlier lines or forge a status heading, and only renderer-created line breaks are real. Free text is bounded at 512 Unicode code points with a visible omission marker while identity, check ids, criteria ids and source sequences are never truncated, and unordered id sets and the session map render in a stable sorted order. Tests render the committed fixtures/demo/example.json through the real projectDemoStatus rather than handwritten projections. 167 tests pass with the previous 159 unchanged in meaning and 8 added, build, typecheck and lint all exit 0, no dependency was added, and example.json is byte-identical so no digest moved.",
+  "changedPaths": [
+    "packages/analysis/src/render-demo-status.ts",
+    "packages/analysis/src/index.ts",
+    "packages/analysis/test/render-demo-status.test.ts",
+    "coordination/reports/priyanshu/ANA-01-11.md",
+    "coordination/reports/priyanshu/ANA-01-11.json",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/analysis test   (vitest run, Node 24.20.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "17 files, 167 passed / 0 failed. The 159 tests C1 ran independently are unchanged in meaning; 8 were added for the renderer. No new dependency."
+    },
+    {
+      "command": "proof 1: render the real example FAILURE through projectDemoStatus",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "12 lines. Heading CURRENT CHECK FAILED. Names check.email failed with exit 1, and the affected approved records line contains check.email, ac.email, ctr.email and req.email, taken from the graph mapping in projection.findings and not from id spelling. Full candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8, attempt.1 ordinal 1, approved revision 1, sessions session.api=4 session.ui=7. verified checks none, covered acceptance criteria none, uncovered ac.email, manual / unverified ac.manual."
+    },
+    {
+      "command": "proof 2: render the real example PASS through projectDemoStatus",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "12 lines. Heading CURRENT CHECK PASSED, check.email passed with exit 0, verified checks check.email, covered acceptance criteria ac.email, manual / unverified criteria ac.manual retained. The closing line is 'Mapped checks passed for this candidate. Manual criteria remain unverified.' and the test asserts the strings 'Project verified', 'All requirements complete' and 'All checks complete' are ABSENT."
+    },
+    {
+      "command": "proof 3: latest-source-ahead and D1 two-label mutations rendered",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both render as HISTORICAL / NOT CURRENT, neither contains CURRENT CHECK PASSED, both report verified checks none and covered acceptance criteria none, and both print a 'not current because:' block. The two causes stay distinguishable: the ahead-source case contains SOURCE_MOVED and not SOURCE_POSITION_NOT_FOR_THIS_JOB, and the D1 case contains SOURCE_POSITION_NOT_FOR_THIS_JOB and not SOURCE_MOVED."
+    },
+    {
+      "command": "proof 4: conflict, setup_required, incomplete and cancelled fixtures rendered",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Distinct headings ASSEMBLY CONFLICT, SETUP REQUIRED, INCOMPLETE and CANCELLED. None contains CURRENT CHECK PASSED or CURRENT CHECK FAILED, each reports 'check.email not_run, no exit status', and each asserts the substring 'exit 0' is absent so no exit code is invented. A separate case renders an incomplete attempt whose check genuinely passed and asserts covered acceptance criteria none while the observation appears on its own line labelled 'observed passing only (NOT coverage)'. These are formatter tests on labelled fixtures and fabricate no container evidence."
+    },
+    {
+      "command": "proof 5: control-character and bounding safety",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A session id carrying ESC, CSI erase sequences, a carriage return, an embedded newline, BEL and the literal text CURRENT CHECK PASSED reaches the output through a real PARTICIPANTS_NOT_SELECTED refusal detail. The rendered output contains no raw ESC, CR or BEL, no line equals a forged heading, and the escapes appear visibly as backslash-e, backslash-r, backslash-n and backslash-x07. A setup reason of 512 plus 40 code points renders with the visible marker '...[+40 code points omitted]' while the full candidate digest is still shown untruncated. Rendering twice yields the identical string, JSON.stringify of the projection is byte-equivalent before and after, and reversing the unordered id sets, finding order and session map entries leaves the output identical."
+    },
+    {
+      "command": "pnpm -r --sequential build ; pnpm typecheck ; oxlint --deny-warnings packages/analysis",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All three exit 0 under the pinned toolchain in the controlled composite worktree detached at the pinned shared checkpoint 8a2565aa with only packages/analysis overlaid."
+    },
+    {
+      "command": "git status packages/analysis/fixtures/demo/example.json ; git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "example.json reports unmodified, so the committed example JSON and its digests are byte-identical and C1 needs no rewiring. git diff --check is clean and only packages/analysis and my own coordination files are touched."
+    },
+    {
+      "command": "native two-session demo, container execution and the live feed pipeline",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not mine and not attempted. The sample renderings in the readable report are FIXTURE RENDERING, not a live pipeline recording. C1 owns wiring demo/feed.mjs and the proof from two native sessions with actual saved edits and container execution; C1's six PostgreSQL server and status regression checks use injected runners and are likewise not native or container proof."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [],
+  "remaining": [
+    "C1 wires renderDemoStatus into demo/feed.mjs and owns every transport concern: HTTP or SSE client, watcher, runner, CLI transport, server, persistence and the terminal process. This module returns a string and writes nothing.",
+    "Call the renderer fresh on each retrieved current status. It holds no state, so re-rendering an older projection reproduces that older text exactly and never promotes it to current; arrival ordering and stale-result invalidation stay in the server.",
+    "Execution provenance, container isolation and runner authentication remain unimplemented and unclaimed. This module observes nothing and fabricates nothing.",
+    "ac.manual (authentication, persistence, audit, HTTP and browser interaction) still has no approved check and needs real human and browser acceptance; the renderer always shows it as manual / unverified.",
+    "A current pass renders as mapped checks passed for this candidate. It is not overall application correctness, not human approval and not a server authority or canStart decision."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Implementation 6be72b2901f2309f5ef16d428f81df96e89247f0 was pushed promptly to agent/priyanshu/w0 on the authorized remote https://github.com/Rohilalala/cocurrent-live, confirmed with git remote get-url origin, and git ls-remote returned exactly that SHA. The report and memory commit follows it and its SHA is stated in the chat return. The previously accepted 2e149b30e5ba8b03dff3b95678466cc310ccfecd remains an ancestor: nothing was reset, rebased or rewritten. Only this branch was pushed: no main push, no force push, no new branch, no peer merge, no peer edit and no AI commit trailers. Verification used the established controlled composite method, a detached worktree at the pinned shared checkpoint 8a2565aa with only packages/analysis overlaid; its root pnpm-lock.yaml change stays local and is never committed.",
+  "nextAction": "C1 imports renderDemoStatus from @cocurrent/analysis and passes the DemoProjection it already obtains from projectDemoStatus; the function returns a string for C1 to write. Nothing else changed: the projectDemoStatus export, its input shape and the example digests are as at 2e149b30. Stopping here as bounded; await review."
+}
