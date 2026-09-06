@@ -445,3 +445,145 @@ test('ac.manual is never covered by any outcome this projection can produce', ()
     assert.ok(projection.unverifiedAcceptanceIds.includes('ac.manual'), status);
   }
 });
+
+/* -------------------------------------------------------------------------- */
+/* D1: the result position must be bound to the job, not to another label      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Coordinator defect D1, reproduced against the published example before the fix.
+ *
+ * `positionsEqual(result, current)` compares two CALLER-SUPPLIED LABELS. Advancing the same
+ * session in both satisfied it while the job and the supplied snapshots still named the old
+ * sequence, and the projection reported current_passed with no reasons at all.
+ */
+const publishedExample = JSON.parse(
+  readFileSync(new URL('../fixtures/demo/example.json', import.meta.url), 'utf8'),
+) as { cases: Record<string, { input: ProjectDemoStatusInput }> };
+
+test('D1: advancing the same session in BOTH position labels no longer defeats the check', () => {
+  const mutated = structuredClone(publishedExample.cases.passed!.input);
+  mutated.sourcePosition.sequences['session.api'] += 1;
+  mutated.currentIdentity!.sourcePosition.sequences['session.api'] += 1;
+
+  // The job and the supplied snapshots still name the OLD sequence.
+  assert.equal(mutated.job.participants.find((p) => p.sessionId === 'session.api')?.sequence, 4);
+  assert.equal(mutated.sourcePosition.sequences['session.api'], 5);
+
+  const projection = projectDemoStatus(mutated);
+  assert.equal(projection.current, false, 'two matching labels must not establish currency');
+  assert.deepEqual(projection.verifiedCheckIds, [], 'an inconsistent position verifies nothing');
+  assert.deepEqual(projection.coveredAcceptanceIds, [], 'and covers nothing');
+  const reasons = projection.nonCurrentReasons.map((reason) => reason.code);
+  assert.ok(reasons.includes('SOURCE_POSITION_NOT_FOR_THIS_JOB'), reasons.join(', '));
+  // An inconsistency, NOT merely an older attempt: the labels agree with each other.
+  assert.equal(reasons.includes('SOURCE_MOVED'), false);
+  assert.match(
+    projection.nonCurrentReasons.map((r) => r.detail).join(' '),
+    /session\.api \(label 5, job 4\)/,
+  );
+});
+
+test('D1: mutating only the result position is refused as an inconsistency', () => {
+  const projection = projectDemoStatus(
+    input({ sourcePosition: { specRevision: SPEC_REVISION, sequences: { 'session.api': 5, 'session.ui': 7 } } }),
+  );
+  assert.equal(projection.current, false);
+  assert.deepEqual(projection.verifiedCheckIds, []);
+  const reasons = projection.nonCurrentReasons.map((reason) => reason.code);
+  assert.ok(reasons.includes('SOURCE_POSITION_NOT_FOR_THIS_JOB'));
+});
+
+test('D1: an absent or extra participant key in the result position is refused', () => {
+  const absent = projectDemoStatus(
+    input({ sourcePosition: { specRevision: SPEC_REVISION, sequences: { 'session.api': 4 } } }),
+  );
+  assert.equal(absent.current, false);
+  assert.ok(absent.nonCurrentReasons.some((r) => r.code === 'SOURCE_POSITION_NOT_FOR_THIS_JOB'));
+  assert.match(absent.nonCurrentReasons.map((r) => r.detail).join(' '), /omits job participant\(s\): session\.ui/);
+
+  const extra = projectDemoStatus(
+    input({
+      sourcePosition: {
+        specRevision: SPEC_REVISION,
+        sequences: { 'session.api': 4, 'session.ui': 7, 'session.mobile': 1 },
+      },
+    }),
+  );
+  assert.equal(extra.current, false);
+  assert.match(
+    extra.nonCurrentReasons.map((r) => r.detail).join(' '),
+    /names session\(s\) the job did not select: session\.mobile/,
+  );
+});
+
+test('D1: a revision mismatch or an invalid sequence number in the result position is refused', () => {
+  const revision = projectDemoStatus(
+    input({ sourcePosition: { specRevision: SPEC_REVISION + 1, sequences: { 'session.api': 4, 'session.ui': 7 } } }),
+  );
+  assert.equal(revision.current, false);
+  assert.ok(revision.nonCurrentReasons.some((r) => r.code === 'SOURCE_POSITION_NOT_FOR_THIS_JOB'));
+  assert.match(revision.nonCurrentReasons.map((r) => r.detail).join(' '), /approved revision/);
+
+  const invalid = projectDemoStatus(
+    input({
+      sourcePosition: { specRevision: SPEC_REVISION, sequences: { 'session.api': 4.5, 'session.ui': 7 } },
+    }),
+  );
+  assert.equal(invalid.current, false);
+  assert.match(invalid.nonCurrentReasons.map((r) => r.detail).join(' '), /non-negative safe integers/);
+});
+
+test('D1 control: an untouched, job-consistent position still verifies normally', () => {
+  const projection = projectDemoStatus(input());
+  assert.equal(projection.current, true, projection.nonCurrentReasons.map((r) => r.code).join(', '));
+  assert.equal(projection.state, 'current_passed');
+  assert.deepEqual(projection.verifiedCheckIds, ['check.email']);
+  assert.deepEqual(projection.coveredAcceptanceIds, ['ac.email']);
+  assert.deepEqual(projection.nonCurrentReasons, []);
+});
+
+test('D1: the latest admitted source is NOT bound to the job and is never rewritten', () => {
+  // currentIdentity.sourcePosition is EXPECTED to be ahead of the job. It must stay a
+  // separately supplied fact: still SOURCE_MOVED, never normalized into the job position.
+  const ahead: DemoSourcePosition = { specRevision: SPEC_REVISION, sequences: { 'session.api': 9, 'session.ui': 7 } };
+  const projection = projectDemoStatus(
+    input({ currentIdentity: { candidateDigest: DIGEST, attemptId: 'attempt.1', ordinal: 1, sourcePosition: ahead } }),
+  );
+  assert.equal(projection.current, false);
+  const reasons = projection.nonCurrentReasons.map((reason) => reason.code);
+  assert.ok(reasons.includes('SOURCE_MOVED'), 'a genuinely newer admitted source is still SOURCE_MOVED');
+  assert.equal(
+    reasons.includes('SOURCE_POSITION_NOT_FOR_THIS_JOB'),
+    false,
+    'the result position is consistent with its job; only the latest source moved',
+  );
+  // The result's own position is reported unchanged, not rewritten.
+  assert.deepEqual(projection.sourcePosition, POSITION);
+});
+
+test('the evidence-reference demo convention is deterministic and never carries raw output', () => {
+  // Decided convention: no supplied reference composes runner://<digest>/<attempt>/<check>.
+  // It identifies the stored evidence record; it asserts no log file, no endpoint and no
+  // provenance. Raw stdout/stderr must never be passed as `logs`.
+  const withoutLogs = projectDemoStatus(input());
+  assert.equal(withoutLogs.logsRef, null, 'no reference was supplied, so none is reported');
+  assert.equal(withoutLogs.current, true);
+  assert.deepEqual(withoutLogs.verifiedCheckIds, ['check.email'], 'a missing reference alone must not refuse');
+  const emitted = withoutLogs.analysis.findings;
+  assert.ok(Array.isArray(emitted));
+
+  const located = projectDemoStatus(
+    input({
+      result: {
+        candidateDigest: DIGEST,
+        attemptId: 'attempt.1',
+        status: 'passed',
+        checks: [{ checkId: 'check.email', result: 'passed', exitCode: 0 }],
+        logs: 'record://demo/attempt.1',
+      },
+    }),
+  );
+  assert.equal(located.logsRef, 'record://demo/attempt.1', 'a supplied bounded locator is used verbatim');
+  assert.equal(located.current, true);
+});

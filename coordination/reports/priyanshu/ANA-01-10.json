@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "5d331fa6344f6a554003887f96530f0b82826439",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Narrow correction of coordinator defect D1 in projectDemoStatus, plus the decided evidence-reference convention documented in source. D1 was reproduced first, against the compiled 5b09bd44 implementation and the committed fixtures/demo/example.json, using exactly the sequence C1 supplied: incrementing sourcePosition.sequences['session.api'] in BOTH the result label and the currentIdentity label produced current true, state current_passed, verifiedCheckIds [check.email], coveredAcceptanceIds [ac.email] and an EMPTY nonCurrentReasons, while job.participants and the supplied snapshots still named sequence 4. The cause is exactly as C1 diagnosed: positionsEqual compared two caller-supplied labels to each other, so a caller repeating the same mistake in both defeated the check entirely and the demo status went silently green. The fix adds sourcePositionBindingProblem, which derives the position from job.specRevision and the COMPLETE job.participants sessionId to sequence mapping and requires the supplied result label to match it exactly: same approved revision, same key set with neither absent nor extra participant keys, the same sequence for every participant, and non-negative safe integers throughout. Value comparison goes through the shared compareSourcePosition so this reuses the approved convention instead of adding a second freshness algorithm; the key-set and shape checks are explicit only so the refusal names what is wrong. It is refused as the new SOURCE_POSITION_NOT_FOR_THIS_JOB reason, an INCONSISTENCY rather than a stale attempt, and such a result verifies nothing and covers nothing with an explicit reason and no optimistic current_passed. currentIdentity.sourcePosition is deliberately NOT bound this way: it is the separately supplied latest admitted source, is expected to be ahead of the job, is only shape-checked, and is never normalized or rewritten into the job's older position, so the retained SOURCE_MOVED-before-a-new-attempt control still passes and the result's own position is still reported unchanged. The evidence-reference decision is now recorded verbatim in src/projection.ts: with no supplied reference the deterministic runner://<candidateDigest>/<attemptId>/<checkId> locator is kept, a missing log reference alone never turns an otherwise validated executed result into a refusal, the locator identifies the stored attempt and check evidence record under which C1 persists the raw runner result, and it asserts no log file, no retrieval endpoint and no execution provenance; logs and references stay distinct, so raw stdout or stderr or a logs object must never become evidenceRef or logsRef, and this is a demo convention with no global schema change and no new log service. Tests cover the D1 reproduction, a result-position-only mutation, the both-labels mutation, absent and extra participant keys, a revision mismatch, an invalid sequence number, an untouched control and the latest-source-ahead control, plus both halves of the reference convention. 159 tests pass with the prior 152 unchanged and none weakened, and build, typecheck, lint, validate_pack and git diff --check all exit 0 on Node 24.20.0. The published example is byte-identical, verified both by git status and by regenerating it from the corrected build and diffing, so no digest moved and C1 needs no rewiring.",
+  "changedPaths": [
+    "packages/analysis/src/projection.ts",
+    "packages/analysis/test/projection.test.ts",
+    "coordination/reports/priyanshu/ANA-01-10.md",
+    "coordination/reports/priyanshu/ANA-01-10.json",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md"
+  ],
+  "tests": [
+    {
+      "command": "node repro-d1.mjs against the compiled 5b09bd44 build and fixtures/demo/example.json (BEFORE the fix)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Defect reproduced exactly as C1 reported. With job participant sequences {session.api:4, session.ui:7} and a supplied result position of {session.api:5, session.ui:7}, the projection returned current true, state current_passed, verifiedCheckIds [check.email], coveredAcceptanceIds [ac.email] and nonCurrentReasons []. Reproduced before any code was changed."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/analysis test   (vitest run, Node 24.20.0, AFTER the fix)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "16 files, 159 passed / 0 failed. The 152 assertions C1 built and ran independently are unchanged and none was weakened; 7 were added for D1 and the reference convention."
+    },
+    {
+      "command": "D1 regression: both position labels advanced together",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Now current false, verifiedCheckIds [] and coveredAcceptanceIds [], refused as SOURCE_POSITION_NOT_FOR_THIS_JOB with the detail naming 'session.api (label 5, job 4)'. SOURCE_MOVED is asserted NOT to be raised, because the two labels agree with each other: this is an inconsistency, not an older attempt."
+    },
+    {
+      "command": "D1 regression: result position only, absent key, extra key, revision mismatch, invalid sequence",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Each refused as SOURCE_POSITION_NOT_FOR_THIS_JOB. The absent-key case names session.ui, the extra-key case names session.mobile, the revision case names the approved revision, and the non-integer sequence case reports the non-negative safe integer requirement."
+    },
+    {
+      "command": "retained controls: untouched position, and latest admitted source genuinely ahead",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The untouched control still yields current_passed with verifiedCheckIds [check.email], coveredAcceptanceIds [ac.email] and no reasons. The ahead-source control still yields SOURCE_MOVED and asserts SOURCE_POSITION_NOT_FOR_THIS_JOB is NOT raised, and that the result's own sourcePosition is reported unchanged rather than normalized into the job position."
+    },
+    {
+      "command": "evidence-reference convention test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A completed result with no supplied reference stays current with verifiedCheckIds [check.email], so a missing log reference alone does not refuse; logsRef is null because none was supplied. A supplied bounded record locator is reported verbatim. The convention is documented on evidenceRefFor including that raw stdout, stderr or a logs object must never become evidenceRef or logsRef."
+    },
+    {
+      "command": "regenerate fixtures/demo/example.json from the corrected build and diff against the committed file",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No difference, and git status reports the file unmodified. Both example positions were already job-consistent, so the output contract did not change and no digest moved; the example candidate digest b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8 still holds and C1 needs no rewiring."
+    },
+    {
+      "command": "pnpm -r --sequential build ; pnpm typecheck ; oxlint --deny-warnings packages/analysis",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All three exit 0 under the pinned toolchain, in the same controlled composite worktree detached at the pinned shared checkpoint 8a2565aa with only packages/analysis overlaid."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py ; git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both exit 0. Only packages/analysis and my own coordination files are touched; no root, schema or peer edit."
+    },
+    {
+      "command": "container execution, runner authentication and the database apply transaction",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Unchanged and out of scope for a pure function. This projection observes no container, so execution provenance stays caller-owned and unproven; final container proof is C2/C1."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "None new. The evidence-reference question from ANA-01-9 is answered and closed: the deterministic runner://<candidateDigest>/<attemptId>/<checkId> locator is kept when no reference is supplied, a missing log reference alone never refuses a validated executed result, the locator identifies the stored attempt and check evidence record and asserts no log file, endpoint or provenance, and raw stdout or stderr or a logs object must never become evidenceRef or logsRef. Documented in src/projection.ts as a demo convention with no global schema change.",
+    "apps/server migrate test is Windows-hostile (to Aditya, unchanged peer finding). It asserts a forward-slash migrations path while fileURLToPath yields a backslash on Windows, so 1 of 37 server tests fails at the pinned checkpoint independently of my package."
+  ],
+  "remaining": [
+    "Execution provenance and runner authentication: this projection observes no container and cannot establish either. Runner and server owned, unimplemented.",
+    "The database apply transaction that re-reads source, attempt and failure version: server owned and deliberately deferred. projectDemoStatus persists nothing and never marks a persisted Finding resolved.",
+    "ac.manual (authentication, persistence, audit, HTTP and browser interaction) has no approved check and needs real human and browser acceptance.",
+    "fixtures/demo/graph.json remains MY fixture expressing the dispatched bindings. The projection reads whatever approved graph it is given and has no fallback IDs, but a different real graph would change the published example digests.",
+    "A current_passed state means the mapped approved checks passed for exactly this candidate: not overall application correctness, not human approval, not a server authority or canStart decision."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Implementation 5d331fa6344f6a554003887f96530f0b82826439 was pushed to agent/priyanshu/w0 on the authorized remote https://github.com/Rohilalala/cocurrent-live as soon as it was green, and git ls-remote returned exactly that SHA. The report and memory commit follows it and its SHA is stated in the chat return. C1's reviewed checkpoint f0c8b9b0693e6864bf197da98aba4b93197f8f2b remains an ancestor: nothing was reset, rebased or rewritten. Only this branch was pushed: no main push, no force push, no new branch, no peer merge and no AI commit trailers. Verification used the same controlled composite method, a detached worktree at the pinned shared checkpoint 8a2565aa with only packages/analysis overlaid; its root pnpm-lock.yaml change stays local.",
+  "nextAction": "C1 can pull 5d331fa6 and keep its existing wiring: the export path, input shape and published example outputs and digests are unchanged, and the only behavioural difference is that an inconsistent result source position is now refused instead of reported as current verification. Await review."
+}
