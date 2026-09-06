@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "da290c04d538a6df3080a8b9925a9e903006fe82",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Correction dispatch FIX-02 on CMP-01 milestone 1, continued from reviewed implementation 611a850efbf759292bd2ca63ec61ab674d2bf001; baseCommit stays the original foundation. Verified branch and clean tree before editing; local HEAD was f51100a3d1059bacde0c727ab1ad34889ea6487f, the expected report HEAD 526851c plus one report-only commit recording the branch upload made after the review was written, and ls-remote already showed the branch at that SHA, so the CMP-01-02 checkpoint was already uploaded and no pre-push was required. R1, R2 and R3 are preserved and still pass; nothing was restarted. R4: every known omission previously left a capture eligible and buildSnapshot discarded the list, so a tracked source file replaced by binary bytes produced a schema-valid Snapshot with no entry for that path and, with identity and sequence held fixed, the same manifest hash as the unchanged capture, twice over. The root cause was classifying skipped paths by why they were skipped rather than by whether the omission carries meaning: determinism is a property of the refusal, relevance is a property of the path. Skipped paths are now split by scope into three classes. excluded is policy-excluded artifacts outside captured scope and has no eligibility effect, so a rebuilt dist or a changed tracked .env.local still leaves a capture usable. unsupported is relevant source inside captured scope that the pilot cannot represent, namely binary, oversize, symlink and submodule; its state is known so the capture stays complete, but the v0.2.0 Snapshot has no field to record the omission and an omitted path is indistinguishable from an unchanged one, so the capture is not eligible. refusals remains undetermined state and is neither complete nor eligible. complete and eligible are documented as distinct and neither is verification coverage. buildSnapshot refuses both blocking classes and names the offending paths, adding no unapproved wire property, encoding no omission as a deletion, fabricating no blob and never touching the sequence; this conservative refusal is deliberately stricter than the proposed contract. The emission tests were moved to a clean fixture via applyWorktreeACases(root, {unsupported: false}) rather than loosening the eligibility rule. Separately, per snapshot-contract-clarification-01, path and canonical key ordering moved to a Unicode code-point comparator: the previous default JavaScript comparison used UTF-16 code units, which places a non-BMP path before U+E000 to U+FFFF and would disagree with the server about manifest identity; a real BMP versus astral file fixture covers it. Adds 11 regressions for a total of 59 passing tests. The new coordinator diagnostic exits 1 against the reviewed SHA and 0 against the correction, and the original diagnostic still passes 3/3.",
+  "changedPaths": [
+    "apps/companion/proof/AGENTS.md",
+    "apps/companion/proof/README.md",
+    "apps/companion/proof/lib/capture.mjs",
+    "apps/companion/proof/lib/fixture.mjs",
+    "apps/companion/proof/run-proof.sh",
+    "apps/companion/proof/test/capture.test.mjs",
+    "apps/companion/proof/test/eligibility.test.mjs",
+    "apps/companion/proof/test/safety.test.mjs"
+  ],
+  "tests": [
+    {
+      "command": "node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 59, pass 59, fail 0. 48 preserved assertions plus 11 new: tracked src/alpha.ts replaced by binary, oversized and symlink content each naming the path in overlay.unsupported, reporting complete true with eligible false, and failing wire emission with code overlay_ineligible; two different unsupported contents no longer able to share the unchanged manifest hash because neither emits at all; a new untracked binary file surfaced rather than silently omitted; positive controls for an ordinary supported edit, an excluded build artifact plus changed tracked .env.local, and an executable-mode change, all of which still emit; and the code-point ordering fixture covering the comparator, a real BMP versus non-BMP path pair on disk, and canonical object-key ordering."
+    },
+    {
+      "command": "apps/companion/proof/run-proof.sh",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single reproduction entry point, now running all three suites: 59 tests pass, then both emitted snapshots validate against specs/protocol.schema.json#/$defs/Snapshot with allPassed true and negativeControlRejected true."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-jee-CMP-01-02-diagnostic.mjs $PWD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "New eligibility diagnostic, unmodified, allPassed true. The unchanged control still emits with manifestHash 62de02134ddf1cce577e4ffe08f86ac2a956442cfc85c66411aa61192193128e; both unsupported captures return emitted false with code overlay_ineligible; unchangedAndUnsupportedSameHash is false. Honest caveat: the script still prints differentUnsupportedContentsSameHash true, because neither unsupported capture emits a snapshot so it compares undefined with undefined; that field is now vacuous rather than a residual collision, and the script's own allPassed correctly depends only on non-emission."
+    },
+    {
+      "command": "git archive 611a850efbf759292bd2ca63ec61ab674d2bf001 into a temp dir; node <reviews>/aditya-jee-CMP-01-02-diagnostic.mjs <that dir>",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "Intentional reproduction against the reviewed SHA, which is unmodified in that checkout. allPassed false. unsupported1 was emitted true, eligible true, complete true, sourceEntry null, sourceLimitation {path src/alpha.ts, reason binary}, manifestHash 62de02134ddf1cce577e4ffe08f86ac2a956442cfc85c66411aa61192193128e. unchangedAndUnsupportedSameHash true and differentUnsupportedContentsSameHash true, confirming all three captures shared one manifest hash."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-jee-CMP-01-01-diagnostic.mjs $PWD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Original R1-R3 coordinator diagnostic, unmodified, still passes all three cases: no captured bytes or false deletions beneath the ancestor symlink, no false deletion on injected EIO, and an empty overlay fitting a 16-byte budget."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on this deliberately older foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true; 4 schemas, 5 fixtures, 22 typed requests, 49 negative controls. Run with this worktree's own virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-jee/CMP-01-03.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport schema with no errors."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD at the final report commit",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Explicit foundation-to-final-HEAD range is clean. A report-only commit cannot cite its own SHA, so the range is given in runnable form and the resulting HEAD is reported in the chat return."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite still absent: FND-01 has not landed, so there is no pnpm workspace, root manifest, lockfile or TypeScript configuration in this worktree. An absent command is not a pass."
+    },
+    {
+      "command": "Chokidar saved-event, atomic-save, dropped-event and 30s reconciliation timing tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of scope for this correction dispatch and not implemented. No watcher code exists in this commit."
+    },
+    {
+      "command": "Blob upload, snapshot submission sequencing, durable reconnect and IPC socket tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No transport, server or IPC code exists in this milestone. Deliberately not simulated: a mocked success response would prove nothing about capture."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Snapshot excluded, unsupported and refusals arrays (revision 3, supersedes revision 2; full text in coordination/reports/aditya-jee/CMP-01-03-CONTRACT-REQUEST.md). This revision withdraws revision 2's claim that all limitations leave a capture eligible, which the coordinator's diagnostic disproved. The arrays are now split by scope rather than by determinism: excluded (enum excluded_path) has no eligibility effect because those paths were never in scope; unsupported (enum baseline_symlink, binary, file_too_large, submodule, symlink) describes relevant source that could not be represented and must not be selected into a verification candidate unless the consumer's coverage model explicitly carries the omission, so it is never an unqualified green result and the omitted paths must reach coverage output rather than only a log; refusals (enum ancestor_not_directory, ancestor_symlink, changed_during_capture, directory_replaces_file, io_error, not_a_regular_file, permission_denied, read_error, unsafe_path) is never eligible. All three are included in manifest identity, use files[].path validation, sort by path then reason in Unicode code-point order, and constrain duplicates per (path, reason). Until approval the proof emits no unapproved field and instead refuses conservatively, which is stricter than the proposal.",
+    "Deletion mode semantics, unchanged and still pending from CMP-01-01-CONTRACT-REQUEST.md: files[].mode is required with enum 100644|100755 even when operation is delete and sha256 is null, but docs/SNAPSHOTS.md does not define its value, so two implementations can produce different manifestHash values for the same saved state. Proposes documenting it as the mode the path had in baseline B, which is what this implementation emits and what an earlier coordinator review recorded as the recommended direction."
+  ],
+  "remaining": [
+    "Fully race-safe during-read ancestor enforcement: Node exposes no portable openat or O_RESOLVE_BENEATH, so a directory swapped between the ancestor check and the open is narrowed by an O_NOFOLLOW descriptor plus a post-read dev/ino re-check, not eliminated. This is a disclosed limitation, not full confinement.",
+    "Emit-with-reduced-coverage for unsupported source once a schema can carry the omission; the current conservative refusal to emit is an interim measure and will need the consumer coverage rules approved alongside it.",
+    "A shared canonical-hash fixture with complete manifest fields, canonical text and expected digest, exercised by both producer and consumer, as snapshot-contract-clarification-01 requires; the proof's own generic canonicalizer is not a substitute for the shared hardened implementation.",
+    "Sequence and retry admission rules from snapshot-contract-clarification-01: strictly increasing new sequences with gaps allowed, exact-duplicate idempotency, same-sequence different-manifest conflict, lower unseen sequence not current, older retained identical retry never becoming current, crash between acceptance and acknowledgement, stale epoch refusal, and a sequence that continues across an epoch transition. None of these are implemented.",
+    "Chokidar v5 saved-file event handling: watch the resolved worktree root, filter .git, node_modules, .env variants, caches, build output and lead allowlist exclusions.",
+    "Atomic-save handling and write-settling; 300ms quiet-period debounce with a 2s maximum delay.",
+    "Dropped-event recovery and full reconciliation on startup, reconnect, every HEAD or branch transition, and every 30 seconds.",
+    "Capture-sequence recording and rescheduling after a changed_during_capture refusal; the bounded read retry exists but no reschedule loop does.",
+    "Fixture coverage for submodules (gitlink 160000) and baseline symlinks (120000), which are implemented and classified as unsupported but not yet exercised by a fixture.",
+    "Per-worktree local state: SQLite cache via better-sqlite3 under the ignored .cocurrent-local directory, with the outgoing sequence and exact manifest reserved and persisted before sending, not just the last acknowledged sequence.",
+    "Authenticated project-scoped blob upload, idempotent by digest, with upload completing before snapshot acceptance.",
+    "Durable reconnect and resume without duplicate state transitions, with reconciliation following every resume (PRD-09, gate G16).",
+    "Local IPC over a Unix domain socket with the shared operation envelope, local binding handshake, owner-only permissions, request deadlines and bounded messages; socket and cache binding still to be specified to Aditya and Satyam.",
+    "Epoch transition handling: refuse a stale epoch, mark old evidence historical, require reconciliation against the new baseline, and keep the session sequence monotonic across the transition.",
+    "Port apps/companion/proof pure functions to strict TypeScript and ESM once FND-01 lands, and replace the one git cat-file blob spawn per shared path with a single git cat-file --batch stream.",
+    "Full gates G08 and G09 acceptance in docs/TEST-PLAN.md; this milestone covers only their capture, safety, eligibility and isolation slices, not the atomic-save, dropped-event or reconnect scenarios."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local Git plus authorized upload to https://github.com/Rohilalala/cocurrent-live. Correction implementation commit da290c04d538a6df3080a8b9925a9e903006fe82 on branch agent/aditya-jee/w0, followed by a report-only commit with no implementation change; the final HEAD containing both is pushed with git push -u origin HEAD:refs/heads/agent/aditya-jee/w0 and verified with git ls-remote origin refs/heads/agent/aditya-jee/w0 before upload is reported. Existing origin already targets that exact repository, so no remote was added or changed. Branch agent/aditya-jee/w0 only: no main push, no force push, no history rewrite, no merge of another branch. The exact final pushed SHA and the ls-remote result are given in the chat return, because a report-only commit cannot cite its own SHA. The previous checkpoint was already uploaded at f51100a3d1059bacde0c727ab1ad34889ea6487f before this correction began.",
+  "nextAction": "Wait for coordinator review of the R4 correction and the revision-3 contract proposal. Do not start CMP-02, the Chokidar watcher or transport work, and do not import Aditya's bootstrap. Upload is source transport, not acceptance."
+}

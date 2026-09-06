@@ -86,6 +86,21 @@ Verified commands and exits:
 ## Open contract requests (pending Aditya)
 CMP-01-02-CONTRACT-REQUEST.md (revision 2, supersedes request 1): two arrays `limitations` + `refusals` on Snapshot, in manifest identity, with the five review points reconciled (baseline_symlink included; path validation; path-then-reason ordering; per-(path,reason) duplicates; explicit eligibility). Request 2 (deletion `mode` = baseline B mode) unchanged in CMP-01-01-CONTRACT-REQUEST.md. Nothing in `specs/**` edited.
 
+## Correction FIX-02 result (COMPLETE, submitted for review)
+Correction commit: `da290c04d538a6df3080a8b9925a9e903006fe82`. Prior reviewed impl `611a850`; started from local HEAD `f51100a` (= expected report HEAD `526851c` + my upload-record commit). baseCommit stays `460da92`.
+Coordinator VERIFIED R1-R3 fixed. One new defect R4, now corrected.
+- R4: ALL known omissions left `eligible: true` and buildSnapshot discarded them. A tracked source file turned binary vanished from a schema-valid Snapshot whose manifestHash MATCHED the unchanged capture, twice over. Root cause: classified skips by WHY (deterministic vs unknown) instead of by WHETHER THE OMISSION CARRIES MEANING. Determinism is a property of the refusal; relevance is a property of the path.
+- Fix: three classes split by SCOPE. `excluded` (policy-excluded artifacts, no eligibility effect) / `unsupported` (relevant source we can't represent: binary, file_too_large, symlink, submodule, baseline_symlink -> complete TRUE, eligible FALSE) / `refusals` (state unknown -> both false).
+- `complete` != `eligible`. complete = state determined everywhere examined. eligible = wire Snapshot can carry full meaning. NEITHER is verification coverage.
+- Emission tests moved to a clean fixture `applyWorktreeACases(root, {unsupported:false})`. NEVER loosen eligibility to make an emission test pass.
+- Separately, from snapshot-contract-clarification-01: my sorting used JS default (UTF-16 code units). Real identity bug — U+FFFD (65533) must precede U+1F600 (128512) but UTF-16 compares surrogate 0xD83D (55357) and reverses. Added `compareCodePoints`, applied to candidates, all 4 result arrays and canonicalJson keys, plus a real BMP-vs-astral file fixture.
+
+Verified commands/exits: 59/59 tests; `run-proof.sh` 0; NEW diagnostic 0 on corrected and **1 on reviewed SHA 611a850** (reproduced: allPassed false, unchangedAndUnsupportedSameHash true); ORIGINAL diagnostic still 3/3; validate_pack / simulate_graph / validate_schemas 0; report validates against AgentReport; `git diff --check 460da92 HEAD` 0. `pnpm` still not_run.
+Caveat to remember: new diagnostic still prints `differentUnsupportedContentsSameHash: true` — it compares `undefined === undefined` since neither emits. Vacuous, NOT a residual collision.
+
+## Contract proposal history (mine)
+rev1 CMP-01-01 (single `limitations`) -> rev2 CMP-01-02 (limitations+refusals, claimed all limitations eligible) -> **rev3 CMP-01-03 WITHDRAWS that claim**; splits by scope into excluded/unsupported/refusals with explicit consumer eligibility rules (unsupported = not candidate-eligible unless coverage explicitly carries the omission; never unqualified green). Request 2 (deletion `mode` = baseline B mode) unchanged since rev1, still pending. Never edited `specs/**`.
+
 ## Source transport (CHANGED 2026-09-06 by explicit user instruction)
 Push is now AUTHORIZED for my own branch. Remote `origin` verified as `https://github.com/Rohilalala/cocurrent-live.git`.
 Standing rule for every future iteration: commit assigned changes + tests + reports + memory, then

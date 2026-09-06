@@ -86,3 +86,38 @@ identical to local HEAD; the local `origin/` ref agreed after fetch. Remote `mai
 Standing rule from here: one branch for all corrections, commit then push every iteration, verify the remote
 ref against local HEAD before reporting success. Upload is not acceptance; still waiting on coordinator review
 before any new milestone.
+
+## 2026-09-06 — CMP-01 milestone 1 correction FIX-02 — READY_FOR_REVIEW (milestone only)
+
+Foundation `460da92`, branch `agent/aditya-jee/w0`. Continued from reviewed implementation `611a850`;
+local HEAD at start was `f51100a`, which is the dispatch's expected `526851c` plus my upload-record commit
+made after the review was written. `ls-remote` already showed the branch at `f51100a`, so the previous
+checkpoint was already uploaded and no pre-push was needed. Correction implementation `da290c04d538a6df3080a8b9925a9e903006fe82`.
+
+R1-R3 were verified fixed by the coordinator and are preserved; nothing restarted.
+
+R4 corrected. The lesson worth keeping: I classified skipped paths by *why* they were skipped, deterministic
+versus unknown, when the question that actually matters is *whether the omission carries meaning*.
+Determinism is a property of the refusal; relevance is a property of the path. A tracked file turned binary
+is deterministic and highly relevant, and under the old rule it vanished from a snapshot whose manifest hash
+matched the unchanged capture. Now split by scope: `excluded` harmless, `unsupported` complete-but-ineligible,
+`refusals` neither. `complete` and `eligible` are documented as distinct, and neither is coverage.
+
+Resisted the tempting shortcut: the emission tests failed once worktree A became ineligible, and the easy fix
+would have been to relax the eligibility rule. Split the fixture instead
+(`applyWorktreeACases(root, {unsupported:false})`), which is what the review asked for.
+
+Also fixed a latent identity bug found in the required reading rather than in the finding: my sorting used
+JavaScript's default string comparison, which orders by UTF-16 code unit and reverses a non-BMP path against
+U+E000..U+FFFF. Added `compareCodePoints` and a real BMP-versus-astral file fixture, per
+snapshot-contract-clarification-01. Reported separately from R4 so the provenance stays clear.
+
+Contract proposal revision 3 **withdraws** revision 2's claim that all limitations grant eligibility. Being
+explicit that I got that wrong, rather than quietly rewriting it.
+
+Evidence: 59/59 tests; run-proof exit 0; new diagnostic exit 1 on the reviewed SHA and exit 0 on the
+correction; original diagnostic still 3/3; validate_pack, simulate_graph, validate_schemas exit 0; report
+validates against the real AgentReport schema; foundation-to-final-HEAD whitespace check exit 0. `pnpm`
+remains not_run.
+
+Next: wait for coordinator review. No CMP-02, watcher or transport work. Upload is transport, not acceptance.
