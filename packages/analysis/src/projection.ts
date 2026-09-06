@@ -120,6 +120,11 @@ export type DemoNonCurrentReason =
   | 'SOURCE_MOVED'
   | 'PROFILE_NOT_FOR_THIS_JOB'
   | 'PARTICIPANTS_NOT_SELECTED'
+  /**
+   * The supplied result position does not describe the dispatched job. An inconsistency,
+   * not a stale attempt: the position a result describes is exactly what the job selected.
+   */
+  | 'SOURCE_POSITION_NOT_FOR_THIS_JOB'
   | 'EVIDENCE_REFUSED';
 
 export type DemoState =
@@ -171,6 +176,105 @@ function positionsEqual(left: DemoSourcePosition, right: DemoSourcePosition): bo
   return compareSourcePosition(left, right) === 'same';
 }
 
+/**
+ * The source position the DISPATCHED JOB actually describes.
+ *
+ * Derived from `job.specRevision` and the complete `job.participants` session-to-sequence
+ * mapping, and from nothing else. This is the only position in this module that is a
+ * derived fact rather than a caller-supplied label.
+ */
+function jobSourcePosition(job: RunnerJob): DemoSourcePosition {
+  const sequences: Record<string, number> = {};
+  for (const participant of job.participants) sequences[participant.sessionId] = participant.sequence;
+  return { specRevision: job.specRevision, sequences };
+}
+
+/** Shape problems in a caller-supplied position. A label with a bad number is not a position. */
+function positionShapeProblem(position: DemoSourcePosition, where: string): string | null {
+  if (!Number.isSafeInteger(position.specRevision)) {
+    return where + ' specRevision must be a safe integer';
+  }
+  if (typeof position.sequences !== 'object' || position.sequences === null || Array.isArray(position.sequences)) {
+    return where + ' sequences must be an object mapping sessionId to sequence';
+  }
+  const bad = Object.entries(position.sequences).filter(
+    ([, sequence]) => !Number.isSafeInteger(sequence) || (sequence as number) < 0,
+  );
+  if (bad.length > 0) {
+    return where + ' sequences must be non-negative safe integers; bad entries: ' + bad.map(([id]) => id).join(', ');
+  }
+  return null;
+}
+
+/**
+ * Bind the RESULT's supplied source position to the job it claims to describe.
+ *
+ * This exists because comparing `sourcePosition` only against
+ * `currentIdentity.sourcePosition` compares two CALLER-SUPPLIED LABELS to each other: a
+ * caller that advances the same session in both labels satisfies that comparison while the
+ * job and the supplied snapshots still name the old sequence, and the result is reported as
+ * current verification. Coordinator defect D1, reproduced against the published example
+ * before this check existed.
+ *
+ * The position a result describes is not a matter of opinion: it is exactly what the
+ * dispatched job selected. So the supplied label must match the derived position exactly —
+ * same approved revision, same set of session keys with neither absent nor extra, and the
+ * same sequence for every one. Anything else is an INCONSISTENCY, not a stale attempt, and
+ * it verifies and covers nothing.
+ *
+ * `currentIdentity.sourcePosition` is deliberately NOT bound this way. It is the separately
+ * supplied latest admitted source and is expected to be ahead of the job; it is never
+ * normalized or rewritten into the job's older position.
+ */
+function sourcePositionBindingProblem(input: ProjectDemoStatusInput): string | null {
+  const shape = positionShapeProblem(input.sourcePosition, 'result sourcePosition');
+  if (shape !== null) return shape;
+
+  const derived = jobSourcePosition(input.job);
+  if (input.sourcePosition.specRevision !== derived.specRevision) {
+    return (
+      'result sourcePosition claims approved revision ' +
+      String(input.sourcePosition.specRevision) +
+      ' but the dispatched job is bound to revision ' +
+      String(derived.specRevision)
+    );
+  }
+
+  const supplied = new Set(Object.keys(input.sourcePosition.sequences));
+  const expected = new Set(Object.keys(derived.sequences));
+  const absent = [...expected].filter((id) => !supplied.has(id)).toSorted();
+  const extra = [...supplied].filter((id) => !expected.has(id)).toSorted();
+  if (absent.length > 0) {
+    return 'result sourcePosition omits job participant(s): ' + absent.join(', ');
+  }
+  if (extra.length > 0) {
+    return 'result sourcePosition names session(s) the job did not select: ' + extra.join(', ');
+  }
+
+  // Values are compared through the shared relation, so this reuses the approved
+  // convention rather than becoming a second freshness algorithm.
+  if (compareSourcePosition(input.sourcePosition, derived) !== 'same') {
+    const drifted = [...expected]
+      .filter((id) => input.sourcePosition.sequences[id] !== derived.sequences[id])
+      .toSorted();
+    return (
+      'result sourcePosition disagrees with the sequence the dispatched job selected for session(s): ' +
+      drifted
+        .map(
+          (id) =>
+            id +
+            ' (label ' +
+            String(input.sourcePosition.sequences[id]) +
+            ', job ' +
+            String(derived.sequences[id]) +
+            ')',
+        )
+        .join(', ')
+    );
+  }
+  return null;
+}
+
 /** Acceptance ids the approved graph declares but the approved profile maps to no check. */
 function unverifiedAcceptanceIds(graph: ApprovedGraph, profile: CheckProfile): string[] {
   const mapped = new Set(profile.commands.flatMap((command) => command.acceptanceIds));
@@ -180,18 +284,27 @@ function unverifiedAcceptanceIds(graph: ApprovedGraph, profile: CheckProfile): s
 }
 
 /**
- * A locator for one check's output.
+ * A locator for one check's stored evidence record. DEMO CONVENTION, decided by the
+ * coordinator.
  *
- * The shared validator requires a COMPLETED check row to carry a non-empty `evidenceRef`,
- * so a caller that reports no log pointer would otherwise have every completed result
- * refused for a reason that has nothing to do with what the check found.
+ * The shared validator requires a COMPLETED check row to carry a non-empty `evidenceRef`.
+ * A missing log reference alone must NOT turn an otherwise validated executed result into
+ * a refusal, so when no reference is supplied this composes the deterministic locator
  *
- * When the caller supplies `logs`, that value is used verbatim. Otherwise a canonical
- * locator is composed from identity the caller already supplied — the candidate digest,
- * the attempt id and the check id — and from nothing else. This is NOT filling in a
- * missing server fact: no clock, array position, `graph.baseRevision` or arbitrary hash is
- * involved, and the shared contract defines this field as a caller-supplied pointer that
- * is "a pointer, never provenance". It asserts nothing about what ran.
+ *     runner://<candidateDigest>/<attemptId>/<checkId>
+ *
+ * from identity the caller already supplied and from nothing else. No clock, array
+ * position, `graph.baseRevision` or arbitrary hash is involved.
+ *
+ * WHAT IT MEANS. It identifies the stored attempt/check evidence record, under which C1
+ * persists the raw actual runner result. It does NOT assert that a separate log file or an
+ * HTTP retrieval endpoint exists, and it never establishes execution provenance.
+ *
+ * LOGS AND REFERENCES ARE DISTINCT. `result.logs` is a bounded record LOCATOR that C1's
+ * integration wrapper supplies deliberately. Raw stdout, stderr or a logs object must never
+ * be passed here and must never become `evidenceRef` or `logsRef`; the raw output stays in
+ * the server result. This is a demo convention only: no global schema change and no new log
+ * service.
  */
 function evidenceRefFor(result: DemoRunnerResult, checkId: string): string {
   if (result.logs !== undefined && result.logs.length > 0) return result.logs;
@@ -299,6 +412,11 @@ function identityRefusals(input: ProjectDemoStatusInput): { code: DemoNonCurrent
     );
   }
 
+  // Bind the RESULT's position to the job independently, before any label-to-label
+  // comparison. Without this, two matching caller labels are enough to claim currency.
+  const binding = sourcePositionBindingProblem(input);
+  if (binding !== null) add('SOURCE_POSITION_NOT_FOR_THIS_JOB', binding);
+
   const current = input.currentIdentity;
   if (current === null) {
     add(
@@ -313,6 +431,10 @@ function identityRefusals(input: ProjectDemoStatusInput): { code: DemoNonCurrent
   if (current.attemptId !== input.result.attemptId) {
     add('NOT_THE_CURRENT_ATTEMPT', 'a newer attempt has been prepared for this candidate');
   }
+  // The latest admitted source is a separately supplied fact and is EXPECTED to be ahead of
+  // the job, so it is shape-checked but never bound to the job and never rewritten.
+  const currentShape = positionShapeProblem(current.sourcePosition, 'currentIdentity sourcePosition');
+  if (currentShape !== null) add('IDENTITY_INCONSISTENT', currentShape);
   if (!isOrdinal(current.ordinal)) {
     add('IDENTITY_INCONSISTENT', 'the current ordinal must be a positive safe integer assigned by the server');
   } else if (isOrdinal(input.ordinal) && input.ordinal !== current.ordinal) {
