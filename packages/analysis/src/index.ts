@@ -1,19 +1,24 @@
 /**
  * Public surface of @cocurrent/analysis.
  *
- * Everything exported here is a pure function or a type. The package deliberately has no
- * dependency, no transport import and no filesystem access, so packages/analysis can be
- * exercised before apps/server, apps/runner and the FND-01 workspace bootstrap exist.
+ * Everything exported here is a pure function or a type. The package has no transport
+ * import, no filesystem access and no clock; its only dependency is @cocurrent/contracts,
+ * which supplies the approved shared identity, evidence and clearance contracts.
+ *
+ * Shared types are re-exported through ./types.js so a consumer of this package does not
+ * have to guess which of two packages owns `ExecutionEvidence`. There is exactly one
+ * definition and it is the shared one.
  */
 export type {
   AnalysisResult,
   ApprovedGraph,
   CandidateInputs,
   CandidateStatus,
-  CheckExecutionEvidence,
   CheckOutcome,
+  CheckProfile,
   DeclaredScope,
   EdgeType,
+  ExecutionEvidence,
   Finding,
   GraphEdge,
   GraphNode,
@@ -21,45 +26,60 @@ export type {
   IgnoredEvidenceReason,
   NodeKind,
   RejectedEvidence,
+  RunnerJob,
+  RunnerJobParticipant,
   SnapshotSummary,
-} from './types.ts';
+} from './types.js';
 
-export { ANALYSIS_NOT_PROVEN, classify } from './classify.ts';
-export { MAX_PATHS_PER_FINDING, bindFinding, dedupeFindings, reconcileFindings, sortFindings } from './findings.ts';
-export type { FindingDraft, ReconcileContext } from './findings.ts';
-export { currentSnapshotHashes, evidenceCurrency, ignoredEvidence } from './evidence.ts';
+export { ANALYSIS_NOT_PROVEN, classify } from './classify.js';
+export {
+  MAX_PATHS_PER_FINDING,
+  bindFinding,
+  candidateRef,
+  dedupeFindings,
+  reconcileFindings,
+  sortFindings,
+} from './findings.js';
+export type {
+  ClearanceRefusalCode,
+  FindingDraft,
+  ReconcileContext,
+  ReconcileResult,
+  RefusedClearance,
+} from './findings.js';
+export { currentSnapshotHashes, evidenceCurrency, ignoredEvidence } from './evidence.js';
+export type { CurrencyContext, EvidenceCurrency } from './evidence.js';
 export {
   assertConsistentEvidence,
   evidenceAuthority,
   evidenceProblems,
   verificationEligibility,
-} from './consistency.ts';
+} from './consistency.js';
 export type {
   EvidenceAuthority,
   EvidenceProblem,
-  EvidenceProblemCode,
+  LocalEvidenceProblemCode,
   VerificationEligibility,
-} from './consistency.ts';
-export type { CurrencyContext, EvidenceCurrency } from './evidence.ts';
+} from './consistency.js';
 export {
   contractsMatchingFile,
   indexGraph,
   mappedConsumerIds,
   mappedProviderIds,
   nodesMatchingFile,
-} from './graph.ts';
-export type { GraphIndex, GraphPathProblem } from './graph.ts';
+} from './graph.js';
+export type { GraphIndex, GraphPathProblem } from './graph.js';
 export {
   AnalysisInputError,
   parseApprovedGraph,
   parseCandidateInputs,
-  parseCheckExecutionEvidence,
   parseDeclaredScope,
+  parseExecutionEvidence,
   parseGraphEdge,
   parseGraphNode,
   parseSnapshotSummary,
-} from './input.ts';
-export { CanonicalError, canonicalJson, findingId, sha256Hex } from './canonical.ts';
-export type { CanonicalValue } from './canonical.ts';
-export { matchesPattern, parseFilePath, parsePathPattern, patternsOverlap, sortUnique } from './paths.ts';
-export type { PathParse, PathPattern, PathProblemCode } from './paths.ts';
+} from './input.js';
+export { CanonicalError, FINDING_ID_HASH_LENGTH, canonicalJson, findingId, sha256Hex } from './canonical.js';
+export type { CanonicalValue } from './canonical.js';
+export { matchesPattern, parseFilePath, parsePathPattern, patternsOverlap, sortUnique } from './paths.js';
+export type { PathParse, PathPattern, PathProblemCode } from './paths.js';

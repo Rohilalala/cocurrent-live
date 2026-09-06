@@ -147,7 +147,7 @@
         "ignoredEvidence": [],
         "rejectedEvidence": [
           {
-            "candidateId": "c.setup",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "code": "NON_FINAL_STATUS"
           }
         ],
@@ -181,7 +181,7 @@
         "ignoredEvidence": [],
         "rejectedEvidence": [
           {
-            "candidateId": "c.bogus",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "code": "INCONSISTENT_EVIDENCE"
           }
         ],
@@ -215,7 +215,7 @@
         "ignoredEvidence": [],
         "rejectedEvidence": [
           {
-            "candidateId": "c.queued",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "code": "INCONSISTENT_EVIDENCE"
           }
         ],
@@ -240,7 +240,7 @@
         "findings": [],
         "ignoredEvidence": [
           {
-            "candidateId": "c.stale",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "reason": "SNAPSHOT_SET_MISMATCH"
           }
         ],
@@ -266,7 +266,7 @@
         "findings": [],
         "ignoredEvidence": [
           {
-            "candidateId": "c.oldrev",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "reason": "SPEC_REVISION_MISMATCH"
           }
         ],
@@ -292,7 +292,7 @@
         "findings": [],
         "ignoredEvidence": [
           {
-            "candidateId": "c.otherprofile",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "reason": "PROFILE_DIGEST_MISMATCH"
           }
         ],
@@ -318,7 +318,7 @@
         "findings": [],
         "ignoredEvidence": [
           {
-            "candidateId": "c.otherimage",
+            "candidateDigest": "79cb26b74c351dca4599a0d8c611352380e2faff6e30f48dd6bf48f3ac4c9324",
             "reason": "RUNNER_IMAGE_MISMATCH"
           }
         ],
@@ -335,56 +335,56 @@
     },
     {
       "caseId": "identity.unchecked-runner-image",
-      "title": "Without an approved image digest the image is not compared and the gap is disclosed",
+      "title": "A runner image identity that is not a resolved digest is refused, never assumed to match",
       "kind": "classify",
       "file": "cases/identity.unchecked-runner-image.json",
       "executedHere": true,
       "expectedLocal": {
-        "verifiedCheckIds": [
-          "check.email"
-        ],
+        "verifiedCheckIds": [],
         "findings": [],
-        "ignoredEvidence": [],
-        "rejectedEvidence": [],
-        "identityGapsContain": [
-          "runnerImageDigest of candidate c.noimage was not compared"
-        ],
-        "unmappedPaths": []
+        "unmappedPaths": [],
+        "identityGaps": [],
+        "inputRefusal": {
+          "code": "MUTABLE_IMAGE_REFERENCE",
+          "path": "/job",
+          "detailContains": "a tag is not an immutable identity"
+        }
       },
       "upstreamGate": {
-        "status": "pending",
-        "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
-        "requirement": "Supply the approved profile image digest with every classification, or refuse the evidence upstream. Analysis cannot resolve candidate, profile or image identity by itself.",
-        "executedHere": false,
-        "notExecutedBy": "packages/analysis",
-        "evidenceAcceptedHere": false
+        "status": "closed",
+        "owner": null,
+        "requirement": null,
+        "executedHere": true,
+        "closedBy": "the shared candidate identity contracts adopted at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+        "note": "This gate is closed and EXECUTED here. The approved image identity in this case is the mutable tag runner:latest, and the shared runnerJobProblems refuses it at the INPUT boundary, so no evidence under that job is ever classified: there is no uncompared image left to disclose as a gap. It closes an identity gate only. Execution provenance stays unimplemented and is not claimed: matching a digest proves the runner was configured with the approved identity, never that the image with that digest ran."
       }
     },
     {
       "caseId": "identity.session-order-vs-hash-order",
-      "title": "Session-ID ordering is not bare-hash ordering; the local comparison is a multiset",
+      "title": "Snapshot hashes in bare-hash order are refused, not silently reordered",
       "kind": "classify",
       "file": "cases/identity.session-order-vs-hash-order.json",
       "executedHere": true,
       "expectedLocal": {
-        "verifiedCheckIds": [
-          "check.email"
-        ],
+        "verifiedCheckIds": [],
         "findings": [],
-        "ignoredEvidence": [],
-        "rejectedEvidence": [],
-        "identityGapsContain": [
-          "not in the canonical session-ID order"
+        "ignoredEvidence": [
+          {
+            "candidateDigest": "341f33154dfbd24ccb6d49db978276dfb6a38e2a551974ebfa38688c460c6cee",
+            "reason": "SNAPSHOT_ORDER_MISMATCH"
+          }
         ],
-        "unmappedPaths": []
+        "rejectedEvidence": [],
+        "unmappedPaths": [],
+        "identityGaps": []
       },
       "upstreamGate": {
-        "status": "pending",
-        "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
-        "requirement": "docs/VERIFICATION.md orders snapshot hashes by session ID. The authoritative producer must construct the candidate in that order; a received identity that is not in canonical order must be refused and rebuilt as a NEW, correctly identified candidate, never silently reordered while keeping its old candidate id. This record passes the local multiset comparison and is disclosed as an identity gap; it is NOT a fully valid candidate and remains deliberately non-conformant until upstream enforcement exists. Analysis does not enforce the order, and the schema uniqueItems constraint and the documented ordering rule are compatible: no schema change is requested.",
-        "executedHere": false,
-        "notExecutedBy": "packages/analysis",
-        "evidenceAcceptedHere": false
+        "status": "closed",
+        "owner": null,
+        "requirement": null,
+        "executedHere": true,
+        "closedBy": "the shared candidate identity contracts adopted at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+        "note": "This gate is closed and EXECUTED here because the enforcing implementation now runs in this package: evidenceCurrency compares against the server-resolved RunnerJob using the shared helpers. It closes an identity gate only. Execution provenance remains unimplemented and is not claimed."
       }
     },
     {
@@ -413,19 +413,24 @@
         ],
         "currentRejectedEvidence": [
           {
-            "candidateId": "c.partial",
+            "candidateDigest": "e8036f1e3fc34999fb1a0707c5dcd4e532732f8208d6a0379b2344c19f983d70",
             "code": "COVERAGE_LIMITED"
           }
         ],
-        "mustNotContainState": "resolved"
+        "mustNotContainState": "resolved",
+        "identityGaps": [],
+        "clearanceRefusalCodes": [
+          "COVERAGE_LIMITED",
+          "PARTICIPANTS_DROPPED"
+        ]
       },
       "upstreamGate": {
-        "status": "pending",
-        "owner": "aditya (shared contracts) with aditya-2 (apps/runner)",
-        "requirement": "No attempt or coverage identity exists that could prove a later pass covers the participant set of an earlier failure, so such evidence stays non-resolving. Freezing attemptId plus the included session-id to snapshot-hash pairs would let a coverage proof be decided upstream.",
-        "executedHere": false,
-        "notExecutedBy": "packages/analysis",
-        "evidenceAcceptedHere": false
+        "status": "closed",
+        "owner": null,
+        "requirement": null,
+        "executedHere": true,
+        "closedBy": "the shared per-persisted-failure clearance decision adopted at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+        "note": "The enforcing implementation is the shared decideFailureClearing, reached through matchFailureClearances, and this case executes it: the clearance is REFUSED and the prior failure is preserved. Persisting that outcome inside a transaction that re-reads source, attempt and failure version is server work and is NOT implemented or claimed here."
       }
     },
     {
@@ -448,7 +453,8 @@
           }
         ],
         "currentRejectedEvidence": [],
-        "mustNotContainState": "resolved"
+        "mustNotContainState": "resolved",
+        "identityGaps": []
       },
       "upstreamGate": {
         "status": "none",
@@ -475,7 +481,8 @@
           }
         ],
         "currentRejectedEvidence": [],
-        "expectSingleRecordPerIdentifier": true
+        "expectSingleRecordPerIdentifier": true,
+        "identityGaps": []
       },
       "upstreamGate": {
         "status": "none",
@@ -499,20 +506,24 @@
             "idPrefix": "test.failed",
             "category": "test",
             "severity": "blocking",
-            "state": "resolved",
+            "state": "historical",
             "revision": 3
           }
         ],
         "currentRejectedEvidence": [],
-        "localBehaviourIsNotTheTarget": true
+        "identityGaps": [],
+        "clearanceRefusalCodes": [
+          "STALE_ATTEMPT"
+        ],
+        "note": "Before the shared clearance decision was adopted, a delayed same-revision pass RESOLVED this failure and the corpus recorded that as localBehaviourIsNotTheTarget. The server-assigned attempt ordinal now reaches reconciliation, the shared decision refuses the stale attempt, and the failure is preserved as historical instead. That state change is the gate closing."
       },
       "upstreamGate": {
-        "status": "pending",
-        "owner": "aditya (apps/server)",
-        "requirement": "The delayed revision-3 pass resolves the revision-3 failure locally because ReconcileContext carries no observation ordering. Until a monotonic observation token is agreed, apps/server must serialise reconciliation per project and discard this obsolete call. atRevision alone does not prevent a same-revision race and no wall-clock timestamp was invented here.",
-        "executedHere": false,
-        "notExecutedBy": "packages/analysis",
-        "evidenceAcceptedHere": false
+        "status": "closed",
+        "owner": null,
+        "requirement": null,
+        "executedHere": true,
+        "closedBy": "the shared per-persisted-failure clearance decision adopted at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+        "note": "The enforcing implementation is the shared decideFailureClearing, reached through matchFailureClearances, and this case executes it: the clearance is REFUSED and the prior failure is preserved. Persisting that outcome inside a transaction that re-reads source, attempt and failure version is server work and is NOT implemented or claimed here."
       }
     }
   ],
@@ -535,11 +546,6 @@
       "reconcile.cross-revision-same-id-replacement",
       "reconcile.same-revision-delayed-observation"
     ],
-    "pendingUpstream": [
-      "identity.unchecked-runner-image",
-      "identity.session-order-vs-hash-order",
-      "coverage.excluded-cannot-clear-broader-failure",
-      "reconcile.same-revision-delayed-observation"
-    ]
+    "pendingUpstream": []
   }
 }

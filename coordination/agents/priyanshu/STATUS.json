@@ -3,19 +3,14 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "3c095c1a236deae7ec4bf78b101958e7bfd5fdb9",
+  "headCommit": "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 interface review (documentation only)",
-  "nextAction": "Await the accepted shared-baseline adoption dispatch; adopt no shared interface, and settle the two named decisions plus the assigned F5/F6 repairs first.",
+  "lastCheckpoint": "2026-09-06 controlled shared-contract integration (ANA-01-8)",
+  "nextAction": "Await coordinator review of the controlled integration checkpoint. Do not write packages/context without an explicit coordinator ownership decision.",
   "uncommittedPaths": [],
-  "blockers": [
-    "BLOCKED_ON_NAMED_DECISION: the encoding of a partially covering attempt; my coverage-limited incomplete rule and the shared NO_EXECUTION_STATES rule leave no legal representation.",
-    "BLOCKED_ON_NAMED_DECISION: workspace toolchain; root engines >=24.20.0 <25 excludes the only local runtime v25.5.0, and the test runner choice is unresolved.",
-    "Assigned and still open upstream: the F5 mapping-authority repair and the F6 included-participant coverage repair. COVERAGE_LIMITED stays the safe fallback until F6 lands.",
-    "No Node 24 runtime and no workspace toolchain here, so the adoption verification sequence cannot run locally even after a dispatch."
-  ],
-  "milestone": "Analysis-owner interface review of the shared evidence boundary. Documentation only: no source or fixture changed and the owned suite was not re-run; accepted b151386 evidence stands at 113 passing tests.",
-  "pushedBranchSha": "7060a5f0d2fa20d8570be6c77cbb43a3a66696d6",
+  "blockers": [],
+  "milestone": "Adopted the pinned shared checkpoint 8a2565aa: server-resolved RunnerJob and approved CheckProfile identity with element-wise ordering and image enforcement, per-persisted-failure clearance through the shared matchFailureClearances, authoritative coverage separated from observations, golden finding-id vectors pinned before the encoder swap, and the Node 24 / pnpm / Vitest toolchain. 132 tests pass; build, typecheck and lint exit 0.",
+  "pushedBranchSha": "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
     "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
@@ -23,7 +18,8 @@
     "2371c6c7d940faeb0ec644108df70468c9c533fe",
     "d23fc9cf2ebff9afddbb776a84da81a61e467aee",
     "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
-    "b151386125eb5c4b2a99a0dd05b659d653040fcd"
+    "b151386125eb5c4b2a99a0dd05b659d653040fcd",
+    "d5043e2b191fb4478a55c25a8cea60eeb6848bb9"
   ],
   "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json",
   "withdrawnContractRequests": [
@@ -33,12 +29,27 @@
   "trustedCheckFixture": "packages/analysis/fixtures/trusted-check/index.json",
   "trustedAcceptanceScenario": "packages/analysis/fixtures/account/scenario.ts",
   "interfaceReview": "coordination/reports/priyanshu/ANA-01-7-interface-review.md",
+  "pushedBranchShaNote": "Verified with git ls-remote origin refs/heads/agent/priyanshu/w0 immediately after the implementation push. This field previously read 7060a5f0d2fa20d8570be6c77cbb43a3a66696d6, an early checkpoint, and was stale through several iterations. It names the TESTED IMPLEMENTATION; the report and memory commit that follows it is stated in the return message, deliberately not written back into itself.",
+  "sharedCheckpointConsumed": "8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+  "compositeIntegrationWorktree": {
+    "path": "C:/Users/PRIYANSHU/Music/cocurrent/cocurrent-integration-8a2565a",
+    "detachedAt": "8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+    "overlay": "packages/analysis only",
+    "rootChange": "pnpm-lock.yaml regenerated for the new workspace importer; local only, never committed"
+  },
+  "toolchain": {
+    "node": "24.20.0 at C:/Users/PRIYANSHU/Music/cocurrent/.toolchain/node-v24.20.0-win-x64 (zip sha256 verified)",
+    "pnpm": "10.11.0 in the same prefix",
+    "typescript": "5.9.3 (pinned workspace)",
+    "vitest": "5.0.0 (pinned workspace)",
+    "preserved": "C:/Program Files/nodejs still v25.5.0, untouched"
+  },
+  "findingIdentityVector": "packages/analysis/fixtures/finding-identity/vector.json",
+  "latestReport": "coordination/reports/priyanshu/ANA-01-8.md",
   "peerSourceReviewed": {
-    "implementation": "ce4a4a14e6a828b18eaa2b67a48015514763fb37",
-    "reportHead": "a61579b48c3d75385a3254800d8ec158731d83c9",
-    "newerNotReviewed": [
-      "d69a8d8",
-      "c3fe40df722680952a35f5c278f6af59a3ed409f"
-    ]
-  }
+    "pinnedCheckpointConsumed": "8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
+    "movingTipNotConsumed": "357ec20",
+    "accessMode": "read-only fetch into refs/peer/aditya/w0; never merged, never pushed"
+  },
+  "misroutedDispatch": "A demo context-bridge dispatch for packages/context on branch agent/aayush/w0 arrived 2026-09-06 and was NOT acted on: that is Aayush ownership and no coordinator ownership decision named priyanshu."
 }

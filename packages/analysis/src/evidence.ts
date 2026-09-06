@@ -6,41 +6,60 @@
  * snapshot identities, approved specification revision, immutable check-profile digest,
  * runner-image digest and policy version.
  *
- * What this module checks locally is a bounded subset of that identity: epoch, approved
- * revision, check-profile digest, and that the covered manifest hashes are exactly the
- * multiset of current snapshot hashes. It does NOT establish complete candidate identity.
- * Canonical session-ID ordering and the runner image are reported as identity gaps unless
- * the caller supplies the approved image digest; enforcing them is the authoritative
- * upstream boundary's job (apps/server against the approved profile). See the ANA-01
- * correction report for the contract request covering the missing identity inputs.
+ * WHAT CHANGED. This module used to compare a bounded subset of that identity, and in
+ * particular compared covered manifest hashes as a MULTISET: it built the expected list in
+ * canonical session-ID order and then threw that order away, so a record covering the right
+ * manifests in the wrong order was accepted and the ordering was merely disclosed through
+ * `identityGaps`. The runner image was likewise only compared when the caller happened to
+ * supply an approved digest.
+ *
+ * Both are now enforced against the server-resolved `RunnerJob`, using the shared helpers
+ * that own those rules: `candidateSnapshotHashes` for the session-ordered hash sequence,
+ * `candidateDigest` for whole-candidate identity, and `executedImageMatchesApproved` for
+ * the image. A mismatched or reordered record is REFUSED under a stated reason; it is never
+ * silently reordered and never re-admitted under its old candidate identity.
+ *
+ * What is still NOT established here, and is not claimed anywhere: that the resolved job
+ * and the approved profile came from trusted storage, that a human approved that profile,
+ * and that the image with the approved digest is what actually executed. Those are server,
+ * approval and container-runtime facts.
  */
-import type { CheckExecutionEvidence, IgnoredEvidence, IgnoredEvidenceReason, SnapshotSummary } from './types.ts';
+import type { CheckProfile, ExecutionEvidence, RunnerJob } from '@cocurrent/contracts';
+import {
+  candidateDigest,
+  candidateSnapshotHashes,
+  checkProfileDigest,
+  executedImageMatchesApproved,
+  orderParticipants,
+} from '@cocurrent/contracts';
+import type { IgnoredEvidence, IgnoredEvidenceReason, SnapshotSummary } from './types.js';
 
 export type CurrencyContext = {
   epochId: string;
   specRevision: number;
-  activeCheckProfileDigest: string | null;
   /**
-   * Runner image digest of the approved check profile. Optional: an omitted or null value
-   * means analysis cannot compare image identity and reports that as an identity gap
-   * rather than assuming the image matched.
+   * The server-resolved current job. Null is a GAP, never a permission: without it the
+   * candidate identity cannot be established and the evidence is ignored.
    */
-  activeRunnerImageDigest?: string | null;
-  snapshots: SnapshotSummary[];
+  job: RunnerJob | null;
+  /**
+   * The approved check profile, from server approval storage. Its digest is RECOMPUTED
+   * from its content, so altered content cannot keep the job's digest.
+   */
+  approvedProfile: CheckProfile | null;
+  snapshots: readonly SnapshotSummary[];
 };
 
 export type EvidenceCurrency =
   | { current: true; identityGaps: string[] }
   | { current: false; reason: IgnoredEvidenceReason; detail: string };
 
-function sameMultiset(left: string[], right: string[]): boolean {
-  const a = [...left].sort();
-  const b = [...right].sort();
-  return a.length === b.length && a.every((value, index) => value === b[index]);
+function refuse(reason: IgnoredEvidenceReason, detail: string): EvidenceCurrency {
+  return { current: false, reason, detail };
 }
 
 /**
- * Manifest hashes a current candidate must have covered, built in the canonical session-ID
+ * Manifest hashes a current candidate must have covered, in the canonical session-ID
  * order of docs/VERIFICATION.md.
  *
  * Multiplicity is preserved defensively rather than deduplicated, so a malformed or
@@ -51,90 +70,182 @@ function sameMultiset(left: string[], right: string[]): boolean {
  * identical files still yield distinct manifest hashes. Equal digests from distinct sessions
  * would be a SHA-256 collision. See fixtures/manifest-identity/ for the executed vector.
  *
- * Building this list in session order does not mean the comparison enforces that order; the
- * comparator below is a multiset comparison and the ordering stays a disclosed identity gap.
+ * Retained for callers that hold only observed snapshots. The authority for a candidate's
+ * hash sequence is `candidateSnapshotHashes(job)`, and `evidenceCurrency` uses that.
  */
-export function currentSnapshotHashes(snapshots: SnapshotSummary[]): string[] {
+export function currentSnapshotHashes(snapshots: readonly SnapshotSummary[]): string[] {
   return [...snapshots]
-    .sort((left, right) => (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0))
+    .toSorted((left, right) => (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0))
     .map((snapshot) => snapshot.manifestHash);
 }
 
-export function evidenceCurrency(evidence: CheckExecutionEvidence, context: CurrencyContext): EvidenceCurrency {
-  if (evidence.epochId !== context.epochId) {
-    return {
-      current: false,
-      reason: 'EPOCH_MISMATCH',
-      detail: 'Evidence was produced on epoch ' + evidence.epochId + '; the project baseline is ' + context.epochId + '.',
-    };
+function sameMultiset(left: readonly string[], right: readonly string[]): boolean {
+  const a = [...left].toSorted();
+  const b = [...right].toSorted();
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+/**
+ * Does the resolved job still describe the source analysis actually observed?
+ *
+ * Compares the SESSION-TO-SNAPSHOT ASSOCIATION, not a bag of hashes: a job that selected
+ * session.api's manifest for session.ui is refused even though the multiset of hashes is
+ * identical. Sessions are compared in canonical order and both sides must agree exactly.
+ */
+function jobMatchesObservedSource(job: RunnerJob, snapshots: readonly SnapshotSummary[]): string | null {
+  const observed = new Map<string, string>();
+  for (const snapshot of snapshots) observed.set(snapshot.sessionId, snapshot.manifestHash);
+  const selected = orderParticipants(job.participants);
+
+  const missing = selected.filter((participant) => !observed.has(participant.sessionId));
+  if (missing.length > 0) {
+    return (
+      'the job selected session(s) ' +
+      missing.map((participant) => participant.sessionId).join(', ') +
+      ' for which no current snapshot was observed'
+    );
   }
-  if (evidence.specRevision !== context.specRevision) {
-    return {
-      current: false,
-      reason: 'SPEC_REVISION_MISMATCH',
-      detail:
-        'Evidence was produced against approved revision ' +
-        String(evidence.specRevision) +
+  const moved = selected.filter((participant) => observed.get(participant.sessionId) !== participant.manifestHash);
+  if (moved.length > 0) {
+    return (
+      'session(s) ' +
+      moved.map((participant) => participant.sessionId).join(', ') +
+      ' saved source after this candidate was built, so the selected manifest is no longer the latest'
+    );
+  }
+  return null;
+}
+
+/**
+ * Is this evidence about the current source, under the current approved profile and job?
+ *
+ * Every comparison is against server-resolved identity. The order of the checks is chosen
+ * so the most specific cause is reported: a caller debugging a refusal is told which part
+ * of candidate identity moved, not merely that something did.
+ */
+export function evidenceCurrency(evidence: ExecutionEvidence, context: CurrencyContext): EvidenceCurrency {
+  const { job, approvedProfile } = context;
+  if (job === null || approvedProfile === null) {
+    return refuse(
+      'IDENTITY_UNRESOLVED',
+      'Candidate identity cannot be established: the server supplied ' +
+        (job === null ? 'no resolved runner job' : 'no approved check profile') +
+        '. Evidence is retained and applied to nothing.',
+    );
+  }
+
+  // The approved profile must be the one this job was approved under, established by
+  // RECOMPUTING its digest from its content rather than trusting the label it carries.
+  if (checkProfileDigest(approvedProfile) !== job.checkProfileDigest) {
+    return refuse(
+      'PROFILE_DIGEST_MISMATCH',
+      'The supplied approved profile does not hash to the job check-profile digest, so it is not the profile this candidate was approved under.',
+    );
+  }
+
+  // The job itself must describe the current project state and the observed source.
+  if (job.epochId !== context.epochId) {
+    return refuse(
+      'EPOCH_MISMATCH',
+      'The resolved job is on epoch ' + job.epochId + '; the project baseline is ' + context.epochId + '.',
+    );
+  }
+  if (job.specRevision !== context.specRevision) {
+    return refuse(
+      'SPEC_REVISION_MISMATCH',
+      'The resolved job is bound to approved revision ' +
+        String(job.specRevision) +
         '; the active revision is ' +
         String(context.specRevision) +
         '.',
-    };
+    );
   }
-  if (context.activeCheckProfileDigest === null) {
-    return {
-      current: false,
-      reason: 'PROFILE_DIGEST_MISMATCH',
-      detail: 'No approved check profile is active, so no executed result can describe the current source.',
-    };
+  const sourceDrift = jobMatchesObservedSource(job, context.snapshots);
+  if (sourceDrift !== null) {
+    return refuse('PARTICIPANT_SNAPSHOT_MISMATCH', 'Candidate identity no longer matches observed source: ' + sourceDrift + '.');
   }
-  if (evidence.checkProfileDigest !== context.activeCheckProfileDigest) {
-    return {
-      current: false,
-      reason: 'PROFILE_DIGEST_MISMATCH',
-      detail: 'Evidence used check-profile digest ' + evidence.checkProfileDigest + ', which is not the approved one.',
-    };
+
+  // The evidence must describe exactly that job.
+  if (evidence.epochId !== job.epochId) {
+    return refuse(
+      'EPOCH_MISMATCH',
+      'Evidence was produced on epoch ' + evidence.epochId + '; the candidate is on ' + job.epochId + '.',
+    );
   }
-  const approvedImage = context.activeRunnerImageDigest ?? null;
-  if (approvedImage !== null && evidence.runnerImageDigest !== approvedImage) {
-    return {
-      current: false,
-      reason: 'RUNNER_IMAGE_MISMATCH',
-      detail: 'Evidence was produced by runner image ' + evidence.runnerImageDigest + ', not the approved image.',
-    };
+  if (evidence.specRevision !== job.specRevision) {
+    return refuse(
+      'SPEC_REVISION_MISMATCH',
+      'Evidence was produced against approved revision ' +
+        String(evidence.specRevision) +
+        '; the candidate is bound to ' +
+        String(job.specRevision) +
+        '.',
+    );
   }
-  const expected = currentSnapshotHashes(context.snapshots);
-  if (!sameMultiset(evidence.snapshotHashes, expected)) {
-    return {
-      current: false,
-      reason: 'SNAPSHOT_SET_MISMATCH',
-      detail:
-        'Evidence covered ' +
-        String(evidence.snapshotHashes.length) +
-        ' snapshot manifest(s) that are not the latest set of ' +
+  if (evidence.checkProfileDigest !== job.checkProfileDigest) {
+    return refuse(
+      'PROFILE_DIGEST_MISMATCH',
+      'Evidence used check-profile digest ' + evidence.checkProfileDigest + ', which is not the approved one.',
+    );
+  }
+  const imageProblems = executedImageMatchesApproved(job.runnerImageDigest, evidence.executedImageDigest);
+  if (imageProblems.length > 0) {
+    return refuse(
+      'RUNNER_IMAGE_MISMATCH',
+      'Executed image identity is not the approved resolved image (' +
+        imageProblems.map((problem) => problem.code).join(', ') +
+        '): ' +
+        (imageProblems[0]?.detail ?? 'no detail supplied') +
+        '.',
+    );
+  }
+
+  // Ordering is enforced BEFORE the whole-candidate digest so a reordered record is named
+  // as reordered rather than reported as an opaque digest mismatch.
+  const expected = candidateSnapshotHashes(job);
+  const covered = evidence.snapshotHashes;
+  const sameSequence = covered.length === expected.length && expected.every((hash, index) => covered[index] === hash);
+  if (!sameSequence) {
+    if (sameMultiset(covered, expected)) {
+      return refuse(
+        'SNAPSHOT_ORDER_MISMATCH',
+        'Evidence covers the right manifests but not in the canonical session-ID order of the candidate identity. ' +
+          'The record is refused; it is not reordered and re-admitted under its old candidate identity. ' +
+          'An authoritative producer must rebuild it as a new candidate.',
+      );
+    }
+    return refuse(
+      'SNAPSHOT_SET_MISMATCH',
+      'Evidence covered ' +
+        String(covered.length) +
+        ' snapshot manifest(s) that are not the candidate selection of ' +
         String(expected.length) +
         '; saved source changed after the run.',
-    };
-  }
-  const identityGaps: string[] = [];
-  if (approvedImage === null) {
-    identityGaps.push(
-      'runnerImageDigest of candidate ' +
-        evidence.candidateId +
-        ' was not compared: the approved profile image digest was not supplied to analysis.',
     );
   }
-  if (!expected.every((hash, index) => evidence.snapshotHashes[index] === hash)) {
-    identityGaps.push(
-      'snapshotHashes of candidate ' +
-        evidence.candidateId +
-        ' cover the right manifests but not in the canonical session-ID order of docs/VERIFICATION.md; ' +
-        'ordering is validated by the authoritative upstream boundary, not here.',
+
+  if (evidence.candidateDigest !== candidateDigest(job)) {
+    return refuse(
+      'CANDIDATE_MISMATCH',
+      'Evidence does not describe this candidate identity: its digest differs from the digest of the resolved job ' +
+        'even though epoch, revision, profile, image and snapshot sequence agree, so some other identity input moved ' +
+        '(base commit, policy version or image identity kind).',
     );
   }
-  return { current: true, identityGaps };
+
+  // Nothing about candidate identity is left unchecked here any more. The image comparison
+  // and the session-ordered hash sequence, which were previously disclosed gaps, are both
+  // enforced above. What remains unproven is provenance, not identity, and it is reported
+  // through ANALYSIS_NOT_PROVEN rather than as an identity gap.
+  return { current: true, identityGaps: [] };
 }
 
-export function ignoredEvidence(evidence: CheckExecutionEvidence, currency: EvidenceCurrency): IgnoredEvidence | null {
+export function ignoredEvidence(evidence: ExecutionEvidence, currency: EvidenceCurrency): IgnoredEvidence | null {
   if (currency.current) return null;
-  return { candidateId: evidence.candidateId, reason: currency.reason, detail: currency.detail };
+  return {
+    candidateDigest: evidence.candidateDigest,
+    attemptId: evidence.attemptId,
+    reason: currency.reason,
+    detail: currency.detail,
+  };
 }

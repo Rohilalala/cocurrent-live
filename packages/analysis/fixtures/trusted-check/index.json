@@ -83,11 +83,11 @@
   "candidateDigests": {
     "producer.compatible": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
     "producer.missing-email": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
-    "producer.always-invalid": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+    "producer.always-invalid": "65c0d5c433c04d3029f55ca0566c3dfbb82e882ea29ec359e026cb8f0e9c3e30",
     "producer.always-accepts": "6a88b5649d5d115dc803e3d1fcbcec79209cd58a33fad7df2643deb07528cf97",
     "consumer.compatible": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7",
-    "consumer.silent": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67",
-    "consumer.unrelated": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
+    "consumer.silent": "d282972a26789867c0d3d309fd21890985d61aaedc466f2d824530de80645984",
+    "consumer.unrelated": "e2dccfc54bc76b7ce762d97a8089391bd15d3a937f7111a83a6612b88ecd054f"
   },
   "executedLocalCases": [
     {
@@ -269,7 +269,7 @@
         "expectedResult": "failed",
         "expectedFailureReason": "UNEXPECTED_STATUS:success:422",
         "expectedViolationFields": [],
-        "expectedProducerSha256": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+        "expectedProducerSha256": "65c0d5c433c04d3029f55ca0566c3dfbb82e882ea29ec359e026cb8f0e9c3e30",
         "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
       },
       "candidateOwnScript": {
@@ -318,7 +318,7 @@
         "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
         "expectedViolationFields": [],
         "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
-        "expectedConsumerSha256": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67"
+        "expectedConsumerSha256": "d282972a26789867c0d3d309fd21890985d61aaedc466f2d824530de80645984"
       },
       "candidateOwnScript": {
         "script": "node test/candidate-check.mjs",
@@ -342,7 +342,7 @@
         "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
         "expectedViolationFields": [],
         "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
-        "expectedConsumerSha256": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
+        "expectedConsumerSha256": "e2dccfc54bc76b7ce762d97a8089391bd15d3a937f7111a83a6612b88ecd054f"
       },
       "candidateOwnScript": {
         "script": "node test/candidate-check.mjs",

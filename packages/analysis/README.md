@@ -2,22 +2,46 @@
 
 Deterministic coordination findings and reproducible verification cases (ticket ANA-01).
 
-The package is a pure library. It has no dependency, imports no HTTP, database, Git or
-Docker module, reads no clock and touches no filesystem, so it can be exercised before
-apps/server, apps/runner and the FND-01 workspace bootstrap exist. Only the tests read
-files, and only to load the approved example graph and the approved protocol schema.
+The package is a pure library. It imports no HTTP, database, Git or Docker module, reads no
+clock and touches no filesystem, so it can be exercised before apps/server and apps/runner
+exist. Only the tests read files, and only to load the approved example graph, the approved
+protocol schema and the committed fixtures.
+
+Its one dependency is `@cocurrent/contracts`, which owns the shared identity, evidence and
+clearance contracts. This package defines no second version of them.
 
 ## Run
 
+Pinned workspace toolchain: Node 24.20.0, pnpm 10.11.0, TypeScript 5.9.3, Vitest 5.0.0.
+
 ```sh
-node --test "test/*.test.ts"
+pnpm install          # from the repository root
+pnpm build            # tsc -b, builds @cocurrent/contracts first
+pnpm typecheck
+pnpm lint
+pnpm test             # vitest run
 ```
 
-Node 22.18 or newer runs the TypeScript sources directly, so no install and no build step
-is needed. Target runtime is Node 24.20.0; the suite is also run on the author's Node
-25.5.0. There is no `pnpm typecheck` yet: the workspace toolchain is Aditya's FND-01
-deliverable, so no compiler check has been run against this source, and Node type stripping
-executes TypeScript without checking it.
+`node --test` and Node type stripping are no longer the test path. Stripping executes
+TypeScript without checking it, so it established nothing about type correctness; the sources
+now use `.js` specifiers under `nodenext` and are compiled by the pinned compiler.
+
+## What the shared adoption changed
+
+| Before | Now |
+|---|---|
+| Local `CheckExecutionEvidence` with an opaque `candidateId` | shared `ExecutionEvidence`: `candidateDigest` (what was verified) and `attemptId` (which execution) never collapse |
+| `activeCheckProfileDigest` / `activeRunnerImageDigest` strings | `CandidateInputs.job: RunnerJob` and `approvedProfile: CheckProfile`, both server-resolved; null is a stated gap, never a permission |
+| Snapshot hashes compared as a MULTISET, ordering disclosed in `identityGaps` | compared element-wise against `candidateSnapshotHashes(job)`; a reordered record is REFUSED, never reordered under its old identity |
+| Runner image compared only if the caller supplied a digest | compared through `executedImageMatchesApproved`; a mutable tag is refused as an identity |
+| `ReconcileContext { atRevision, verifiedCheckIds }` | `{ atRevision, clearances, persistedVersions, currentCandidateDigest, currentAttemptId, currentOrdinal }` — clearance is per persisted failure |
+| `reconcileFindings` returned `Finding[]` | returns `{ findings, refusedClearances }`, so a refused clearance is visible rather than silent |
+| Local canonical encoder (UTF-16 key order) | shared `canonicalJson` (code-point order); `findingId` stays local, and every pinned id is unchanged |
+| Coverage folded into `verifiedCheckIds` | `coveredAcceptanceIds` (authoritative) is separate from `observedPassedAcceptanceIds` (real, non-authoritative observations) |
+
+`identityGaps` is now empty on the normal path: the image and ordering gates are enforced
+rather than disclosed. What remains unproven is provenance, not identity, and it is reported
+through `ANALYSIS_NOT_PROVEN`.
 
 ## What it does and what it refuses to claim
 
@@ -267,12 +291,22 @@ hashing and with an independent reference calculation. It is a hashing reference
 product admission test: this package implements no snapshot admission and no ingress manifest
 verification.
 
-### Fields that are absent or conflicting
+### Fields that were absent or conflicting, and how they resolved
 
-- **Absent:** a shared `CheckExecutionEvidence` definition; `attemptId`; the included
-  session-id to snapshot-hash pairs that would prove coverage containment; an observation
-  ordering token; the approved runner image digest as a classification input; optional
-  `Finding.sessionIds` (still unapproved, still not emitted).
+- **Resolved by adoption:** the shared `ExecutionEvidence` definition, `attemptId`, the
+  approved runner image digest as a classification input, and the session-ordered snapshot
+  sequence are all present now and all enforced. The included session-id set that proves
+  coverage containment arrives as `ResolvedFailureSelection` inside the shared clearance
+  decision, and the observation ordering token arrives as the server-assigned `AttemptOrdering`
+  ordinal. The four conformance gates that tracked these are closed and executed.
+- **Still absent, still not emitted:** optional `Finding.sessionIds` remains unapproved, so
+  sessions continue to be named in `summary` only. No public `Finding` field was added by this
+  adoption, including for clearance: the clearance record is internal server-resolved metadata.
+- **Found during adoption, fixed here:** the approved
+  `protocol.schema.json#/$defs/Finding.candidateId` pattern requires an identifier that starts
+  with a letter, so a raw 64-hex candidate digest is not a legal value for it. `candidateRef`
+  writes `candidate.<digest>`, which stays inside the pattern and the 96-character bound and
+  leaves finding identity untouched. No schema change is requested.
 - **Withdrawn (was reported as conflicting):** an earlier revision of this note claimed that
   `Candidate.snapshotHashes` being `uniqueItems: true` conflicts with two participants holding
   identical overlays, and proposed dropping `uniqueItems`. **That request is withdrawn; it was
@@ -285,10 +319,10 @@ verification.
   behaviour. `fixtures/manifest-identity/` carries the executed vector proving it.
 - **Ordering, restated correctly:** `uniqueItems` does not turn a JSON array into an unordered
   set. The schema constrains uniqueness and docs/VERIFICATION.md adds the session-ID ordering
-  rule; the two constraints are compatible and no schema change is requested. What remains is
-  a gap in *this package*: `evidenceCurrency` compares a multiset and therefore does not
-  enforce that ordering. That is disclosed through `identityGaps` and remains an upstream
-  identity gate, not a contradiction between the schema and the documentation.
+  rule; the two constraints are compatible and no schema change is requested. The gap that used
+  to remain in *this package* — a multiset comparison that did not enforce that ordering — is
+  now closed: `evidenceCurrency` compares element-wise against the shared
+  `candidateSnapshotHashes(job)` and refuses a reordered record.
 
 ## Trusted-check tampering fixtures
 

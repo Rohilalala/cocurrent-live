@@ -8,11 +8,11 @@
  * a JSON Schema implementation; full Ajv validation of every wire object is an FND-01
  * deliverable owned by Aditya.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classify } from '../src/classify.ts';
-import { approvedGraph, evidenceFor, inputs, scope, snapshot } from './helpers.ts';
+import { classify } from '../src/classify.js';
+import { approvedGraph, evidenceFor, inputs, jobFor, scope, snapshot } from './helpers.js';
 
 type Schema = Record<string, unknown>;
 
@@ -129,7 +129,7 @@ test('every finding produced by a rich observation validates against the protoco
     snapshot('s1', ['apps/frontend/account/form.ts', 'contracts/account.json', 'docs/notes.md']),
     snapshot('s2', ['apps/backend/account/api.ts', 'infra/compose.yaml']),
   ];
-  const evidence = evidenceFor('c-wire', snapshots, [
+  const evidence = evidenceFor(jobFor(snapshots), [
     {
       checkId: 'check.email',
       acceptanceIds: ['ac.email'],

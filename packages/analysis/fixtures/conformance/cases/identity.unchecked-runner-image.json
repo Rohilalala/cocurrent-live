@@ -1,8 +1,8 @@
 {
   "caseId": "identity.unchecked-runner-image",
-  "title": "Without an approved image digest the image is not compared and the gap is disclosed",
+  "title": "A runner image identity that is not a resolved digest is refused, never assumed to match",
   "kind": "classify",
-  "why": "The gap is reported through identityGaps, never assumed to match.",
+  "why": "Records the closure of a gate that was pending. The caller used to supply an OPTIONAL approved image digest, so an absent one left the image uncompared and merely disclosed through identityGaps. The server-resolved RunnerJob always carries the approved image identity, so there is no uncompared state left to disclose. This case now exercises the enforcing implementation: the approved identity here is the mutable tag runner:latest, which the shared executedImageMatchesApproved refuses as MUTABLE_IMAGE_REFERENCE instead of comparing it. An identity check is not execution provenance: matching a digest proves the runner was CONFIGURED with the approved identity, not that the image with that digest ran.",
   "approvedGraph": {
     "document": "specs/examples/requirements.json",
     "specRevision": 3
@@ -10,8 +10,55 @@
   "candidateInputs": {
     "projectId": "example-account",
     "epochId": "epoch.1",
-    "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-    "activeRunnerImageDigest": null,
+    "job": {
+      "projectId": "example-account",
+      "epochId": "epoch.1",
+      "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+      "specRevision": 3,
+      "participants": [
+        {
+          "sessionId": "session.ui",
+          "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sequence": 1
+        },
+        {
+          "sessionId": "session.api",
+          "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "sequence": 1
+        }
+      ],
+      "checkProfileDigest": "c00f1d9bb7f4ed9c571ee903c55167bc97b5c68eaed83b1d13243a93e0eb8a4b",
+      "runnerImageDigest": "runner:latest",
+      "imageIdentityKind": "registry-manifest",
+      "policyVersion": "0.2.0"
+    },
+    "approvedProfile": {
+      "schemaVersion": "0.2.0",
+      "profileId": "profile.account.tagged",
+      "runnerImageDigest": "runner:latest",
+      "fixtureDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "commands": [
+        {
+          "checkId": "check.email",
+          "executable": "pnpm",
+          "argv": [
+            "test:integration"
+          ],
+          "cwd": ".",
+          "acceptanceIds": [
+            "ac.email"
+          ]
+        }
+      ],
+      "limits": {
+        "timeoutSeconds": 120,
+        "memoryMiB": 2048,
+        "cpus": 2,
+        "pids": 256,
+        "maxLogBytes": 2097152,
+        "network": "none"
+      }
+    },
     "scopes": [
       {
         "sessionId": "session.ui",
@@ -76,15 +123,16 @@
     ],
     "evidence": [
       {
-        "candidateId": "c.noimage",
+        "candidateDigest": "a51c653bf6138f95d94a5d4d8630f250ca2377d6a246cf57d3c6865d3bcdfa2b",
+        "attemptId": "attempt.noimage",
         "epochId": "epoch.1",
         "specRevision": 3,
         "snapshotHashes": [
           "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "checkProfileDigest": "c00f1d9bb7f4ed9c571ee903c55167bc97b5c68eaed83b1d13243a93e0eb8a4b",
+        "executedImageDigest": "runner:latest",
         "status": "passed",
         "excludedSessions": [],
         "checks": [
