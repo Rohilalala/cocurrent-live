@@ -23,6 +23,27 @@ const MAX_BLOB_BYTES = 1 << 20; // pilot cap, docs/SNAPSHOTS.md
 // server will eventually supply (see the interface note).
 const CONTEXT_FILE = 'cocurrent-runner-context.json';
 
+/**
+ * PROVISIONAL path comparator. Repository-relative POSIX paths are ordered by
+ * Unicode CODE POINT, which is what Python's `sorted()` and the shared
+ * comparator do, and what the companion emits.
+ *
+ * JavaScript's `<` on strings compares UTF-16 code units instead. Those two
+ * orders disagree whenever a BMP character above U+D7FF meets an astral one:
+ * U+FFFD sorts BEFORE U+1F600 by code point, but AFTER it by code unit, because
+ * the astral character is stored as the surrogate pair U+D83D U+DE00.
+ *
+ * UTF-8 byte order is identical to code-point order, so comparing the encoded
+ * bytes is the whole rule. It is also the same byte sequence written into the
+ * index record, so ordering and encoding cannot drift apart.
+ *
+ * Labelled provisional: replace with the approved shared comparator when the
+ * shared validator is consumed under an explicit dependency dispatch.
+ */
+export function comparePathsByCodePoint(a, b) {
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
+
 export class AdmissionError extends Error {
   constructor(code, message) {
     super(message);
@@ -37,6 +58,12 @@ export function validatePath(p) {
   // Control characters are rejected outright: they break the `update-index
   // --index-info` record format and have no place in a project source path.
   if (/[\u0000-\u001f\u007f]/.test(p)) throw new TypeError(`path contains a control character: ${JSON.stringify(p)}`);
+  // An unpaired surrogate has no UTF-8 encoding: Buffer.from would replace it
+  // with U+FFFD, silently renaming the file exactly as the quoting defect did,
+  // and would also collapse two distinct paths onto one sort key.
+  if (/[\uD800-\uDFFF]/.test(p.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ''))) {
+    throw new TypeError(`path contains an unpaired surrogate: ${JSON.stringify(p)}`);
+  }
   if (p.includes('\\')) throw new TypeError(`path contains backslash: ${p}`);
   if (p.startsWith('/')) throw new TypeError(`absolute path rejected: ${p}`);
   if (p.startsWith('-')) throw new TypeError(`option-like path rejected: ${p}`);
@@ -74,8 +101,20 @@ export function validateSnapshot(snapshot, blobs) {
   let previous = null;
   for (const file of snapshot.files) {
     validatePath(file.path);
-    if (previous !== null && file.path <= previous) {
-      throw new TypeError(`files must be sorted and unique; saw ${previous} then ${file.path}`);
+    if (previous !== null) {
+      const order = comparePathsByCodePoint(previous, file.path);
+      // An invalid manifest is refused, never quietly reordered: its
+      // manifestHash covers the array as sent, so sorting it here would
+      // silently change the identity the participant signed.
+      if (order === 0) {
+        throw new TypeError(`duplicate file path in manifest: ${file.path}`);
+      }
+      if (order > 0) {
+        throw new TypeError(
+          'files must be sorted by Unicode code point and unique; ' +
+          `saw ${previous} then ${file.path}`,
+        );
+      }
     }
     previous = file.path;
     if (file.operation === 'delete') {
@@ -241,7 +280,9 @@ function parseMergeTree(stdout, status) {
     messages.push({ type, message: message.trim().slice(0, 500) });
     i += 2;
   }
-  return { tree, conflicts: [...conflicts].sort(), messages: messages.slice(0, 20) };
+  // Reported conflict paths use the same code-point order as the manifest, so
+  // two runs over the same inputs cannot disagree about their presentation.
+  return { tree, conflicts: [...conflicts].sort(comparePathsByCodePoint), messages: messages.slice(0, 20) };
 }
 
 /**
@@ -256,6 +297,9 @@ function parseMergeTree(stdout, status) {
  */
 export function assemble(store, snapshotCommits) {
   if (snapshotCommits.length === 0) throw new TypeError('assembly requires at least one snapshot');
+  // Session IDs are bounded ASCII per docs/CONTRACTS.md, so UTF-16 and
+  // code-point order coincide here; audited during the A4 correction and left
+  // alone deliberately rather than changed for symmetry.
   const ordered = [...snapshotCommits].sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
   const order = ordered.map((s) => s.sessionId);
   let aggregate = ordered[0].commit;

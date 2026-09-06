@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { manifestHash, sha256Hex } from './candidate.mjs';
+import { comparePathsByCodePoint } from './assembly.mjs';
 
 function run(cwd, args, input) {
   const res = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
@@ -58,7 +59,7 @@ function walk(root, rel = '') {
     if (entry.isDirectory()) out.push(...walk(root, next));
     else if (entry.isFile()) out.push(next);
   }
-  return out.sort();
+  return out.sort(comparePathsByCodePoint);
 }
 
 /**
@@ -79,7 +80,7 @@ export function captureOverlay({ repoPath, baseCommit, projectId, sessionId, epo
   const blobs = new Map();
   const files = [];
   const present = new Set(walk(repoPath));
-  for (const filePath of [...present].sort()) {
+  for (const filePath of [...present].sort(comparePathsByCodePoint)) {
     const abs = path.join(repoPath, filePath);
     const content = readFileSync(abs);
     const digest = sha256Hex(content);
@@ -94,12 +95,14 @@ export function captureOverlay({ repoPath, baseCommit, projectId, sessionId, epo
     blobs.set(digest, content);
     files.push({ path: filePath, operation: 'upsert', sha256: digest, size: content.byteLength, mode });
   }
-  for (const filePath of [...baseEntries.keys()].sort()) {
+  for (const filePath of [...baseEntries.keys()].sort(comparePathsByCodePoint)) {
     if (!present.has(filePath)) {
       files.push({ path: filePath, operation: 'delete', sha256: null, size: 0, mode: '100644' });
     }
   }
-  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // Same code-point rule as admission: a helper that emitted UTF-16 order would
+  // manufacture manifests the runner must reject.
+  files.sort((a, b) => comparePathsByCodePoint(a.path, b.path));
   const snapshot = {
     protocolVersion: '0.2.0', projectId, sessionId, epochId, baseCommit,
     sequence, specRevision, intentRevision, manifestHash: '', files,

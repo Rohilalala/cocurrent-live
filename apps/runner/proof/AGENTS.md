@@ -45,6 +45,17 @@ Fixture repositories are removed on success — comment out the `rmSync` in the 
   validator under an explicit dependency dispatch; do not let it reach a production hot path,
   and do not copy another owner's unreviewed source into it.
 - `candidate.mjs` identity and canonicalization are PROVISIONAL, not accepted references.
+- Manifest path order is Unicode CODE POINT order, not JavaScript's `<`, which compares UTF-16
+  code units. The two disagree whenever a BMP character above U+D7FF meets an astral one:
+  `src/\uFFFD.ts` sorts BEFORE `src/\u{1F600}.ts` by code point and AFTER it by code unit.
+  `comparePathsByCodePoint` compares UTF-8 bytes, whose order IS code-point order and matches
+  Python and the companion. It is PROVISIONAL pending the approved shared comparator. Any new
+  path sort must use it; `assemble`'s session ordering is exempt because session IDs are bounded
+  ASCII, and that exemption is recorded inline rather than left implicit.
+- An invalid manifest is REFUSED, never quietly re-sorted: `manifestHash` covers the array as
+  sent, so reordering it here would silently change the identity the participant submitted.
+- Unpaired surrogates are refused in `validatePath`. `Buffer.from(p, 'utf8')` turns them into
+  U+FFFD, which would both rename the file and collapse two distinct paths onto one sort key.
 - A clean assembly is textual compatibility only. It is not semantic correctness and
   proves nothing about container isolation or check execution (RUN-02/RUN-03).
 

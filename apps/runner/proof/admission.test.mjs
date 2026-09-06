@@ -8,8 +8,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   assemble, createPrivateStore, importBaseline, pinRunnerContext, readAssembled,
-  readRunnerContext, treeEntries, validateSnapshot, writeSnapshotCommit,
+  readRunnerContext, treeEntries, validatePath, validateSnapshot, writeSnapshotCommit,
 } from './assembly.mjs';
+// Namespace import on purpose: these regressions must also LINK against the
+// reviewed SHA, which has no comparePathsByCodePoint export, so they fail on
+// assertions rather than on module resolution.
+import * as assembly from './assembly.mjs';
 import { gitText } from './git.mjs';
 import { candidateIdentity, manifestHash, sha256Hex } from './candidate.mjs';
 import { commitOnBranch, createParticipantRepo, participantState } from './fixtures.mjs';
@@ -361,5 +365,171 @@ describe('candidate identity ordering is provisional, and the difference is real
     });
     assert.deepEqual(identity.inputs.snapshotHashes, byHash);
     assert.notDeepEqual(identity.inputs.snapshotHashes, bySession);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A4: manifest path order is Unicode CODE POINT order, not UTF-16 code units.
+//
+// The fixture is built here from first principles; it does not import or copy
+// the companion's source. U+FFFD (BMP, 65533) must sort BEFORE U+1F600 (astral,
+// 128512). JavaScript's `<` disagrees, because the astral character is stored
+// as the surrogate pair U+D83D U+DE00 and 0xFFFD > 0xD83D.
+describe('A4: manifest paths are ordered by Unicode code point', () => {
+  const BMP = 'src/�.ts';        // U+FFFD REPLACEMENT CHARACTER
+  const ASTRAL = 'src/\u{1F600}.ts';  // U+1F600 GRINNING FACE
+
+  /** Independent reference: expand to code points and compare numerically. */
+  function codePointOrder(a, b) {
+    const A = [...a], B = [...b];
+    for (let i = 0; i < Math.min(A.length, B.length); i += 1) {
+      const d = A[i].codePointAt(0) - B[i].codePointAt(0);
+      if (d !== 0) return d < 0 ? -1 : 1;
+    }
+    return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1);
+  }
+
+  test('the fixture actually discriminates the two ordering rules', () => {
+    // Guard the guard: if this ever stops holding, every test below is vacuous.
+    assert.ok(BMP > ASTRAL, 'UTF-16 code-unit order must place BMP after astral');
+    assert.ok(codePointOrder(BMP, ASTRAL) < 0,
+      'code-point order must place BMP before astral');
+    assert.deepEqual([...BMP].map((c) => c.codePointAt(0)).slice(4, 5), [0xFFFD]);
+    assert.deepEqual([...ASTRAL].map((c) => c.codePointAt(0)).slice(4, 5), [0x1F600]);
+  });
+
+  /** A complete two-file snapshot in the given path order, correctly hashed. */
+  function unicodeSnapshot(store, baseCommit, order) {
+    const bodies = new Map([
+      [BMP, Buffer.from('replacement character file\n')],
+      [ASTRAL, Buffer.from('grinning face file\n')],
+    ]);
+    const blobs = new Map();
+    const files = order.map((p) => {
+      const content = bodies.get(p);
+      blobs.set(sha256Hex(content), content);
+      return { path: p, operation: 'upsert', sha256: sha256Hex(content), size: content.byteLength, mode: '100644' };
+    });
+    const snap = snapshot({ baseCommit, sessionId: 'review.session', files });
+    return { snap, blobs };
+  }
+
+  test('the code-point ordered snapshot is admitted, assembled and byte-exact', () => {
+    const s = twoBaselineScenario();
+    try {
+      const { snap, blobs } = unicodeSnapshot(s.store, s.b1, [BMP, ASTRAL]);
+      const commit = writeSnapshotCommit(s.store, snap, blobs, path.join(s.scratch, 'unicode.index'));
+      const result = assemble(s.store, [commit]);
+      assert.equal(result.status, 'assembled');
+
+      const paths = treeEntries(s.store, result.tree).map((e) => e.path);
+      assert.ok(paths.includes(BMP), `BMP path missing: ${JSON.stringify(paths)}`);
+      assert.ok(paths.includes(ASTRAL), `astral path missing: ${JSON.stringify(paths)}`);
+      assert.equal(readAssembled(s.store, result.tree, BMP).toString(), 'replacement character file\n');
+      assert.equal(readAssembled(s.store, result.tree, ASTRAL).toString(), 'grinning face file\n');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('the reversed, re-hashed snapshot is refused before any private write', () => {
+    const s = twoBaselineScenario();
+    try {
+      const { snap, blobs } = unicodeSnapshot(s.store, s.b1, [ASTRAL, BMP]);
+      // Re-hashed, so the refusal cannot be attributed to a stale manifestHash.
+      assert.equal(snap.manifestHash, manifestHash(snap));
+      const before = storeFootprint(s.store, s.scratch);
+      assert.throws(
+        () => writeSnapshotCommit(s.store, snap, blobs, path.join(s.scratch, 'reversed.index')),
+        /sorted by Unicode code point/,
+      );
+      assert.deepEqual(storeFootprint(s.store, s.scratch), before);
+      assert.ok(!existsSync(path.join(s.scratch, 'reversed.index')));
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('an invalid order is refused, never silently sorted into acceptance', () => {
+    const s = twoBaselineScenario();
+    try {
+      const { snap, blobs } = unicodeSnapshot(s.store, s.b1, [ASTRAL, BMP]);
+      const declared = snap.files.map((f) => f.path);
+      assert.throws(() => validateSnapshot(snap, blobs), /sorted by Unicode code point/);
+      // The manifest the participant sent is unchanged: reordering it here would
+      // silently change the identity manifestHash covers.
+      assert.deepEqual(snap.files.map((f) => f.path), declared);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a duplicate path with DIFFERENT content is refused on its own reason', () => {
+    const s = twoBaselineScenario();
+    try {
+      // The schema's uniqueItems only catches wholly identical entries. Two
+      // entries sharing a path but differing in content are schema-valid and
+      // must be refused by the semantic duplicate check instead.
+      const first = Buffer.from('first\n');
+      const second = Buffer.from('second\n');
+      const blobs = new Map([[sha256Hex(first), first], [sha256Hex(second), second]]);
+      const snap = snapshot({
+        baseCommit: s.b1,
+        files: [
+          { path: BMP, operation: 'upsert', sha256: sha256Hex(first), size: first.byteLength, mode: '100644' },
+          { path: BMP, operation: 'upsert', sha256: sha256Hex(second), size: second.byteLength, mode: '100644' },
+        ],
+      });
+      assert.deepEqual(validateDefinition('Snapshot', snap), [], 'fixture must be schema-valid');
+      const before = storeFootprint(s.store, s.scratch);
+      assert.throws(() => writeSnapshotCommit(s.store, snap, blobs,
+        path.join(s.scratch, 'dup.index')), /duplicate file path/);
+      assert.deepEqual(storeFootprint(s.store, s.scratch), before);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('wholly identical duplicate entries are caught by the schema first', () => {
+    const content = Buffer.from('duplicate\n');
+    const digest = sha256Hex(content);
+    const entry = { path: BMP, operation: 'upsert', sha256: digest, size: content.byteLength, mode: '100644' };
+    const snap = snapshot({ files: [entry, { ...entry }] });
+    assert.throws(() => validateSnapshot(snap, new Map([[digest, content]])),
+      (error) => error.code === 'schema_invalid');
+  });
+
+  test('ordinary ASCII ordering is unaffected in both directions', () => {
+    const s = twoBaselineScenario();
+    try {
+      const mk = (order) => {
+        const content = Buffer.from('ascii\n');
+        const digest = sha256Hex(content);
+        return {
+          snap: snapshot({
+            baseCommit: s.b1,
+            files: order.map((p) => ({ path: p, operation: 'upsert', sha256: digest, size: content.byteLength, mode: '100644' })),
+          }),
+          blobs: new Map([[digest, content]]),
+        };
+      };
+      const ok = mk(['src/a.ts', 'src/b.ts']);
+      assert.doesNotThrow(() => validateSnapshot(ok.snap, ok.blobs));
+      const bad = mk(['src/b.ts', 'src/a.ts']);
+      assert.throws(() => validateSnapshot(bad.snap, bad.blobs), /sorted by Unicode code point/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('the exported comparator agrees with the code-point rule across a mixed set', () => {
+    assert.equal(typeof assembly.comparePathsByCodePoint, 'function',
+      'assembly.mjs must export a code-point path comparator');
+    const paths = ['src/a.ts', 'src/z.ts', 'src/é.ts', BMP, ASTRAL, 'src/\u{10000}.ts'];
+    const byComparator = [...paths].sort(assembly.comparePathsByCodePoint);
+    const byCodePoint = [...paths].sort(codePointOrder);
+    assert.deepEqual(byComparator, byCodePoint);
+    // And it is genuinely different from JavaScript's default string sort.
+    assert.notDeepEqual(byComparator, [...paths].sort());
+  });
+
+  test('an unpaired surrogate is refused rather than silently renamed', () => {
+    // Buffer.from('\uD800', 'utf8') yields U+FFFD, which would write a different
+    // filename than the one declared and collapse two paths onto one sort key.
+    for (const bad of ['src/\uD800.ts', 'src/\uDC00.ts', `src/\uDE00\uD83D.ts`]) {
+      assert.throws(() => validatePath(bad), /unpaired surrogate/);
+    }
+    // A correctly paired astral character is still accepted.
+    assert.doesNotThrow(() => validatePath(ASTRAL));
   });
 });
