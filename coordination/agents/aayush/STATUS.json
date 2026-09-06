@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "3990ec93c9dd97b17513fcc8bc83ef77c23e6710",
+  "headCommit": "fa6e2b2031db76f8f6056ade593d2965918f4c78",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 graph-identity conformance vectors (fixtures/tests/docs); 85 tests passing on Node v24.6.0 and v22.20.0, Python parity on both digests",
-  "nextAction": "Await the exact shared-baseline adoption dispatch. No dependency adoption, signature change or further graph work before it.",
+  "lastCheckpoint": "2026-09-06 H1 correction: the Unicode graph vector now discriminates a UTF-16 ordering; 86 tests passing on Node v24.6.0 and v22.20.0",
+  "nextAction": "Await the exact shared-baseline adoption dispatch. No dependency adoption or further graph work before it.",
   "uncommittedPaths": [],
   "blockers": []
 }

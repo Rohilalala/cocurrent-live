@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "fa6e2b2031db76f8f6056ade593d2965918f4c78",
+  "branch": "agent/aayush/w0",
+  "summary": "H1 correction to the graph-identity conformance vectors: fixtures, tests and documentation only, with packages/context/src untouched and no production helper, dependency adoption, root tooling, peer file or approval-behaviour change. Before the edit U+FFFD and U+1F600 sat in different node tag arrays, so the per-array comparator was never asked to compare them; re-sorting each node's tags with JavaScript's default UTF-16 sort inside the correctly normalized pre-image and encoding without re-normalizing still produced 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d at 6765 bytes, identical to the then-correct digest, so a broken comparator would have passed the golden test. This was a conformance coverage defect; the comparator itself was and remains code-point ordered. The minimal edit appends the literal U+FFFD to req.export.tags while leaving its U+1F600 value in place, so req.export.tags is now account, export, U+1F600, U+FFFD and both characters share one set-semantic array. The populated vector becomes 6771 pre-image bytes and 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, while the same content sorted by UTF-16 code unit hashes to 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f. Both values were recomputed here with the test-only reference normalizer and reproduced by an independent Python normalizer rather than copied. fixtures/graphs/impact-base.json is unchanged at 7331 bytes and ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd, re-verified this iteration. A new regression asserts that one node carries both characters, that correct normalization matches the golden digest, that the substituted wrong ordering yields the recorded different digest, and that reversing the same source array still normalizes to the golden digest, so the control discriminates ordering rather than input order. The wrong-ordering method, digest and the reason the old vector could not discriminate are recorded in the fixture and the README. Full re-normalization with nested affectedIds, the fifteen content-change controls, duplicate and malformed-string refusal, input immutability and the synthetic fixture's unapprovable status are preserved, no bundle hash was repinned, and the reference normalizer stays test-only and self-contained. Suite is 86 tests on Node v24.6.0 and v22.20.0.",
+  "changedPaths": [
+    "fixtures/graphs/hash-vector-populated.json",
+    "fixtures/graphs/interface-compat.json",
+    "packages/context/README.md",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 86, pass 86, fail 0. The new case asserts that req.export carries both U+1F600 and U+FFFD, that correct normalization equals 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, that substituting a default UTF-16 sort of each node's tags into already-normalized content and encoding it without re-normalizing yields 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f, and that reversing that same source array still normalizes to the golden digest. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 86, pass 86, fail 0. The 85 checks accepted at 3990ec9 are preserved unchanged in meaning."
+    },
+    {
+      "command": "node <scratch>/h1.ts (wrong-ordering reproduction, run before and after the fixture edit)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Before: correct and wrong-sort digests were both 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d at 6765 bytes, and no single node held both characters. After: 6771 bytes with correct 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b and wrong-sort 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f, with req.export holding both. The script is scratch evidence outside the repository; its expectations now live in the committed regression."
+    },
+    {
+      "command": "python3 <scratch>/vec.py fixtures/graphs/impact-base.json fixtures/graphs/hash-vector-populated.json",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Independent Python normalizer: 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd and 6771 bytes / 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, matching the Node reference helper and the coordinator's literals."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator; schema=json.loads(pathlib.Path('specs/requirements.schema.json').read_text()); v=Draft202012Validator(schema); [print(f, not list(v.iter_errors(json.loads(pathlib.Path(f).read_text())))) for f in ['fixtures/graphs/impact-base.json','fixtures/graphs/hash-vector-populated.json']]\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both vector graphs remain Draft 2020-12 valid with zero errors after the tag edit."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 fa6e2b2031db76f8f6056ade593d2965918f4c78",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested correction. Changed paths are two fixtures, the package README and the owned test file; packages/context/src is untouched."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-009.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: no adopted baseline exists and packages/context still has no manifest, tsconfig or project reference. Node type stripping is runtime execution, not type checking. No node_modules borrowed, no foreign branch merged."
+    },
+    {
+      "command": "server / runner / native-client integration checks",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Unavailable here and out of scope for a fixtures and documentation correction."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Unchanged from CTX-01-008 and restated with the corrected literal: when Aditya adopts the portable vectors into the shared golden fixtures, the populated vector is now fixtures/graphs/hash-vector-populated.json at 6771 pre-image bytes and 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, with the wrong-ordering control 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f worth carrying alongside it so a UTF-16 comparator fails loudly. fixtures/graphs/impact-base.json stays 7331 bytes and ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd.",
+    "Production helper recommendation stands: graphContentPreImage and graphContentHash in @cocurrent/contracts, with refusals surfaced through the package's existing typed-problem convention. Recommendation only; no peer file was edited and no dispatch is claimed."
+  ],
+  "remaining": [
+    "The shared-baseline adoption dispatch: Aditya's graphContentHash helper and shared golden vectors, then buildContext(graph, approvedRef, intent, limits) under a dispatch naming the accepted source baseline and file ownership.",
+    "Aditya's F5/F6 coverage corrections, which keep the shared package uncleared as a whole.",
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID meaning. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "The atomic adoption migration itself, with real tsc and Vitest execution, plus server-side staleness after approval and the rest of the W1 integration wave."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested correction is fa6e2b2031db76f8f6056ade593d2965918f4c78; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0.",
+  "nextAction": "Await the exact shared-baseline adoption dispatch; no dependency adoption or further graph work before it."
+}

@@ -90,3 +90,14 @@ Replaced the flawed order-independence assertion: it had reused the original pre
 Evidence at `3990ec93c9dd97b17513fcc8bc83ef77c23e6710`: 85/85 tests on Node v24.6.0 and v22.20.0 (78 preserved); Python parity on both vectors; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py`, the fixture schema check and `git diff --check c525557..3990ec9` all exit 0; CTX-01-008.json validates. `pnpm typecheck`/`lint`/`build` and server/native integration remain not_run — nothing adopted.
 
 Next: wait for the exact shared-baseline adoption dispatch.
+
+## 2026-09-06 — H1 vector correction
+Coordinator held the graph-vector checkpoint on one finding: the Unicode vector could not discriminate a wrong ordering because U+FFFD and U+1F600 lived in different node tag arrays. Started from clean HEAD `cbf1874d6d7924658826b015adb01a7c6a31b24b`.
+
+Reproduced it first: re-sorting each node's tags with default UTF-16 `.sort()` inside the correctly normalized pre-image gave `3ad96ab5…` at 6765 bytes, byte-identical to the then-correct digest. Applied the minimal edit — append U+FFFD to `req.export.tags`, keeping its U+1F600 — so both characters share one set array. New vector: 6771 bytes / `103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b`; wrong-ordering control `1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f`. Both recomputed locally and reproduced by the independent Python normalizer; they match the coordinator's literals. `impact-base.json` unchanged at 7331 / `ad12f39c…`.
+
+Added a regression that substitutes the wrong ordering into already-normalized content and asserts a different digest, plus a reversal check so the control discriminates ordering rather than input order. Everything else preserved; no bundle hash repinned; `packages/context/src` untouched.
+
+Evidence at `fa6e2b2031db76f8f6056ade593d2965918f4c78`: 86/86 tests on Node v24.6.0 and v22.20.0; both fixtures schema-valid; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..fa6e2b2` all exit 0; CTX-01-009.json validates. FND and integration gates remain not_run.
+
+Next: wait for the shared-baseline adoption dispatch.
