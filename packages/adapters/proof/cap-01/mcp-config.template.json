@@ -1,0 +1,12 @@
+{
+  "_comment": "CAP-01 proof fixture MCP configuration SHAPE. No secrets, no tokens. Replace {{REPO_ROOT}} with the absolute path of your worktree. Always pass --strict-mcp-config so the host ignores every other configured MCP server and no existing configuration file is modified.",
+  "mcpServers": {
+    "cocurrent_cap01": {
+      "command": "node",
+      "args": [
+        "{{REPO_ROOT}}/packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+        "{{REPO_ROOT}}/packages/adapters/proof/cap-01/fixture-records.json"
+      ]
+    }
+  }
+}

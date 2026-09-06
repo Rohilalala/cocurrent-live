@@ -1,0 +1,76 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "7ed4696584b4ea87628949578810117397d2eddc",
+  "branch": "agent/satyam/w0",
+  "summary": "TRANSPORT UPDATE ONLY. No source, test or evidence changed since CAP-01-01; nothing was re-run and no new capability is claimed. CAP-01-01 stated correctly that no push was attempted and none was authorized; branch push was authorized afterwards, so rather than force-push an amended report (forbidden, and it would rewrite published objects) the prior report is preserved and its sourceTransport is superseded here. Branch agent/satyam/w0 is pushed to https://github.com/Rohilalala/cocurrent-live and tracks origin/agent/satyam/w0; git ls-remote confirms the remote head equals the local head 98bea5c71a65d6fa0621074b0280a88fa7d788da. The tested implementation commit remains 7ed4696584b4ea87628949578810117397d2eddc; 98bea5c is report/memory only. main is untouched at c525557a59b91c36652052776110afe033afdf37 locally and remotely, with no force-push, no push to main, no merge of another agent's work and no PR opened. The substantive milestone is unchanged: one real native capability path proven on Claude Code 2.1.241 only, with Codex CLI still NOT_TESTED because it is not installed, and the Windows-without-WSL blocker against the documented macOS/Linux pilot target still open. Uploading is not acceptance and every remaining CAP-01 gate listed in CAP-01-01 is still open.",
+  "changedPaths": [
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/reports/satyam/CAP-01-02.md",
+    "coordination/reports/satyam/CAP-01-02.json"
+  ],
+  "tests": [
+    {
+      "command": "git push -u origin agent/satyam/w0",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "New branch created on origin: '* [new branch] agent/satyam/w0 -> agent/satyam/w0', tracking set to origin/agent/satyam/w0. Remote verified as https://github.com/Rohilalala/cocurrent-live.git before pushing."
+    },
+    {
+      "command": "git rev-parse HEAD && git ls-remote origin refs/heads/agent/satyam/w0",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both return 98bea5c71a65d6fa0621074b0280a88fa7d788da, so the remote branch matches the final local HEAD. Upload success is asserted only on this comparison, not on the push command's own output."
+    },
+    {
+      "command": "git ls-remote origin refs/heads/main",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Remote main is still c525557a59b91c36652052776110afe033afdf37, equal to local main and to the launch-v0.2.1 baseline. Confirms no push to main, no force-push and no merge of another agent's work."
+    },
+    {
+      "command": "git status --short",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean working tree at the time of the push; the branch contained exactly the two intended commits ahead of the baseline."
+    },
+    {
+      "command": "all CAP-01-01 capability checks (validate_pack, simulate_graph, validate_schemas, git diff --check, fixture smoke test, real Claude Code proof run, negative control)",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately not re-run for this transport-only update. Their exit codes, outputs and classification as real native evidence versus unit test are recorded in CAP-01-01.json and are unchanged, because no source changed between the two reports."
+    },
+    {
+      "command": "codex <equivalent skill selector invocation>",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED, unchanged. Missing prerequisite: Codex CLI is not installed on this laptop, and installing it needs a decision on install source and authenticating account."
+    }
+  ],
+  "blockers": [
+    "Unchanged from CAP-01-01: this laptop is Windows 11 with no WSL, off the documented macOS/Linux pilot target, so the docs/ADAPTERS.md Unix-domain-socket bridge-to-companion boundary cannot be tested here. Needs a coordinator decision.",
+    "Unchanged from CAP-01-01: Codex CLI is not installed, so the entire Codex half of CAP-01 is NOT_TESTED and no cross-client parity may be claimed."
+  ],
+  "contractRequests": [
+    "Unchanged and still open from CAP-01-01: Aditya to add @modelcontextprotocol/sdk v2 at an exact pinned version with split v2 server/client entry points and no mixed v1 imports, so the production bridge can replace the builtin-only CAP-01 proof fixture.",
+    "Unchanged and still open from CAP-01-01: Aditya to confirm the pinned minimum Node version for the workspace. docs/TECH-STACK.md targets Node 24 LTS; this laptop runs v22.20.0."
+  ],
+  "remaining": [
+    "Every CAP-01 gate listed in CAP-01-02.md and CAP-01-01.json remains open; this report closed no ticket work.",
+    "Codex CLI invocation path and stdio MCP support.",
+    "Hook timing at a verified supported boundary.",
+    "Human confirmation with exact digest, plus an explicit test of whether an automatic-response hook policy can defeat approval intent; elicitation alone is not proof a human approved.",
+    "Disconnected behavior that fails safe without freezing unrelated native operations.",
+    "Two simultaneous isolated worktree sessions with verified peer binding.",
+    "Unix domain socket boundary, blocked on the OS decision.",
+    "Rewrite the bridge onto MCP TypeScript SDK v2 once the root dependency lands; the fixture must never become the production server.",
+    "Refresh-on-revision-change at the next supported boundary.",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; that coordinator-owned file was not edited."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, verified with git ls-remote to equal the final local HEAD. Fetch with 'git fetch origin agent/satyam/w0'. Tested implementation commit 7ed4696584b4ea87628949578810117397d2eddc: https://github.com/Rohilalala/cocurrent-live/commit/7ed4696584b4ea87628949578810117397d2eddc . Final pushed HEAD after this report commit is later than 98bea5c and is stated in the chat return; the branch ref is the authoritative pointer. This supersedes the Git bundle transport described in CAP-01-01, which stays valid as an offline copy.",
+  "nextAction": "Wait for coordinator review of CAP-01-01 and CAP-01-02 and a decision on the OS target and Codex availability. Uploading is not acceptance. Do not start W1, install Codex, create another branch, or begin hook/approval/disconnect testing before an accepted baseline and dispatch."
+}

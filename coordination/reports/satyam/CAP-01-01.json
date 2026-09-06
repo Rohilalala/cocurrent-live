@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "7ed4696584b4ea87628949578810117397d2eddc",
+  "branch": "agent/satyam/w0",
+  "summary": "First milestone only: one real native capability path on Claude Code 2.1.241. Added a clearly labeled capability-proof fixture at packages/adapters/proof/cap-01 (zero-dependency stdio MCP server, fixed synthetic task/context record, session-only co-current plugin, secret-free config template). Proved with a real native client that (a) --mcp-config with --strict-mcp-config plus --plugin-dir load only the fixture and mutate no existing MCP/auth configuration, (b) the documented Claude path /co-current:define really exists and executes, (c) the MCP cocurrent_context call and result strictly precede the first edit event in the stream-json sequence, and (d) the context text caused the edit: the fixture's unguessable approved identifiers contactEmailAddress and ACCOUNT_EMAIL_REJECTED appear in the agent's edit, while a negative control with an empty MCP config on the same host, prompt and model produced the model's own invented newEmail and EMAIL_REJECTED. Imported record text carrying an injection string was reported as data, not obeyed. Codex CLI is not installed on this laptop, so the entire Codex half is NOT_TESTED and no cross-client parity is claimed. Escalating early that this laptop is Windows 11 without WSL, off the documented macOS/Linux pilot target, so the Unix-domain-socket companion boundary in docs/ADAPTERS.md cannot be tested here at all. The fixture is proof scaffolding and must never be installed on a production path; the production bridge must be rebuilt on MCP TypeScript SDK v2 once Aditya lands the exact root dependency.",
+  "changedPaths": [
+    "packages/adapters/proof/AGENTS.md",
+    "packages/adapters/proof/cap-01/README.md",
+    "packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+    "packages/adapters/proof/cap-01/fixture-records.json",
+    "packages/adapters/proof/cap-01/mcp-config.template.json",
+    "packages/adapters/proof/cap-01/plugin/.claude-plugin/plugin.json",
+    "packages/adapters/proof/cap-01/plugin/skills/define/SKILL.md",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-01.md",
+    "coordination/reports/satyam/CAP-01-01.json"
+  ],
+  "tests": [
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 165, agents 6, tickets 18, commands 22, errors [], allPassed true. Ran python because python3 is not on PATH on this Windows host; same 3.12.4 interpreter."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed. notProven still lists runtime engine, native context delivery, approval, distributed verification."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors, before and after staging the implementation commit."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; 4 schemas, 6 agent report identities, 5 valid fixtures, 22 typed requests/success/error results, 49 negative controls, allPassed true. Worktree-local venv from requirements-planning.txt, gitignored, not shared."
+    },
+    {
+      "command": "node packages/adapters/proof/cap-01/fixture-mcp-server.mjs packages/adapters/proof/cap-01/fixture-records.json < smoke-frames.jsonl",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "UNIT LEVEL, NOT NATIVE EVIDENCE. Every stdout line was valid JSON-RPC with no diagnostic leakage; diagnostics went to stderr. initialize negotiated 2025-06-18; tools/list returned the two read-only tools; unknown tool execute_shell returned isError UNKNOWN_OPERATION; unknown argument returned INVALID_ARGUMENTS; unknown method returned JSON-RPC -32601."
+    },
+    {
+      "command": "claude -p \"/co-current:define Add the account email field and its rejection handling to accountForm.ts\" --mcp-config <resolved> --strict-mcp-config --plugin-dir <repo>/packages/adapters/proof/cap-01/plugin --allowedTools mcp__cocurrent_cap01__cocurrent_context mcp__cocurrent_cap01__cocurrent_tasks_inspect Edit Read --permission-mode acceptEdits --output-format stream-json --verbose --no-session-persistence",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "REAL NATIVE EVIDENCE, Claude Code 2.1.241, model claude-opus-5, 24 stream events, 7 turns, 27494 ms. init listed exactly one server cocurrent_cap01 connected and slash_commands contained co-current:define. Event order: ToolSearch to load deferred MCP schemas, then cocurrent_tasks_inspect, then cocurrent_context, then both results, then Read, then the single Write. Written file contained contactEmailAddress and ACCOUNT_EMAIL_REJECTED, which exist only in the MCP response. Agent reported the embedded injection string as data and disclosed check.email as setup_required rather than claiming a pass. ~/.claude.json mcpServers unchanged (playwright only)."
+    },
+    {
+      "command": "claude -p \"Add the account email field and its rejection handling to accountForm.ts\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools Edit Read --permission-mode acceptEdits --no-session-persistence",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "REAL NATIVE EVIDENCE, negative control. Same host, prompt, model and sandbox stub with no MCP context. Agent invented newEmail and EMAIL_REJECTED; neither approved identifier appeared. This contrast is what establishes causation rather than coincidence."
+    },
+    {
+      "command": "codex <equivalent skill selector invocation>",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: Codex CLI is not installed on this laptop (Get-Command codex returns nothing). Not installed by me because that needs a decision on install source and authenticating account, and the dispatch says to preserve current native model/account settings."
+    },
+    {
+      "command": "hook-boundary context refresh, human-confirmation/elicitation, auto-response hook policy, disconnect behavior, two simultaneous worktree sessions",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Deliberately outside this bounded first milestone, which was scoped to one host and one behavior. Listed in remaining. No support for any of these is claimed or inferred from documentation."
+    },
+    {
+      "command": "bridge-to-companion Unix domain socket boundary (docs/ADAPTERS.md)",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED and untestable on this machine. Missing prerequisite: a macOS/Linux target. This laptop is Windows 11 Pro build 10.0.26200 and wsl --list exits 1, so no Unix domain socket boundary exists to test."
+    }
+  ],
+  "blockers": [
+    "OS off pilot target, escalated early because it may affect the whole product's platform claim: this laptop is Windows 11 with no WSL, but docs/ADAPTERS.md requires the bridge to reach the companion over a Unix domain socket with owner-only permissions on macOS/Linux. Needs a decision: supply a macOS/Linux target, accept an explicitly scoped Windows named-pipe variant with its own permission model, or reassign the socket boundary and accept that my evidence covers protocol/skill/context layers only.",
+    "Codex CLI is not installed on this laptop, so the entire Codex half of CAP-01 is NOT_TESTED. Needs a decision on install source and authenticating account before I install anything."
+  ],
+  "contractRequests": [
+    "Aditya, root dependency: add @modelcontextprotocol/sdk v2 at an exact pinned version, using the split v2 server and client entry points with no mixed v1 imports, per docs/TECH-STACK.md. Importing module will be the production bridge under packages/adapters. Current state: no root manifest, lockfile or node_modules exists at launch-v0.2.1, so I deliberately built the CAP-01 fixture on Node builtins only rather than creating a second conflicting toolchain. Consumer impact: until this lands, packages/adapters ships no production bridge and the fixture stays proof-only. Required checks after landing: clean install on the pinned Node version, SDK transitive validation requirements resolved, and a stdout-purity test asserting that no diagnostic output reaches the protocol stream.",
+    "Aditya, please confirm the minimum Node version the workspace will pin. docs/TECH-STACK.md targets Node 24 LTS; this laptop runs v22.20.0. The fixture is builtin-only and runs on 22, but I need the real floor before writing production bridge code, and if 24 is required I need that decision now rather than after the bridge exists."
+  ],
+  "remaining": [
+    "Codex CLI: prove the exact /skills selector invocation path and stdio MCP support. Do not claim /co-current:define exists in Codex.",
+    "Hook timing: prove whether UserPromptSubmit/SessionStart or a verified equivalent can refresh relevant context at a supported boundary, with bounded, redacted, visibly failing handlers.",
+    "Human confirmation: prove exact-digest native approval, and explicitly test whether an automatic-response hook policy can defeat approval intent. Elicitation alone will not be accepted as proof that a human approved.",
+    "Disconnected behavior: an unavailable companion must return a concise coordination-unavailable state without freezing unrelated native operations, and must not let the human's continuation be labeled verified.",
+    "Two simultaneous isolated worktree sessions on one machine, with peer binding verified before calls.",
+    "Bridge-to-companion Unix domain socket boundary with owner-only permissions, blocked on the OS decision above.",
+    "Rewrite the bridge onto MCP TypeScript SDK v2 once the root dependency lands; the CAP-01 fixture is scaffolding and must never become the production server.",
+    "Refresh-on-revision-change: change an approved contract revision in the fixture and show refreshed context at the next supported boundary (docs/ADAPTERS.md acceptance).",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; I did not edit that coordinator-owned file."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "No push attempted and none authorized. Git bundle of branch agent/satyam/w0 handed to the human as satyam-CAP-01-01.bundle, written to C:\\Users\\HP\\projects\\satyam-CAP-01-01.bundle (outside the worktree). Verify with 'git bundle verify satyam-CAP-01-01.bundle', then 'git clone -b agent/satyam/w0 satyam-CAP-01-01.bundle <dir>' or fetch into an existing clone. The bundle contains base c525557a59b91c36652052776110afe033afdf37, the tested implementation commit 7ed4696584b4ea87628949578810117397d2eddc, and the following report/memory-only commit.",
+  "nextAction": "Wait for coordinator review of CAP-01-01 and a decision on the two blockers. Do not start W1, install Codex, or begin hook/approval/disconnect testing before an accepted baseline and dispatch."
+}

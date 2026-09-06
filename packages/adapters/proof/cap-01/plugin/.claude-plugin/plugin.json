@@ -1,0 +1,5 @@
+{
+  "name": "co-current",
+  "description": "CAP-01 capability-proof plugin. Loads approved Cocurrent context through a local stdio MCP bridge before the first code edit. Not a production release.",
+  "version": "0.0.1"
+}

@@ -1,0 +1,125 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a",
+  "branch": "agent/satyam/w0",
+  "summary": "FIX-03 offline correction only; CAP-01 overall stays PARTIAL. C3c reproduced first on this host with the supplied Python probe, CAP01_FAULT unset, for both the stdin-open and stdin-closed cases: exit 1, an unhandled 'error' event with stack trace and Error: EPIPE, and no transport diagnostic, because a real reader closing the pipe reports the same break twice (the write callback receives EPIPE and process.stdout separately emits an error event) and there was no listener for the event, so it was fatal and bypassed the published exit-4 decision. The CAP01_FAULT=error seam never exercised this because it invokes the callback without emitting a stream error. Fixed by routing both signals through one latch: the failure is counted once so callback and event are not double counted, no further replies are queued and no new input frames are accepted once output has failed, shutdown starts immediately rather than waiting for a stdin EOF that may never arrive on a broken channel, the published exit 4 and a short stderr reason are kept with no unhandled stack and no fabricated protocol reply, and the two-second deadline is preserved and cleared on the controlled path. After the fix, same probe and host: exit 4 in 79ms and 85ms, no unhandled event, no stack, exactly one counted failure signal, transport-failure reason on stderr, matching the independently observed macOS behaviour. Severity stated accurately: exit 1 was already correctly nonzero, so this was never a false-success or accepted-context bug. Unlike C3 and C3b this defect does reproduce on Windows, so the four added tests use an actual closed pipe with no fault injection; the callback seam is not relabelled as event coverage and both seams remain failure-only and inert by default. Accepted portions carried forward unchanged: C2b, the C3b timeout verified on the coordinator's real macOS pipe, C1, mandatory-text refusal, ordinary drain, reporting qualification and portable setup.",
+  "changedPaths": [
+    "packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+    "packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+    "packages/adapters/proof/cap-01/shutdown-policy.mjs",
+    "packages/adapters/proof/cap-01/README.md",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-05.md",
+    "coordination/reports/satyam/CAP-01-05.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "42 tests, 42 pass, 0 fail on Node v22.20.0 Windows. Preserves all 38 prior tests and adds 4 real closed-pipe cases with no fault injection: closed reader with stdin open and with stdin closed (each asserting exit 4, no unhandled error event, no stack trace, a bounded transport-failure reason, exactly one counted failure signal, and termination under 2000ms so a dead channel does not wait for the drain deadline), a healthy-reader control that still exits 0 and delivers its reply, and an assertion that no protocol bytes are fabricated onto stderr after output fails. The harness is bounded, kills its own child on timeout and drains stderr independently."
+    },
+    {
+      "command": "python <temporary c3c_probe.py> <fixture-mcp-server.mjs> <fixture-records.json>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "ACTUAL PIPE EVIDENCE on this host, CAP01_FAULT explicitly removed from the environment. Before the fix, both cases: exit 1, \"Unhandled 'error' event\" present, stack trace, first signal 'Error: EPIPE: broken pipe, write', no transport diagnostic. After the fix, both cases: exit 4, no unhandled event, no stack, transport failure present, one counted failure signal, 79ms and 85ms elapsed. The supplied assertions all hold: returncode == 4, no unhandled error event, transport failure in stderr. Bounded probe with its own child cleanup."
+    },
+    {
+      "command": "CAP01_SERVER=<b9f0224 server> node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "INTENTIONAL NEGATIVE CONTROL, failure expected. Exactly 2 of 42 fail against the previously reviewed server, and both are the closed-reader behaviour cases. No wording differences and no export or plumbing noise this time, so the added coverage is scoped precisely to C3c rather than counting unrelated diffs as regressions."
+    },
+    {
+      "command": "CAP01_FAULT=stall|error|unset single ping against the fixed server",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seam controls unchanged after the fix: stall exits 3 (drain deadline with pending writes), injected error exits 4, and the unset control exits 0 with 'all writes completed'. Confirms the new latch did not alter the previously accepted timeout and callback policy."
+    },
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 193, agents 6, tickets 18, commands 22, errors [], allPassed true. python is used because python3 is not on PATH on this Windows host; same 3.12.4 interpreter as the venv."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed; notProven still lists runtime engine, native context delivery, approval and distributed verification."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; 4 schemas, 6 agent report identities, 5 valid fixtures, 22 typed requests and success and error results, 49 negative controls, allPassed true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors across the whole foundation-to-final-report-HEAD diff, re-run after the report commit."
+    },
+    {
+      "command": "Draft202012Validator with FormatChecker against specs/protocol.schema.json#/$defs/AgentReport",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This saved report validates against the AgentReport definition resolved through a referencing Registry, using the worktree-local planning venv. CAP-01-01 through CAP-01-04 remain valid and unmodified."
+    },
+    {
+      "command": "real stalled-reader reproduction of C3/C3b on this host",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT REPRODUCIBLE HERE, unchanged from FIX-02 and reported rather than claimed. Windows Node writes large pipe payloads synchronously, so pendingWritesAtEof is 0 even with stdout unread for 2400ms. Note the contrast: C3c DOES reproduce here, which is why it was fixed against actual pipe evidence while C3b still relies on the coordinator's macOS probe plus the stall seam."
+    },
+    {
+      "command": "interactive human invocation on a macOS or Linux pilot host, and Codex selector invocation",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisites: an authorized macOS or Linux host with a human-driven interactive session, and a Codex CLI installation whose skill and MCP configuration mechanism has been verified. This laptop is Windows 11 without WSL and Codex is not installed; installing it is not authorized. Windows print-mode evidence closes neither gate."
+    },
+    {
+      "command": "hook timing, exact-digest human confirmation, auto-response hook policy, two simultaneous worktree sessions, Unix domain socket IPC, refresh-on-revision-change",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED, outside this offline correction and blocked on a pilot host. Elicitation alone will never be offered as proof that a human approved. No support is inferred from documentation."
+    },
+    {
+      "command": "pnpm typecheck / lint / test / build, MCP SDK v2 integration, any TypeScript or integrated gate",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: no root manifest, lockfile or node_modules exists at this baseline; these arrive with FND-01 under Coordinator 1, whose shared checkpoint is currently held for F5-F8. The fixture is deliberately builtin-only JavaScript, and no SDK version is assumed or adopted here."
+    }
+  ],
+  "blockers": [
+    "Interactive macOS or Linux pilot host remains unavailable to me, blocking the command-path gate, the disconnect cell, the Unix-domain-socket boundary, and a real-pipe re-check of the C3 and C3b shutdown paths. The space-safe run checklist and generators remain committed for execution on a human-provided authorized host.",
+    "Codex CLI is not installed and its skill and MCP configuration mechanism is unverified by anyone on this ticket, so the Codex column stays NOT_TESTED and its checklist section stays deliberately pending rather than guessed from Claude flags."
+  ],
+  "contractRequests": [
+    "Still open and still only a request, not an assumed or adopted version: Coordinator 1 and Aditya to select and pin an exact @modelcontextprotocol/sdk v2 with split v2 server and client entry points and no mixed v1 imports, per docs/TECH-STACK.md. The currently reviewed shared checkpoint is held for F5-F8, and this dispatch approves neither a version nor a handwritten production MCP implementation. Until it lands, packages/adapters ships no production bridge and the builtin-only fixture stays proof-only.",
+    "Still open: confirmation of the pinned minimum Node version for the workspace. docs/TECH-STACK.md targets Node 24 LTS; this host runs v22.20.0 and the coordinator's review host runs 24.20.0. The fixture is builtin-only and runs on both, but the real floor is needed before production bridge code is written."
+  ],
+  "remaining": [
+    "Interactive human invocation of the skill on a macOS or Linux pilot host, running all four checklist cases.",
+    "Codex CLI skill and MCP mechanism verification, then filling in its checklist section; /co-current:define is not claimed to exist there.",
+    "Re-run this suite and the real stalled-reader pipe case on macOS/Linux, where the C3 and C3b races actually occur.",
+    "Hook timing at a verified supported boundary, with bounded, redacted, visibly failing handlers.",
+    "Exact-digest native human confirmation plus an explicit automatic-response hook policy test; elicitation alone is never proof a human approved.",
+    "Disconnected behavior on a pilot host; the Windows print-mode observation does not close that cell.",
+    "Two simultaneous isolated worktree sessions with verified peer binding.",
+    "Bridge-to-companion Unix domain socket boundary, blocked on the host.",
+    "Refresh-on-revision-change at the next supported boundary.",
+    "Rewrite onto MCP TypeScript SDK v2 once Coordinator 1 lands the dependency; the fixture must never become the production server.",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; that coordinator-owned file was not edited."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, own branch only, no force push, no main push, no per-iteration branch and no history rewrite; the published BOM-bearing commit 266038f is preserved unamended. Tested implementation commit ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a: https://github.com/Rohilalala/cocurrent-live/commit/ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a . The report and memory commit follows this tested SHA and is stated with its link in the chat return, which avoids a circular hash inside this file; the branch ref is authoritative and remote-versus-local equality was verified with git ls-remote before claiming upload. A Git bundle remains available as a fallback if fetch access fails.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-05. Do not start CAP-02, packaging, hooks, runtime IPC, shared dependency adoption, or any native run before an accepted baseline and dispatch."
+}

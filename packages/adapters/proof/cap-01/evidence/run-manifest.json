@@ -1,0 +1,74 @@
+{
+  "evidenceVersion": "1.0.0",
+  "claimScope": "PRINT_MODE_OBSERVATION_ON_OFF_TARGET_OS",
+  "warning": "This records ONE non-interactive run on Windows against the PRE-FIX fixture (commit 7ed4696). It is not a human interactive macOS/Linux pass, not a capability acceptance, and not evidence for the current post-fix fixture. The artefact hashes below prove which fixture bytes were actually exercised.",
+  "recordedRun": {
+    "date": "2026-09-06",
+    "runCompletedUtc": "2026-09-06T10:06:57Z",
+    "timestampSource": "mtime of the captured stream-json output file; the host did not emit per-event wall-clock timestamps, so this is the completion time, not a per-event clock",
+    "fixtureCommit": "7ed4696584b4ea87628949578810117397d2eddc",
+    "durationMs": 27494,
+    "numTurns": 7,
+    "exitCode": 0
+  },
+  "host": {
+    "nativeClient": "Claude Code CLI 2.1.241",
+    "model": "claude-opus-5 (session default; not overridden)",
+    "os": "Windows 11 Pro build 10.0.26200, AMD64",
+    "wsl": "unavailable (wsl --list exit 1)",
+    "node": "v22.20.0",
+    "git": "2.55.0.windows.3",
+    "python": "3.12.4"
+  },
+  "commands": {
+    "proofRun": "claude -p \"/co-current:define Add the account email field and its rejection handling to accountForm.ts\" --mcp-config <SANDBOX>/cap01-mcp.json --strict-mcp-config --plugin-dir <REPO_ROOT>/packages/adapters/proof/cap-01/plugin --allowedTools mcp__cocurrent_cap01__cocurrent_context mcp__cocurrent_cap01__cocurrent_tasks_inspect Edit Read --permission-mode acceptEdits --output-format stream-json --verbose --no-session-persistence",
+    "negativeControl": "claude -p \"Add the account email field and its rejection handling to accountForm.ts\" --strict-mcp-config --mcp-config '{\"mcpServers\":{}}' --allowedTools Edit Read --permission-mode acceptEdits --no-session-persistence",
+    "cwdForBothRuns": "a scratch sandbox directory containing only the initial target file, so the fixture records were outside the host's reachable working directory",
+    "configIntegrityCheck": "compare ~/.claude.json mcpServers before and after"
+  },
+  "configShapeRedacted": {
+    "note": "Shape only. No tokens, no credentials, no auth file contents. Absolute paths replaced with a placeholder.",
+    "mcpServers": {
+      "cocurrent_cap01": {
+        "command": "node",
+        "args": [
+          "{{REPO_ROOT}}/packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+          "{{REPO_ROOT}}/packages/adapters/proof/cap-01/fixture-records.json"
+        ]
+      }
+    }
+  },
+  "artefactHashesSha256": {
+    "method": "sha256 of raw bytes; fixture bytes read via git cat-file blob so no shell re-encoding is involved",
+    "atRecordedRun_7ed4696": {
+      "fixture-records.json": "bc122a85dccea53db25028f69ad80fccd597ac5a515c2e1b9a44cba3e992776b",
+      "fixture-mcp-server.mjs": "32ddc9e3591d00cbdcec2194f15ae31de0d5dfe91e449ea8b5fddc8366c06d8b",
+      "plugin/skills/define/SKILL.md": "25533a5363c51844354284ec56eb4945197082071663913e1c68912f0943089c"
+    },
+    "storedTargets": {
+      "initial-target.ts": "4f12298906c01c1288af1290be7bd17faabe4052b9d6e1a1ce8a86275f20937d",
+      "initial-target.ts_caveat": "Not hashed at run time. Reconstructed verbatim from the generator that created it and verified to contain neither marker; this hash is of the reconstruction as committed (LF normalised), not of the original run-time file.",
+      "result-with-context.ts": "32bf9d270f00176c2c42c156df68a617829c2de513d8da735a5f2da13a9775bd",
+      "result-negative-control.ts": "7097b15ae078cf86f6f9c173e61abd3286b848459836bd83df1fce5df4232e47"
+    },
+    "supersededBy": {
+      "comment": "The C1-C3 corrections changed these files after the run. Current hashes differ, so the recorded observation does NOT describe the current fixture and must be re-taken.",
+      "fixture-records.json": "45f019126da5a844b123d85022cbb8a5b699a36807f5d107e51fddd79c59940d",
+      "fixture-mcp-server.mjs": "1e2f766c499c396e1a6b9ab6f85aa3b463ef615ee1770d10abe91c0aa3d947f8",
+      "plugin/skills/define/SKILL.md": "80a9df189987924adffe2bcabc9f1e28e0d8fa507ac05ccbee293440e26fc94f"
+    }
+  },
+  "configIntegrity": {
+    "mcpServersBefore": ["playwright"],
+    "mcpServersAfter": ["playwright"],
+    "connectorsUntouched": ["claude.ai Google Drive", "claude.ai Gmail", "claude.ai Google Calendar"],
+    "serversVisibleToTheSession": ["cocurrent_cap01"],
+    "conclusion": "--strict-mcp-config confined the session to the fixture; no MCP server entry was added, removed or overwritten and no authentication file was read or written."
+  },
+  "notRecorded": [
+    "Per-event wall-clock timestamps: the host's stream-json events carried no timestamp field.",
+    "Context insertion latency: not measurable from the captured output.",
+    "Interactive slash-selector behavior: the run was non-interactive print mode.",
+    "Any macOS/Linux behavior, any Codex behavior, hook boundaries, elicitation/approval, disconnect handling, dual worktree sessions."
+  ]
+}

@@ -1,12 +1,16 @@
 {
   "agent": "satyam",
-  "status": "NOT_STARTED",
+  "status": "NEEDS_DISPATCH",
   "ticket": "CAP-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a",
+  "branch": "agent/satyam/w0",
+  "lastCheckpoint": "2026-09-06",
+  "nextAction": "Offline correction scope accepted by Coordinator 2; C1-C4 and C2b/C3b/C3c closed within fixture scope. CAP-01 overall remains PARTIAL. Awaiting a bounded native-host dispatch. Hold ownership; do not launch another model, install software, migrate accounts or poll.",
   "uncommittedPaths": [],
-  "blockers": []
+  "blockers": [
+    "PREREQUISITE for the next capability gate: an existing authorized macOS or Linux host with an installed authenticated Claude client and a human available to drive an interactive session, typing /co-current:define with no -p substitution. I have no access to one. Windows print-mode results and the coordinator's offline macOS pipe run cannot substitute for that gate.",
+    "Codex CLI not installed and its real skill/MCP mechanism unverified on any authorized client; Claude flags must not be translated across.",
+    "Shared dependency adoption held: Coordinator 1 reviewed ce4a4a14e6a828b18eaa2b67a48015514763fb37, uploaded a61579b48c3d75385a3254800d8ec158731d83c9; F7/F8 resolved, F5 profile-digest binding and F6 prior participant coverage still need correction. No SDK version is selected or installed here."
+  ]
 }
