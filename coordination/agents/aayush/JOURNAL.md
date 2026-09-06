@@ -55,3 +55,14 @@ Two committed fixtures (`impact-base.json`, `impact-next-contract-text.json`) ca
 Evidence at `2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f`: 66/66 tests on Node v24.6.0 and v22.20.0 (52 earlier checks preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..2ec9094` all exit 0; both fixtures and CTX-01-005.json validate against their schemas. `pnpm typecheck`/`lint`/`build` and server/runner/native integration remain not_run.
 
 Next: wait for coordinator review of CTX-01-005.
+
+## 2026-09-06 — revision-impact correction (IMP1/IMP2)
+Coordinator kept prior milestones accepted and returned two findings on the impact checkpoint. Started from clean HEAD `8517e9d1d976b092f12a9846af9ff4a73b6b3944`; ran the supplied reproduction against the reviewed sources first, capturing each case separately.
+
+IMP1: reverse traversal alone missed records the context engine actually delivers — editing `req.email.audit`, `dec.forms` or `ac.audit` changed task.ui's bundleHash while impact reported no affected task. Fixed by recomputing each task's delivered record set with `buildContext` itself at an unlimited budget and reporting any task whose delivered set intersects `changedIds`; documented as conservative because no intent or budget cache exists here.
+
+IMP2: duplicate node IDs and duplicate edge triples flipped impact with array order under first-occurrence precedence, and a kind replacement dropped the historical task. Duplicates are now refused on either input with `ImpactInputError` `AMBIGUOUS_IDENTITY` (identical ones too), and an ID whose kind differs keeps both classifications.
+
+Evidence at `91a5092cf8f2c04cbb888e9f81e48dab4aff1859`: 74/74 tests on Node v24.6.0 and v22.20.0 (66 earlier preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..91a5092` all exit 0; CTX-01-006.json validates. `pnpm typecheck`/`lint`/`build` and server/runner/native integration remain not_run.
+
+Next: wait for coordinator review of CTX-01-006.

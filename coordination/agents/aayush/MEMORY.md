@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint (pure diff + computeImpact) implemented at 2ec9094. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094 and corrected for IMP1/IMP2 at 91a5092. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -47,6 +47,13 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - `UNIMPLEMENTED_UPDATE_VALIDATION` guard deliberately KEPT and asserted: a diff is not retirement/provenance validation.
 - Fixtures `impact-base.json` / `impact-next-contract-text.json` with a disconnected control island (`task.iso`/`req.iso`/`cmp.iso`). Suite is 66 tests.
 - Watch out: a changed backend record reaches `task.ui` through the approved `task.ui depends_on task.api` edge; that is correct, not overreach.
+
+## IMP1/IMP2 correction (2026-09-06), tested at `91a5092cf8f2c04cbb888e9f81e48dab4aff1859`
+- IMP1: inverse reachability alone missed delivered context. Editing `req.email.audit` / `dec.forms` / `ac.audit` changed task.ui's bundle but reported no affected task. Fix: alongside reverse traversal, each task's delivered set is recomputed WITH `buildContext` (unlimited budget) and a task whose delivered set meets `changedIds` is affected. Delivered set = mandatory closure + optional candidates + supporting rules + prerequisite tasks; contract counterparts excluded (only IDs render).
+- Unlimited budget is deliberate and documented: no intent/budget/bundle cache exists here, so it cannot prove what a live session received. Optional records never become seeds/prerequisites; `buildContext` untouched; disconnected controls still precise.
+- IMP2: first-occurrence map precedence let duplicates flip impact with array order. Now duplicate node IDs and duplicate (from,type,to) triples are REFUSED on either input with `ImpactInputError` code `AMBIGUOUS_IDENTITY` (identical duplicates too). Other semantic defects (dangling edge) still analysable.
+- Same-ID kind replacement keeps BOTH classifications (task/component identity never dropped). Local impact rule only; no retirement authority.
+- Suite is 74 tests. `UNIMPLEMENTED_UPDATE_VALIDATION` still stands; Aditya's interface milestone not consumed.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.
