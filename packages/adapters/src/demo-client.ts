@@ -383,6 +383,39 @@ export function decodeDemoContext(
  * current/historical state, findings and check details survive intact. Nothing here promotes a
  * terminal output or an exit code into a current verification claim.
  */
+/**
+ * Unwrap C1's actual response envelope.
+ *
+ * The demo routes answer `{ ok: true, context: <inner> }` and `{ ok: true, status: <inner> }`.
+ * The inner object is what the existing decoders consume. `ok` must be exactly `true`; a truthy
+ * value is not success, and `ok: false` or a missing/!object inner field is refused rather than
+ * guessed at. This is a client-side adaptation to the real shape, not a new context authority.
+ */
+export function unwrapDemoEnvelope(
+  payload: unknown,
+  innerKey: "context" | "status",
+): { inner: unknown } | DemoRefused {
+  if (!isRecord(payload)) {
+    return refuse("DEMO_MALFORMED", "response envelope is not a JSON object");
+  }
+  if (!Object.hasOwn(payload, "ok")) {
+    return refuse("DEMO_MALFORMED", "response envelope has no ok field");
+  }
+  if (payload.ok !== true) {
+    return refuse("DEMO_MALFORMED", `response envelope reports ok=${JSON.stringify(payload.ok)}`, [
+      "only ok exactly true is treated as success",
+    ]);
+  }
+  if (!Object.hasOwn(payload, innerKey)) {
+    return refuse("DEMO_MALFORMED", `response envelope has no ${innerKey} field`);
+  }
+  const inner = payload[innerKey];
+  if (!isRecord(inner)) {
+    return refuse("DEMO_MALFORMED", `${innerKey} is not a JSON object`);
+  }
+  return { inner };
+}
+
 export function decodeDemoStatus(payload: unknown, binding: DemoBinding): DemoStatusOutcome {
   if (!isRecord(payload)) {
     return refuse("DEMO_MALFORMED", "status payload is not a JSON object");
@@ -411,17 +444,48 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
 
   const origin = "ok" in urlCheck ? urlCheck.origin : "";
 
-  /** One bounded, non-redirecting, authenticated request. Returns parsed JSON or a refusal. */
-  async function call(
+  /**
+   * One bounded, non-redirecting, authenticated request, decoded and secret-checked in place.
+   *
+   * The credential is read ONCE here and stays local to this call: it is used as a header, then
+   * used again to check the decoded outcome, and never returned, stored or logged. Re-reading the
+   * file after the response would let a rotation between request and reply defeat the check, and
+   * a failed re-read must never mean "assume safe".
+   */
+  async function callAndDecode<T extends { kind: string }>(
     path: string,
     init: { method: "GET" | "POST"; body?: string },
-  ): Promise<{ json: unknown } | DemoRefused> {
+    decode: (json: unknown) => T | DemoRefused,
+  ): Promise<T | DemoRefused> {
     if (!("ok" in urlCheck)) return urlCheck;
     if (bindingBad !== null) return bindingBad;
 
     const tokenResult = await readToken(options.tokenFile);
     if ("kind" in tokenResult) return tokenResult;
+    const requestToken = tokenResult.token;
 
+    const transported = await transport(path, init, requestToken);
+    if ("kind" in transported) return transported;
+
+    const decoded = decode(transported.json);
+
+    // Final gate, against the credential THIS request actually presented.
+    if (JSON.stringify(decoded).includes(requestToken)) {
+      return refuse(
+        "DEMO_SECRET_IN_RESPONSE",
+        "the response contained the credential presented with this request and was refused whole",
+        ["the server echoed the bearer token; nothing from this response is shown"],
+      );
+    }
+    return decoded;
+  }
+
+  /** The bounded HTTP exchange. `requestToken` is used only as a header and never escapes. */
+  async function transport(
+    path: string,
+    init: { method: "GET" | "POST"; body?: string },
+    requestToken: string,
+  ): Promise<{ json: unknown } | DemoRefused> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     // ONE deadline covers headers, body consumption and decoding. Clearing it after headers
@@ -437,7 +501,7 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
           signal: controller.signal,
           headers: {
             // The only place the token is ever used.
-            authorization: `Bearer ${tokenResult.token}`,
+            authorization: `Bearer ${requestToken}`,
             accept: "application/json",
             ...(init.body === undefined ? {} : { "content-type": "application/json" }),
           },
@@ -489,45 +553,32 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
     }
   }
 
-  /**
-   * Last line of defence before anything reaches a caller or a renderer: if the exact configured
-   * token appears anywhere in the outcome, refuse visibly instead of returning it. This covers a
-   * status document or context field that echoes the credential back.
-   */
-  async function guardSecret<T extends { kind: string }>(
-    outcome: T,
-    tokenFile: string,
-  ): Promise<T | DemoRefused> {
-    const tokenResult = await readToken(tokenFile);
-    if ("kind" in tokenResult) return outcome; // token unreadable: nothing to compare against
-    if (!JSON.stringify(outcome).includes(tokenResult.token)) return outcome;
-    return refuse(
-      "DEMO_SECRET_IN_RESPONSE",
-      "the response contained the configured credential and was refused whole",
-      ["the server echoed the bearer token; nothing from this response is shown"],
-    );
-  }
-
   return {
     origin,
     async context(): Promise<DemoContextOutcome> {
-      const result = await call("/demo/context", {
-        method: "POST",
-        body: JSON.stringify({
-          sessionId: options.binding.sessionId,
-          taskId: options.binding.taskId,
-        }),
-      });
-      if ("kind" in result) return result;
-      const decoded = decodeDemoContext(result.json, options.binding, maxRenderedContextBytes);
-      return guardSecret(decoded, options.tokenFile);
+      return callAndDecode(
+        "/demo/context",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            sessionId: options.binding.sessionId,
+            taskId: options.binding.taskId,
+          }),
+        },
+        (json) => {
+          const unwrapped = unwrapDemoEnvelope(json, "context");
+          if ("kind" in unwrapped) return unwrapped;
+          return decodeDemoContext(unwrapped.inner, options.binding, maxRenderedContextBytes);
+        },
+      );
     },
     async status(): Promise<DemoStatusOutcome> {
       const query = new URLSearchParams({ sessionId: options.binding.sessionId });
-      const result = await call(`/demo/status?${query.toString()}`, { method: "GET" });
-      if ("kind" in result) return result;
-      const decoded = decodeDemoStatus(result.json, options.binding);
-      return guardSecret(decoded, options.tokenFile);
+      return callAndDecode(`/demo/status?${query.toString()}`, { method: "GET" }, (json) => {
+        const unwrapped = unwrapDemoEnvelope(json, "status");
+        if ("kind" in unwrapped) return unwrapped;
+        return decodeDemoStatus(unwrapped.inner, options.binding);
+      });
     },
   };
 }

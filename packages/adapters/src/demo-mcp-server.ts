@@ -37,6 +37,9 @@ const MAX_REPLY_BYTES = 1_048_576;
  */
 const MAX_REQUEST_ID_BYTES = 1_024;
 const EXIT_WRITE_FAILURE = 4;
+/** Bounded shutdown. A stalled reader must not hold the process open indefinitely after EOF. */
+const SHUTDOWN_DRAIN_MS = 2_000;
+const EXIT_DRAIN_TIMEOUT = 3;
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max)}...`;
@@ -163,8 +166,11 @@ function renderStatus(outcome: DemoStatusOutcome): { text: string; isError: bool
 // --- JSON-RPC over newline-delimited stdio -------------------------------------------------
 
 let pendingWrites = 0;
+/** Requests accepted for async handling but not yet settled. EOF must wait for these too. */
+let inFlight = 0;
 let outputFailed = false;
 let shuttingDown = false;
+let drainTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
  * One controlled path for "stdout is unusable". A real reader disconnect signals twice: the write
@@ -181,11 +187,19 @@ function failOutput(err: unknown): void {
 }
 process.stdout.on("error", failOutput);
 
+/**
+ * Exit 0 only when accepted work AND its replies have actually settled. A silent exit 0 with an
+ * accepted request still running would report success for work that never produced a reply.
+ */
 function exitWhenDrained(): void {
-  if (shuttingDown && !outputFailed && pendingWrites === 0) {
-    log("stdout drained, exiting");
-    process.exit(0);
+  if (!shuttingDown || outputFailed) return;
+  if (inFlight > 0 || pendingWrites > 0) return;
+  if (drainTimer !== null) {
+    clearTimeout(drainTimer);
+    drainTimer = null;
   }
+  log("accepted work and replies settled, exiting");
+  process.exit(0);
 }
 
 /** Serialise, then recheck the cap on whatever is actually about to be written — fallbacks too. */
@@ -207,12 +221,66 @@ function encodeBounded(message: unknown): string {
   return `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "OVERSIZED" } })}\n`;
 }
 
+let lastWriteProgress = Date.now();
+let stallTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Bound a stalled consumer even when EOF never arrives.
+ *
+ * Measures write PROGRESS rather than EOF: if no write callback has settled for the drain window
+ * while writes are outstanding, the consumer is gone and the process exits nonzero instead of
+ * waiting forever. It disarms as soon as everything drains, so it never holds an idle process
+ * open, and never fires while a reader is actually consuming.
+ *
+ * KNOWN LIMITATION, measured not assumed. Against a consumer that stops reading entirely and never
+ * resumes, Node's pipe write eventually blocks the thread once the OS buffer is full. An
+ * instrumented build showed heartbeat timers stop firing at that point and stdin 'end' is never
+ * delivered, so NO in-process timer — this one included — can run. That case is bounded by
+ * MAX_BUFFERED_OUTPUT_BYTES below, which is evaluated before the blocking call, and otherwise
+ * requires the parent to stop the child. Do not describe the permanent-stall case as fixed.
+ */
+function armStallWatchdog(): void {
+  if (stallTimer !== null) return;
+  stallTimer = setInterval(() => {
+    if (outputFailed) return;
+    if (pendingWrites === 0) {
+      if (stallTimer !== null) clearInterval(stallTimer);
+      stallTimer = null;
+      return;
+    }
+    if (Date.now() - lastWriteProgress >= SHUTDOWN_DRAIN_MS) {
+      log(
+        `transport failure: no stdout progress for ${SHUTDOWN_DRAIN_MS}ms with ` +
+          `${pendingWrites} write(s) pending; output was abandoned undelivered`,
+      );
+      process.exit(EXIT_DRAIN_TIMEOUT);
+    }
+  }, 250);
+}
+
+/**
+ * Cap on output buffered for a consumer that is not keeping up. Checked BEFORE calling write,
+ * because a write into a full pipe can block the thread (see the limitation note on
+ * armStallWatchdog) and a decision taken after that point would never run.
+ */
+const MAX_BUFFERED_OUTPUT_BYTES = 4_194_304;
+
 function send(message: unknown): void {
   if (outputFailed) return;
+  if (process.stdout.writableLength > MAX_BUFFERED_OUTPUT_BYTES) {
+    log(
+      `transport failure: ${process.stdout.writableLength} bytes are buffered for a consumer that ` +
+        `is not reading, over the ${MAX_BUFFERED_OUTPUT_BYTES} cap; output was abandoned undelivered`,
+    );
+    outputFailed = true;
+    process.exit(EXIT_DRAIN_TIMEOUT);
+  }
   const line = encodeBounded(message);
   pendingWrites += 1;
+  armStallWatchdog();
   process.stdout.write(line, (err) => {
     pendingWrites -= 1;
+    lastWriteProgress = Date.now();
     if (err) failOutput(err);
     else exitWhenDrained();
   });
@@ -326,20 +394,20 @@ function main(): void {
         });
         continue;
       }
-      // Every async handler is caught: an unhandled rejection here would take the host's child
-      // process down instead of producing a refusal.
-      void handle(msg as { id?: unknown; method?: unknown; params?: unknown }, client, problems).catch(
-        (err: unknown) => {
+      // Accepted for handling. Counted until the handler settles, so an EOF arriving right after
+      // an async context/status call cannot exit before the reply is produced.
+      inFlight += 1;
+      void handle(msg as { id?: unknown; method?: unknown; params?: unknown }, client, problems)
+        .catch((err: unknown) => {
           const name = err instanceof Error ? err.name : "error";
           log(`handler failed: ${clip(name, 80)}`);
           const id = (msg as { id?: unknown }).id ?? null;
-          send({
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32603, message: "Internal error" },
-          });
-        },
-      );
+          send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error" } });
+        })
+        .finally(() => {
+          inFlight -= 1;
+          exitWhenDrained();
+        });
     }
     if (Buffer.byteLength(buffer, "utf8") > MAX_LINE_BYTES) {
       log("dropped an oversized partial buffer");
@@ -347,10 +415,20 @@ function main(): void {
     }
   });
 
-  // Normal EOF: let queued replies finish rather than abandoning them mid-frame.
+  // Normal EOF: let accepted work and queued replies finish rather than abandoning them.
   process.stdin.on("end", () => {
-    log(`stdin closed, draining ${pendingWrites} pending write(s)`);
+    log(`stdin closed, settling ${inFlight} in-flight request(s) and ${pendingWrites} write(s)`);
     shuttingDown = true;
+    // Deliberately NOT unref'd: this is the only timer holding the loop during shutdown, so
+    // unref'ing it would let Node exit on its own without a decision. It is cleared on the
+    // controlled exit path, which keeps the wait bounded either way.
+    drainTimer = setTimeout(() => {
+      log(
+        `transport failure: drain deadline of ${SHUTDOWN_DRAIN_MS}ms elapsed with ` +
+          `${inFlight} in-flight and ${pendingWrites} write(s) pending; output was abandoned`,
+      );
+      process.exit(EXIT_DRAIN_TIMEOUT);
+    }, SHUTDOWN_DRAIN_MS);
     exitWhenDrained();
   });
 

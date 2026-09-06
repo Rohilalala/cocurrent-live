@@ -18,6 +18,14 @@ import { createDemoClient, decodeDemoContext, validateBaseUrl } from "../src/dem
 const TOKEN = "demo-token-value-not-a-real-credential";
 const BINDING = { sessionId: "sess.demo", taskId: "task.ui" };
 
+/**
+ * C1's actual demo routes wrap their payload: `{ok:true, context:<inner>}` / `{ok:true,
+ * status:<inner>}`. These helpers mirror that real shape so the fixtures exercise the wrapper
+ * the client actually meets, not a flattened convenience shape.
+ */
+const wrapContext = (inner: unknown): string => JSON.stringify({ ok: true, context: inner });
+const wrapStatus = (inner: unknown): string => JSON.stringify({ ok: true, status: inner });
+
 function validBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     sessionId: BINDING.sessionId,
@@ -57,11 +65,11 @@ beforeEach(async () => {
   const seenBodies: string[] = [];
   let contextHandler: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify(validBody()));
+    res.end(wrapContext(validBody()));
   };
   let statusHandler: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ sessionId: BINDING.sessionId, candidateId: "cand.1" }));
+    res.end(wrapStatus({ sessionId: BINDING.sessionId, candidateId: "cand.1" }));
   };
 
   server = createServer((req, res) => {
@@ -137,7 +145,7 @@ describe("real HTTP framing and auth transmission (fake loopback server)", () =>
   it("preserves unknown server fields as data instead of dropping or casting them", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ projectId: "proj.x", leaseId: "lease.9", epoch: 3 })));
+      res.end(wrapContext(validBody({ projectId: "proj.x", leaseId: "lease.9", epoch: 3 })));
     });
     const outcome = await client().context();
     expect(outcome.kind).toBe("context_ready");
@@ -151,7 +159,7 @@ describe("real HTTP framing and auth transmission (fake loopback server)", () =>
       n += 1;
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
-        JSON.stringify({
+        wrapStatus({
           sessionId: BINDING.sessionId,
           candidateId: `cand.${n}`,
           attempt: n,
@@ -219,17 +227,34 @@ describe("URL and binding refusals", () => {
   it("refuses an empty token file", async () => {
     const empty = join(workdir, "empty");
     writeFileSync(empty, "   \n");
+    // 0600 so this case actually reaches the emptiness check. Without it the permission gate
+    // fires first on POSIX and the test asserts the wrong guard, which is what C1 saw on macOS.
+    if (process.platform !== "win32") chmodSync(empty, 0o600);
     const outcome = await client({ tokenFile: empty }).context();
     expect(outcome.kind).toBe("refused");
     if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_TOKEN_UNAVAILABLE");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a group- or world-readable token file",
+    async () => {
+      // The production permission gate is unchanged; this keeps it covered in its own case.
+      const permissive = join(workdir, "permissive");
+      writeFileSync(permissive, "some-token-value");
+      chmodSync(permissive, 0o644);
+      const outcome = await client({ tokenFile: permissive }).context();
+      expect(outcome.kind).toBe("refused");
+      if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_TOKEN_PERMISSIONS");
+      expect(harness.seenAuth).toHaveLength(0);
+    },
+  );
 });
 
 describe("server response refusals", () => {
   it("refuses a mismatched session identity", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ sessionId: "sess.other" })));
+      res.end(wrapContext(validBody({ sessionId: "sess.other" })));
     });
     const outcome = await client().context();
     expect(outcome.kind).toBe("refused");
@@ -239,7 +264,7 @@ describe("server response refusals", () => {
   it("refuses a blocked context", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ blocked: true })));
+      res.end(wrapContext(validBody({ blocked: true })));
     });
     const outcome = await client().context();
     expect(outcome.kind).toBe("refused");
@@ -250,7 +275,7 @@ describe("server response refusals", () => {
     for (const canStart of ["true", 1, {}]) {
       harness.setContext((_req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(validBody({ canStart })));
+        res.end(wrapContext(validBody({ canStart })));
       });
       const outcome = await client().context();
       expect(outcome.kind).toBe("refused");
@@ -261,7 +286,7 @@ describe("server response refusals", () => {
   it("refuses incomplete mandatory context", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ includedIds: ["task.ui"] })));
+      res.end(wrapContext(validBody({ includedIds: ["task.ui"] })));
     });
     const outcome = await client().context();
     expect(outcome.kind).toBe("refused");
@@ -281,7 +306,7 @@ describe("server response refusals", () => {
   it("refuses an oversized body rather than buffering it", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ renderedContext: "x".repeat(200_000) })));
+      res.end(wrapContext(validBody({ renderedContext: "x".repeat(200_000) })));
     });
     const outcome = await client({ maxResponseBytes: 4_096 }).context();
     expect(outcome.kind).toBe("refused");
@@ -291,7 +316,7 @@ describe("server response refusals", () => {
   it("refuses oversized rendered context measured in UTF-8 bytes", async () => {
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody({ renderedContext: "界".repeat(400) })));
+      res.end(wrapContext(validBody({ renderedContext: "界".repeat(400) })));
     });
     const outcome = await client({ maxRenderedContextBytes: 1_000 }).context();
     expect(outcome.kind).toBe("refused");
@@ -339,7 +364,7 @@ describe("bounded transport", () => {
     // The client is still usable for a later call: no latched failure state.
     harness.setContext((_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(validBody()));
+      res.end(wrapContext(validBody()));
     });
     expect((await client().context()).kind).toBe("context_ready");
   });

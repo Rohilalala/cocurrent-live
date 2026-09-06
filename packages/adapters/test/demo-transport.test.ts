@@ -27,14 +27,18 @@ const ENTRY = join(HERE, "..", "dist", "demo-mcp-server.js");
 
 const frame = (o: unknown): string => `${JSON.stringify(o)}\n`;
 
+/** C1's real routes wrap their payload; the fixtures mirror that shape. */
+const wrapContext = (inner: unknown): string => JSON.stringify({ ok: true, context: inner });
+const wrapStatus = (inner: unknown): string => JSON.stringify({ ok: true, status: inner });
+
 let server: Server;
 let workdir: string;
 let origin: string;
 let tokenFile: string;
 let mode: "stallBody" | "brokenBody" | "ok" | "echoToken" = "ok";
 
-function goodBody(): string {
-  return JSON.stringify({
+function goodInner(): Record<string, unknown> {
+  return {
     sessionId: BINDING.sessionId,
     taskId: BINDING.taskId,
     renderedContext: "APPROVED CONTEXT\nfield contactEmailAddress",
@@ -45,7 +49,7 @@ function goodBody(): string {
     mandatoryIds: ["task.ui"],
     includedIds: ["task.ui"],
     deferredIds: [],
-  });
+  };
 }
 
 beforeEach(async () => {
@@ -74,8 +78,8 @@ beforeEach(async () => {
     }
     res.writeHead(200, { "content-type": "application/json" });
     res.end((req.url ?? "").startsWith("/demo/status")
-      ? JSON.stringify({ sessionId: BINDING.sessionId, candidateId: "cand.1" })
-      : goodBody());
+      ? wrapStatus({ sessionId: BINDING.sessionId, candidateId: "cand.1" })
+      : wrapContext(goodInner()));
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -157,11 +161,114 @@ describe("correction 3 - the bearer token is never reflected", () => {
     server.removeAllListeners("request");
     server.on("request", (_req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
-      const body = JSON.parse(goodBody()) as Record<string, unknown>;
+      const body = goodInner();
       body.echoedAuth = `Bearer ${TOKEN}`;
-      res.end(JSON.stringify(body));
+      res.end(wrapContext(body));
     });
     const outcome = await client(1_000).context();
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_SECRET_IN_RESPONSE");
+    expect(JSON.stringify(outcome).includes(TOKEN)).toBe(false);
+  });
+});
+
+describe("correction 4 - C1's actual response envelope", () => {
+  function serve(payload: unknown): void {
+    server.removeAllListeners("request");
+    server.on("request", (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(payload));
+    });
+  }
+
+  it("unwraps {ok:true, context:<inner>} and decodes the inner object", async () => {
+    serve({ ok: true, context: goodInner() });
+    const outcome = await client(1_000).context();
+    expect(outcome.kind).toBe("context_ready");
+    if (outcome.kind === "context_ready") {
+      expect(outcome.renderedContext).toContain("contactEmailAddress");
+      expect(outcome.bundleHash).toBe("d".repeat(64));
+    }
+  });
+
+  it("unwraps {ok:true, status:<inner>} with session matching intact", async () => {
+    serve({ ok: true, status: { sessionId: BINDING.sessionId, candidateId: "cand.9", attempt: 2 } });
+    const outcome = await client(1_000).status();
+    expect(outcome.kind).toBe("status");
+    if (outcome.kind === "status") {
+      expect(outcome.status.candidateId).toBe("cand.9");
+      expect(outcome.status.attempt).toBe(2);
+    }
+  });
+
+  it("keeps additional inner fields as data in extra", async () => {
+    serve({ ok: true, context: { ...goodInner(), projectId: "proj.z", epoch: 4, leaseId: "l.1" } });
+    const outcome = await client(1_000).context();
+    expect(outcome.kind).toBe("context_ready");
+    if (outcome.kind === "context_ready") {
+      expect(outcome.extra).toEqual({ projectId: "proj.z", epoch: 4, leaseId: "l.1" });
+    }
+  });
+
+  it("refuses ok:false, a missing ok, a non-true ok and a missing inner object", async () => {
+    for (const payload of [
+      { ok: false, error: "nope" },
+      { context: goodInner() },
+      { ok: "true", context: goodInner() },
+      { ok: true },
+      { ok: true, context: "not-an-object" },
+    ]) {
+      serve(payload);
+      const outcome = await client(1_000).context();
+      expect(outcome.kind).toBe("refused");
+      if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_MALFORMED");
+    }
+  });
+
+  it("still refuses a wrong inner field through the wrapper", async () => {
+    serve({ ok: true, context: { ...goodInner(), canStart: "yes" } });
+    const outcome = await client(1_000).context();
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_NOT_AUTHORISED");
+  });
+
+  it("refuses a status document for another session through the wrapper", async () => {
+    serve({ ok: true, status: { sessionId: "sess.other" } });
+    const outcome = await client(1_000).status();
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_IDENTITY_MISMATCH");
+  });
+});
+
+describe("correction 5 - the secret check is bound to this request's credential", () => {
+  it("refuses when the file rotates after the request and the reply echoes the old token", async () => {
+    server.removeAllListeners("request");
+    server.on("request", (req, res) => {
+      const presented = (req.headers.authorization ?? "").replace(/^Bearer\s+/, "");
+      // Rotate the file the moment the request is received; the reply echoes the ORIGINAL token.
+      writeFileSync(tokenFile, "rotated-synthetic-token-value");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(wrapContext({ ...goodInner(), echoed: presented }));
+    });
+
+    const outcome = await client(1_500).context();
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_SECRET_IN_RESPONSE");
+    // Boolean only.
+    expect(JSON.stringify(outcome).includes(TOKEN)).toBe(false);
+  });
+
+  it("still refuses when the token file becomes unreadable between request and response", async () => {
+    server.removeAllListeners("request");
+    server.on("request", (req, res) => {
+      const presented = (req.headers.authorization ?? "").replace(/^Bearer\s+/, "");
+      rmSync(tokenFile, { force: true }); // unreadable afterwards
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(wrapContext({ ...goodInner(), echoed: presented }));
+    });
+
+    const outcome = await client(1_500).context();
+    // A failed re-read must never mean "assume safe": the check uses the credential already read.
     expect(outcome.kind).toBe("refused");
     if (outcome.kind === "refused") expect(outcome.reason).toBe("DEMO_SECRET_IN_RESPONSE");
     expect(JSON.stringify(outcome).includes(TOKEN)).toBe(false);
@@ -264,4 +371,124 @@ describe("correction 2 - stdio framing safeguards (built entry point)", () => {
     // Guards against silently testing nothing if the build step was skipped.
     expect(existsSync(ENTRY)).toBe(true);
   });
+
+  it("waits for an accepted async context call before exiting on EOF", async () => {
+    // The server answers slowly; stdin closes immediately afterwards. A silent exit 0 with no
+    // reply would be reporting success for work that never completed.
+    server.removeAllListeners("request");
+    let requests = 0;
+    server.on("request", (_req, res) => {
+      requests += 1;
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(wrapContext(goodInner()));
+      }, 250);
+    });
+
+    const r = await runEntry([
+      frame({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "cocurrent_demo_context" } }),
+    ]);
+
+    expect(r.code).toBe(0);
+    expect(requests).toBe(1);
+    expect(r.stdout.length).toBeGreaterThan(0);
+    const msg = JSON.parse(r.stdout.toString("utf8").trim()) as { id: unknown; result?: { isError?: boolean } };
+    expect(msg.id).toBe(1);
+    expect(msg.result?.isError).toBe(false);
+  });
+
+  it("settles a mix of synchronous and asynchronous requests before EOF exit", async () => {
+    server.removeAllListeners("request");
+    server.on("request", (_req, res) => {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(wrapStatus({ sessionId: BINDING.sessionId, candidateId: "cand.mixed" }));
+      }, 200);
+    });
+
+    const r = await runEntry([
+      frame({ jsonrpc: "2.0", id: 1, method: "ping" }),
+      frame({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "cocurrent_demo_status" } }),
+      frame({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+    ]);
+
+    const ids = r.stdout.toString("utf8").split("\n").filter((l) => l.trim())
+      .map((l) => (JSON.parse(l) as { id: unknown }).id);
+    expect(r.code).toBe(0);
+    expect(ids.toSorted()).toEqual([1, 2, 3]);
+  });
+
+  it("KNOWN LIMITATION: a permanently stalled reader blocks the write thread", async () => {
+    // Measured, not assumed. Against a consumer that never reads, Node's pipe write blocks the
+    // thread once the OS buffer fills. An instrumented build showed heartbeat timers stop firing
+    // and stdin 'end' is never delivered, so no in-process timer can run. This test therefore
+    // documents the boundary rather than claiming a fix: the requirement it DOES enforce is that
+    // the process never reports success and never emits an unhandled stack. The parent must stop
+    // a child in this state. Compare with the resumed-reader control immediately below.
+    const child = spawn(process.execPath, [ENTRY], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        COCURRENT_DEMO_BASE_URL: origin,
+        COCURRENT_DEMO_TOKEN_FILE: tokenFile,
+        COCURRENT_DEMO_SESSION_ID: BINDING.sessionId,
+        COCURRENT_DEMO_TASK_ID: BINDING.taskId,
+      },
+    });
+    let err = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (d: string) => { err += d; });
+    child.stdout.pause(); // never read
+    child.stdin.on("error", () => undefined);
+    for (let i = 0; i < 1_000; i += 1) {
+      child.stdin.write(frame({ jsonrpc: "2.0", id: i, method: "tools/list" }));
+    }
+    child.stdin.end();
+
+    const started = Date.now();
+    const code = await new Promise<number | null>((resolve) => {
+      const guard = setTimeout(() => { child.kill(); resolve(-1); }, 15_000);
+      child.on("close", (c) => { clearTimeout(guard); resolve(c); });
+    });
+    const elapsed = Date.now() - started;
+
+    // Outcomes that are acceptable: drained (0), bounded deadline or buffer cap (3), write
+    // failure (4), or -1 meaning the parent had to stop a thread-blocked child. What is NOT
+    // acceptable is a silent success claim or an unhandled stack.
+    expect([0, 3, 4, -1]).toContain(code);
+    expect(elapsed).toBeLessThan(20_000);
+    if (code === 3) expect(err).toMatch(/transport failure/);
+    expect(err).not.toMatch(/Unhandled/);
+    expect(err).not.toMatch(/\n\s+at /);
+    // A blocked child must never have logged a clean-exit line.
+    expect(err).not.toMatch(/replies settled, exiting/);
+  }, 30_000);
+
+  it("resumed-reader control: the same load drains and exits 0", async () => {
+    const child = spawn(process.execPath, [ENTRY], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        COCURRENT_DEMO_BASE_URL: origin,
+        COCURRENT_DEMO_TOKEN_FILE: tokenFile,
+        COCURRENT_DEMO_SESSION_ID: BINDING.sessionId,
+        COCURRENT_DEMO_TASK_ID: BINDING.taskId,
+      },
+    });
+    let bytes = 0;
+    child.stdout.on("data", (d: Buffer) => { bytes += d.length; });
+    child.stderr.resume();
+    child.stdin.on("error", () => undefined);
+    for (let i = 0; i < 1_000; i += 1) {
+      child.stdin.write(frame({ jsonrpc: "2.0", id: i, method: "tools/list" }));
+    }
+    child.stdin.end();
+
+    const code = await new Promise<number | null>((resolve) => {
+      const guard = setTimeout(() => { child.kill(); resolve(-1); }, 15_000);
+      child.on("close", (c) => { clearTimeout(guard); resolve(c); });
+    });
+    expect(code).toBe(0);
+    expect(bytes).toBeGreaterThan(0);
+  }, 30_000);
 });
