@@ -20,6 +20,7 @@ export type {
   IgnoredEvidence,
   IgnoredEvidenceReason,
   NodeKind,
+  RejectedEvidence,
   SnapshotSummary,
 } from './types.ts';
 
@@ -27,6 +28,18 @@ export { ANALYSIS_NOT_PROVEN, classify } from './classify.ts';
 export { MAX_PATHS_PER_FINDING, bindFinding, dedupeFindings, reconcileFindings, sortFindings } from './findings.ts';
 export type { FindingDraft, ReconcileContext } from './findings.ts';
 export { currentSnapshotHashes, evidenceCurrency, ignoredEvidence } from './evidence.ts';
+export {
+  assertConsistentEvidence,
+  evidenceAuthority,
+  evidenceProblems,
+  verificationEligibility,
+} from './consistency.ts';
+export type {
+  EvidenceAuthority,
+  EvidenceProblem,
+  EvidenceProblemCode,
+  VerificationEligibility,
+} from './consistency.ts';
 export type { CurrencyContext, EvidenceCurrency } from './evidence.ts';
 export {
   contractsMatchingFile,

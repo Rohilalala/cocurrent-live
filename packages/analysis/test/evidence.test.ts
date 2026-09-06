@@ -206,7 +206,11 @@ test('an excluded participant blocks any project wide claim', () => {
   const coverage = result.findings.filter((finding) => finding.id.startsWith('coverage.excluded.'));
   assert.equal(coverage.length, 1);
   assert.match(coverage[0].summary, /cannot be shown as a project-wide result/);
-  assert.deepEqual(result.verifiedCheckIds, ['check.email']);
+  assert.deepEqual(result.verifiedCheckIds, [], 'a subset of participants cannot verify a project-wide check');
+  assert.deepEqual(result.rejectedEvidence, [
+    { candidateId: 'c7', code: 'COVERAGE_LIMITED', detail: result.rejectedEvidence[0]?.detail ?? '' },
+  ]);
+  assert.match(result.rejectedEvidence[0].detail, /strict subset of the expected participants/);
 });
 
 test('a textual assembly conflict is reported as assembly, not as a test failure', () => {

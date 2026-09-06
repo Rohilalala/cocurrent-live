@@ -60,10 +60,13 @@ export function snapshot(sessionId: string, paths: string[], overrides: Partial<
   };
 }
 
+export const RUNNER_IMAGE = 'sha256:' + digest('runner-image').slice(0, 64);
+
 export function inputs(
   scopes: DeclaredScope[],
   snapshots: SnapshotSummary[],
   evidence: CheckExecutionEvidence[] = [],
+  overrides: Partial<CandidateInputs> = {},
 ): CandidateInputs {
   return {
     projectId: 'example-account',
@@ -72,6 +75,7 @@ export function inputs(
     scopes,
     snapshots,
     evidence,
+    ...overrides,
   };
 }
 
@@ -85,9 +89,11 @@ export function evidenceFor(
     candidateId,
     epochId: EPOCH,
     specRevision: REVISION,
-    snapshotHashes: [...new Set(snapshots.map((item) => item.manifestHash))].sort(),
+    snapshotHashes: [...snapshots]
+      .sort((left, right) => (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0))
+      .map((item) => item.manifestHash),
     checkProfileDigest: PROFILE_DIGEST,
-    runnerImageDigest: 'sha256:' + digest('runner-image').slice(0, 64),
+    runnerImageDigest: RUNNER_IMAGE,
     status: checks.some((check) => check.result === 'failed') ? 'failed' : 'passed',
     excludedSessions: [],
     checks,

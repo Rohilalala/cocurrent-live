@@ -89,32 +89,59 @@ export type ReconcileContext = {
 /**
  * Merge a previous finding set with a freshly computed one.
  *
- * A risk finding (candidateId null) is recomputed from current declared scope and saved
- * source, so its absence is newer relevant evidence and resolves it, provided the current
- * computation ran against a revision at least as new as the finding. A recomputation
- * against an older approved revision is not newer evidence and leaves the finding open.
+ * Revision freshness is applied first, before any same-identifier replacement and before
+ * any state transition. An observation made against an older approved revision has no
+ * authority over a newer record: it can neither replace it, nor resolve it, nor downgrade
+ * its `revision` field. Identifiers stay stable across revisions, so the newer record is
+ * kept intact and the older one is discarded rather than written over it.
  *
- * A finding produced by an executed check is different: its absence only means no current
- * candidate reported it again. It is resolved solely when a candidate matching the current
- * source passed the same check. Otherwise it becomes `historical`, never `resolved`, so a
- * stale or missing result can never present itself as a fix.
+ * When the current computation is at least as new as the previous record:
+ * - a risk finding (candidateId null) is recomputed from current declared scope and saved
+ *   source, so its absence is newer relevant evidence and resolves it;
+ * - a finding produced by an executed check is resolved only when a candidate matching the
+ *   current source passed the same check, and otherwise becomes `historical`, never
+ *   `resolved`, so a stale, inconsistent or missing result cannot present itself as a fix.
+ *
+ * Limit: `atRevision` orders observations across approved revisions only. It cannot order
+ * two observations inside one revision, and this package deliberately invents no wall-clock
+ * timestamp for that. Until an explicit ordering token is agreed through the contract
+ * process, the caller (apps/server) must serialise reconciliation per project and discard
+ * an obsolete call rather than applying it out of order.
  */
 export function reconcileFindings(previous: Finding[], current: Finding[], context: ReconcileContext): Finding[] {
-  const currentIds = new Set(current.map((finding) => finding.id));
+  const currentById = new Map(current.map((finding) => [finding.id, finding]));
   const verified = new Set(context.verifiedCheckIds);
-  const output: Finding[] = [...current];
+  const output: Finding[] = [];
+  const superseded = new Set<string>();
+
   for (const stale of previous) {
-    if (currentIds.has(stale.id)) continue;
+    const replacement = currentById.get(stale.id);
+    if (replacement !== undefined) {
+      if (replacement.revision >= stale.revision) continue;
+      // The current computation is older than the record it would overwrite: keep the newer one.
+      superseded.add(stale.id);
+      output.push(stale);
+      continue;
+    }
+    if (context.atRevision < stale.revision) {
+      // An older observation cannot clear a newer record either.
+      output.push(stale);
+      continue;
+    }
     if (stale.state !== 'open') {
       output.push(stale);
       continue;
     }
     if (stale.candidateId === null) {
-      output.push(context.atRevision >= stale.revision ? { ...stale, state: 'resolved' } : stale);
+      output.push({ ...stale, state: 'resolved' });
       continue;
     }
     const provenFixed = stale.affectedIds.some((id) => verified.has(id));
     output.push({ ...stale, state: provenFixed ? 'resolved' : 'historical' });
+  }
+
+  for (const finding of current) {
+    if (!superseded.has(finding.id)) output.push(finding);
   }
   return sortFindings(output);
 }

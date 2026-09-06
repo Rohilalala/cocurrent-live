@@ -127,6 +127,12 @@ export type CandidateInputs = {
   projectId: string;
   epochId: string;
   activeCheckProfileDigest: string | null;
+  /**
+   * Runner image digest of the approved check profile. Optional in the provisional input:
+   * when absent, analysis cannot compare candidate image identity and says so through
+   * AnalysisResult.identityGaps instead of assuming it matches.
+   */
+  activeRunnerImageDigest?: string | null;
   scopes: DeclaredScope[];
   snapshots: SnapshotSummary[];
   evidence: CheckExecutionEvidence[];
@@ -150,6 +156,7 @@ export type IgnoredEvidenceReason =
   | 'EPOCH_MISMATCH'
   | 'SPEC_REVISION_MISMATCH'
   | 'PROFILE_DIGEST_MISMATCH'
+  | 'RUNNER_IMAGE_MISMATCH'
   | 'SNAPSHOT_SET_MISMATCH';
 
 /** Evidence that exists but cannot describe the current source; kept visible, never applied. */
@@ -159,12 +166,27 @@ export type IgnoredEvidence = {
   detail: string;
 };
 
+/** Evidence whose identity is current but which cannot act as an authoritative result. */
+export type RejectedEvidence = {
+  candidateId: string;
+  code: 'INCONSISTENT_EVIDENCE' | 'NON_FINAL_STATUS' | 'COVERAGE_LIMITED';
+  detail: string;
+};
+
 export type AnalysisResult = {
   specRevision: number;
   findings: Finding[];
-  /** Check ids that a candidate matching the current source actually passed. */
+  /**
+   * Check ids proven by a self-consistent, completed candidate that matches the current
+   * source and excluded no expected participant. Nothing else may enter this list.
+   */
   verifiedCheckIds: string[];
   unmappedPaths: string[];
+  /** Evidence whose candidate identity does not describe the current source. */
   ignoredEvidence: IgnoredEvidence[];
+  /** Current evidence that is contradictory, not final, or covers only a subset. */
+  rejectedEvidence: RejectedEvidence[];
+  /** Parts of candidate identity this call could not check locally. */
+  identityGaps: string[];
   notProven: string[];
 };

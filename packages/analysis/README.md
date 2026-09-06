@@ -14,8 +14,10 @@ node --test "test/*.test.ts"
 ```
 
 Node 22.18 or newer runs the TypeScript sources directly, so no install and no build step
-is needed. There is no `pnpm typecheck` yet: the workspace toolchain is Aditya's FND-01
-deliverable, so no compiler check has been run against this source.
+is needed. Target runtime is Node 24.20.0; the suite is also run on the author's Node
+25.5.0. There is no `pnpm typecheck` yet: the workspace toolchain is Aditya's FND-01
+deliverable, so no compiler check has been run against this source, and Node type stripping
+executes TypeScript without checking it.
 
 ## What it does and what it refuses to claim
 
@@ -32,7 +34,9 @@ Three levels of evidence stay separate, as [docs/VERIFICATION.md](../../docs/VER
 - a declared scope overlap is a coordination risk, not a proven Git conflict;
 - a touched approved contract identifies mapped consumers, not a proven behavioural break;
 - an unmapped path is a visible coverage gap, not proof that nothing else is affected;
-- only an executed check whose candidate identity matches the current source is behavioural evidence.
+- only an executed check whose candidate identity matches the current source is behavioural evidence;
+- a self-consistent evidence record is not proof that a runner executed it;
+- local currency checks a bounded subset of candidate identity, never the whole of it.
 
 ## Interface
 
@@ -93,15 +97,14 @@ wildcard) is refused with `UNSAFE_PATH` or `UNSUPPORTED_PATTERN` rather than gue
 
 ## What apps/runner must return (for Aditya 2, RUN-01/RUN-02)
 
-Analysis never re-derives candidate identity. It consumes exactly this object and applies
-it only while the identity still matches the observed source:
+Analysis never re-derives candidate identity. It consumes exactly this object:
 
 ```json
 {
   "candidateId": "c1",
   "epochId": "epoch-1",
   "specRevision": 3,
-  "snapshotHashes": ["<manifestHash of every included session>"],
+  "snapshotHashes": ["<manifestHash per included session, in session-ID order>"],
   "checkProfileDigest": "<64 hex characters>",
   "runnerImageDigest": "sha256:...",
   "status": "failed",
@@ -118,18 +121,73 @@ it only while the identity still matches the observed source:
 }
 ```
 
-Currency rules, all covered by `test/evidence.test.ts`:
+### Currency: is this evidence about the current source?
 
 | Reason | Meaning |
 |---|---|
 | `EPOCH_MISMATCH` | Produced on another baseline epoch |
 | `SPEC_REVISION_MISMATCH` | Produced against another approved revision |
 | `PROFILE_DIGEST_MISMATCH` | Another check profile, or no approved profile is active |
-| `SNAPSHOT_SET_MISMATCH` | Saved source changed after the run |
+| `RUNNER_IMAGE_MISMATCH` | Another runner image, when the approved image digest was supplied |
+| `SNAPSHOT_SET_MISMATCH` | The covered manifests are not the current ones (multiset comparison, duplicates preserved) |
 
 Non-current evidence is listed in `ignoredEvidence` with its reason and never produces,
-resolves or clears a finding. A finding produced by an executed check becomes `historical`,
-never `resolved`, unless a candidate matching the current source passed the same check.
+resolves or clears a finding.
+
+**This is a bounded subset of candidate identity, not full identity validation.** The
+approved profile's `runnerImageDigest` is compared only when the caller passes
+`activeRunnerImageDigest`; `snapshotHashes` are compared as a multiset and the canonical
+session-ID ordering of docs/VERIFICATION.md is reported, not enforced. Anything analysis
+could not check appears verbatim in `AnalysisResult.identityGaps`. Enforcing complete
+identity against the approved profile belongs to the authoritative upstream boundary
+(apps/server); see the contract request in the ANA-01 correction report.
+
+### Consistency: may this evidence verify anything?
+
+Shape validation proves the fields have the right types. It does not prove the record
+describes a real execution, so `classify` applies an explicit consistency matrix before
+trusting any outcome. Parsing data is not proof that a runner executed it: trusted
+execution provenance stays with the server and the runner.
+
+| Candidate status | Authority | Completed check outcomes | May verify a check |
+|---|---|---|---|
+| `passed`, `failed` | authoritative | required and trusted | yes, when no session is excluded |
+| `incomplete` | authoritative | trusted for the sessions that ran | no: coverage is a strict subset |
+| `queued`, `assembling`, `setup_required`, `conflict` | pre-execution | forbidden; only `not_run` may appear | no |
+| `checking`, `cancelled`, `superseded` | non-final | ignored; the attempt has no final result | no |
+
+| Check result | Required exit code |
+|---|---|
+| `passed` | exactly 0 |
+| `failed` | non-zero, or null for a killed or timed-out check |
+| `not_run` | null |
+
+A record that breaks any rule is listed in `rejectedEvidence` with code
+`INCONSISTENT_EVIDENCE` and raises one blocking `coverage` finding naming the exact codes.
+None of its outcomes are used: it verifies nothing and resolves nothing. A candidate that
+is merely not final is rejected with `NON_FINAL_STATUS`, and one that excluded an expected
+participant with `COVERAGE_LIMITED` — a pass over a strict subset cannot clear a failure
+observed over a wider set merely because the check id matches, and the current input
+carries no attempt or coverage identity that could prove one set contains another.
+
+`verificationEligibility()` and `assertConsistentEvidence()` are exported so a strict
+caller (for example apps/server before persisting a runner report) can refuse a
+contradictory record at its own ingress with an actionable `AnalysisInputError` instead of
+receiving a diagnostic later.
+
+`verifiedCheckIds` therefore contains a check id only when the evidence is current,
+self-consistent, from a completed attempt (`passed` or `failed`), excludes no expected
+session, and the outcome is `passed` with exit 0.
+
+### Ordering inside one approved revision
+
+`reconcileFindings` applies revision freshness before any same-identifier replacement and
+before any state transition, so an older observation can neither replace, resolve nor
+downgrade a newer record. `atRevision` orders observations **across** approved revisions
+only; it cannot order two observations inside one revision, and this package invents no
+wall-clock timestamp for that. Until an explicit ordering token is agreed through the
+contract process, apps/server must serialise reconciliation per project and discard an
+obsolete call rather than applying it out of order.
 
 ## Fixture contract (for Aditya 2 and Aayush)
 
@@ -156,10 +214,14 @@ the mapped `account-integration` profile against the same sources inside its ima
 ## Deliberate limits of this milestone
 
 - No TypeScript compiler analysis of candidate source; that is a later ANA checkpoint and
-  needs the FND-01 toolchain.
+  needs the FND-01 toolchain. Node type stripping executes TypeScript, it does not check it.
 - No trusted-harness tampering case yet (candidate `package.json` scripts, test
   configuration); it belongs with RUN-02 and a real runner image.
 - No integrated runner or server test; nothing here proves the product pipeline.
+- Complete candidate identity validation and trusted execution provenance are upstream
+  responsibilities, reported through `identityGaps` rather than silently assumed.
+- No proof that a coverage-limited pass covers a prior failure's participant set; such
+  evidence stays non-resolving until an attempt/coverage identity is agreed.
 - Path patterns beyond an exact path and a trailing `/**` subtree are refused rather than
   supported.
 - No JSON Schema engine: wire compatibility is checked structurally against the approved
@@ -168,7 +230,11 @@ the mapped `account-integration` profile against the same sources inside its ima
 ## Provisional decisions awaiting review
 
 - `package.json` here is dependency-free and provisional; FND-01 owns workspace wiring,
-  the package name and the script names.
+  the package name and the script names. Target runtime is Node 24.20.0; the library needs
+  only the built-in test runner and TypeScript execution.
 - Findings name the sessions involved in their `summary` only, because the approved
-  `Finding` object has no session field and this package must not invent one. A concrete
-  request to add an optional `sessionIds` array is in the ANA-01 report.
+  `Finding` object has no session field and this package must not invent one. The request
+  for an optional `sessionIds` array remains unapproved.
+- `CandidateInputs.activeRunnerImageDigest` and `AnalysisResult.rejectedEvidence` /
+  `identityGaps` are local provisional fields of this package, not shared wire objects.
+  The corresponding shared-schema request is in the ANA-01 correction report.

@@ -2,9 +2,17 @@
  * Currency of executed check evidence.
  *
  * docs/VERIFICATION.md: a pass proves only its exact candidate inputs, and any relevant
- * change makes that pass historical. Candidate identity is epoch, ordered snapshot
- * hashes, approved specification revision, check-profile digest and runner image, so
- * evidence is applied only when its identity still matches the observed source.
+ * change makes that pass historical. Candidate identity is epoch, ordered participant
+ * snapshot identities, approved specification revision, immutable check-profile digest,
+ * runner-image digest and policy version.
+ *
+ * What this module checks locally is a bounded subset of that identity: epoch, approved
+ * revision, check-profile digest, and that the covered manifest hashes are exactly the
+ * multiset of current snapshot hashes. It does NOT establish complete candidate identity.
+ * Canonical session-ID ordering and the runner image are reported as identity gaps unless
+ * the caller supplies the approved image digest; enforcing them is the authoritative
+ * upstream boundary's job (apps/server against the approved profile). See the ANA-01
+ * correction report for the contract request covering the missing identity inputs.
  */
 import type { CheckExecutionEvidence, IgnoredEvidence, IgnoredEvidenceReason, SnapshotSummary } from './types.ts';
 
@@ -12,22 +20,34 @@ export type CurrencyContext = {
   epochId: string;
   specRevision: number;
   activeCheckProfileDigest: string | null;
+  /**
+   * Runner image digest of the approved check profile. Optional: an omitted or null value
+   * means analysis cannot compare image identity and reports that as an identity gap
+   * rather than assuming the image matched.
+   */
+  activeRunnerImageDigest?: string | null;
   snapshots: SnapshotSummary[];
 };
 
 export type EvidenceCurrency =
-  | { current: true }
+  | { current: true; identityGaps: string[] }
   | { current: false; reason: IgnoredEvidenceReason; detail: string };
 
-function sameSet(left: string[], right: string[]): boolean {
-  const a = [...new Set(left)].sort();
-  const b = [...new Set(right)].sort();
+function sameMultiset(left: string[], right: string[]): boolean {
+  const a = [...left].sort();
+  const b = [...right].sort();
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
-/** Sorted manifest hashes of the snapshots that a current candidate must have contained. */
+/**
+ * Manifest hashes a current candidate must have covered, in the canonical session-ID order
+ * of docs/VERIFICATION.md. Duplicates are preserved: two sessions may hold identical
+ * overlays, and collapsing them would hide a missing participant.
+ */
 export function currentSnapshotHashes(snapshots: SnapshotSummary[]): string[] {
-  return [...new Set(snapshots.map((snapshot) => snapshot.manifestHash))].sort();
+  return [...snapshots]
+    .sort((left, right) => (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0))
+    .map((snapshot) => snapshot.manifestHash);
 }
 
 export function evidenceCurrency(evidence: CheckExecutionEvidence, context: CurrencyContext): EvidenceCurrency {
@@ -64,8 +84,16 @@ export function evidenceCurrency(evidence: CheckExecutionEvidence, context: Curr
       detail: 'Evidence used check-profile digest ' + evidence.checkProfileDigest + ', which is not the approved one.',
     };
   }
+  const approvedImage = context.activeRunnerImageDigest ?? null;
+  if (approvedImage !== null && evidence.runnerImageDigest !== approvedImage) {
+    return {
+      current: false,
+      reason: 'RUNNER_IMAGE_MISMATCH',
+      detail: 'Evidence was produced by runner image ' + evidence.runnerImageDigest + ', not the approved image.',
+    };
+  }
   const expected = currentSnapshotHashes(context.snapshots);
-  if (!sameSet(evidence.snapshotHashes, expected)) {
+  if (!sameMultiset(evidence.snapshotHashes, expected)) {
     return {
       current: false,
       reason: 'SNAPSHOT_SET_MISMATCH',
@@ -77,7 +105,23 @@ export function evidenceCurrency(evidence: CheckExecutionEvidence, context: Curr
         '; saved source changed after the run.',
     };
   }
-  return { current: true };
+  const identityGaps: string[] = [];
+  if (approvedImage === null) {
+    identityGaps.push(
+      'runnerImageDigest of candidate ' +
+        evidence.candidateId +
+        ' was not compared: the approved profile image digest was not supplied to analysis.',
+    );
+  }
+  if (!expected.every((hash, index) => evidence.snapshotHashes[index] === hash)) {
+    identityGaps.push(
+      'snapshotHashes of candidate ' +
+        evidence.candidateId +
+        ' cover the right manifests but not in the canonical session-ID order of docs/VERIFICATION.md; ' +
+        'ordering is validated by the authoritative upstream boundary, not here.',
+    );
+  }
+  return { current: true, identityGaps };
 }
 
 export function ignoredEvidence(evidence: CheckExecutionEvidence, currency: EvidenceCurrency): IgnoredEvidence | null {

@@ -18,6 +18,7 @@ import type {
   DeclaredScope,
   Finding,
   IgnoredEvidence,
+  RejectedEvidence,
   SnapshotSummary,
   AnalysisResult,
 } from './types.ts';
@@ -30,6 +31,7 @@ import { AnalysisInputError } from './input.ts';
 import { matchesPattern, parseFilePath, parsePathPattern, patternsOverlap, sortUnique } from './paths.ts';
 import type { PathPattern } from './paths.ts';
 import { evidenceCurrency, ignoredEvidence } from './evidence.ts';
+import { evidenceAuthority, evidenceProblems, verificationEligibility } from './consistency.ts';
 
 /** Statements this classifier deliberately does not make. Returned with every result. */
 export const ANALYSIS_NOT_PROVEN: string[] = [
@@ -37,6 +39,8 @@ export const ANALYSIS_NOT_PROVEN: string[] = [
   'A touched approved contract identifies mapped consumers, not a proven behavioural break.',
   'An unmapped path is a visible coverage gap, not proof that nothing else is affected.',
   'Only an executed check whose candidate identity matches the current source is behavioural evidence.',
+  'A self-consistent evidence record is not proof that a runner executed it; provenance stays with the server and runner.',
+  'Local currency checks a bounded subset of candidate identity; complete identity validation is an upstream boundary.',
 ];
 
 const MAX_SUMMARY_ITEMS = 3;
@@ -333,9 +337,37 @@ function observedDrafts(
   return { drafts, unmappedPaths: sortUnique(unmapped) };
 }
 
+/**
+ * A record that contradicts itself is a defect in whatever produced it. It is surfaced as
+ * an explicit, non-authoritative blocking diagnostic and none of its check outcomes are
+ * used, so it can neither verify a check nor resolve a failure.
+ */
+function inconsistentEvidenceDraft(evidence: CheckExecutionEvidence): FindingDraft {
+  const problems = evidenceProblems(evidence);
+  const codes = sortUnique(problems.map((problem) => problem.code));
+  return {
+    id: findingId('coverage.inconsistent', { candidateId: evidence.candidateId, codes }),
+    category: 'coverage',
+    severity: 'blocking',
+    summary:
+      'Evidence for candidate ' +
+      evidence.candidateId +
+      ' contradicts itself (' +
+      describe(codes) +
+      '): ' +
+      problems[0].detail +
+      ' It is not authoritative, verifies no check and resolves no finding; the producing component must be fixed.',
+    affectedIds: sortUnique(evidence.checks.map((check) => check.checkId)),
+    paths: [],
+    candidateId: evidence.candidateId,
+    evidenceRefs: sortUnique(evidence.checks.map((check) => check.evidenceRef)),
+  };
+}
+
 function evidenceDrafts(evidence: CheckExecutionEvidence, index: GraphIndex): FindingDraft[] {
   const drafts: FindingDraft[] = [];
   const digest = evidence.checkProfileDigest.slice(0, 12);
+  const authority = evidenceAuthority(evidence.status);
   if (evidence.status === 'conflict') {
     drafts.push({
       id: findingId('assembly.conflict', { snapshotHashes: [...evidence.snapshotHashes].sort() }),
@@ -388,7 +420,9 @@ function evidenceDrafts(evidence: CheckExecutionEvidence, index: GraphIndex): Fi
       evidenceRefs: [],
     });
   }
+  if (authority === 'non_final') return drafts;
   for (const check of [...evidence.checks].sort((left, right) => (left.checkId < right.checkId ? -1 : 1))) {
+    if (authority !== 'authoritative' && check.result !== 'not_run') continue;
     const acceptanceIds = sortUnique([...check.acceptanceIds, ...(index.acceptancesFor.get(check.checkId) ?? [])]);
     if (check.result === 'failed') {
       drafts.push({
@@ -479,12 +513,15 @@ export function classify(candidateInputs: CandidateInputs, approvedGraph: Approv
   }
 
   const ignored: IgnoredEvidence[] = [];
+  const rejected: RejectedEvidence[] = [];
+  const identityGaps: string[] = [];
   const verifiedCheckIds: string[] = [];
   for (const evidence of [...candidateInputs.evidence].sort((a, b) => (a.candidateId < b.candidateId ? -1 : 1))) {
     const currency = evidenceCurrency(evidence, {
       epochId: candidateInputs.epochId,
       specRevision: revision,
       activeCheckProfileDigest: candidateInputs.activeCheckProfileDigest,
+      activeRunnerImageDigest: candidateInputs.activeRunnerImageDigest ?? null,
       snapshots: candidateInputs.snapshots,
     });
     const skipped = ignoredEvidence(evidence, currency);
@@ -492,9 +529,19 @@ export function classify(candidateInputs: CandidateInputs, approvedGraph: Approv
       ignored.push(skipped);
       continue;
     }
+    if (currency.current) identityGaps.push(...currency.identityGaps);
+    const eligibility = verificationEligibility(evidence);
+    if (!eligibility.eligible) {
+      rejected.push({ candidateId: evidence.candidateId, code: eligibility.code, detail: eligibility.detail });
+    }
+    if (!eligibility.eligible && eligibility.code === 'INCONSISTENT_EVIDENCE') {
+      drafts.push(inconsistentEvidenceDraft(evidence));
+      continue;
+    }
     drafts.push(...evidenceDrafts(evidence, index));
+    if (!eligibility.eligible) continue;
     for (const check of evidence.checks) {
-      if (check.result === 'passed') verifiedCheckIds.push(check.checkId);
+      if (check.result === 'passed' && check.exitCode === 0) verifiedCheckIds.push(check.checkId);
     }
   }
 
@@ -505,6 +552,8 @@ export function classify(candidateInputs: CandidateInputs, approvedGraph: Approv
     verifiedCheckIds: sortUnique(verifiedCheckIds),
     unmappedPaths: sortUnique(unmappedPaths),
     ignoredEvidence: ignored,
+    rejectedEvidence: rejected,
+    identityGaps,
     notProven: ANALYSIS_NOT_PROVEN,
   };
 }

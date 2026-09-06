@@ -264,6 +264,7 @@ export function parseCheckExecutionEvidence(value: unknown, path: string): Check
 export function parseCandidateInputs(value: unknown): CandidateInputs {
   const inputs = record(value, '');
   const digest = inputs.activeCheckProfileDigest;
+  const image = inputs.activeRunnerImageDigest;
   const snapshots = list(inputs.snapshots, '/snapshots').map((snapshot, index) =>
     parseSnapshotSummary(snapshot, '/snapshots/' + String(index)),
   );
@@ -282,6 +283,8 @@ export function parseCandidateInputs(value: unknown): CandidateInputs {
     projectId: identifier(inputs.projectId, '/projectId'),
     epochId: identifier(inputs.epochId, '/epochId'),
     activeCheckProfileDigest: digest === null ? null : hex64(digest, '/activeCheckProfileDigest'),
+    activeRunnerImageDigest:
+      image === null || image === undefined ? null : text(image, '/activeRunnerImageDigest'),
     scopes: list(inputs.scopes, '/scopes').map((scope, index) => parseDeclaredScope(scope, '/scopes/' + String(index))),
     snapshots,
     evidence: list(inputs.evidence, '/evidence').map((item, index) =>
