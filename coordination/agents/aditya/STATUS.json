@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "258536d9114a8c83a35c5418c785b9640e3a2d7f",
+  "headCommit": "0be8c3e9bcbda50c681bf6dcb6d191034ece143c",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 persistent server-assigned attempt ordering (258536d9); docs bec148b",
-  "nextAction": "Await Coordinator 1's review of FND-01-10. No open approval question. Next natural slice: a dispatcher that calls allocateAttempt and feeds readAttemptOrdering into decideFailureClearing, then the apply transaction; neither started.",
+  "lastCheckpoint": "2026-09-06 durable dispatch preparation (0be8c3e9); docs 25c96469",
+  "nextAction": "Await Coordinator 1's review of FND-01-11. No open approval question. Next natural slice: the claiming worker transaction over pending_dispatches; provenance, auth and the apply transaction remain separate unstarted prerequisites.",
   "uncommittedPaths": [],
   "blockers": []
 }

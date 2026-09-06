@@ -397,3 +397,46 @@ database; migration 503 -> 200 -> idempotent; route probe still CAPABILITY_MISSI
 no ok:true anywhere.
 
 Next: a dispatcher that actually calls allocateAttempt, then the apply transaction. Neither started.
+
+## 2026-09-06 — dispatch preparation, and the temptation to copy the allocator
+
+The slice's real design question was where the transaction lives. Allocation already owned one,
+and the new work had to be inside it. Copying the allocator into dispatch.ts would have been the
+fast path and would have quietly forked the locking and replay rules — two implementations that
+review cannot keep in agreement, which is the same failure mode as two canonicalizers. Extracted
+allocateWithin(pool, request, hook?) instead and made allocateAttempt call it with no hook. Ran
+the 52 existing integration tests BEFORE writing any dispatch code, as the check that the refactor
+was behaviour-preserving rather than assuming it.
+
+The nice result: replay identity needed no new concept. The allocator hashes its "input", and the
+input here is the normalized job, so the request digest IS candidateDigest(job). "Same request,
+different input refuses" became "same request id, different job refuses" for free, and reordered
+participants replay rather than conflicting.
+
+Substitution is blocked in four places, deliberately layered: primary key (one job per attempt),
+CHECK (job_digest = candidate_digest), composite FK to attempts, and — the one no constraint can
+catch — recomputing candidateDigest from the stored JSONB on every read. That last one is the only
+gate that catches an in-place payload edit, and it is the reason reads return a typed refusal
+instead of a RunnerJob.
+
+TWO OF MY OWN TEST DEFECTS. I wrote a "different policyVersion" conflict case; policyVersion is
+pinned to 0.2.0 by the validator, so that job never reaches the replay comparison at all. Invalid
+fixture, not a code bug. And I asserted the injected-constraint failure would return ok:false when
+it throws — the allocator translates only the unique and FK violations and rethrows anything else
+rather than inventing typed problems for unknown database errors. That convention is right; I
+fixed the test to assert the throw AND that nothing survived, which proves the requirement better
+than the assertion I originally wrote.
+
+Worse: I reintroduced the frozen migration-list equality in TWO new test files, the exact defect I
+fixed and wrote a landmine about one slice ago. Caught by my own suite this time rather than by a
+reviewer, but the lesson clearly did not transfer from the guide to my fingers. Both now compare a
+prefix.
+
+Evidence: frozen install, build, typecheck, lint, format exit 0; 445 offline (364 contracts
+unchanged + 81 server); 82 integration on a NEW disposable database; migration 503 -> three
+applied -> 200 -> idempotent; route probe still CAPABILITY_MISSING/NOT_FOUND with no ok:true.
+
+What this still is not: provenance. A syntactically perfect job describing snapshots that were
+never captured would be persisted. Said so at the top of the module rather than burying it.
+
+Next: the claiming worker transaction. Not started.

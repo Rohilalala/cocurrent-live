@@ -1,0 +1,195 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "0be8c3e9bcbda50c681bf6dcb6d191034ece143c",
+  "branch": "agent/aditya/w0",
+  "summary": "Durable dispatch PREPARATION: persists the exact validated RunnerJob together with its allocated attempt and a pending-dispatch record, atomically, before any future worker could execute it. No runner started, no HTTP route activated, no auth shortcut, no claim of end-to-end execution. MIGRATION 0003_runner_jobs.sql, appended; 0001 and 0002 untouched. runner_jobs is keyed by attempt_id, so one attempt has exactly one job and the repository offers no UPDATE path - that is what stops a later caller substituting a different job under a prepared attempt. A composite FOREIGN KEY (attempt_id, project_id, candidate_digest, ordinal) references a new unique index on attempts, so the DATABASE and not merely the code that writes both rows guarantees the job's identity agrees with its attempt; CHECK (job_digest = candidate_digest) closes the remaining gap. The job is stored as canonical JSONB. pending_dispatches has NO status column, no retry counter and no second queue state machine, and nothing was installed: presence means prepared and never consumed. Currentness is DERIVED by joining project_attempt_cursor.current_attempt_id, so allocating a newer attempt supersedes an older pending row immediately without anything having to update it. ONE ALLOCATOR, EXTENDED NOT COPIED. allocateWithin(pool, request, hook?) is the existing allocator with an optional hook that runs INSIDE the transaction after the attempt row and pointer update exist and before COMMIT; returning problems rolls the whole thing back. allocateAttempt is that function with no hook, so its public behaviour, locking, replay and concurrency guarantees are unchanged and its 52 existing integration tests passed unmodified immediately after the refactor and again at HEAD. REPLAY IDENTITY IS THE SHARED HELPER, NOT A NEW HASH. The allocator's request digest is the canonical hash of the NORMALIZED job, which is exactly candidateDigest(job). So 'same request, different input refuses' is precisely 'same request id, different job refuses', with no separate notion of input and no second candidate hash. A redelivery whose participants arrived reordered still replays, because the normalized pre-image is order-independent. A deliberate retry uses a new request id and gets a new attempt and ordinal. READS RECOMPUTE candidateDigest FROM THE STORED JOB rather than trusting the column, so a JSONB payload edited in place - which no constraint can catch - is refused with JOB_IDENTITY_MISMATCH instead of being handed to a caller as a RunnerJob; a stored job that stops validating is refused with every problem prefixed 'stored job:'. DOCUMENTED AND NOT IMPLEMENTED: runnerJobProblems proves shape and self-consistency, NEVER that the job's facts came from approved storage. Nothing here authenticates a requester, confirms membership, resolves a manifestHash to a snapshot actually captured in this project, verifies a resolved manifest's own hash, or confirms epoch and baseline agreement. A syntactically perfect job describing snapshots that never existed would be persisted. Reading a current dispatch is not a lease: the worker must re-read it inside its claiming transaction, and the apply transaction must still re-resolve source, attempt and each persisted failure version. Neither transaction exists. TWO TEST DEFECTS OF MY OWN, found and fixed: I asserted a differing policyVersion would be a conflicting replay, but runnerJobProblems pins policyVersion to 0.2.0 so that job is refused at shape validation and never reaches the replay comparison - invalid test data, removed; and I asserted the injected-constraint failure would return ok:false, when it throws, because the allocator deliberately translates only the unique violation and the foreign-key violation and rethrows anything else rather than inventing a typed problem for an unknown database error. I kept the convention and fixed the test to assert the throw AND that nothing survived. I also caught myself reintroducing, in two files, the exact frozen migration-list equality that broke three tests last slice; both now compare a prefix and the landmine is recorded in the server guide.",
+  "changedPaths": [
+    "apps/server/migrations/0003_runner_jobs.sql",
+    "apps/server/src/dispatch.ts",
+    "apps/server/src/attempts.ts",
+    "apps/server/test/dispatch.test.ts",
+    "apps/server/test/dispatch.integration.ts",
+    "apps/server/test/attempts.test.ts",
+    "apps/server/AGENTS.md",
+    "docs/DATA-MODEL.md"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at 357ec204f7f7cace42f9b326243306b8ff97bf5b. Nothing reset, no newer or dirty work discarded, reports 01-10 preserved. Attempt allocation was not redone and no decided identity or coverage policy was reopened."
+    },
+    {
+      "command": "pnpm test:integration (allocator unchanged by the refactor)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Immediately after extracting allocateWithin and BEFORE any dispatch code existed, the 52 pre-existing integration tests passed unmodified, so the refactor preserved the allocator's public behaviour and its concurrency and idempotency guarantees."
+    },
+    {
+      "command": "pnpm test:integration (successful preparation)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "REAL PostgreSQL 17.6 on a NEWLY CREATED disposable database, separate from prior slices. Preparation yields ordinal 1 with the cursor pointing at the new attempt, counts attempts 1 / runner_jobs 1 / pending_dispatches 1, dispatch.current true, dispatch.job deep-equal to the submitted job, and jobDigest equal to candidateDigest(job). The attempt's requestDigest also equals candidateDigest(job), proving replay identity is the shared helper rather than a second hash."
+    },
+    {
+      "command": "pnpm test:integration (concurrent duplicate submission)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "12 parallel identical submissions produced ONE attempt id and exactly one attempt, one runner_jobs row and one pending_dispatches row, with the cursor still at 1. 10 parallel DISTINCT submissions produced ordinals exactly 1..10 with one job and one pending row each."
+    },
+    {
+      "command": "pnpm test:integration (conflicting replay refuses)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Five differing-job cases under the same request id - different epoch, spec revision, base commit, check profile and participant set - each refused with exactly REQUEST_ID_REUSED, with the row counts unchanged by the refused call. A redelivery carrying the same job with participants REORDERED still replays, because identity is the normalized pre-image."
+    },
+    {
+      "command": "pnpm test:integration (retry is distinct)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The same candidate under a new request id produced a new attempt id at ordinal +1 with the same candidate digest, and counts attempts 2 / jobs 2 / pending 2 under one cursor."
+    },
+    {
+      "command": "pnpm test:integration (transaction failure leaves nothing partial)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A CHECK constraint injected on runner_jobs makes the job insert fail after the attempt row and pointer update have already run. The error propagates, and afterwards there are zero attempts, zero jobs, zero pending rows and no cursor pointing anywhere; the very next preparation still starts at ordinal 1, so no ordinal was silently consumed. A separate left-join orphan check after 8 concurrent preparations returns 0, so no attempt ever exists without its job and pending record."
+    },
+    {
+      "command": "pnpm test:integration (job identity cannot be substituted)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Four gates. A second runner_jobs row for the same attempt is rejected by the primary key. UPDATE job_digest is rejected by CHECK (job_digest = candidate_digest). UPDATE candidate_digest or ordinal is rejected by the composite foreign key to attempts. Editing ONLY the JSONB payload, which no constraint can catch, is refused at read with JOB_IDENTITY_MISMATCH because candidateDigest is recomputed from the stored job; a stored job that stops validating is refused with problems prefixed 'stored job:'. prepareDispatch also refuses to adopt a bare attempt allocated by a different caller under the same request id."
+    },
+    {
+      "command": "pnpm test:integration (supersession)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "After a newer attempt is prepared, the older pending row remains readable with current false, readCurrentDispatch returns the newer dispatch, and isCurrentAttempt agrees with STALE_ATTEMPT. A bare allocateAttempt that moves the pointer also supersedes a prepared dispatch, since the pointer is the authority rather than the pending table."
+    },
+    {
+      "command": "pnpm test:integration (isolation and durability)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The same request id in two projects produced two dispatches each at ordinal 1 with different candidate digests; neither project reads the other's dispatch or current dispatch. A brand-new pool read the dispatch and its job back, and a redelivery through that fresh pool still replayed to the same attempt, so nothing lived in process memory. Preparation for a nonexistent project is refused with PROJECT_NOT_FOUND and writes nothing. Malformed reads yield typed problems."
+    },
+    {
+      "command": "pnpm test:integration (whole suite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "82 tests across 3 files: 31 new dispatch tests plus the 51 pre-existing attempt and migration/readiness tests. Newly created disposable database; the development database was not used, nothing was reset or deleted, no volume touched."
+    },
+    {
+      "command": "node <migration and readiness regression on a clean database>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "/readyz 503 before migrating; migrate applied 0001_projects.sql, 0002_attempts.sql and 0003_runner_jobs.sql with latest 0003 and a matching ledger; /readyz 200 ready afterwards; a second migrate applied nothing."
+    },
+    {
+      "command": "node <route safety probe against the built server>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "POST /v1/snapshots answers 501 CAPABILITY_MISSING; /v1/candidates, /v1/dispatches and /v1/context answer 404 NOT_FOUND. No route returns ok:true. server.ts, index.ts, errors.ts, readiness.ts, config.ts, pool.ts, migrate.ts and migrate-cli.ts are byte-identical to 357ec20, dispatch.ts and attempts.ts are not re-exported from the package index, and packages/, specs/ and migrations 0001 and 0002 are untouched."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, pnpm 10.11.0, own node_modules. Lockfile unchanged; no root dependency added and no queue library such as pg-boss installed."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prettier clean."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "445 offline tests, up from 425: 364 in @cocurrent/contracts, unchanged, and 81 in @cocurrent/server. The offline half covers request shape, the replay-identity property and migration append-only history; everything transactional is in the integration file."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No schema file changed and no public wire field or enum added."
+    },
+    {
+      "command": "node --input-type=module <validateAgentReport on this report>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report's JSON validates against specs/agent-report.schema.json via the built validateAgentReport export."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to HEAD."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "apps/server/**, docs/DATA-MODEL.md and coordination/{reports,agents}/aditya/** only. No packages/ change, no specs/ change, no peer path, no coordinator state, no primary checkout, no root dependency change."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "NEW INTERNAL SERVER MODULE, no public wire change: apps/server/src/dispatch.ts exporting prepareDispatch, readDispatch, readCurrentDispatch and prepareDispatchProblems. Not re-exported from the package index and not wired to any route.",
+    "REFACTOR OF apps/server/src/attempts.ts: new exported allocateWithin(pool, request, hook?) and AllocationHook. allocateAttempt is unchanged in behaviour and signature and simply delegates. Any future caller that must persist something atomically with an allocation passes a hook rather than copying the allocator.",
+    "NEW MIGRATION 0003_runner_jobs.sql adds a unique index on attempts (attempt_id, project_id, candidate_digest, ordinal) plus the runner_jobs and pending_dispatches tables. It is an append; 0001 and 0002 are untouched. Any environment adopting this needs the migration applied before the module is callable.",
+    "pending_dispatches deliberately has NO status column and is NOT a queue state machine, and no queue library was installed. The future worker will claim the current dispatch with SELECT ... FOR UPDATE SKIP LOCKED and delete the row in the transaction that records the attempt as running.",
+    "CARRIED FORWARD unchanged: the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "No worker exists. Nothing claims or executes a pending dispatch; the claiming transaction with FOR UPDATE SKIP LOCKED is a later slice.",
+    "No provenance. Validation proves the job's shape and self-consistency, never that its facts came from approved storage. Snapshot admission, membership resolution and approval storage are unimplemented, so a syntactically perfect job describing snapshots that were never captured would be persisted.",
+    "No authentication or session model. A present bearer token is still not treated as authenticated and there is no credential store.",
+    "The apply transaction does not exist, so clearance decisions have nowhere to be written and the documented rechecks of current source, current attempt and persisted failure version are unenforced.",
+    "No evidence ingestion and no Finding mutation; no public Finding field was added.",
+    "Retention and cleanup for attempts, runner_jobs and pending_dispatches are unproposed; rows accumulate, and the FND-01 retention defaults remain outstanding.",
+    "Four disposable test databases now exist across this and prior slices, left in place because dropping them is a destructive action not authorized here.",
+    "Owner acceptance of the contracts interfaces from Aayush, Priyanshu, Satyam, Aditya 2 and Aditya 3 remains outstanding; nothing is frozen and no consumer has adopted anything.",
+    "FND-01 scope still open: shared fixtures for define/context/spec approval/events/candidate status; the rest of the docs/DATA-MODEL.md schema; snapshot admission; scheduling, assembly, execution, outbox, SSE and idempotency; root README; FND-03 infra.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. Tested implementation 0be8c3e9bcbda50c681bf6dcb6d191034ece143c; 25c96469744156622bdc29d5ced7a953fa70f99c is documentation only and leaves every source file byte-identical; a following report-only commit carries this report and the checkpoint. No main push, no force push, no new branch, no cross-agent merge, no peer edit, no destructive cleanup.",
+  "nextAction": "Await Coordinator 1's review. No open approval question. The natural next slice is the claiming worker transaction, which would consume pending_dispatches and record the attempt as running; provenance, auth and the apply transaction remain separate unstarted prerequisites."
+}

@@ -310,7 +310,20 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-10 (persistent attempt ordering, tested implementation
+Await Coordinator 1's review of FND-01-11 (durable dispatch preparation, tested implementation
+0be8c3e9). Migration 0003_runner_jobs.sql adds `runner_jobs` + `pending_dispatches`; 0001 and 0002
+untouched. ONE ALLOCATOR: `allocateWithin(pool, request, hook?)` runs the hook inside the
+allocating transaction; `allocateAttempt` is that with no hook. Never copy the allocator.
+Replay identity is candidateDigest(job) — the allocator hashes the normalized job, so no second
+hash exists. `pending_dispatches` has NO status column and is not a queue; currentness is derived
+from the cursor pointer. Reads RECOMPUTE candidateDigest from the stored JSONB, so an in-place
+payload edit is refused with JOB_IDENTITY_MISMATCH.
+
+GOTCHAS: `policyVersion` is pinned to "0.2.0", so it cannot be a differing-job fixture. Unexpected
+database errors PROPAGATE; only unique and FK violations are translated. Never assert equality on
+the whole migration list — compare a prefix (I have now had to fix this in four files).
+
+Previously: FND-01-10. (persistent attempt ordering, tested implementation
 258536d9). Migration 0002_attempts.sql adds `attempts` + `project_attempt_cursor`; 0001 is
 untouched and its checksum 84f02c39... is pinned by a test. apps/server/src/attempts.ts is
 INTERNAL: not re-exported, not wired to a route, and every operation still answers
