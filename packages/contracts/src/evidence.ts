@@ -28,22 +28,81 @@ export type CandidateStatus =
   | "incomplete"
   | "setup_required";
 
-/** States in which no check can have finished, so no check may be proven. */
-export const NON_TERMINAL_STATES: readonly CandidateStatus[] = Object.freeze([
-  "queued",
-  "assembling",
-  "checking",
-]);
+/**
+ * Status classification, per the coordinator's evidence adoption decision v1.
+ *
+ * These are DERIVED groupings over the existing wire enum. No public status or
+ * result enum is added, and none of these names appear on the wire.
+ *
+ * The distinction that matters is CONSISTENCY versus ELIGIBILITY. A record can
+ * be perfectly self-consistent and still earn nothing: a `superseded` candidate
+ * carrying honest passing observations is exactly that, and the previous
+ * implementation validated it clean and handed back full coverage. Absence of a
+ * contradiction is not evidence eligibility, so coverage gates authority itself
+ * rather than relying on some later function to refuse.
+ */
 
-/** States that carry no executed check outcome at all. */
-export const NO_EXECUTION_STATES: readonly CandidateStatus[] = Object.freeze([
+/**
+ * Nothing has executed yet. `not_run` rows with null exits may be represented,
+ * and an empty list is equally valid; a completed row may not appear. A not_run
+ * row is not execution.
+ */
+export const PRE_EXECUTION_STATES: readonly CandidateStatus[] = Object.freeze([
   "queued",
   "assembling",
   "conflict",
-  "cancelled",
-  "incomplete",
   "setup_required",
 ]);
+
+/**
+ * Observations may exist and remain available historically, but they cannot
+ * earn current verification or clear a failure. `checking` has not finished;
+ * `cancelled` and `superseded` are terminal but not authoritative for the
+ * current source.
+ */
+export const NON_AUTHORITATIVE_STATES: readonly CandidateStatus[] = Object.freeze([
+  "checking",
+  "cancelled",
+  "superseded",
+]);
+
+/**
+ * Required coverage or participants are missing. Real observations from the
+ * subset the approved profile allowed to run may be retained, and they may
+ * expose failures, but they stay coverage-limited and non-clearing. A missing
+ * participant leaves its check `not_run`; a two-participant check must never be
+ * run with one participant while claiming full coverage.
+ */
+export const COVERAGE_LIMITED_STATES: readonly CandidateStatus[] = Object.freeze(["incomplete"]);
+
+/** A completed candidate over the full selection. */
+export const AUTHORITATIVE_STATES: readonly CandidateStatus[] = Object.freeze(["passed", "failed"]);
+
+/** How much authority this status grants over CURRENT verification. */
+export type CoverageAuthority = "current" | "limited" | "none";
+
+export function coverageAuthority(status: CandidateStatus): CoverageAuthority {
+  if (AUTHORITATIVE_STATES.includes(status)) return "current";
+  if (COVERAGE_LIMITED_STATES.includes(status)) return "limited";
+  return "none";
+}
+
+/**
+ * Why execution ended without an exit status.
+ *
+ * Internal metadata, deliberately minimal: it exists only to separate a check
+ * that STARTED and was interrupted from one that never started. Both report a
+ * null exit, and without this they are indistinguishable. No exit code is
+ * invented for either — fabricating 137 for a kill would assert an observation
+ * the runner never made.
+ *
+ * This adds no public enum and no wire field.
+ */
+export interface CheckTermination {
+  readonly kind: "timeout" | "killed" | "interrupted";
+  /** Bounded description of what the runner observed. Not provenance. */
+  readonly detail: string;
+}
 
 export interface CheckOutcome {
   readonly checkId: string;
@@ -51,6 +110,13 @@ export interface CheckOutcome {
   readonly acceptanceIds: readonly string[];
   readonly exitCode: number | null;
   readonly result: "passed" | "failed" | "not_run";
+  /**
+   * Present only on a `failed` row with a null exit: execution started and was
+   * interrupted, killed or timed out before an exit status existed. Absent on a
+   * `not_run` row, which never started.
+   */
+  readonly termination?: CheckTermination;
+  /** A caller-supplied pointer to logs. A pointer, never provenance. */
   readonly evidenceRef: string;
 }
 
@@ -77,38 +143,79 @@ export interface ExecutionEvidence {
   readonly excludedSessions: readonly string[];
 }
 
+/** True for a row that reports a completed execution. */
+function isCompleted(check: CheckOutcome): boolean {
+  return check.result === "passed" || check.result === "failed";
+}
+
 /**
- * Per-check consistency.
+ * Per-check consistency of result, exit status and termination metadata.
  *
  * A `passed` check with a nonzero or null exit is the exact shape of a
- * manufactured pass, so it is rejected rather than trusted.
+ * manufactured pass, so it is rejected. A `failed` check may carry a null exit
+ * ONLY when execution started and was interrupted, killed or timed out, and it
+ * must then say so — a null exit is not proof that a semantic assertion failed,
+ * merely that no exit status was observed.
  */
 export function checkOutcomeProblems(check: CheckOutcome): BoundaryProblem[] {
   const problems: BoundaryProblem[] = [];
   const where = `check ${check.checkId}`;
 
-  if (check.result === "passed" && check.exitCode !== 0) {
-    problems.push({
-      code: "PASSED_WITHOUT_ZERO_EXIT",
-      detail: `${where} claims passed with exit ${String(check.exitCode)}; a pass requires exit 0`,
-    });
+  if (check.result === "passed") {
+    if (check.exitCode !== 0) {
+      problems.push({
+        code: "PASSED_WITHOUT_ZERO_EXIT",
+        detail: `${where} claims passed with exit ${String(check.exitCode)}; a pass requires an actual exit 0`,
+      });
+    }
+    if (check.termination !== undefined) {
+      problems.push({
+        code: "PASSED_WITH_TERMINATION",
+        detail: `${where} claims passed but reports abnormal termination`,
+      });
+    }
   }
-  if (check.result === "failed" && (check.exitCode === null || check.exitCode === 0)) {
-    problems.push({
-      code: "FAILED_WITHOUT_NONZERO_EXIT",
-      detail: `${where} claims failed with exit ${String(check.exitCode)}; a failure requires a nonzero exit`,
-    });
+
+  if (check.result === "failed") {
+    if (check.exitCode === null) {
+      if (check.termination === undefined) {
+        problems.push({
+          code: "FAILED_NULL_WITHOUT_TERMINATION",
+          detail: `${where} reports failed with no exit status and no termination record; a check that never started is not_run`,
+        });
+      }
+    } else if (check.exitCode === 0) {
+      problems.push({
+        code: "FAILED_WITH_ZERO_EXIT",
+        detail: `${where} claims failed with exit 0`,
+      });
+    } else if (check.termination !== undefined) {
+      problems.push({
+        code: "FAILED_EXIT_WITH_TERMINATION",
+        detail: `${where} reports both an exit status and abnormal termination`,
+      });
+    }
   }
-  if (check.result === "not_run" && check.exitCode !== null) {
-    problems.push({
-      code: "NOT_RUN_WITH_EXIT",
-      detail: `${where} claims not_run but reports exit ${String(check.exitCode)}`,
-    });
+
+  if (check.result === "not_run") {
+    if (check.exitCode !== null) {
+      problems.push({
+        code: "NOT_RUN_WITH_EXIT",
+        detail: `${where} claims not_run but reports exit ${String(check.exitCode)}`,
+      });
+    }
+    if (check.termination !== undefined) {
+      problems.push({
+        code: "NOT_RUN_WITH_TERMINATION",
+        detail: `${where} claims not_run but reports termination; a check that never started cannot have been interrupted`,
+      });
+    }
   }
-  if (check.result !== "not_run" && check.evidenceRef.length === 0) {
+
+  if (isCompleted(check) && check.evidenceRef.length === 0) {
     problems.push({
       code: "MISSING_EVIDENCE_REF",
-      detail: `${where} reports a result with no evidence reference`,
+      detail: `${where} reports a completed result with no evidence reference`,
     });
   }
   return problems;
@@ -293,29 +400,45 @@ export function executionEvidenceProblems(
     }
   }
 
-  // State legality.
-  if (NO_EXECUTION_STATES.includes(evidence.status) && evidence.checks.length > 0) {
-    bad(
-      "EXECUTION_IN_NON_EXECUTING_STATE",
-      `status ${evidence.status} cannot carry executed check outcomes`,
-    );
-  }
-  if (NON_TERMINAL_STATES.includes(evidence.status)) {
-    if (evidence.checks.some((c) => c.result === "passed")) {
-      bad("PROOF_BEFORE_COMPLETION", `status ${evidence.status} cannot prove a check`);
-    }
-  }
-  if (evidence.status === "passed") {
-    const missing = profile.commands
-      .map((c) => c.checkId)
-      .filter((id) => !evidence.checks.some((c) => c.checkId === id && c.result === "passed"));
-    if (missing.length > 0) {
+  // State legality, per the coordinator's evidence adoption decision v1.
+  if (PRE_EXECUTION_STATES.includes(evidence.status)) {
+    // not_run rows with null exits may be represented; an empty list is equally
+    // valid. A completed row may not appear, because nothing has executed.
+    const completed = evidence.checks.filter(isCompleted).map((c) => c.checkId);
+    if (completed.length > 0) {
       bad(
-        "PASSED_WITHOUT_FULL_COVERAGE",
-        `candidate claims passed but these approved checks did not pass: ${missing.join(", ")}`,
+        "COMPLETED_CHECK_BEFORE_EXECUTION",
+        `status ${evidence.status} is pre-execution and cannot carry completed checks: ${completed.join(", ")}`,
       );
     }
   }
+
+  if (evidence.status === "passed") {
+    const missing = profile.commands
+      .map((c) => c.checkId)
+      .filter(
+        (id) =>
+          !evidence.checks.some(
+            (c) => c.checkId === id && c.result === "passed" && c.exitCode === 0,
+          ),
+      );
+    if (missing.length > 0) {
+      bad(
+        "PASSED_WITHOUT_FULL_COVERAGE",
+        `candidate claims passed but these approved checks did not pass with exit 0: ${missing.join(", ")}`,
+      );
+    }
+    if (evidence.excludedSessions.length > 0) {
+      // A complete pass may not hide an excluded expected participant; that
+      // candidate is incomplete, and calling it passed claims coverage it never
+      // had.
+      bad(
+        "PASSED_WITH_EXCLUDED_PARTICIPANTS",
+        `a complete pass cannot exclude expected participants: ${[...evidence.excludedSessions].join(", ")}; such a candidate is incomplete`,
+      );
+    }
+  }
+
   if (evidence.status === "failed" && !evidence.checks.some((c) => c.result === "failed")) {
     bad("FAILED_WITHOUT_A_FAILURE", "candidate claims failed but no check failed");
   }
@@ -338,6 +461,15 @@ export type CoverageResult =
   | {
       readonly ok: true;
       /**
+       * How much authority this record has over CURRENT verification:
+       * `current` for a completed candidate over the full selection, `limited`
+       * for a coverage-limited one, `none` for pre-execution or
+       * non-authoritative records. `covered` is always empty when `none`.
+       */
+      readonly authority: CoverageAuthority;
+      /** Why authority is not `current`. Empty string when it is. */
+      readonly authorityReason: string;
+      /**
        * `profile` means covered/uncovered are relative to the criteria this
        * profile maps. `project` means an authoritative universe was supplied.
        */
@@ -352,13 +484,35 @@ export type CoverageResult =
       readonly unmapped: string[];
     };
 
+function authorityReasonFor(status: CandidateStatus): string {
+  if (PRE_EXECUTION_STATES.includes(status)) {
+    return `status ${status} is pre-execution; nothing has run`;
+  }
+  if (NON_AUTHORITATIVE_STATES.includes(status)) {
+    return `status ${status} cannot earn current verification; its observations are historical`;
+  }
+  if (COVERAGE_LIMITED_STATES.includes(status)) {
+    return `status ${status} covered a strict subset of the expected participants or checks`;
+  }
+  return "";
+}
+
 /**
- * Which approved acceptance criteria this evidence actually covers.
+ * Which approved acceptance criteria this evidence actually covers, and with
+ * what authority.
+ *
+ * COVERAGE GATES AUTHORITY ITSELF. A consistent record is not an eligible one:
+ * a `superseded` candidate carrying honest passing observations validates
+ * cleanly and must still earn nothing, so `authority` is `none` and `covered` is
+ * empty rather than leaving the refusal to some later caller. `incomplete`
+ * yields `limited`: real subset observations are preserved, and they may expose
+ * failures, but they are not project verification.
  *
  * Coverage comes from the APPROVED PROFILE, never from the acceptance IDs a
- * check reported. The evidence is validated first, so a `passed` label with a
- * nonzero or null exit earns nothing; the result is a discriminated union
- * precisely so a caller cannot skip that.
+ * check reported, and only from checks that genuinely passed with exit 0. The
+ * evidence is validated first, so a `passed` label with a nonzero or null exit
+ * earns nothing; the result is a discriminated union precisely so a caller
+ * cannot skip that.
  *
  * SCOPE. Without `allRequiredAcceptanceIds` this is PROFILE-SCOPED: an empty
  * `uncovered` means only that every criterion the profile mentions was covered.
@@ -376,10 +530,15 @@ export function acceptanceCoverage(
   const problems = executionEvidenceProblems(evidence, job, profile);
   if (problems.length > 0) return { ok: false, problems };
 
+  const authority = coverageAuthority(evidence.status);
+  const authorityReason = authorityReasonFor(evidence.status);
+
   const covered = new Set<string>();
-  for (const check of evidence.checks) {
-    if (check.result !== "passed" || check.exitCode !== 0) continue;
-    for (const a of approvedFor(profile, check.checkId) ?? []) covered.add(a);
+  if (authority !== "none") {
+    for (const check of evidence.checks) {
+      if (check.result !== "passed" || check.exitCode !== 0) continue;
+      for (const a of approvedFor(profile, check.checkId) ?? []) covered.add(a);
+    }
   }
   const mapped = approvedAcceptanceIds(profile);
   const coveredList = [...covered].toSorted();
@@ -387,6 +546,8 @@ export function acceptanceCoverage(
   if (allRequiredAcceptanceIds === undefined) {
     return {
       ok: true,
+      authority,
+      authorityReason,
       scope: "profile",
       covered: coveredList,
       uncovered: mapped.filter((a) => !covered.has(a)),
@@ -396,6 +557,8 @@ export function acceptanceCoverage(
   const universe = [...new Set(allRequiredAcceptanceIds)].toSorted();
   return {
     ok: true,
+    authority,
+    authorityReason,
     scope: "project",
     covered: coveredList,
     uncovered: universe.filter((a) => !covered.has(a)),
@@ -569,6 +732,16 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
   if (evidence.status !== "passed") {
     reasons.push({ code: "NOT_A_PASS", detail: `status is ${evidence.status}` });
   }
+  // Authority is checked here as well as inside acceptanceCoverage, because a
+  // status that merely fails to contradict itself must not clear anything: a
+  // superseded or coverage-limited record is consistent and still ineligible.
+  const authority = coverageAuthority(evidence.status);
+  if (authority !== "current") {
+    reasons.push({
+      code: authority === "limited" ? "COVERAGE_LIMITED" : "NOT_AUTHORITATIVE",
+      detail: authorityReasonFor(evidence.status),
+    });
+  }
   if (evidence.candidateDigest !== candidateDigest(job)) {
     reasons.push({
       code: "NOT_THE_CURRENT_CANDIDATE",
@@ -611,6 +784,11 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
     reasons.push({
       code: "COVERAGE_UNAVAILABLE",
       detail: "coverage could not be computed from invalid evidence",
+    });
+  } else if (coverage.authority !== "current") {
+    reasons.push({
+      code: "COVERAGE_NOT_AUTHORITATIVE",
+      detail: coverage.authorityReason,
     });
   } else {
     const missing = existingFailure.uncoveredAcceptanceIds.filter(

@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTHORITATIVE_STATES,
+  COVERAGE_LIMITED_STATES,
+  NON_AUTHORITATIVE_STATES,
+  PRE_EXECUTION_STATES,
   acceptanceCoverage,
   approvedAcceptanceIds,
   approvedMappingFromProfile,
   approvedProfileProblems,
   checkOutcomeProblems,
   compareSourcePosition,
+  coverageAuthority,
   decideFailureClearing,
   executionEvidenceProblems,
 } from "../src/evidence.js";
 import type {
   AttemptOrdering,
+  CandidateStatus,
   CheckOutcome,
   ExecutionEvidence,
   ExistingFailure,
@@ -67,15 +73,31 @@ describe("a per-check label is not a result", () => {
     }
   });
 
-  it("rejects failed with a zero or null exit", () => {
-    for (const exitCode of [0, null]) {
-      const problems = checkOutcomeProblems({
+  it("rejects failed with a zero exit", () => {
+    expect(
+      checkOutcomeProblems({ ...passedCheck("c"), result: "failed", exitCode: 0 }).map(
+        (p) => p.code,
+      ),
+    ).toContain("FAILED_WITH_ZERO_EXIT");
+  });
+
+  it("allows failed with a null exit only when termination is recorded", () => {
+    // Execution started and was interrupted, killed or timed out before an exit
+    // status existed. Without that record it is indistinguishable from a check
+    // that never started, which is not_run.
+    expect(
+      checkOutcomeProblems({
         ...passedCheck("c"),
         result: "failed",
-        exitCode,
-      });
-      expect(problems.map((p) => p.code)).toContain("FAILED_WITHOUT_NONZERO_EXIT");
-    }
+        exitCode: null,
+        termination: { kind: "killed", detail: "runner cancelled the container" },
+      }),
+    ).toEqual([]);
+    expect(
+      checkOutcomeProblems({ ...passedCheck("c"), result: "failed", exitCode: null }).map(
+        (p) => p.code,
+      ),
+    ).toContain("FAILED_NULL_WITHOUT_TERMINATION");
   });
 
   it("rejects not_run that reports an exit code", () => {
@@ -176,17 +198,23 @@ describe("attempt-level consistency against the job", () => {
 });
 
 describe("candidate state legality", () => {
-  it("refuses to let a queued candidate prove anything", () => {
+  it("refuses a completed check in a pre-execution state", () => {
     const queued: ExecutionEvidence = { ...base, status: "queued" };
-    const codes = executionEvidenceProblems(queued, job, profile).map((p) => p.code);
-    expect(codes).toContain("EXECUTION_IN_NON_EXECUTING_STATE");
+    expect(executionEvidenceProblems(queued, job, profile).map((p) => p.code)).toContain(
+      "COMPLETED_CHECK_BEFORE_EXECUTION",
+    );
   });
 
-  it("refuses a proven check while still checking", () => {
+  it("lets a checking candidate retain observations while earning no coverage", () => {
+    // Mid-run observations are real; they are simply not authoritative yet.
     const checking: ExecutionEvidence = { ...base, status: "checking" };
-    expect(executionEvidenceProblems(checking, job, profile).map((p) => p.code)).toContain(
-      "PROOF_BEFORE_COMPLETION",
-    );
+    expect(executionEvidenceProblems(checking, job, profile)).toEqual([]);
+    const coverage = acceptanceCoverage(checking, job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("none");
+      expect(coverage.covered).toEqual([]);
+    }
   });
 
   it("refuses passed unless every approved check passed", () => {
@@ -226,12 +254,17 @@ describe("candidate state legality", () => {
     ).toContain("FAILED_WITHOUT_A_FAILURE");
   });
 
-  it("refuses execution outcomes in a conflict or setup_required state", () => {
-    for (const status of ["conflict", "setup_required", "incomplete", "cancelled"] as const) {
+  it("refuses completed outcomes in conflict or setup_required, which are pre-execution", () => {
+    for (const status of ["conflict", "setup_required"] as const) {
       expect(
         executionEvidenceProblems({ ...base, status }, job, profile).map((p) => p.code),
         status,
-      ).toContain("EXECUTION_IN_NON_EXECUTING_STATE");
+      ).toContain("COMPLETED_CHECK_BEFORE_EXECUTION");
+    }
+    // cancelled and incomplete are NOT pre-execution: they may retain real
+    // observations, and are gated by authority rather than by consistency.
+    for (const status of ["cancelled", "incomplete"] as const) {
+      expect(executionEvidenceProblems({ ...base, status }, job, profile), status).toEqual([]);
     }
   });
 });
@@ -662,5 +695,312 @@ describe("F6: clearing a failure is a checked decision", () => {
     for (const status of ["failed", "queued", "conflict"] as const) {
       expect(clear({ evidence: { ...base, status } }).cleared, status).toBe(false);
     }
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Status / exit semantics, per the evidence adoption decision v1              */
+/* -------------------------------------------------------------------------- */
+
+const ALL_STATUSES: readonly CandidateStatus[] = [
+  "queued",
+  "assembling",
+  "conflict",
+  "checking",
+  "passed",
+  "failed",
+  "cancelled",
+  "superseded",
+  "incomplete",
+  "setup_required",
+];
+
+/** A completed passing row for every approved check. */
+const allPassedChecks = (): CheckOutcome[] => profile.commands.map((c) => passedCheck(c.checkId));
+
+/** A not_run row for every approved check: null exit, no termination. */
+const allNotRunChecks = (): CheckOutcome[] =>
+  profile.commands.map((c) => ({
+    checkId: c.checkId,
+    acceptanceIds: [...c.acceptanceIds],
+    exitCode: null,
+    result: "not_run" as const,
+    evidenceRef: "",
+  }));
+
+/** One genuine failure alongside one genuine pass. */
+const mixedChecks = (): CheckOutcome[] => [
+  passedCheck("check.typecheck"),
+  {
+    checkId: "check.contracts",
+    acceptanceIds: approvedIdsFor("check.contracts"),
+    exitCode: 1,
+    result: "failed",
+    evidenceRef: "log/contracts",
+  },
+];
+
+describe("status classification covers the wire enum exactly once", () => {
+  it("partitions every Candidate.status into exactly one group", () => {
+    const groups = [
+      PRE_EXECUTION_STATES,
+      NON_AUTHORITATIVE_STATES,
+      COVERAGE_LIMITED_STATES,
+      AUTHORITATIVE_STATES,
+    ];
+    for (const status of ALL_STATUSES) {
+      const hits = groups.filter((g) => g.includes(status)).length;
+      expect(hits, `${status} appears in ${String(hits)} groups`).toBe(1);
+    }
+    expect(groups.flat().toSorted()).toEqual([...ALL_STATUSES].toSorted());
+  });
+
+  it("maps each group to its authority", () => {
+    for (const s of PRE_EXECUTION_STATES) expect(coverageAuthority(s), s).toBe("none");
+    for (const s of NON_AUTHORITATIVE_STATES) expect(coverageAuthority(s), s).toBe("none");
+    for (const s of COVERAGE_LIMITED_STATES) expect(coverageAuthority(s), s).toBe("limited");
+    for (const s of AUTHORITATIVE_STATES) expect(coverageAuthority(s), s).toBe("current");
+  });
+});
+
+describe("per-check result / exit / termination table", () => {
+  const T = { kind: "timeout", detail: "exceeded the 120s cap" } as const;
+  const row = (over: Partial<CheckOutcome>): CheckOutcome => ({
+    checkId: "check.typecheck",
+    acceptanceIds: approvedIdsFor("check.typecheck"),
+    exitCode: 0,
+    result: "passed",
+    evidenceRef: "log/typecheck",
+    ...over,
+  });
+
+  const cases: Array<[string, CheckOutcome, string[]]> = [
+    ["passed with exit 0", row({}), []],
+    ["passed with exit 1", row({ exitCode: 1 }), ["PASSED_WITHOUT_ZERO_EXIT"]],
+    ["passed with null exit", row({ exitCode: null }), ["PASSED_WITHOUT_ZERO_EXIT"]],
+    ["passed with termination", row({ termination: T }), ["PASSED_WITH_TERMINATION"]],
+    ["failed with exit 1", row({ result: "failed", exitCode: 1 }), []],
+    ["failed with exit 0", row({ result: "failed", exitCode: 0 }), ["FAILED_WITH_ZERO_EXIT"]],
+    [
+      "failed with null exit and termination",
+      row({ result: "failed", exitCode: null, termination: T }),
+      [],
+    ],
+    [
+      "failed with null exit and no termination",
+      row({ result: "failed", exitCode: null }),
+      ["FAILED_NULL_WITHOUT_TERMINATION"],
+    ],
+    [
+      "failed with an exit AND termination",
+      row({ result: "failed", exitCode: 1, termination: T }),
+      ["FAILED_EXIT_WITH_TERMINATION"],
+    ],
+    [
+      "not_run with null exit and no evidence ref",
+      row({ result: "not_run", exitCode: null, evidenceRef: "" }),
+      [],
+    ],
+    [
+      "not_run reporting an exit",
+      row({ result: "not_run", exitCode: 0, evidenceRef: "" }),
+      ["NOT_RUN_WITH_EXIT"],
+    ],
+    [
+      "not_run reporting termination",
+      row({ result: "not_run", exitCode: null, evidenceRef: "", termination: T }),
+      ["NOT_RUN_WITH_TERMINATION"],
+    ],
+    ["completed row without an evidence ref", row({ evidenceRef: "" }), ["MISSING_EVIDENCE_REF"]],
+  ];
+
+  for (const [name, check, expected] of cases) {
+    it(name, () => {
+      expect(checkOutcomeProblems(check).map((p) => p.code)).toEqual(expected);
+    });
+  }
+
+  it("keeps a null exit distinguishable from a check that never started", () => {
+    // Both report exitCode null. Only the termination record separates an
+    // interrupted execution from one that never began, and neither invents an
+    // exit code for the kill.
+    const interrupted = row({ result: "failed", exitCode: null, termination: T });
+    const neverStarted = row({ result: "not_run", exitCode: null, evidenceRef: "" });
+    expect(interrupted.exitCode).toBeNull();
+    expect(neverStarted.exitCode).toBeNull();
+    expect(checkOutcomeProblems(interrupted)).toEqual([]);
+    expect(checkOutcomeProblems(neverStarted)).toEqual([]);
+    expect(interrupted.termination).toBeDefined();
+    expect(neverStarted.termination).toBeUndefined();
+  });
+});
+
+describe("status x observations table", () => {
+  const evidenceWith = (status: CandidateStatus, checks: CheckOutcome[]): ExecutionEvidence => ({
+    ...base,
+    status,
+    checks,
+  });
+
+  it("pre-execution states accept an empty list or not_run rows only", () => {
+    for (const status of PRE_EXECUTION_STATES) {
+      expect(
+        executionEvidenceProblems(evidenceWith(status, []), job, profile),
+        `${status} empty`,
+      ).toEqual([]);
+      expect(
+        executionEvidenceProblems(evidenceWith(status, allNotRunChecks()), job, profile),
+        `${status} not_run`,
+      ).toEqual([]);
+      expect(
+        executionEvidenceProblems(evidenceWith(status, allPassedChecks()), job, profile).map(
+          (p) => p.code,
+        ),
+        `${status} completed`,
+      ).toContain("COMPLETED_CHECK_BEFORE_EXECUTION");
+    }
+  });
+
+  it("pre-execution coverage is never authoritative, even with not_run rows", () => {
+    for (const status of PRE_EXECUTION_STATES) {
+      const coverage = acceptanceCoverage(evidenceWith(status, allNotRunChecks()), job, profile);
+      expect(coverage.ok).toBe(true);
+      if (coverage.ok) {
+        expect(coverage.authority, status).toBe("none");
+        expect(coverage.covered).toEqual([]);
+        expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
+      }
+    }
+  });
+
+  it("non-authoritative states may retain consistent observations but earn nothing", () => {
+    // This is the reported defect: a superseded record carrying honest passing
+    // observations validated clean and was handed full coverage.
+    for (const status of NON_AUTHORITATIVE_STATES) {
+      const evidence = evidenceWith(status, allPassedChecks());
+      expect(executionEvidenceProblems(evidence, job, profile), status).toEqual([]);
+      const coverage = acceptanceCoverage(evidence, job, profile);
+      expect(coverage.ok).toBe(true);
+      if (coverage.ok) {
+        expect(coverage.authority, status).toBe("none");
+        expect(coverage.covered, status).toEqual([]);
+        expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
+        expect(coverage.authorityReason).toContain(status);
+      }
+    }
+  });
+
+  it("incomplete retains real subset observations but stays coverage-limited", () => {
+    const evidence = evidenceWith("incomplete", mixedChecks());
+    expect(executionEvidenceProblems(evidence, job, profile)).toEqual([]);
+    const coverage = acceptanceCoverage(evidence, job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("limited");
+      // The observations are real and preserved, including the failure.
+      expect(coverage.covered).toEqual(["acc.compiles"]);
+      expect(coverage.uncovered).toEqual(["acc.alpha", "acc.zeta"]);
+    }
+  });
+
+  it("a complete failed candidate keeps its properly scoped passed-check coverage", () => {
+    const evidence = evidenceWith("failed", mixedChecks());
+    expect(executionEvidenceProblems(evidence, job, profile)).toEqual([]);
+    const coverage = acceptanceCoverage(evidence, job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("current");
+      expect(coverage.covered).toEqual(["acc.compiles"]);
+      expect(coverage.uncovered).toEqual(["acc.alpha", "acc.zeta"]);
+    }
+  });
+
+  it("passed requires an actual exit 0 for every approved check", () => {
+    const notZero = evidenceWith("passed", [
+      { ...passedCheck("check.typecheck"), result: "failed", exitCode: 1 },
+      passedCheck("check.contracts"),
+    ]);
+    expect(executionEvidenceProblems(notZero, job, profile).map((p) => p.code)).toContain(
+      "PASSED_WITHOUT_FULL_COVERAGE",
+    );
+
+    const missing = evidenceWith("passed", [passedCheck("check.typecheck")]);
+    expect(executionEvidenceProblems(missing, job, profile).map((p) => p.code)).toContain(
+      "PASSED_WITHOUT_FULL_COVERAGE",
+    );
+  });
+
+  it("passed may not conceal an excluded expected participant", () => {
+    // Such a candidate is incomplete; calling it passed claims coverage it
+    // never had.
+    const concealed: ExecutionEvidence = {
+      ...base,
+      status: "passed",
+      excludedSessions: ["session.docs"],
+    };
+    expect(executionEvidenceProblems(concealed, job, profile).map((p) => p.code)).toContain(
+      "PASSED_WITH_EXCLUDED_PARTICIPANTS",
+    );
+
+    // The same record as incomplete is legitimate, and coverage-limited.
+    const honest = acceptanceCoverage({ ...concealed, status: "incomplete" }, job, profile);
+    expect(honest.ok).toBe(true);
+    if (honest.ok) expect(honest.authority).toBe("limited");
+  });
+
+  it("failed still requires an actual failure", () => {
+    expect(
+      executionEvidenceProblems(evidenceWith("failed", allPassedChecks()), job, profile).map(
+        (p) => p.code,
+      ),
+    ).toContain("FAILED_WITHOUT_A_FAILURE");
+  });
+});
+
+describe("clearing is gated on authority, not on the absence of a contradiction", () => {
+  const position = positionOf(job);
+  const failure: ExistingFailure = {
+    candidateDigest: candidateDigest(job),
+    attemptId: "attempt.0",
+    failedCheckIds: ["check.contracts"],
+    uncoveredAcceptanceIds: ["acc.alpha", "acc.zeta"],
+    excludedSessions: [],
+  };
+  const failureSelection: ResolvedFailureSelection = {
+    candidateDigest: candidateDigest(job),
+    includedSessionIds: ["session.api", "session.ui"],
+    excludedSessionIds: [],
+  };
+
+  const decide = (status: CandidateStatus) =>
+    decideFailureClearing({
+      evidence: { ...base, status },
+      job,
+      profile,
+      existingFailure: failure,
+      failureSelection,
+      ordering: { attemptId: base.attemptId, ordinal: 2, currentOrdinal: 2 },
+      evidencePosition: position,
+      currentPosition: position,
+    });
+
+  it("refuses every non-authoritative status even though the record is consistent", () => {
+    for (const status of NON_AUTHORITATIVE_STATES) {
+      const decision = decide(status);
+      expect(decision.cleared, status).toBe(false);
+      expect(decision.reasons.map((r) => r.code)).toContain("NOT_AUTHORITATIVE");
+    }
+  });
+
+  it("refuses a coverage-limited status", () => {
+    const decision = decide("incomplete");
+    expect(decision.cleared).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("COVERAGE_LIMITED");
+  });
+
+  it("still clears a genuine current pass", () => {
+    const decision = decide("passed");
+    expect(decision.reasons).toEqual([]);
+    expect(decision.cleared).toBe(true);
   });
 });
