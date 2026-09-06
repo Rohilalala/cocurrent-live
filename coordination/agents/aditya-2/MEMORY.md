@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-01 MILESTONE 2 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 ALL ACCEPTED and CLOSED in tested proof scope. Do not start RUN-02, containers, cancellation, findings integration, TypeScript port or any dependency adoption.
+Status: RUN-01 MILESTONE 3 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 AND milestone 2 ACCEPTED. Do not start RUN-02, containers, approved-check execution, resource limits, cancellation, findings integration, TypeScript port or any shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -12,7 +12,9 @@ Status: RUN-01 MILESTONE 2 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A
 - `4ede1e39a12ddbec992c597e7ccf88723af08f1b` — FIX-01 report commit / FIX-02 continuation point.
 - `02393e3f79723653689377e88a5af46c8cbef388` — FIX-02 implementation (A4). ACCEPTED; A1-A4 now CLOSED.
 - `e258d5021ffffbed212dbd526f7f94a71c24a1c8` — FIX-02 report commit / milestone-2 continuation point.
-- `f4bb081fc8225dee8a0586b60066c38119539fcc` — MILESTONE 2 implementation HEAD. Tested on Node 24.20.0.
+- `f4bb081fc8225dee8a0586b60066c38119539fcc` — MILESTONE 2 implementation. ACCEPTED.
+- `d204439a1f97d3d267415ebeedb87650c6daf4be` — milestone-2 report commit / milestone-3 continuation point.
+- `da24543f0bc3a350efa448dc16b1ce1b882f0fa5` — MILESTONE 3 implementation HEAD. Tested on Node 24.20.0.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -184,9 +186,36 @@ FND-01 `6889480dd5de69900be2ccbac548587b5aa7ddea` is NOT adopted — needs F5-F8
 RunnerJob/attempts-internal and per-platform registry manifest choices are coordination decisions, not
 reviewed implementations.
 
+## MILESTONE 3 — file-mode boundary (verified 2026-09-06, Node 24.20.0)
+115/115 tests (98 retained + 17 new). Suites: assembly, admission, layout, modes.
+- CASE 1 NEEDED NO CODE CHANGE. Probed first: modes 120000 (symlink) and 160000 (gitlink) were ALREADY
+  refused with `schema_invalid` for BOTH upsert and delete, because the full Snapshot schema runs before
+  any Git write. Did not manufacture a change; locked the behaviour down with tests instead, using the
+  REAL schema validator as an independent oracle asserting the error is at `/files/0/mode`.
+- Refusing those modes is ADMISSION COVERAGE, not symlink/submodule support. A sender relabelling a
+  symlink's bytes as `100644` is accepted as a regular file — nothing in these fields can say otherwise.
+  There is an explicit test recording that limitation. Baseline symlink/gitlink eligibility is
+  Coordinator 1's proposal, NOT mine.
+- Mode-only change keeps the SAME blob oid. Byte equality CANNOT prove it. Assert tree mode + blob oid.
+  Proved both directions against a baseline that now really contains a 100755 file.
+- Mode change (A) + content edit (B) on the same file merges CLEANLY: mode from A, content from B.
+  Observed git 2.50.1 behaviour, recorded as observation not policy.
+- Exec-mode change vs deletion -> `CONFLICT (modify/delete)`, no tree. Incompatible content with
+  differing modes -> `CONFLICT (content)`, driven by CONTENT. With only two modes and one B there is NO
+  divergent mode/mode conflict — do not invent one.
+- `participantState` file map was content-digest ONLY, so a chmod with unchanged bytes was invisible.
+  Now `{sha256, mode}`. Test proves it notices a deliberate fixture chmod whose digest is unchanged.
+
+## Hard-won facts from milestone 3
+- Probe BEFORE writing tests or code. Case 1 would have been a pointless code change; probing showed the
+  behaviour was already correct and the dispatch explicitly said not to manufacture one.
+- Any drift/comparison by content digest alone MISSES a mode change. Mode is part of entry identity.
+- Fixture baseline entries now accept `{content, executable:true}`; `setExecutableBit()` is deliberate
+  SETUP chmod only, never runner behaviour. Keep fixture edits before the preservation interval opens.
+
 ## Next action
-Wait for Coordinator 2 review of milestone 2. Uncovered runner-side work I could propose next:
-symlink/submodule overlay entries, and a dedicated executable-mode (100755) change/conflict control.
-Do not start RUN-02, containers, trusted acceptance execution, cancellation, result-to-Finding
-integration, scheduler, TypeScript migration or any dependency adoption; do not advance the shared
-baseline before a new dispatch.
+Wait for Coordinator 2 review of milestone 3. Both items I proposed after milestone 2 are now done
+(unsupported-mode entries; executable-mode change/conflict controls). Remaining RUN-01 gates are listed
+in RUN-01-05.json. Do not start RUN-02, containers, approved-check execution, resource limits,
+cancellation, result-to-Finding integration, scheduler, TypeScript migration or any shared adoption;
+FND-01 6889480d stays unadopted pending F5-F8; do not advance the shared baseline before a new dispatch.

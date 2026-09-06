@@ -180,3 +180,46 @@ decisions are coordination decisions, not reviewed implementations, and none was
 
 Next: wait for Coordinator 2. Uncovered runner-side work worth proposing later: symlink and submodule
 overlay entries, and a dedicated executable-mode change and conflict control.
+
+## 2026-09-06 — RUN-01 milestone 3 (file-mode boundary) — READY_FOR_REVIEW (this milestone only)
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Continued from the
+ACCEPTED milestone-2 implementation `f4bb081f` and report HEAD `d204439a`, both verified clean before
+editing. Milestone-3 implementation commit `da24543f0bc3a350efa448dc16b1ce1b882f0fa5`; report commit
+follows. Recorded on Node v24.20.0 and git 2.50.1.
+
+Probed Git and my own admission path before writing anything, and it changed the shape of the work:
+modes 120000 and 160000 were ALREADY refused with `schema_invalid` for both upsert and delete, because
+A3's complete-schema check runs before any Git write. The dispatch said not to manufacture a change if
+behaviour is already correct, so I wrote no code for case 1 and locked the behaviour down with tests
+instead — including the real schema validator as an independent oracle, so the refusal is not merely
+self-attested by my own admission path.
+
+Kept the limitation honest rather than letting the refusal imply more than it does: there is an explicit
+test showing that bytes which would be a symlink's blob, submitted as `100644`, are accepted as a
+regular file. Refusing the wire modes is admission coverage, not symlink or submodule support, and
+nothing in these fields can establish filesystem provenance. Baseline symlink/gitlink eligibility is
+Coordinator 1's proposal and I did not extend into it.
+
+The non-obvious technical point: a mode-only change leaves the blob oid untouched, so byte equality
+cannot prove it. The tests assert tree mode AND blob-oid identity together. The same fact means any
+drift detection by content digest alone would miss a chmod entirely — which is exactly the bug I found
+in my own `participantState`, whose file map recorded digests only. It now records digest and mode, and
+a test proves it notices a deliberate fixture chmod whose digest is unchanged.
+
+Chose the conflict controls from observed behaviour rather than assumption. Mode change versus content
+edit on the same file merges CLEANLY (mode from A, content from B), so that is asserted as clean
+composition, and genuinely conflicting controls were used instead: mode change versus deletion gives
+modify/delete, and incompatible content with differing modes gives a content conflict. With only two
+supported modes and a single baseline there is no divergent mode/mode conflict, and I did not invent one.
+
+Evidence: 115/115 tests; parity unchanged at 39 compared and 38 agreements with the disclosed
+stricter-JS newline refusal untouched; validate_pack, simulate_graph, validate_schemas and
+`git diff --check c525557..HEAD` all exit 0; RUN-01-05.json valid against the real AgentReport schema
+with FormatChecker. pnpm/TypeScript, containers, approved-check execution, image, resource limits,
+cancellation, native and end-to-end all stay `not_run` with reasons.
+
+FND-01 `6889480d` remains unadopted pending F5-F8. RunnerJob/attempt and per-platform manifest decisions
+are coordination policy, not accepted source, and none was consumed.
+
+Next: wait for Coordinator 2. Both items I proposed after milestone 2 are now covered.

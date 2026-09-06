@@ -1,0 +1,119 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "da24543f0bc3a350efa448dc16b1ce1b882f0fa5",
+  "branch": "agent/aditya-2/w0",
+  "summary": "RUN-01 milestone 3, the file-mode boundary, continued from the accepted milestone-2 implementation f4bb081fc8225dee8a0586b60066c38119539fcc and report HEAD d204439a1f97d3d267415ebeedb87650c6daf4be; baseCommit remains the original foundation. Branch, HEAD, clean status, worktrees and origin were inspected before editing and seven sibling worktrees including two coordinator review worktrees were left untouched. All 98 previously accepted tests are retained unchanged and still pass, and schema parity is still 39 compared with 38 agreements and the one disclosed stricter-JS trailing-newline refusal. Case 1 required no code change: probing first showed that mode 120000 for symlinks and 160000 for gitlinks were already refused with schema_invalid for both upsert and delete, because the complete Snapshot schema runs before any Git write, so per the dispatch no change was manufactured and the behaviour is locked down by tests instead. Those tests keep every other field valid, correctly rehash the manifest and supply valid blob bytes, digest and size for the upsert so the mode is the sole defect, use the real schema validator as an independent oracle alongside the admission path asserting the error is at /files/0/mode, and assert the private object set, refs and index files are byte-identical afterwards with no commit or tree returned. A further test records explicitly that this is admission coverage and not symlink or submodule support, because bytes that would be a symlink's blob submitted as 100644 are accepted as a regular file and nothing in these fields can say otherwise. Case 2 proves mode-only changes in both directions against a baseline that now contains a genuinely executable file: 100644 to 100755 and 100755 to 100644, each with identical bytes, yield exactly the intended tree mode while the blob oid remains equal to the baseline's, which is the point since byte equality alone cannot prove a mode change, and unrelated baseline entries keep their own modes while an inert overlay reproduces the baseline tree exactly. Case 3 composes across participants: an identical executable-bit change from both sides assembles once, a mode change on one side with a content edit on the other preserves both with mode 100755 from A and content from B as observed Git behaviour on git 2.50.1 rather than product policy, a disjoint control assembles, and reversing participant order leaves session ordering, tree and aggregate commit identical. Case 4 uses genuine conflicts with the cause stated: an executable-mode change against deletion of the same file is a modify/delete conflict with no usable tree, and incompatible content edits still conflict when modes also differ, driven by the content rather than the mode, since with only two supported modes and one baseline there is no divergent mode/mode conflict to invent. Case 5 extends preservation to executable bits: participantState recorded content digests only, so a chmod with unchanged bytes was invisible, and the file map now carries digest and regular-file mode, with one test proving the fingerprint notices a deliberate fixture chmod whose digest is unchanged and another asserting successful, refused and conflicting runner intervals leave modes, bytes, HEAD, refs and the resolved private index unchanged for both linked participants and the primary repository, with all fixture chmod and commits made before the interval opens.",
+  "changedPaths": [
+    "apps/runner/proof/AGENTS.md",
+    "apps/runner/proof/fixtures.mjs",
+    "apps/runner/proof/modes.test.mjs",
+    "apps/runner/proof/run-proof.sh"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 115, pass 115, fail 0: the 98 previously accepted tests retained unchanged plus 17 new milestone-3 cases, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Run once after the final source change. Isolated TMPDIR, offline, no installs inside the test run."
+    },
+    {
+      "command": "node --test apps/runner/proof/modes.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The 17 new milestone-3 cases in isolation: tests 17, pass 17, fail 0. Case 1 unsupported wire modes, 7 tests: upsert and delete carrying 120000 and 160000 each refused with schema_invalid and an unchanged private-storage footprint, supported 100644 and 100755 positive controls, and the explicit non-support limitation. Case 2 mode-only changes, 3 tests: promotion, demotion and an inert overlay, asserting tree mode and blob oid identity. Case 3 composition, 4 tests. Case 4 conflicts with a mode change involved, 2 tests. Case 5 preservation covering executable bits, 2 tests."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible virtual environment and interpreter. No dependency install and no network access occurred in the test run."
+    },
+    {
+      "command": ".venv-planning/bin/python apps/runner/proof/schema_parity.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "39 fixtures compared against the real Draft202012Validator over specs/protocol.schema.json#/$defs/Snapshot: 38 agreements and the one previously disclosed divergence where Python's re lets $ match before a trailing newline and JavaScript's does not, so the proof validator is the stricter side. Unchanged this round and not edited. The interpreter remains proof-only and is not an accepted production validator."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-01-05.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 da24543f0bc3a350efa448dc16b1ce1b882f0fa5",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit. Changed-path ownership over the same range stays within apps/runner, coordination/agents/aditya-2 and coordination/reports/aditya-2, with no caches, secrets, runtime state or local coordinator captures staged. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "Old versus new behaviour comparison for case 1 unsupported wire modes",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately not applicable: probing established that 120000 and 160000 were already refused for both upsert and delete on the accepted implementation, so no code change was made and there is no old behaviour to contrast. The dispatch instruction not to manufacture a change where behaviour is already correct was followed. The only behavioural change in this milestone is the preservation fingerprint, whose previous limitation is demonstrated directly by the chmod test: a content-only file map produced an identical value across a real chmod."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No pnpm workspace, root manifest, lockfile or TypeScript configuration exists in this worktree. FND-01 6889480dd5de69900be2ccbac548587b5aa7ddea is explicitly not adopted because it is held for F5-F8 corrections, and no root manifest was changed. An absent command is not a pass, and a TypeScript result cannot be inferred from Node type stripping."
+    },
+    {
+      "command": "Docker containers, approved-check execution, runner image identity and digest enforcement, resource limits, job cancellation",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "RUN-02 scope and explicitly outside this dispatch. No container was started, no image pulled, no submodule cloned and no network used. Container isolation cannot be inferred from synthetic Git fixtures."
+    },
+    {
+      "command": "Native client integration, Findings integration and end-to-end product verification",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No server, companion, native session or container participated. A clean assembly proves textual compatibility only; no passing check or semantic compatibility follows from it. Result-to-Finding classification remains Priyanshu's, and the milestone-2 repair was in proof preservation support, not an integrated runner service."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Carried forward with their recorded dispositions, and no package adoption is inferred from any request or dispatch: J1 a server-created resolved RunnerJob pinning project, epoch and baseline B, spec revision, one selected immutable snapshot per session, check profile and digest, runner image and policy version, resolving exact hashes, ordering by session identity and refusing duplicate, missing or inconsistent participants.",
+    "J2 publish the exact candidate identity pre-image with a golden fixture whose session ordering differs from hash ordering; candidateIdentity still sorts bare hashes while docs/VERIFICATION.md specifies session-ID order, and both it and canonicalJson remain marked PROVISIONAL in source. No correction to those helpers was assigned or attempted in this milestone.",
+    "J3 define checkProfileDigest as SHA-256 of the canonical schema-valid approved profile object, published with canonical text, digest and Python/JS parity.",
+    "J4 constrain the runner image identity and state which digest kind it is; Coordinator 1's selection of an explicitly targeted per-platform registry manifest is recorded coordination policy, not accepted source, and is not consumed here.",
+    "J5 assembly result union with refusal as a third outcome distinct from a Git conflict, using the typed codes schema_invalid, baseline_mismatch, project_mismatch, epoch_mismatch, no_runner_context, baseline_missing and path_absent, with a conflict carrying no tree and bounded diagnostics stated in bytes.",
+    "Still open with Coordinator 1 from A4: specify the manifest path comparator as Unicode code-point order with a discriminating BMP versus astral golden vector, and refuse unpaired surrogates at the shared path boundary.",
+    "Still open from milestone 2: the file/directory conflict relocation name path~commitsha embeds a commit SHA and is not stable across runs, so any shared conflict contract or fixture must key on the involved base path and the conflict class; and a linked worktree's private index is at commonDir/worktrees/name/index, never root/.git/index, so any component fingerprinting or reading a participant index must resolve it through Git.",
+    "New from milestone 3, offered as an observation rather than a proposal because Coordinator 1 owns the baseline scope: a mode-only change leaves the blob oid unchanged, so any component that compares overlays or detects drift by content digest alone will not see it. Whatever eventually compares snapshots must treat mode as part of entry identity, and any preservation or freshness fingerprint must record the executable bit alongside the digest.",
+    "New from milestone 3, recorded as a limitation not a request: refusing wire modes 120000 and 160000 is admission coverage only. These fields cannot reveal that a sender relabelled a symlink's or gitlink's bytes as a regular file, so no filesystem-provenance guarantee follows. A relevant symlink or gitlink inside a fixed baseline B remains conservatively ineligible on the companion side and that baseline proposal is Coordinator 1's, not mine."
+  ],
+  "remaining": [
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix; this milestone adds unsupported-mode refusal, supported mode-only changes in both directions, mode composition and conflicts, and mode-aware preservation to the previously accepted admission, disjoint, same-line, identical-change, delete-versus-modify, deletion-with-disjoint, three-participant, linked-worktree, rename and file-versus-directory cases.",
+    "Baseline omission and admission policy for a relevant symlink or gitlink inside a fixed B is deliberately untouched here; Coordinator 1 owns that proposal and it interacts with the pending deletion-mode and revision-3 requests.",
+    "Replace the proof-only schema.mjs interpreter and the provisional comparePathsByCodePoint comparator with the approved shared implementations through an explicit dependency dispatch; do not copy another owner's source.",
+    "Port the proof to strict TypeScript and ESM in the real apps/runner package after a shared bootstrap is accepted; FND-01 is not adopted and is held for F5-F8.",
+    "Docker container execution, image pull and immutable digest enforcement, and verification that the runner executes the approved resolved image rather than a mutable tag.",
+    "Approved-check execution inside the container, including the trusted-harness invariant of a fixed entrypoint with the candidate mounted separately.",
+    "Job cancellation and bounded retry with a new attempt ID, never manufacturing a pass from missing exit data.",
+    "Runner resource limits: command timeouts, log caps in bytes, PID caps, memory and CPU limits, and the gate G14 isolation checks including network, host and socket access attempts and package-script tampering.",
+    "Result-to-Finding handoff with Priyanshu, keeping deterministic classification in packages/analysis rather than in the runner.",
+    "Stale-evidence and freshness handling for gate G12: a pass completing after a newer snapshot must not turn current status green.",
+    "Offline or excluded participant visibility on every candidate for gate G13.",
+    "Scheduler and candidate selection remain entirely outside the runner proof."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit da24543f0bc3a350efa448dc16b1ce1b882f0fa5 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, then the report-only commit that follows it. The branch is reused, not forked per iteration. Remote head equality against the final local HEAD is confirmed by git ls-remote and reported in the final chat message with the GitHub commit links, so the saved report identifies the tested implementation and no circular report-commit loop is needed. No force push, no push to main, no cross-agent merge, no history rewrite and no deployment. Commits also remain readable locally from the shared object store on this laptop, and a git bundle can be produced on request.",
+  "nextAction": "Wait for Coordinator 2 review of this milestone. Do not start RUN-02, containers, approved-check execution, resource limits, cancellation, Findings integration, TypeScript migration or any shared adoption, and do not advance the shared baseline."
+}
