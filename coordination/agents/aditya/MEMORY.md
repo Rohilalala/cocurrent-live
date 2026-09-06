@@ -79,6 +79,16 @@ Local dev database left running: `docker compose -p cc-aditya --env-file infra/.
 `cocurrent_cli`. `infra/.env` exists locally, is gitignored, and holds a throwaway local
 password. Stop with `... down` when finished.
 
+## Baseline drift observed at end of session (inspected read-only, changed nothing)
+Main moved 460da925 -> c525557 during this session; my base is an ancestor, so it is a
+fast-forward. A SIXTH agent `aditya-2` now owns apps/runner (RUN-01); Priyanshu keeps
+packages/analysis and moves to ANA-01; the AgentReport agent enum gained "aditya-2".
+agent/aditya-jee/w0 is at 2026da1 with two CMP-01 commits. New worktrees cocurrent-aditya-2
+and cocurrent-publish exist. FND-01 ownedPaths are UNCHANGED on the new main.
+c525557 also touched specs/protocol.schema.json (agent enum) and docs/OPERATIONS.md, both of
+which I edited, but in disjoint hunks: `git merge-tree` reports zero conflicts.
+Do NOT rebase or merge without an explicit coordinator instruction.
+
 ## Outstanding assumptions needing review
 1. `manifestHash` pre-image is unspecified — I propose canonicalHash of the manifest with
    `manifestHash` omitted and `files` sorted by path. Aditya Jee must confirm before CMP-01

@@ -1,0 +1,218 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "e4e289c323ba4f04cb26eb95bd4481edb7f0efd2",
+  "branch": "agent/aditya/w0",
+  "summary": "FND-01 FIRST MILESTONE ONLY (shared bootstrap and server boundary); the full ticket is not complete. Bootstrapped the Node 24.20.0 / TypeScript 5.9.3 / ESM / pnpm 10.11.0 workspace with exact pinned versions, engines, .node-version, packageManager and a committed lockfile, limited to the two real packages plus safe apps/* and packages/* globs. Built @cocurrent/contracts: Ajv 8.20.0 draft-2020-12 strict validators compiled from the supplied specs/*.json, TypeScript types generated from the same schemas and committed with a drift test, and canonical JSON + SHA-256 hashing whose encoding is proven byte-identical to Python's json.dumps by a python3 parity test. Built @cocurrent/server: /healthz reports process liveness and touches no dependency, /readyz returns 503 with a per-check breakdown until config, database connectivity and applied schema version are all present, and every catalogued operation is routed, bearer-gated and input-validated then refused with CAPABILITY_MISSING in a schema-valid failure envelope so no route can return ok:true. Added a forward-only migration harness (one transaction, advisory lock, per-file checksum, append-only) with 0001_projects.sql, and infra/compose.yaml for an isolated per-worktree PostgreSQL. The database gate RAN FOR REAL against an empty PostgreSQL 17.6 rather than being reported not_run. Fixed one genuine defect in specs/protocol.schema.json: AgentReport.allOf[0].then.properties.tests had minItems with no type, which Ajv strict mode refuses, so AgentReport could not compile at all; the added \"type\": \"array\" is semantically inert and it was the only such defect across all 80 definitions. Shared interfaces are PROVISIONAL: Satyam, Priyanshu and Aayush have not reviewed them. The companion interface note for Aditya Jee is at coordination/reports/aditya/FND-01-01-companion-interface-note.md.",
+  "changedPaths": [
+    ".node-version",
+    ".npmrc",
+    ".oxlintrc.json",
+    ".prettierignore",
+    ".prettierrc.json",
+    "apps/server/AGENTS.md",
+    "apps/server/migrations/0001_projects.sql",
+    "apps/server/package.json",
+    "apps/server/src/config.ts",
+    "apps/server/src/errors.ts",
+    "apps/server/src/index.ts",
+    "apps/server/src/migrate-cli.ts",
+    "apps/server/src/migrate.ts",
+    "apps/server/src/pool.ts",
+    "apps/server/src/readiness.ts",
+    "apps/server/src/server.ts",
+    "apps/server/test/boundary.test.ts",
+    "apps/server/test/config.test.ts",
+    "apps/server/test/migrate.integration.ts",
+    "apps/server/test/migrate.test.ts",
+    "apps/server/tsconfig.json",
+    "apps/server/vitest.config.ts",
+    "coordination/agents/aditya/JOURNAL.md",
+    "coordination/agents/aditya/MEMORY.md",
+    "coordination/agents/aditya/STATUS.json",
+    "coordination/reports/aditya/FND-01-01-companion-interface-note.md",
+    "docs/BOOTSTRAP.md",
+    "docs/ENGINEERING.md",
+    "docs/OPERATIONS.md",
+    "infra/.env.example",
+    "infra/AGENTS.md",
+    "infra/compose.yaml",
+    "package.json",
+    "packages/contracts/AGENTS.md",
+    "packages/contracts/package.json",
+    "packages/contracts/scripts/generate-types.ts",
+    "packages/contracts/src/canonical.ts",
+    "packages/contracts/src/generated/protocol.ts",
+    "packages/contracts/src/index.ts",
+    "packages/contracts/src/operations.ts",
+    "packages/contracts/src/schemas.ts",
+    "packages/contracts/src/validate.ts",
+    "packages/contracts/test/canonical.test.ts",
+    "packages/contracts/test/canonical_hash.py",
+    "packages/contracts/test/generated-types.test.ts",
+    "packages/contracts/test/parity.test.ts",
+    "packages/contracts/test/validate.test.ts",
+    "packages/contracts/tsconfig.json",
+    "packages/contracts/vitest.config.ts",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "specs/protocol.schema.json",
+    "tsconfig.base.json",
+    "tsconfig.json"
+  ],
+  "tests": [
+    {
+      "command": "node -v",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "v24.20.0, installed via nvm this session; the machine had only 20.20.2 and 26.3.0. Satisfies engines.node >=24.20.0 <25."
+    },
+    {
+      "command": "pnpm -v",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "10.11.0, matching the pinned packageManager field. corepack is absent on this machine, so the pin matches the installed binary deliberately."
+    },
+    {
+      "command": "rm -rf node_modules */*/node_modules && pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean install from an empty node_modules against the committed lockfile: 'Lockfile is up to date, resolution step is skipped'. Done in 607ms. All three workspace projects resolved."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for @cocurrent/contracts then @cocurrent/server from an empty dist. Strict TypeScript, NodeNext ESM, target/lib ES2024, noUncheckedIndexedAccess and exactOptionalPropertyTypes on."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both packages type check with no errors."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint 1.81.0 with --deny-warnings over apps and packages; zero errors and zero warnings. Not a no-op: it initially reported 7 warnings and 1 error, all fixed by switching to Array#toSorted."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier 3.9.6 over TypeScript/JSON/YAML source. Deliberately scoped to source rather than the whole repo, which would have reformatted 98 foundation prose files owned by other agents."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "95 offline tests: 66 in @cocurrent/contracts (4 files), 29 in @cocurrent/server (3 files). No network, no database, no containers."
+    },
+    {
+      "command": "pnpm test:contracts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "66 tests. Negative cases include unknown top-level and nested fields rejected, wrong protocolVersion, malformed requestId patterns, missing required fields, non-object bodies, ok:true carrying an error, ok:false carrying business data, ok:false with a null error, unrecognised error codes, missing/negative/fractional revision, envelope operation not matching the route, snapshot sequence < 1, uppercase or short digests, disallowed file modes, unknown event types, bad date-time, and an AgentReport claiming READY_FOR_REVIEW without a real SHA or any test. Positive cases cover the define success and failure envelopes, a delete-with-null-digest snapshot entry, and not_run with a null exit code."
+    },
+    {
+      "command": "python3 parity via packages/contracts/test/parity.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Cross-language canonical-hash parity on 9 cases (empty object, flat integers, nested arrays, ASCII escapes, control characters, non-ASCII, astral plane, deep nesting, snapshot-shaped record) plus a check on the canonical TEXT, not only the digest. This caught a real hazard: JS Array.sort() uses UTF-16 code-unit order and would disagree with Python on astral characters, so canonical.ts sorts by code point."
+    },
+    {
+      "command": "vitest run test/generated-types.test.ts (with a deliberately tampered generated file)",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control proving the drift test is not theatre: appending one line to src/generated/protocol.ts fails with 'src/generated/protocol.ts is stale'. Restored, it passes again."
+    },
+    {
+      "command": "docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml config",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Compose file validates; project name cc-aditya, port bound to 127.0.0.1:5433, named volume, healthcheck and 1GB/1CPU limits as rendered."
+    },
+    {
+      "command": "docker compose -p cc-aditya ... up -d",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "postgres:17.6-alpine pulled and started; container reported healthy. Docker Engine 29.5.2."
+    },
+    {
+      "command": "COCURRENT_TEST_DATABASE_URL=... pnpm test:integration",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "11 tests against a freshly created empty database (PostgreSQL 17.6 on aarch64-linux-musl). The suite drops and recreates the public schema first to prove the database really was empty. Covers: all migrations applied, the projects table created with the expected 8 columns, identifier and case-insensitive-name constraints enforced, a second run is idempotent, an edited already-applied migration is refused with 'append-only', recorded checksums are sha-256, readiness returns config/database/migrations all true, GET /readyz is 200 only after migrating, readiness fails when the schema is behind the files on disk, and an unreachable database yields no credential or host in the detail."
+    },
+    {
+      "command": "pnpm test:integration (with COCURRENT_TEST_DATABASE_URL unset)",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control: the gate FAILS with 'COCURRENT_TEST_DATABASE_URL is not set; this gate did not run against a database' rather than silently skipping. A missing prerequisite can never look like a pass."
+    },
+    {
+      "command": "COCURRENT_DATABASE_URL=... pnpm migrate",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Against a separate empty database: first run printed 'applied 0001_projects.sql / schema version 0001', second run printed 'skip 0001_projects.sql'. psql confirms tables cocurrent_migrations and projects with the recorded checksum."
+    },
+    {
+      "command": "pnpm migrate (with no COCURRENT_DATABASE_URL)",
+      "exitCode": 2,
+      "result": "passed",
+      "evidence": "Negative control: exits 2 with 'COCURRENT_DATABASE_URL is not set; refusing to guess a database'. It never invents a connection."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "PRE-EXISTING SCRIPT DEFECT, NOT CAUSED BY THIS TICKET'S CONTENT. Sole error: 'Missing top-level guide node_modules'. scripts/validate_pack.py:50 requires an AGENTS.md in every non-dot top-level directory, and node_modules is a gitignored install artifact. Verified by temporarily renaming node_modules: the same script then reports 266 files, 5 agents, 15 tickets, 22 commands, errors [], allPassed true -- including the modified protocol.schema.json. Every agent will hit this the moment they run pnpm install. scripts/ is coordinator-owned, so it is reported rather than fixed; the one-line fix is in blockers."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Runs and reports its notProven list (runtime engine, native context delivery, approval, distributed verification) unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "jsonschema 4.26.0 installed with the same Python 3.14.7 interpreter in this worktree's own .venv-planning, per docs/ENGINEERING.md. Result: 4 schemas, 5 valid fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls, allPassed true. Confirms the protocol.schema.json edit did not break the supplied planning contract."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors."
+    }
+  ],
+  "blockers": [
+    "NOT BLOCKING MY WORK, but it will block every other agent: scripts/validate_pack.py exits 1 with 'Missing top-level guide node_modules' on any worktree where pnpm install has run. Line 50 iterates every non-dot top-level directory and demands an AGENTS.md; node_modules is gitignored and is not a project directory. Coordinator fix, one line: change the comprehension on scripts/validate_pack.py:50 to also require p.name != 'node_modules' (or, better, skip anything git check-ignore matches). Verified: with node_modules absent the script reports allPassed true and 0 errors. scripts/ is coordinator-owned so I did not edit it."
+  ],
+  "contractRequests": [
+    "APPLIED, needs ratification: specs/protocol.schema.json AgentReport.allOf[0].then.properties.tests now declares \"type\": \"array\" alongside its existing \"minItems\": 1. Ajv strict mode (strictTypes) refuses a type-specific keyword with no declared type, so AgentReport could not be compiled at all and the report schema was unusable by any strict validator. The change is semantically inert: minItems only ever constrains arrays, and the outer properties.tests already declares type array, so no previously valid report becomes invalid and no previously invalid one becomes valid. It was the only strict-mode defect across all 80 definitions, which I verified by compiling each one. Consumer impact: none, beyond the schema now being loadable. Checks: scripts/validate_schemas.py still reports allPassed true; packages/contracts/test/validate.test.ts covers AgentReport positive and negative cases.",
+    "REQUESTED, not applied: specs/openapi.json documents 400/401/403/409/429 per operation, but the Error enum contains codes with no mapped HTTP status. apps/server/src/errors.ts currently maps NOT_FOUND->404, CAPABILITY_MISSING->501, SETUP_REQUIRED->503, OFFLINE->503, INTERNAL->500. Proposed change: add those statuses to the per-operation responses in openapi.json, or record the mapping table in docs/CONTRACTS.md. Example: POST /v1/operations/define for an unimplemented operation returns 501 with {\"operation\":\"define\",\"requestId\":\"req.1\",\"ok\":false,\"revision\":0,\"data\":{},\"error\":{\"code\":\"CAPABILITY_MISSING\",\"message\":\"define is not implemented\",\"retryable\":false,\"details\":[...]}}. Consumer impact: adapter and companion authors should key off error.code rather than the status until this is settled. I did not edit openapi.json because the other four owners have not reviewed it. Required check: a status-mapping parity test once the mapping is agreed.",
+    "REQUESTED, highest risk between me and Aditya Jee: the Snapshot manifestHash PRE-IMAGE is unspecified. The schema fixes the field format (^[a-f0-9]{64}$) but not what is hashed. Proposed: manifestHash = canonicalHash(manifest object with the manifestHash key omitted), with files sorted by path in code-point order before hashing. Example: for a manifest with one file entry the hashed text is the canonical JSON of every other field plus the sorted files array. Consumer impact: if the companion and the server pick different pre-images, EVERY snapshot is rejected at admission with a hash mismatch and the failure looks like corruption rather than a contract gap. Required check: a shared fixture in packages/contracts with the expected digest, asserted by both packages.",
+    "REQUESTED: Snapshot sequence semantics. The schema says integer >= 1, monotonic per project+session, 409 on mismatch, but does not say whether it must be contiguous. Proposed: strictly increasing, NOT contiguous, so a dropped intermediate capture cannot wedge a session. Consumer impact: CMP-01 needs to know whether it must persist and resend gaps after reconnect. Required check: a server test that sequence N+2 after N is accepted while a replay of N is rejected."
+  ],
+  "remaining": [
+    "FND-01 acceptance not yet met: 'shared interfaces are reviewed'. Satyam, Priyanshu and Aayush are unavailable and have reviewed nothing. All interfaces in packages/contracts and the companion interface note are PROVISIONAL and must not be presented as frozen.",
+    "FND-01 scope not yet done: publish fixtures for define/context/spec approval/snapshot/events/candidate status. Only the fixtures embedded in packages/contracts tests exist; the shared, reviewable fixture set for the other four owners has not been created.",
+    "FND-01 scope not yet done: auth/session skeleton. There is no device credential store, no membership resolution and no session model. The server requires a bearer token to be PRESENT but cannot verify one, and never treats a present token as authenticated.",
+    "FND-01 scope not yet done: the remaining fixed module interfaces from docs/CONTRACTS.md (ContextService.validateProposal/buildContext/computeImpact, SnapshotService.capture, AnalysisService.classify, RunnerService.verify, adapter operation gateway) are not yet declared as narrow TypeScript interfaces for dependency inversion.",
+    "FND-01 scope not yet done: the rest of the docs/DATA-MODEL.md schema. Only 0001_projects.sql exists; members/devices, invites, spec_proposals, spec_revisions, graph_nodes/edges, approvals, sessions/intents, scope_leases, snapshots, blobs, candidates/attempts, findings, events/outbox and idempotency must land as NEW append-only migration files, never as edits to 0001.",
+    "Root README with the exact successful bootstrap commands, which docs/ENGINEERING.md requires of FND-01. README.md is not in this dispatch's editable paths, so it was left untouched; the commands are recorded in docs/ENGINEERING.md instead. Needs either a coordinator edit or an explicit ownership grant.",
+    "Retention defaults (events 7 days, superseded blobs 24h, candidate metadata 7 days) were to be proposed at FND-01 per docs/DATA-MODEL.md; not yet proposed.",
+    "infra/compose.yaml covers only the per-worktree development database. The API, runner, blob volume, image digests and the Windows/WSL2 host stack are FND-03.",
+    "No SSE, event cursor replay, outbox, pg-boss job wiring or idempotency store yet; /v1/events, /v1/snapshots and /v1/sessions/heartbeat all answer CAPABILITY_MISSING.",
+    "Not attempted by design, per the dispatch: all FND-02 state transitions."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commit on branch agent/aditya/w0 in the shared repository at outputs/cocurrent-aditya. The coordinator can read it directly on this laptop, since all three worktrees share one set of Git objects: git log agent/aditya/w0, or git diff 460da925..e4e289c3. No push, no remote and no bundle; none is authorised and none is needed while review stays on this machine. A bundle is only required if review moves to another laptop.",
+  "nextAction": "Wait for the coordinator's review of this first milestone. Do not start FND-02, do not integrate or rebase another agent's branch, do not push. Two answers are needed before CMP-01 and FND-02 can proceed safely: the manifestHash pre-image and the snapshot sequence contiguity rule, both in contractRequests. Please also route the scripts/validate_pack.py node_modules fix, which affects every agent."
+}
