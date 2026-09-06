@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "e55f179388bda334a4b57a2fd0a5e8228d4c9dc6",
+  "branch": "agent/satyam/w0",
+  "summary": "Portable define adapter, phases 1-3, built against pinned shared candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 as controlled integration rather than blanket foundation acceptance. New package @cocurrent/adapters provides DefineGateway plus a thin DefineHandler presentation entry point. Phase 1: only the catalogued define tool is mapped and every other catalogued or unknown name refuses; the whole Input_define including the structured Intent is validated with the shared validateOperationInput before any transport call, so malformed input or an extra field such as approved:true produces zero transport calls; an explicit caller-established binding names project, session, worktree and expected approved revision, and a null or mismatching binding refuses even where the generic request schema permits null; caller request ids and source values pass through without coercion or ambient filling. Phase 2: the untrusted result is validated against Result_define before anything is read, operation and requestId must correlate, the bundle must name the bound project and session, genuine server refusals keep their own code, message and details under SERVER_REFUSED which is kept disjoint from the ADAPTER_ reason set, data.intentRevision must equal context.intentRevision, context.specRevision must equal the expected approved revision, the envelope revision is treated as opaque and no +1 rule is assumed, and readiness additionally requires canStart true, blocked false, complete mandatory ids with no included/deferred contradiction, a lease and no open blocking conflict, with contradictions reported rather than repaired and rendered text and bundleHash preserved exactly. A per-instance generation supersedes replies landing after rebind, cancellation or a newer define, a finite deadline turns a non-settling transport into unavailable rather than a hang, and nothing is cached so a success followed by a disconnect leaves no authorization behind. Two UTF-8 budgets are enforced, on rendered text and on the encoded envelope, and overflow refuses whole rather than truncating mandatory text into a start-authorizing result, with refusal envelopes themselves measured against the output budget. decideCanStart is never called because that decision is server authority. Phase 3: 46 package tests pass in a composite workspace using the actual built shared validators, including three that drive the real pinned server factory in process via buildServer and Fastify inject and prove its CAPABILITY_MISSING refusal survives the gateway; no fake successful route was added and no approved context was fetched. The CAP-01 proof fixture remains a separate explicitly synthetic artefact and its 42 tests still pass. No authorized interactive macOS/Linux host or Codex client is available here, so every native gate remains not_run. CAP-01 overall remains PARTIAL.",
+  "changedPaths": [
+    "packages/adapters/package.json",
+    "packages/adapters/tsconfig.json",
+    "packages/adapters/vitest.config.ts",
+    "packages/adapters/src/AGENTS.md",
+    "packages/adapters/src/index.ts",
+    "packages/adapters/src/binding.ts",
+    "packages/adapters/src/limits.ts",
+    "packages/adapters/src/define-gateway.ts",
+    "packages/adapters/src/define-handler.ts",
+    "packages/adapters/test/AGENTS.md",
+    "packages/adapters/test/fixtures.ts",
+    "packages/adapters/test/define-gateway.test.ts",
+    "packages/adapters/test/define-handler.test.ts",
+    "packages/adapters/test/server-refusal.test.ts",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-06.md",
+    "coordination/reports/satyam/CAP-01-06.json"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/adapters test  (composite worktree at 8a2565a, overlay e55f179, pnpm 10.11.0, Node 24.20.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "46 tests in 3 files. Success control delivers exact renderedContext, bundleHash, revisions, lease and request/binding identity. Zero-transport-call refusals: unknown tool, catalogued non-define tool, malformed input, extra field approved:true, unstructured prose intent, missing binding, schema-legal null project/session, cross-session request. Post-transport refusals: malformed response, wrong requestId, wrong operation, server refusal preserved, canStart false, blocked context, stale specRevision, intentRevision disagreement, mandatory id not included, included/deferred contradiction, empty mandatory set, missing lease, open blocking conflict (warning and resolved findings still succeed), rendered-text overflow, multibyte overflow at 400 chars = 1200 bytes, escaping-only overflow, bounded refusal envelope, transport throw, non-settling transport timeout, reply after rebind, reply after cancellation, out-of-order concurrent replies, success-then-disconnect proving no cached authorization, and two independent bindings including a refused cross-delivered bundle. A dedicated test asserts every control is itself schema-valid so each negative case reaches its intended guard."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters test  (test/server-refusal.test.ts subset, real pinned server factory)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "3 tests drive the actual server via buildServer({config, problems, pool: null}) and Fastify inject, in process, no database and no network. The package root @cocurrent/server is deliberately not imported because its index.ts calls app.listen; only dist/server.js and dist/config.js subpaths are used. With a synthetic placeholder bearer the gateway surfaces CAPABILITY_MISSING as SERVER_REFUSED with the server's own message preserved; with no bearer it surfaces UNAUTHENTICATED; input rejected by the shared validator never reaches the server. No fake successful route was added and no approved context was fetched: the refusal is the finding."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b against the candidate's strict tsconfig.base.json, including strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, verbatimModuleSyntax, noUnusedLocals and noUnusedParameters."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b --noEmit false --emitDeclarationOnly, matching the script shape the other packages in the candidate use."
+    },
+    {
+      "command": "pnpm exec oxlint --deny-warnings packages/adapters/src packages/adapters/test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The pinned oxlint 1.81.0 profile with --deny-warnings, as the candidate's root lint script uses. An earlier run reported two unicorn/consistent-function-scoping warnings from placeholder no-op functions in the supersession tests; those were replaced with a DeferredTransport that releases replies by index, which also makes the ordering explicit. Behaviour unchanged."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/contracts build  and  pnpm --filter @cocurrent/server build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prerequisites for the adapter build and the real-server test. Composite install resolved 116 packages with pnpm 10.11.0 on Node 24.20.0; actual versions typescript 5.9.3, vitest 5.0.0, oxlint 1.81.0, ajv 8.20.0, ajv-formats 3.0.1, fastify 5.12.3, pg 8.23.0, @types/node 24.13.3."
+    },
+    {
+      "command": "node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "42/42 unchanged. The fixed-record proof fixture is preserved as a separate, explicitly synthetic artefact and is not passed off as the new shared source."
+    },
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 209, allPassed true. python is used because python3 is not on PATH on this Windows host; same 3.12.4 interpreter as the planning venv."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; allPassed true, using the worktree-local planning environment."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors across the whole foundation-to-final-report-HEAD diff, re-run after the report commit."
+    },
+    {
+      "command": "Draft202012Validator with FormatChecker against specs/protocol.schema.json#/$defs/AgentReport",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This saved report validates against the AgentReport definition resolved through a referencing Registry. CAP-01-01 through CAP-01-05 remain valid and unmodified."
+    },
+    {
+      "command": "native interactive invocation on an authorized macOS or Linux host, and any Codex invocation",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: an authorized macOS or Linux host with an installed authenticated client and a human-driven session. This host is Windows 11 without WSL; the Claude CLI 2.1.241 binary is present but installation is not authentication and I did not inspect credentials; Codex is not installed and its skill/MCP mechanism is separately unverified, so Claude flags must not be translated across."
+    },
+    {
+      "command": "a real server define context transaction",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED and impossible at this candidate by design: the pinned server validates and authenticates then answers CAPABILITY_MISSING for every operation. The controlled response fixtures used in cases 1-42 are explicitly not a real approved-context transaction."
+    },
+    {
+      "command": "MCP SDK v2 adoption, stdio server replacement, plugin packaging, hooks/approval policy, dual sessions, Unix IPC, revision refresh, CAP-02",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED and deliberately outside this slice. No SDK version is selected, installed or claimed, and no v2 adoption is inferred from older planning prose. The linked Claude and Codex reference docs are citations for later packaging work, not evidence of local capability."
+    }
+  ],
+  "blockers": [
+    "No authorized interactive macOS or Linux host with a human-driven session is available to me, so every native capability gate stays not_run. I need you to state whether such a host exists and, if so, its OS, Node and installed client versions.",
+    "Codex CLI is not installed here and its actual skill and MCP configuration mechanism is unverified on any authorized client, so no Codex packaging can be proposed.",
+    "The pinned server cannot return define business data at this candidate, so end-to-end context delivery cannot be demonstrated against a real transaction; only its refusal can be, and it was."
+  ],
+  "contractRequests": [
+    "Spec-revision comparison direction: this gateway refuses on any context.specRevision that differs from the caller's expectedSpecRevision, including when the server is ahead. Should a newer server revision instead signal refresh-and-re-resolve rather than a flat refusal? Current: strict equality. Proposed change is yours to decide; consumer impact is that a legitimately advanced revision currently blocks a start. Required check after any change: a test pairing an ahead-revision bundle with the intended outcome.",
+    "Result_define.revision semantics: it is treated here as an opaque envelope value and explicitly NOT as the intent revision, and no +1 relationship is assumed with data.intentRevision. Please confirm what it denotes so consumers do not diverge.",
+    "Server-side invariants: can canStart true ever legitimately accompany leaseId null, or an open blocking conflict in data.conflicts? This gateway refuses both. If the server guarantees they cannot co-occur these checks are belt-and-braces; if they can co-occur, the refusal may be wrong.",
+    "includedIds and deferredIds overlap: any overlap is treated here as a contradiction and refused rather than repaired. Confirm whether partial inclusion of the same id is ever meaningful.",
+    "Output budgets: maxRenderedContextBytes 262144 and maxPresentationBytes 524288 are adapter-local defaults. Should they become shared contract constants so server, companion and adapter agree on one limit rather than each choosing?",
+    "Root workspace references: the composite needed tsconfig.json to reference ./packages/adapters and pnpm-lock.yaml to gain 10 lines for the new package. Both are uncommitted proposals in a detached composite worktree and are not on my branch; landing them is Aditya 1's call.",
+    "My package declares @cocurrent/server: workspace:* as a devDependency, used only to drive the real server factory in the refusal test. If a cross-package devDependency is unwelcome, the alternative is dropping that test and losing the real-refusal evidence."
+  ],
+  "remaining": [
+    "Native interactive invocation on an authorized macOS or Linux pilot host, running the four checklist cases.",
+    "Codex skill and MCP mechanism verification on an installed authorized client before any Codex packaging.",
+    "An MCP transport implementation and client wrapper that consume this handler, once an SDK version is selected and landed by Coordinator 1.",
+    "End-to-end define against a server that actually implements the operation, replacing the controlled response fixtures.",
+    "Hook timing, exact-digest human confirmation and auto-response hook policy; elicitation alone is never proof a human approved.",
+    "Disconnected behavior on a pilot host, two simultaneous worktree sessions, Unix domain socket IPC and revision-refresh delivery.",
+    "Answers to the seven contract questions above, several of which could change gateway behaviour.",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; that coordinator-owned file was not edited."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, own branch only, no force push, no main push, no per-iteration branch, no merge or cherry-pick of shared code and no history rewrite. Tested implementation commit e55f179388bda334a4b57a2fd0a5e8228d4c9dc6: https://github.com/Rohilalala/cocurrent-live/commit/e55f179388bda334a4b57a2fd0a5e8228d4c9dc6 . The report and memory commit follows this tested SHA and is stated with its link in the chat return, avoiding a circular hash inside this file; the branch ref is authoritative and remote-versus-local equality was verified with git ls-remote before claiming upload. The composite worktree at 8a2565a is a scratch build environment holding two uncommitted proposals and is not part of the transport.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-06, and for Coordinator 1 answers to the contract questions. Supply the host facts I asked for. Do not start CAP-02, packaging, runtime IPC, SDK adoption or any native run before an accepted baseline and dispatch."
+}

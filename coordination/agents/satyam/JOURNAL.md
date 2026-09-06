@@ -170,3 +170,38 @@ needed replacing. Host availability is a separate prerequisite and does not wait
 host with an installed authenticated Claude client and a human to drive an interactive session. I
 have no access to one. Holding ownership; not launching a model, installing, migrating accounts or
 polling.
+
+## 2026-09-06 — CAP-01 portable define adapter (phases 1–3)
+
+**Source.** Same worktree and branch, reconciled clean at `f338d22` matching origin. Base
+`c525557a…`. Tested implementation `e55f179388bda334a4b57a2fd0a5e8228d4c9dc6` (overlay commit
+`1b0625e` plus a lint fix). Pinned shared candidate `8a2565aa25f4a8b9c8113a7747af6c4707df55d4`;
+Aditya 1's later `258536d…` deliberately not consumed.
+
+**Delivered.** `@cocurrent/adapters`: `DefineGateway`, `DefineHandler`, `binding.ts`, `limits.ts`.
+Real shared validators only; `decideCanStart` never called. Local `ADAPTER_*` reasons kept disjoint
+from wire `Error.code`; `SERVER_REFUSED` preserves the server envelope verbatim. Generation-based
+supersession, finite deadline, no cache, two UTF-8 budgets with refuse-never-truncate.
+
+**Composite.** Detached worktree at the candidate, overlay of my package only. Node 24.20.0 was
+required (`engine-strict=true`) and this host runs 22.20.0, so I used a portable Node 24 extract
+plus corepack pnpm 10.11.0, PATH-scoped, no system install. Two uncommitted composite-only
+proposals for Aditya 1: root tsconfig reference and 10 lockfile lines. Nothing shared was merged or
+committed to my branch.
+
+**Gates.** install 0, contracts build 0, server build 0, adapters build/typecheck 0, oxlint
+`--deny-warnings` 0 (after replacing placeholder no-ops with `DeferredTransport`), adapters test
+**46/46**, fixture proof **42/42** unchanged, planning pack/graph/schema 0, whitespace 0, all six
+AgentReports valid.
+
+**Notable.** Three tests drive the *real* pinned server through `buildServer` + Fastify `inject`
+and prove `CAPABILITY_MISSING` survives the gateway. The package root `@cocurrent/server` must not
+be imported — its `index.ts` calls `app.listen`; only `dist/server.js` and `dist/config.js` are used.
+No fake successful route was added and no approved context was fetched.
+
+**Open.** Seven concrete contract questions for Coordinator 1, notably the spec-revision comparison
+direction and whether `canStart: true` can accompany a null lease or an open blocking conflict.
+Native/Codex/SDK gates remain not_run; no authorized interactive host is available and I asked for
+that fact rather than assuming it.
+
+**Next.** Wait for Coordinator 2 review of CAP-01-06.

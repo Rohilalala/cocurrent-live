@@ -1,11 +1,11 @@
 # Satyam durable memory
 
-Status: **offline CAP-01 correction scope ACCEPTED** by Coordinator 2 at tested implementation
-`ee5c9d5`, report/upload `3ffb4e0`. C1–C4 and follow-ups C2b/C3b/C3c are closed **within the
-fixture scope**. No further source correction is requested.
+Status: **portable define adapter delivered**, tested implementation `e55f179`, awaiting
+Coordinator 2 review (CAP-01-06). The earlier offline fixture correction scope was ACCEPTED at
+`ee5c9d5` / report `3ffb4e0`; C1–C4 and C2b/C3b/C3c are closed **within the fixture scope**.
 **CAP-01 overall remains PARTIAL** — every host-bound gate is still open.
-Current state: `NEEDS_DISPATCH`, blocked on one prerequisite (see Next action).
-Evidence is real, not simulated.
+The old "native host is the only next prerequisite" line is **superseded**: portable adapter work
+proceeds without a host. Evidence is real, not simulated.
 
 ## Offline acceptance, with provenance (recorded 2026-09-06)
 Coordinator 2 independently ran, on **macOS / Node 24.20.0**: 42/42 tests, the original seven C1–C3
@@ -109,6 +109,36 @@ Aditya owns shared schemas, root manifests/lockfile, migrations. Coordinator own
   with a short reason, 2 s deadline preserved and cleared on the controlled path.
 - Severity stated accurately: exit 1 was already correctly **nonzero**. This was never a
   false-success or accepted-context bug — do not re-describe it as one.
+
+## Portable define adapter (tested implementation e55f179388bda334a4b57a2fd0a5e8228d4c9dc6)
+New package `@cocurrent/adapters` built against **pinned** shared candidate
+`8a2565aa25f4a8b9c8113a7747af6c4707df55d4`. Controlled integration against that pin only — not
+blanket foundation acceptance, and never a moving tip. Aditya 1's later `258536d…` is out of scope.
+The old F5/F6 hold is historical.
+- `DefineGateway` (src/define-gateway.ts) + `DefineHandler` (src/define-handler.ts) + `binding.ts`,
+  `limits.ts`. Uses shared `commandFor`, `commandForMcpTool`, `validateOperationInput`,
+  `validateOperationResult`, `validateContextBundle`, `describeIssues` and generated types.
+  **Never calls `decideCanStart`** — server authority. No copied schema anywhere.
+- Local `ADAPTER_*` refusal reasons are kept disjoint from the wire `Error.code` enum;
+  `SERVER_REFUSED` carries the server's own envelope verbatim.
+- Per-instance generation supersedes late replies after rebind/cancel/newer define. Finite deadline.
+  Nothing cached, so success then disconnect leaves no authorization.
+- Two UTF-8 budgets (rendered text, encoded envelope). Overflow **refuses whole**; never truncates.
+- 46 package tests, all passing, including 3 that drive the **real** pinned server via
+  `buildServer` + Fastify `inject` and prove `CAPABILITY_MISSING` survives the gateway.
+  Import `@cocurrent/server/dist/server.js`, **never** the package root — its `index.ts` calls
+  `app.listen` and would start a server.
+
+## Composite build recipe (reuse this, it works)
+Detached worktree at the pinned candidate; overlay only `packages/adapters` from a recorded agent
+commit; **never** commit root files to my branch.
+- Windows Node is v22.20.0 but the candidate pins **24.20.0** with `engine-strict=true`, so install
+  fails on 22. Fix: portable Node 24 zip extracted to the scratchpad, PATH-scoped per command;
+  pnpm **10.11.0** via that Node's `corepack.cmd` with a scratch `COREPACK_HOME`. No system install.
+- Two temporary composite-only edits, uncommitted proposals for Aditya 1: root `tsconfig.json`
+  reference to `./packages/adapters`, and 10 lockfile lines.
+- Lint is `oxlint --deny-warnings`; it rejects placeholder no-op functions
+  (`unicorn/consistent-function-scoping`). Use the `DeferredTransport` pattern in test/fixtures.ts.
 
 ## Platform facts that keep recurring (do not forget)
 Windows Node writes large pipe payloads **synchronously**. Neither the C3 truncation nor the C3b
