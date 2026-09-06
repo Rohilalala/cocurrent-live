@@ -126,3 +126,10 @@ Reproduced the malformed-input defect against `0154a1d` (six TypeErrors), fixed 
 Exercised the coordinator's demo graph, committed as a fixture with its TEST-ONLY reference: both tasks deliver exactly ac.email, ac.manual, check.email, con.lead, ctr.email, req.email plus their own task and component, no counterpart record, no prerequisites, ac.manual visibly manual, demo source paths. Content hash reproduced the supplied `af5c0639…` independently.
 
 Evidence at `b805e26d088458aa841cd9bb4f23b82c0c5bdf12`: build, typecheck (one real test type error found and fixed), 101 Vitest tests, root lint, CLI controls, `validate_pack.py` and `git diff --check` all clean on Node 24.20.0.
+
+## 2026-09-06 — bounded demo refusal diagnostics (Coordinator 3)
+Reproduced C3's five cases on Node 24.20.0 against `b805e26` (189/197 bytes with the marker reflected; 100161/200141 bytes for 100k inputs; CLI stdout 200192 bytes), then fixed the demo-facing renderer only: fixed message text per structural code, trusted field locations with `<unknown-field>` for unknown keys, ten-reason cap and an 8192-byte serialized ceiling. CLI diagnostics are fixed text, capped at 1024 bytes, with no parser message, file content or stack; unparseable input stays exit 2, malformed graphs exit 1, missing args exit 2.
+
+After: 146/147/146/147 bytes with no marker and no long-value echo; CLI 198/197 bytes stdout, 45/46 bytes stderr. Successful bundles untouched and still equal to `buildContext`.
+
+Evidence at `fca076713a0ba88a2e820f4109de0b37bf57da2b`: build 0, typecheck 0, 104 Vitest tests, root lint 0 (one unused-catch error found and fixed), `validate_pack.py` 0, `git diff --check` 0, CLI controls as above, all on Node 24.20.0 / pnpm 10.11.0 in the isolated composite.

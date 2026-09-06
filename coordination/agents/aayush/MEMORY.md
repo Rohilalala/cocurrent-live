@@ -1,5 +1,8 @@
 # Aayush durable memory
 
+## Current assignment (2026-09-06)
+Reporting to **Coordinator 3** for bounded demo-diagnostic work; C1 keeps shared contracts, root integration and the demo launcher, C2 keeps companion/runner/adapters. Branch stays `agent/aayush/w0`. Latest tested commit `fca076713a0ba88a2e820f4109de0b37bf57da2b` (bounded, sanitized demo refusals). Next action: stop and await review; do not start another workstream.
+
 Status: shared-baseline ADOPTION done at ef3e086 (composite-verified against shared 8a2565a). Earlier: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
@@ -102,6 +105,14 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Export shapes unchanged: `{ok:true,taskId,bundle}` / `{ok:false,code,reasons,bundle?}`. No canStart in this package.
 - Coordinator demo graph committed as `fixtures/graphs/demo-pilot.json` + `demo-pilot-approved-ref.json` (TEST-ONLY authority, hash `af5c0639…` reproduced independently). Both tasks: mandatory = ac.email, ac.manual, check.email, con.lead, ctr.email, req.email + own task/component; no counterpart; prerequisites and deferred empty; ac.manual manual with `verified by: NONE`; paths src/producer.ts and src/consumer.ts.
 - Suite is 101 tests.
+
+## Bounded demo diagnostics (2026-09-06), tested at `fca076713a0ba88a2e820f4109de0b37bf57da2b`
+- Defect at `b805e26`: refusals were count-bounded but not byte-bounded, and `parseProposal` diagnostics reflected document text (unknown key name in message+path; rejected `schemaVersion` value). Reproduced on Node 24.20.0: 189 / 197 bytes with marker present, 100161 / 200141 bytes for 100k inputs, CLI stdout 200192 bytes.
+- Fix (demo/CLI boundary only, no new validator): local renderer keeps the real code, uses FIXED message text per code, and renders only schema field names / indices in the location — an unknown key becomes `<parent>/<unknown-field>`; path capped 120 chars; reasons capped 10; serialized refusal trimmed to <= `MAX_REFUSAL_BYTES` (8192).
+- After: 146 / 147 / 146 / 147 bytes, marker absent, no long-value echo; ten-diagnostic case 1127 bytes; CLI stdout 198 / 197 bytes, stderr 45 / 46 bytes, exit 1.
+- CLI: unreadable/unparseable file → ONE fixed line, exit 2, no stdout, no parser message, no stack; missing args exit 2; unexpected throw uses fixed text (never `error.message`); every stderr line <= 1024 bytes.
+- Successful bundles are NEVER truncated by the ceiling (asserted equal to `buildContext`).
+- Suite 104 tests, including offline CLI subprocess tests in a private temp dir (skipped if `dist` is absent — build before test).
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "b805e26d088458aa841cd9bb4f23b82c0c5bdf12",
+  "headCommit": "fca076713a0ba88a2e820f4109de0b37bf57da2b",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 demo bridge boundary fix: malformed graph refused as INVALID_GRAPH; coordinator demo graph exercised; 101 tests on Node 24.20.0",
-  "nextAction": "Available for a concrete demo blocker. C1 owns HTTP/native glue and root toolchain integration.",
+  "lastCheckpoint": "2026-09-06 bounded demo refusal diagnostics: no input text reflected, refusals <=8192 bytes, CLI diagnostics <=1024 bytes; 104 tests on Node 24.20.0",
+  "nextAction": "Stop after this bounded correction. Reporting to Coordinator 3 for demo diagnostics; C1 owns the full watched/native demo, root assembly and the launcher.",
   "uncommittedPaths": [],
   "blockers": []
 }
