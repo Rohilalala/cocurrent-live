@@ -30,6 +30,14 @@ export interface OptionalCandidate {
   score: number;
   sharedTags: string[];
   pathRelated: boolean;
+  /**
+   * Constraints and decisions this candidate is `governed_by` in the approved
+   * graph, sorted. Necessary supporting context, not a relevance signal: these
+   * are resolved from approved edges regardless of ranking distance, and a
+   * candidate is only rendered together with them (README, "Required
+   * supporting context").
+   */
+  governingIds: string[];
 }
 
 /**
@@ -105,6 +113,13 @@ export function rankOptionalCandidates(
   );
   const mandatoryPaths = mandatoryIds.flatMap((id) => nodes.get(id)?.paths ?? []);
 
+  const governedBy = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    if (edge.type !== 'governed_by') continue;
+    if (!nodes.has(edge.from) || !nodes.has(edge.to)) continue;
+    governedBy.set(edge.from, [...(governedBy.get(edge.from) ?? []), edge.to]);
+  }
+
   const candidates: OptionalCandidate[] = [];
   for (const [id, distance] of distances) {
     if (distance === 0) continue;
@@ -121,6 +136,9 @@ export function rankOptionalCandidates(
       distance,
       sharedTags,
       pathRelated,
+      // Resolved from approved governed_by edges, never from prose, and never
+      // filtered by the candidate distance limit.
+      governingIds: [...new Set(governedBy.get(id) ?? [])].sort(),
       score: 2 * sharedTags.length + (pathRelated ? 3 : 0) + (MAX_CANDIDATE_DISTANCE + 2 - distance),
     });
   }

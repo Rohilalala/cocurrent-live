@@ -174,12 +174,16 @@ export interface ContextBundle {
   renderingVersion: string;
   /** The mandatory closure. Never reduced by a budget and never truncated. */
   mandatoryIds: string[];
-  /** Exactly the records rendered here: mandatory plus the optional records that fit. */
+  /**
+   * Exactly the records rendered here: mandatory, the optional records that
+   * fit, and the governing rules rendered with them. Disjoint from deferredIds.
+   */
   includedIds: string[];
   /**
-   * Optional records judged relevant that did not fit. Unrelated records are
-   * never listed. A deferred record is a hint, not a task seed, a prerequisite
-   * or authorization to edit; no retrieval operation exists yet.
+   * Optional records judged relevant that did not fit, including records
+   * deferred because their governing rules would not fit with them. Unrelated
+   * records are never listed. A deferred record is a hint, not a task seed, a
+   * prerequisite or authorization to edit; no retrieval operation exists yet.
    */
   deferredIds: string[];
   prerequisiteTaskIds: string[];

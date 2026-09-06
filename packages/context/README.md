@@ -28,9 +28,10 @@ the checks are separate. Without a prepared source manifest a run is a preview:
 - `mandatoryIds` — the mandatory closure over explicit approved edges. Never
   reduced by a budget, never truncated, unaffected by optional selection.
 - `includedIds` — exactly the records rendered in this bundle: every mandatory
-  ID plus the optional records that fit.
-- `deferredIds` — optional records judged relevant that were **not** included.
-  Unrelated records are not listed here.
+  ID, the optional records that fit, and the governing rules rendered with them.
+- `deferredIds` — optional records judged relevant that were **not** included,
+  including those deferred because their governing rules would not fit with
+  them. Unrelated records are not listed here, and the two lists are disjoint.
 - `blocked` — context selection failed. It is **not** canStart: approval,
   revision currency, prerequisite completion and scope leases are server
   responsibilities.
@@ -99,6 +100,32 @@ Nothing else is supported. A `*` or `?` inside a segment, a character class, or
 any other glob syntax is **not** interpreted; such a comparison yields no
 positive relevance evidence rather than a guessed match.
 
+### Required supporting context
+
+Relevance decides *whether a record is worth showing*. Required supporting
+context decides *what must travel with it to be read correctly*. They are
+different questions and are computed differently.
+
+A candidate's required supporting context is every record it is `governed_by`
+in the approved graph. Those rules are resolved from approved edges, never from
+prose, and the candidate-distance limit does **not** filter them: a rule three
+hops from the mandatory set still travels with the record it governs, even
+though it is not itself a candidate.
+
+A candidate and its required rules form one indivisible selection unit. A
+rendered requirement whose governing constraint was deferred is a misleading
+fragment, so the whole unit is budgeted together and the candidate is deferred
+when the unit does not fit. Naming a rule in a hint is not delivering it, and a
+general disclaimer that optional text is background does not restore a missing
+qualification.
+
+A rule already rendered as mandatory context, or already rendered by an earlier
+unit, counts once: it is not repeated, and every dependent record still lists it
+on a `governed by:` line so the mapping stays visible. Supporting rules never
+enter `mandatoryIds`, never become task seeds or prerequisites, and never import
+counterpart `component`, `task` or `contract` records — the candidate-kind rule
+above still holds.
+
 ### Budget
 
 Mandatory rendering is budgeted first.
@@ -106,10 +133,12 @@ Mandatory rendering is budgeted first.
 1. If mandatory rendered bytes exceed `budgetBytes`, the bundle is blocked with
    `CONTEXT_TOO_LARGE`, the mandatory text stays complete and untruncated, and no
    optional record is selected or deferred.
-2. Otherwise candidates are added in ranking order, each as a complete rendered
-   unit, while mandatory text plus the optional section plus the deferred-hint
-   section still fits the budget. The first candidate that does not fit stops
-   inclusion; it and every lower-ranked candidate become `deferredIds`.
+2. Otherwise units are tried in ranking order, each as a complete rendered unit
+   (candidate plus its required rules), while mandatory text plus the optional
+   section plus the deferred-hint section still fits the budget. A unit that
+   does not fit defers only itself — its candidate joins `deferredIds` — and the
+   next unit in ranking order is tried. Rank order decides what is tried and in
+   what order; nothing searches for a better packing.
 3. If even the deferred-hint section cannot fit beside the mandatory text, the
    rendered hints are dropped while `deferredIds` still reports the IDs. No
    mandatory text is ever truncated to make room for a hint.
@@ -123,8 +152,9 @@ authorization to edit anything.
 
 Sections render in a fixed order: task, requirements, affected components,
 interfaces, constraints and decisions, acceptance and checks, prerequisite
-tasks, findings, optional context, deferred. Optional records render in ranking
-order; every other section sorts by ID. The bundle hash covers the rendering
+tasks, findings, optional context, deferred. Optional units render in ranking
+order, each rule immediately under the record it governs as a `required rule`
+line with its full text; every other section sorts by ID. The bundle hash covers the rendering
 version, project, revision, `mandatoryIds`, `includedIds`, `deferredIds`,
 prerequisites, contract boundaries and the rendered text — never a wall-clock
 value. `RENDERING_VERSION` is bumped whenever the layout changes, so a bundle

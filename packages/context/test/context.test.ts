@@ -575,10 +575,19 @@ test('optional ranking follows tag, path, distance and stable ID tie-break', () 
   // The last three tie on score and distance, so only the ID breaks the tie.
   assert.deepEqual(ranked.slice(1).map((candidate) => candidate.id), ['ac.audit', 'dec.a11y', 'dec.forms']);
 
+  // Rendering order changed with ctx-render-0.4.0: dec.a11y and dec.forms
+  // govern req.email.audit, so they now render inside its unit as required
+  // rules instead of as later standalone entries. The candidates that head a
+  // unit still appear in ranking order.
   const rendered = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT).renderedContext;
-  const positions = ranked.map((candidate) => rendered.indexOf(`\n${candidate.id} [`));
-  assert.ok(positions.every((position) => position > 0));
-  assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'optional records render in ranking order');
+  const unitHeads = ['req.email.audit', 'ac.audit'].map((id) => rendered.indexOf(`\n${id} [`));
+  assert.ok(unitHeads.every((position) => position > 0));
+  assert.deepEqual([...unitHeads].sort((a, b) => a - b), unitHeads, 'unit heads render in ranking order');
+  assert.ok(
+    rendered.indexOf('required rule dec.a11y') > unitHeads[0]! &&
+      rendered.indexOf('required rule dec.a11y') < unitHeads[1]!,
+    'a governing rule renders inside the unit of the record it governs',
+  );
 });
 
 test('path relatedness supports equality, containment and a trailing wildcard only', () => {
@@ -601,8 +610,15 @@ test('each rendered optional unit is complete', () => {
     assert.ok(node);
     assert.ok(bundle.renderedContext.includes(`${id} [${node.priority}/${node.verification}] ${node.title}`));
     assert.ok(bundle.renderedContext.includes(node.description), `${id} description must be complete`);
-    assert.match(bundle.renderedContext, new RegExp(`relevance: kind=${node.kind} distance=[12] score=\\d+`));
   }
+  // Unit heads carry the relevance line; governing rules carry a required-rule
+  // line with their full text (ctx-render-0.4.0).
+  for (const id of ['req.email.audit', 'ac.audit']) {
+    const kind = OPTIONAL_GRAPH.nodes.find((node) => node.id === id)?.kind;
+    assert.match(bundle.renderedContext, new RegExp(`relevance: kind=${kind} distance=[12] score=\\d+`));
+  }
+  assert.match(bundle.renderedContext, /required rule dec\.a11y \[should\/not_applicable\] Accessible form errors/);
+  assert.match(bundle.renderedContext, /governed by: dec\.a11y, dec\.forms/);
   assert.match(bundle.renderedContext, /acceptance: After a successful change, the audit list shows actor and timestamp\./);
   assert.match(bundle.renderedContext, /manual criterion: no automated check can report this as verified\./);
   assert.match(bundle.renderedContext, /not task seeds, not prerequisites and not authorization to edit anything/);
@@ -634,14 +650,20 @@ test('an exact byte budget includes every optional record, one byte less defers 
   assert.deepEqual(exact.includedIds, full.includedIds);
   assert.deepEqual(exact.deferredIds, []);
 
+  // dec.a11y and dec.forms are governing rules inside the first unit, so the
+  // last unit tried is ac.audit and that is what one byte less defers.
   const oneLess = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes - 1 });
   assert.equal(oneLess.blocked, false, 'an optional omission never blocks');
-  assert.deepEqual(oneLess.deferredIds, ['dec.forms'], 'the lowest ranked record is the one deferred');
+  assert.deepEqual(oneLess.deferredIds, ['ac.audit'], 'the last unit that did not fit is the one deferred');
   assert.ok(oneLess.renderedBytes <= full.renderedBytes - 1);
   assert.match(oneLess.renderedContext, /# DEFERRED RELEVANT RECORDS \(NOT INCLUDED\)/);
-  assert.match(oneLess.renderedContext, /dec\.forms \[decision\] Shared form primitives/);
-  assert.ok(!oneLess.renderedContext.includes('データ入力'), 'a deferred record contributes a hint, not its prose');
+  assert.match(oneLess.renderedContext, /ac\.audit \[acceptance\] Audit entry visible/);
+  assert.ok(
+    !oneLess.renderedContext.includes('the audit list shows actor and timestamp'),
+    'a deferred record contributes a hint, not its prose',
+  );
   assert.match(oneLess.renderedContext, /no retrieval operation exists yet/);
+  assert.match(oneLess.renderedContext, /データ入力/, 'an included unit keeps its multibyte governing rule');
 });
 
 test('when only mandatory text fits, hints are dropped but deferred IDs are still reported', () => {
@@ -671,4 +693,200 @@ test('a graph with no optional candidates renders no optional or deferred sectio
   assert.deepEqual(bundle.deferredIds, []);
   assert.ok(!bundle.renderedContext.includes('OPTIONAL CONTEXT'));
   assert.ok(!bundle.renderedContext.includes('DEFERRED RELEVANT RECORDS'));
+});
+
+// --- O1: optional records keep their governing rules -------------------------
+
+/** The coordinator's O1 reproduction, built on the committed fixture. */
+function graphWithLongGuardRule(): { graph: RequirementsGraph; ruleId: string; ruleText: string } {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  const source = graph.nodes.find((node) => node.kind === 'constraint');
+  assert.ok(source);
+  const rule = structuredClone(source);
+  rule.id = 'con.audit.guard';
+  rule.tags = [];
+  rule.description = `AUDIT_REQUIRED_RULE: redact addresses before recording them. ${'Required detail. '.repeat(500)}`;
+  graph.nodes.push(rule);
+  const governed = graph.nodes.find((node) => node.id === 'req.email.audit');
+  assert.ok(governed);
+  graph.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: rule.id,
+    rationale: 'Synthetic approved governance case',
+    sourceRefs: governed.sourceRefs,
+  });
+  return { graph, ruleId: rule.id, ruleText: rule.description };
+}
+
+test('O1: an optional record is never rendered without the rule that governs it', () => {
+  const { graph, ruleId, ruleText } = graphWithLongGuardRule();
+  assert.equal(validateProposal(graph, null, preparedManifest()).approvable, true, 'the fixture stays approvable');
+
+  // Sufficient budget: the requirement and its rule arrive together.
+  const roomy = buildContext(graph, OPTIONAL_INTENT);
+  assert.ok(roomy.includedIds.includes('req.email.audit'));
+  assert.ok(roomy.includedIds.includes(ruleId));
+  assert.ok(roomy.renderedContext.includes(ruleText), 'the governing rule text is delivered, not just named');
+  assert.match(roomy.renderedContext, /governed by: .*con\.audit\.guard/);
+
+  // Tight budget: the unit does not fit, so the requirement defers instead of
+  // rendering without its qualification.
+  const tight = buildContext(graph, OPTIONAL_INTENT, { budgetBytes: 4000 });
+  assert.equal(tight.blocked, false, 'an optional omission never blocks');
+  assert.ok(!tight.includedIds.includes('req.email.audit'), 'the dependent record defers with its rule');
+  assert.ok(!tight.includedIds.includes(ruleId));
+  assert.ok(!tight.renderedContext.includes('AUDIT_REQUIRED_RULE'));
+  assert.ok(tight.deferredIds.includes('req.email.audit'));
+  assert.deepEqual(tight.mandatoryIds, MANDATORY_ONLY_SET, 'mandatory selection is untouched');
+  assert.equal(
+    tight.includedIds.some((id) => tight.deferredIds.includes(id)),
+    false,
+    'includedIds and deferredIds stay disjoint',
+  );
+});
+
+test('O1: a governing rule outside the candidate distance limit is still delivered', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.nodes.push(
+    {
+      id: 'req.api.retry',
+      kind: 'requirement',
+      title: 'Retry a failed email write',
+      description: 'The service retries a failed email write once.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+      paths: [],
+      tags: [],
+      priority: 'should',
+      verification: 'not_applicable',
+      details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+    },
+    {
+      id: 'con.retry.window',
+      kind: 'constraint',
+      title: 'Retry window',
+      description: 'RETRY_WINDOW_RULE: a retry may only happen inside the same request window.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+      paths: [],
+      tags: [],
+      priority: 'must',
+      verification: 'not_applicable',
+      details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+    },
+  );
+  graph.edges.push(
+    {
+      from: 'req.api.retry',
+      type: 'affects',
+      to: 'cmp.api',
+      rationale: 'The retry requirement lands in the account service.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+    {
+      from: 'req.api.retry',
+      type: 'governed_by',
+      to: 'con.retry.window',
+      rationale: 'Approved constraint on retry behavior.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+  );
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const ranked = rankOptionalCandidates(graph, MANDATORY_ONLY_SET);
+  const retry = ranked.find((candidate) => candidate.id === 'req.api.retry');
+  assert.equal(retry?.distance, 2, 'the requirement is a distance-2 candidate through cmp.api');
+  assert.ok(
+    !ranked.some((candidate) => candidate.id === 'con.retry.window'),
+    'its rule is three hops away and is not itself a candidate',
+  );
+  assert.deepEqual(retry?.governingIds, ['con.retry.window']);
+
+  const bundle = buildContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('req.api.retry'));
+  assert.ok(bundle.includedIds.includes('con.retry.window'), 'the out-of-range rule is not silently lost');
+  assert.match(bundle.renderedContext, /RETRY_WINDOW_RULE/);
+  // Traversing through cmp.api for distance must not import the component.
+  assert.ok(!bundle.includedIds.includes('cmp.api'));
+  assert.ok(!bundle.includedIds.includes('task.api'));
+});
+
+test('O1: a rule shared by two optional records renders once', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.nodes.push({
+    id: 'req.email.notify',
+    kind: 'requirement',
+    title: 'Notify on email change',
+    description: 'The user receives a notification after an email change.',
+    sourceRefs: ['src-account#REQ-EMAIL'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  graph.edges.push(
+    {
+      from: 'req.email.notify',
+      type: 'accepted_by',
+      to: 'ac.email',
+      rationale: 'The approved criterion also covers the notification path.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+    {
+      from: 'req.email.notify',
+      type: 'governed_by',
+      to: 'dec.forms',
+      rationale: 'The same approved shared-form decision applies.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+  );
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const bundle = buildContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('req.email.audit'));
+  assert.ok(bundle.includedIds.includes('req.email.notify'));
+  const ruleText = graph.nodes.find((node) => node.id === 'dec.forms')?.description as string;
+  assert.equal(
+    bundle.renderedContext.split(ruleText).length - 1,
+    1,
+    'the shared rule text renders exactly once',
+  );
+  // Both dependents still name it, so the mapping is not lost by rendering once.
+  assert.equal(bundle.renderedContext.split('governed by: dec.forms').length - 1, 1);
+  assert.match(bundle.renderedContext, /governed by: dec\.a11y, dec\.forms/);
+});
+
+test('O1: a governing rule already in mandatory context is not duplicated', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: 'con.lead',
+    rationale: 'Contract approval also governs the audited change.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const bundle = buildContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.mandatoryIds.includes('con.lead'));
+  assert.equal(
+    bundle.renderedContext.split('Only the designated lead approves shared contract changes.').length - 1,
+    1,
+    'the mandatory rule text is not repeated in the optional section',
+  );
+  assert.match(bundle.renderedContext, /governed by: con\.lead, dec\.a11y, dec\.forms/);
+  assert.equal(bundle.includedIds.filter((id) => id === 'con.lead').length, 1);
+});
+
+test('O1: optional records without governance are unaffected', () => {
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('ac.audit'));
+  const acAudit = rankOptionalCandidates(OPTIONAL_GRAPH, MANDATORY_ONLY_SET).find(
+    (candidate) => candidate.id === 'ac.audit',
+  );
+  assert.deepEqual(acAudit?.governingIds, []);
+  const unitStart = bundle.renderedContext.indexOf('\nac.audit [');
+  const unitText = bundle.renderedContext.slice(unitStart, bundle.renderedContext.indexOf('\nOptional records are'));
+  assert.ok(!unitText.includes('required rule'), 'no governance section is invented for a record with no rules');
+  assert.ok(!unitText.includes('governed by:'));
 });

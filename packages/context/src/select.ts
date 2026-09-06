@@ -26,7 +26,7 @@ import type {
 } from './types.ts';
 
 /** Bump when the rendered layout changes; it is part of the bundle hash. */
-export const RENDERING_VERSION = 'ctx-render-0.3.0';
+export const RENDERING_VERSION = 'ctx-render-0.4.0';
 
 /** docs/CONTEXT-ENGINE.md default: 24KiB of rendered UTF-8. */
 export const DEFAULT_BUDGET_BYTES = 24576;
@@ -269,6 +269,7 @@ export function buildContext(
   // optional omission never blocks.
   let includedOptional: OptionalCandidate[] = [];
   let deferredOptional: OptionalCandidate[] = [];
+  let optionalSupportIds: string[] = [];
   let renderedContext = mandatoryText;
   if (mandatoryBytes > budgetBytes) {
     blockedReasons.push({
@@ -278,26 +279,60 @@ export function buildContext(
     });
   } else {
     const ranked = rankOptionalCandidates(approvedGraph, mandatoryIds);
-    const assemble = (included: OptionalCandidate[], deferred: OptionalCandidate[]): string =>
-      mandatoryText + renderOptional(index, included) + renderDeferred(deferred);
-    for (let count = 1; count <= ranked.length; count += 1) {
-      const trial = ranked.slice(0, count);
-      const rest = ranked.slice(count);
-      if (Buffer.byteLength(assemble(trial, rest), 'utf8') > budgetBytes) break;
-      includedOptional = trial;
+    const mandatorySet = new Set(mandatoryIds);
+    const assemble = (units: OptionalUnit[], deferred: OptionalCandidate[]): string =>
+      mandatoryText + renderOptional(index, units) + renderDeferred(deferred);
+
+    // An optional record and the approved rules that govern it are one
+    // indivisible unit. A rendered requirement whose governing constraint was
+    // deferred is a misleading fragment, so the whole unit is budgeted
+    // together and the record is deferred when it does not fit. Rules already
+    // mandatory, or already rendered by an earlier unit, count once.
+    const units: OptionalUnit[] = [];
+    const alreadyRendered = new Set<string>(mandatoryIds);
+    const includedCandidates = new Set<string>();
+    for (const candidate of ranked) {
+      if (includedCandidates.has(candidate.id)) continue;
+      const supportIds = candidate.governingIds.filter(
+        (id) => !mandatorySet.has(id) && !alreadyRendered.has(id) && index.nodes.has(id),
+      );
+      const unit: OptionalUnit = { candidate, supportIds };
+      const rest = ranked.filter(
+        (other) => !includedCandidates.has(other.id) && other.id !== candidate.id,
+      );
+      if (Buffer.byteLength(assemble([...units, unit], rest), 'utf8') > budgetBytes) {
+        // Rank order still decides what is tried; a unit that does not fit
+        // defers only itself and its support, not every lower-ranked record.
+        continue;
+      }
+      units.push(unit);
+      includedCandidates.add(candidate.id);
+      alreadyRendered.add(candidate.id);
+      for (const id of supportIds) {
+        alreadyRendered.add(id);
+        includedCandidates.add(id);
+      }
     }
-    deferredOptional = ranked.slice(includedOptional.length);
-    renderedContext = assemble(includedOptional, deferredOptional);
+    includedOptional = units.map((unit) => unit.candidate);
+    deferredOptional = ranked.filter((candidate) => !includedCandidates.has(candidate.id));
+    optionalSupportIds = units.flatMap((unit) => unit.supportIds);
+    renderedContext = assemble(units, deferredOptional);
     if (Buffer.byteLength(renderedContext, 'utf8') > budgetBytes) {
       // Even the hint list does not fit beside the mandatory text. Drop the
       // rendered hints rather than any mandatory byte; deferredIds still
       // reports the relevant records.
-      renderedContext = assemble(includedOptional, []);
+      renderedContext = assemble(units, []);
     }
   }
   const renderedBytes = Buffer.byteLength(renderedContext, 'utf8');
-  const includedIds = sortedIds([...mandatoryIds, ...includedOptional.map((candidate) => candidate.id)]);
-  const deferredIds = sortedIds(deferredOptional.map((candidate) => candidate.id));
+  const includedIds = sortedIds([
+    ...mandatoryIds,
+    ...includedOptional.map((candidate) => candidate.id),
+    ...optionalSupportIds,
+  ]);
+  const deferredIds = sortedIds(
+    deferredOptional.map((candidate) => candidate.id).filter((id) => !includedIds.includes(id)),
+  );
 
   const bundleHash = createHash('sha256')
     .update(
@@ -451,16 +486,27 @@ function render(index: GraphIndex, input: RenderInput): string {
 }
 
 /**
- * Optional records, rendered in ranking order as complete units.
- *
- * Each unit carries everything needed to read the record: header, description,
- * why it ranked, declared paths, source references and the kind-specific
- * detail. A partial unit is never emitted.
+ * An optional record together with the approved governing rules that must be
+ * rendered with it. `supportIds` holds only rules not already rendered as
+ * mandatory context or by an earlier unit, so a shared rule appears once.
  */
-function renderOptional(index: GraphIndex, candidates: OptionalCandidate[]): string {
-  if (candidates.length === 0) return '';
+interface OptionalUnit {
+  candidate: OptionalCandidate;
+  supportIds: string[];
+}
+
+/**
+ * Optional units, rendered in ranking order.
+ *
+ * Each unit carries everything needed to read and correctly apply the record:
+ * header, description, why it ranked, declared paths, source references, the
+ * kind-specific detail, the IDs of every governing rule, and the full text of
+ * any governing rule not rendered elsewhere. A partial unit is never emitted.
+ */
+function renderOptional(index: GraphIndex, units: OptionalUnit[]): string {
+  if (units.length === 0) return '';
   const lines = ['', '', '# OPTIONAL CONTEXT (RANKED, NOT MANDATORY)'];
-  for (const candidate of candidates) {
+  for (const { candidate, supportIds } of units) {
     const node = index.nodes.get(candidate.id);
     if (!node) continue;
     lines.push(renderNodeHeader(node), `  ${node.description}`);
@@ -479,9 +525,19 @@ function renderOptional(index: GraphIndex, candidates: OptionalCandidate[]): str
       lines.push(`  profile: ${node.details.checkProfileId || 'NONE'}`);
     }
     lines.push(...renderSources(node));
+    if (candidate.governingIds.length > 0) {
+      lines.push(`  governed by: ${candidate.governingIds.join(', ')}`);
+    }
+    for (const supportId of supportIds) {
+      const rule = index.nodes.get(supportId);
+      if (!rule) continue;
+      lines.push(`  required rule ${renderNodeHeader(rule)}`, `    ${rule.description}`);
+      if (rule.tags.includes('global')) lines.push('    [global]');
+      lines.push(...renderSources(rule).map((line) => `  ${line}`));
+    }
   }
   lines.push(
-    'Optional records are related background. They are not mandatory context, not task seeds, not prerequisites and not authorization to edit anything.',
+    'Optional records are related background rendered with the approved rules that govern them. They are not mandatory context, not task seeds, not prerequisites and not authorization to edit anything.',
   );
   return lines.join('\n');
 }
