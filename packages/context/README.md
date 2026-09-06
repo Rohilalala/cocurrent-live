@@ -160,6 +160,103 @@ prerequisites, contract boundaries and the rendered text — never a wall-clock
 value. `RENDERING_VERSION` is bumped whenever the layout changes, so a bundle
 hash is only comparable within one rendering version.
 
+## Revision impact: diff and computeImpact
+
+`computeImpact(previous, next)` answers one question for the lead's review of a
+proposed change: **which existing tasks and components may need refreshed
+context if this proposal were approved?** It computes *potential* impact from
+explicit records. It does not approve anything, does not mark a session stale
+and does not make a proposal active. The server applies staleness only after a
+real approval, and revision compare-and-swap plus the active approved revision
+are authoritative server inputs. `graph.baseRevision` is the proposal's base
+marker, never the server's current approved revision.
+
+### Input preconditions
+
+Both graphs must pass the shape boundary (`parseProposal`) and must declare the
+same `projectId`. A malformed graph or a cross-project pair throws
+`ImpactInputError` with a `code` of `INVALID_INPUT` or `PROJECT_MISMATCH`; it
+never returns a successful empty impact. Semantic defects do not throw:
+analysing an unapproved, not-yet-valid proposal is allowed, and is different
+from treating it as approved context. Both inputs are read only and are never
+mutated.
+
+### What counts as a change
+
+Nodes are keyed by stable ID; the first occurrence of an ID wins (a repeated ID
+is a `DUPLICATE_ID` defect for `validateProposal`, not something the diff
+resolves). A node is **modified** when any of these differ: `kind`, `title`,
+`description`, `priority`, `verification`, `paths`, `tags`, `sourceRefs`, or any
+of `details.contractText`, `details.checkProfileId`, `details.acceptanceText`.
+
+Normalization is by field meaning, not blanket sorting. `paths`, `tags` and
+`sourceRefs` are `uniqueItems` arrays in
+[specs/requirements.schema.json](../../specs/requirements.schema.json), so they
+are compared as sets: reordering them is not a change. Every other field —
+titles, descriptions, contract text, acceptance text, profile identifiers — is
+compared verbatim. Prose is never normalized and a changed description is never
+assumed harmless. Object key order never matters, because records are compared
+through canonical JSON.
+
+An edge's identity is its `(from, type, to)` triple. Edges are **added**,
+**removed**, or **modified** when the `rationale` or `sourceRefs` of the same
+triple differ. Node and edge array order, and object key order, cannot
+manufacture a change.
+
+A node present in `previous` and absent from `next` is reported as removed. The
+diff observes the removal; it cannot declare the retirement authorized. Approved
+retirement, `retiredIds` bookkeeping and the remaining provenance checks stay
+with the still-unimplemented update validation, so `validateProposal` continues
+to return `UNIMPLEMENTED_UPDATE_VALIDATION` for a non-null `previous`.
+
+### changedIds
+
+`changedIds` is the sorted, unique union of added, removed and modified node
+IDs, plus **both endpoints of every added, removed or modified edge** — including
+an endpoint that no longer exists in `next`. Seeding both endpoints is what stops
+a deleted edge from hiding its former dependents.
+
+### Traversal
+
+Impact is traversed over the **union of previous and next edges**, following each
+edge backwards (`to` → `from`) with a visited set, starting from `changedIds`.
+Reverse traversal is exactly "who depends on this": a changed contract reaches
+its providing and consuming components and then the tasks that affect them; a
+changed check reaches its acceptance, that acceptance's requirement and the
+implementing tasks; a changed constraint or decision reaches everything
+`governed_by` it; a changed task reaches the tasks that `depends_on` it.
+
+`affectedTaskIds` are the reached records whose kind is `task`, taking the kind
+from `next` and falling back to `previous` so a removed task keeps its
+historical identity. `affectedComponentIds` are the reached components plus the
+`affects` targets of the affected tasks; that last step is a reporting expansion
+only and is not traversed further, so a shared component cannot drag in every
+other task that touches it.
+
+Potentially affected means "may need refreshed context". It is not a failed
+test, not a task-order dependency and not a bar on starting other work.
+
+### Conservative fallbacks
+
+Two cases cannot be narrowed from the available inputs, so they report every
+task and component in either graph, and the result is documented as
+conservative rather than precise:
+
+1. **Global constraints.** Adding, removing or modifying a constraint tagged
+   `global`, or adding or removing that tag, potentially affects every task —
+   global rules reach bundles without any incoming edge.
+2. **Graph-wide metadata.** A change to `sources`, `retiredIds`, `openQuestions`
+   or `assumptions` is meaningful and its blast radius is not expressible as node
+   edges, so it does not silently produce a precise "unaffected" answer. A
+   `baseRevision` difference alone is not a content change and is not impact by
+   itself; revision identity belongs to the server.
+
+### Local and provisional
+
+`diffGraphs`, `GraphDiff`, `EdgeKey` and `ImpactInputError` are local helpers,
+not a new wire operation. Any change to the shared boundary goes through a
+contract request rather than a silent extension.
+
 ## Provisional status
 
 The `ContextService` shapes in `src/types.ts` are provisional and local until

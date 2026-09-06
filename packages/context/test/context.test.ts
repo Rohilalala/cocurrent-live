@@ -18,6 +18,10 @@ import { join } from 'node:path';
 import {
   buildContext,
   canonicalJson,
+  computeImpact,
+  contextService,
+  diffGraphs,
+  ImpactInputError,
   parseProposal,
   pathsRelated,
   rankOptionalCandidates,
@@ -889,4 +893,368 @@ test('O1: optional records without governance are unaffected', () => {
   const unitText = bundle.renderedContext.slice(unitStart, bundle.renderedContext.indexOf('\nOptional records are'));
   assert.ok(!unitText.includes('required rule'), 'no governance section is invented for a record with no rules');
   assert.ok(!unitText.includes('governed by:'));
+});
+
+// --- Isolated revision-impact checkpoint: diff and computeImpact -------------
+
+const IMPACT_PREVIOUS = readJson('fixtures/graphs/impact-base.json') as RequirementsGraph;
+const IMPACT_NEXT_CONTRACT = readJson('fixtures/graphs/impact-next-contract-text.json') as RequirementsGraph;
+const ALL_IMPACT_TASKS = ['task.api', 'task.iso', 'task.ui'];
+const ALL_IMPACT_COMPONENTS = ['cmp.api', 'cmp.iso', 'cmp.ui'];
+
+function withNode(
+  graph: RequirementsGraph,
+  id: string,
+  mutate: (node: RequirementsGraph['nodes'][number]) => void,
+): RequirementsGraph {
+  const copy = structuredClone(graph);
+  const node = copy.nodes.find((candidate) => candidate.id === id);
+  assert.ok(node, `${id} must exist in the fixture`);
+  mutate(node);
+  return copy;
+}
+
+test('the impact fixtures are valid approved-candidate graphs', () => {
+  const manifest = preparedManifest();
+  for (const graph of [IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT]) {
+    assert.deepEqual(validateProposal(graph, null, manifest).diagnostics, []);
+  }
+});
+
+test('identical and reordered graphs produce no impact', () => {
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, IMPACT_PREVIOUS), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+
+  const shuffled = structuredClone(IMPACT_PREVIOUS);
+  shuffled.nodes.reverse();
+  shuffled.edges.reverse();
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, shuffled).changedIds, []);
+  assert.deepEqual(computeImpact(shuffled, IMPACT_PREVIOUS).affectedTaskIds, []);
+
+  // Object key order must not manufacture a change either.
+  const rekeyed = structuredClone(IMPACT_PREVIOUS);
+  rekeyed.nodes = rekeyed.nodes.map((node) => {
+    const entries = Object.entries(node).reverse();
+    return Object.fromEntries(entries) as typeof node;
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rekeyed).changedIds, []);
+});
+
+test('set-like fields normalize, prose does not', () => {
+  const reordered = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.tags = [...node.tags].reverse();
+    node.sourceRefs = [...node.sourceRefs].reverse();
+    node.paths = [...node.paths].reverse();
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, reordered).modifiedNodeIds, []);
+
+  const reworded = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.description = `${node.description} Reworded.`;
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, reworded).modifiedNodeIds, ['cmp.ui']);
+
+  const retagged = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.tags = [...node.tags, 'new-tag'];
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, retagged).modifiedNodeIds, ['cmp.ui']);
+});
+
+test('a contract text change reaches both sides and nothing else', () => {
+  const diff = diffGraphs(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT);
+  assert.deepEqual(diff.modifiedNodeIds, ['ctr.email']);
+  assert.equal(diff.conservative, false);
+
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT), {
+    changedIds: ['ctr.email'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+});
+
+test('a governing constraint and a governing decision reach only their dependents', () => {
+  const constraintChanged = withNode(IMPACT_PREVIOUS, 'con.lead', (node) => {
+    node.description = 'Only the designated lead approves shared contract changes, and records the approval.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, constraintChanged), {
+    changedIds: ['con.lead'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  // dec.rest governs cmp.api only. Reverse traversal reaches cmp.api and
+  // task.api, and then task.ui because task.ui depends_on task.api: a changed
+  // predecessor reaches its dependents. task.iso stays out.
+  const decisionChanged = withNode(IMPACT_PREVIOUS, 'dec.rest', (node) => {
+    node.description = 'The account boundary uses REST with JSON bodies and no envelope.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, decisionChanged), {
+    changedIds: ['dec.rest'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+});
+
+test('acceptance and check changes reach the implementing tasks', () => {
+  const profileChanged = withNode(IMPACT_PREVIOUS, 'check.email', (node) => {
+    node.details.checkProfileId = 'account-integration-v2';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, profileChanged), {
+    changedIds: ['check.email'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  const acceptanceChanged = withNode(IMPACT_PREVIOUS, 'ac.email', (node) => {
+    node.details.acceptanceText = 'Valid save shows the returned email; invalid input shows an editable field error and keeps focus.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, acceptanceChanged).affectedTaskIds, ['task.api', 'task.ui']);
+});
+
+test('a changed task reaches the tasks that depend on it', () => {
+  // task.ui depends_on task.api in this fixture.
+  const predecessorChanged = withNode(IMPACT_PREVIOUS, 'task.api', (node) => {
+    node.description = 'Implement ctr.email in the account service, including the verified flag.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, predecessorChanged), {
+    changedIds: ['task.api'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  const dependentChanged = withNode(IMPACT_PREVIOUS, 'task.ui', (node) => {
+    node.description = 'Implement the email form against ctr.email with inline errors.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dependentChanged), {
+    changedIds: ['task.ui'],
+    affectedTaskIds: ['task.ui'],
+    affectedComponentIds: ['cmp.ui'],
+  }, 'a successor change does not reach its predecessor');
+});
+
+test('added, removed and repointed edges are visible and seed both endpoints', () => {
+  const rationaleChanged = structuredClone(IMPACT_PREVIOUS);
+  const consumes = rationaleChanged.edges.find(
+    (edge) => edge.from === 'cmp.ui' && edge.type === 'consumes' && edge.to === 'ctr.email',
+  );
+  assert.ok(consumes);
+  consumes.rationale = 'Restated provenance for the same approved consumption.';
+  const rationaleDiff = diffGraphs(IMPACT_PREVIOUS, rationaleChanged);
+  assert.deepEqual(rationaleDiff.modifiedEdges, [{ from: 'cmp.ui', type: 'consumes', to: 'ctr.email' }]);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rationaleChanged).changedIds, ['cmp.ui', 'ctr.email']);
+
+  // Removing the last edge connecting cmp.ui to the contract must not hide the
+  // tasks that depended on it: the union of old and new edges is traversed.
+  const edgeRemoved = structuredClone(IMPACT_PREVIOUS);
+  edgeRemoved.edges = edgeRemoved.edges.filter(
+    (edge) => !(edge.from === 'cmp.ui' && edge.type === 'consumes' && edge.to === 'ctr.email'),
+  );
+  const removedResult = computeImpact(IMPACT_PREVIOUS, edgeRemoved);
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, edgeRemoved).removedEdges, [
+    { from: 'cmp.ui', type: 'consumes', to: 'ctr.email' },
+  ]);
+  assert.deepEqual(removedResult.changedIds, ['cmp.ui', 'ctr.email']);
+  assert.deepEqual(removedResult.affectedTaskIds, ['task.api', 'task.ui']);
+
+  const edgeAdded = structuredClone(IMPACT_PREVIOUS);
+  edgeAdded.edges.push({
+    from: 'cmp.iso',
+    type: 'consumes',
+    to: 'ctr.email',
+    rationale: 'Proposed reuse of the account contract by the isolated component.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const addedResult = computeImpact(IMPACT_PREVIOUS, edgeAdded);
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, edgeAdded).addedEdges, [
+    { from: 'cmp.iso', type: 'consumes', to: 'ctr.email' },
+  ]);
+  assert.deepEqual(addedResult.changedIds, ['cmp.iso', 'ctr.email']);
+  assert.deepEqual(addedResult.affectedTaskIds, ['task.api', 'task.iso', 'task.ui']);
+});
+
+test('removed nodes keep their historical affected identity', () => {
+  const removed = structuredClone(IMPACT_PREVIOUS);
+  removed.nodes = removed.nodes.filter((node) => node.id !== 'task.iso');
+  removed.edges = removed.edges.filter((edge) => edge.from !== 'task.iso');
+  const diff = diffGraphs(IMPACT_PREVIOUS, removed);
+  assert.deepEqual(diff.removedNodeIds, ['task.iso']);
+  assert.deepEqual(diff.removedEdges, [
+    { from: 'task.iso', type: 'affects', to: 'cmp.iso' },
+    { from: 'task.iso', type: 'implements', to: 'req.iso' },
+  ]);
+
+  const result = computeImpact(IMPACT_PREVIOUS, removed);
+  assert.deepEqual(result.changedIds, ['cmp.iso', 'req.iso', 'task.iso']);
+  assert.deepEqual(result.affectedTaskIds, ['task.iso'], 'the removed task is still reported');
+  assert.deepEqual(result.affectedComponentIds, ['cmp.iso']);
+  // Observing a removal is not declaring the retirement authorized.
+  assert.deepEqual(
+    codes(validateProposal(removed, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+
+  const added = structuredClone(IMPACT_PREVIOUS);
+  added.nodes.push({
+    id: 'con.rate',
+    kind: 'constraint',
+    title: 'Rate limit',
+    description: 'Email changes are rate limited.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: ['account'],
+    priority: 'must',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  added.edges.push({
+    from: 'cmp.api',
+    type: 'governed_by',
+    to: 'con.rate',
+    rationale: 'Approved rate-limit constraint on the account service.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const addedResult = computeImpact(IMPACT_PREVIOUS, added);
+  assert.deepEqual(addedResult.changedIds, ['cmp.api', 'con.rate']);
+  // task.ui follows from its approved depends_on task.api edge, not from the
+  // new constraint itself; the isolated control task stays out.
+  assert.deepEqual(addedResult.affectedTaskIds, ['task.api', 'task.ui']);
+  assert.deepEqual(addedResult.affectedComponentIds, ['cmp.api', 'cmp.ui']);
+});
+
+test('global constraint changes fall back to a conservative whole-graph impact', () => {
+  const descriptionChanged = withNode(IMPACT_PREVIOUS, 'con.audit', (node) => {
+    node.description = 'Every account mutation records an audit entry with the actor.';
+  });
+  const diff = diffGraphs(IMPACT_PREVIOUS, descriptionChanged);
+  assert.equal(diff.conservative, true);
+  assert.match(diff.conservativeReasons[0] ?? '', /GLOBAL_CONSTRAINT_CHANGED: con\.audit/);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, descriptionChanged), {
+    changedIds: ['con.audit'],
+    affectedTaskIds: ALL_IMPACT_TASKS,
+    affectedComponentIds: ALL_IMPACT_COMPONENTS,
+  });
+
+  // Dropping the global tag is itself a global-scope change.
+  const tagRemoved = withNode(IMPACT_PREVIOUS, 'con.audit', (node) => {
+    node.tags = node.tags.filter((tag) => tag !== 'global');
+  });
+  assert.equal(diffGraphs(IMPACT_PREVIOUS, tagRemoved).conservative, true);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, tagRemoved).affectedTaskIds, ALL_IMPACT_TASKS);
+
+  const globalAdded = structuredClone(IMPACT_PREVIOUS);
+  globalAdded.nodes.push({
+    id: 'con.retention',
+    kind: 'constraint',
+    title: 'Retention window',
+    description: 'Audit records are kept for one year.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: ['global'],
+    priority: 'must',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, globalAdded), {
+    changedIds: ['con.retention'],
+    affectedTaskIds: ALL_IMPACT_TASKS,
+    affectedComponentIds: ALL_IMPACT_COMPONENTS,
+  });
+});
+
+test('graph-wide metadata changes are conservative, never a precise unaffected answer', () => {
+  const sourceChanged = structuredClone(IMPACT_PREVIOUS);
+  sourceChanged.sources[0]!.sha256 = 'a'.repeat(64);
+  const sourceDiff = diffGraphs(IMPACT_PREVIOUS, sourceChanged);
+  assert.deepEqual(sourceDiff.changedMetadata, ['sources']);
+  assert.equal(sourceDiff.conservative, true);
+  const sourceImpact = computeImpact(IMPACT_PREVIOUS, sourceChanged);
+  assert.deepEqual(sourceImpact.changedIds, [], 'no node or edge changed');
+  assert.deepEqual(sourceImpact.affectedTaskIds, ALL_IMPACT_TASKS);
+  assert.deepEqual(sourceImpact.affectedComponentIds, ALL_IMPACT_COMPONENTS);
+
+  const questionAdded = structuredClone(IMPACT_PREVIOUS);
+  questionAdded.openQuestions.push({
+    id: 'q.verified',
+    question: 'Does the 200 response include a verified flag?',
+    blocking: true,
+    affectedIds: ['ctr.email'],
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, questionAdded).changedMetadata, ['openQuestions']);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, questionAdded).affectedTaskIds, ALL_IMPACT_TASKS);
+
+  // A baseRevision difference alone is a proposal marker, not a content change.
+  const rebased = structuredClone(IMPACT_PREVIOUS);
+  rebased.baseRevision = IMPACT_PREVIOUS.baseRevision + 1;
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rebased), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+});
+
+test('impact is order independent and leaves both inputs unchanged', () => {
+  const before = canonicalJson(IMPACT_PREVIOUS as never);
+  const beforeNext = canonicalJson(IMPACT_NEXT_CONTRACT as never);
+
+  const shuffledPrevious = structuredClone(IMPACT_PREVIOUS);
+  shuffledPrevious.nodes.reverse();
+  shuffledPrevious.edges.reverse();
+  const shuffledNext = structuredClone(IMPACT_NEXT_CONTRACT);
+  shuffledNext.nodes.reverse();
+  shuffledNext.edges.reverse();
+
+  assert.deepEqual(
+    computeImpact(shuffledPrevious, shuffledNext),
+    computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+  );
+  assert.deepEqual(diffGraphs(shuffledPrevious, shuffledNext), diffGraphs(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT));
+
+  assert.equal(canonicalJson(IMPACT_PREVIOUS as never), before, 'previous input is not mutated');
+  assert.equal(canonicalJson(IMPACT_NEXT_CONTRACT as never), beforeNext, 'next input is not mutated');
+});
+
+test('malformed and cross-project inputs are refused, not answered with empty impact', () => {
+  const malformed = { ...structuredClone(IMPACT_PREVIOUS), approved: true } as unknown as RequirementsGraph;
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, malformed),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'INVALID_INPUT',
+  );
+  assert.throws(
+    () => computeImpact(malformed, IMPACT_PREVIOUS),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'INVALID_INPUT',
+  );
+
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'some-other-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+
+  // A semantically invalid but structurally sound proposal may still be analysed.
+  const dangling = structuredClone(IMPACT_PREVIOUS);
+  dangling.edges.push({
+    from: 'cmp.ui',
+    type: 'consumes',
+    to: 'ctr.missing',
+    rationale: 'Cites a contract that was never declared.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.ok(codes(validateProposal(dangling, null, preparedManifest()).diagnostics).includes('DANGLING_EDGE'));
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dangling).changedIds, ['cmp.ui', 'ctr.missing']);
+});
+
+test('computeImpact is reachable through the provisional service object', () => {
+  assert.equal(typeof contextService.computeImpact, 'function');
+  assert.deepEqual(
+    contextService.computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+    computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+  );
+  // Diff and impact do not unlock update approval.
+  assert.deepEqual(
+    codes(contextService.validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
 });

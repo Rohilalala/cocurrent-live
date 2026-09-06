@@ -12,6 +12,14 @@
     {
       "file": "fixtures/graphs/valid-optional-context.json",
       "description": "Account graph plus optional-context candidates: a sibling requirement at distance 1 sharing the account tag and frontend path, two decisions and an audit criterion at distance 2 that tie on score, one multibyte description, a requirement three hops away that falls outside the distance scope, and a disconnected billing island that must never be ranked or deferred."
+    },
+    {
+      "file": "fixtures/graphs/impact-base.json",
+      "description": "Revision-impact previous graph: the account graph with a global constraint and approved task order, plus a disconnected isolated task/requirement/component control that must never appear as affected."
+    },
+    {
+      "file": "fixtures/graphs/impact-next-contract-text.json",
+      "description": "Revision-impact next graph: identical to impact-base except ctr.email.details.contractText adds a verified flag to the 200 response."
     }
   ],
   "invalid": [

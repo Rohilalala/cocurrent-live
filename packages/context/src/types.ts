@@ -203,8 +203,15 @@ export interface ContextBundle {
 }
 
 export interface ImpactResult {
+  /** Changed node IDs plus both endpoints of every changed edge, sorted. */
   changedIds: string[];
+  /**
+   * Tasks that may need refreshed context if this proposal were approved.
+   * Potential impact for review only: not a failed test, not a task-order
+   * dependency, and not a bar on starting other work.
+   */
   affectedTaskIds: string[];
+  /** Affected components, plus the components affected tasks declare. */
   affectedComponentIds: string[];
 }
 
@@ -222,7 +229,8 @@ export interface ImpactResult {
  *   leases and staleness are server responsibilities.
  *
  * Names follow docs/CONTRACTS.md "Internal module contracts to freeze".
- * computeImpact is declared but NOT implemented in CTX-01 milestone 1.
+ * computeImpact is implemented as of the isolated revision-impact checkpoint;
+ * it reports potential impact and approves nothing.
  */
 export interface ContextService {
   validateProposal(
