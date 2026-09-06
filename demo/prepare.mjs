@@ -60,7 +60,7 @@ for (const name of ['producer.ts', 'consumer.ts']) {
 await put(join(baselineRepository, 'package.json'), { name: 'cocurrent-email-demo', private: true, type: 'module', scripts: { test: 'node -e "console.log(\"Participant test only; not trusted verification\")"' } });
 await writeFile(join(baselineRepository, '.gitignore'), '.cocurrent-local/\n');
 const git = args => execFileSync('git', args, { cwd: baselineRepository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-git(['init', '--initial-branch=demo/baseline']);
+git(['init', '--initial-branch=main']);
 git(['add', 'src', 'package.json', '.gitignore']);
 git(['-c', 'user.name=Cocurrent Demo Coordinator', '-c', 'user.email=demo@localhost', 'commit', '-m', 'Prepare email integration baseline']);
 const baseCommit = git(['rev-parse', 'HEAD']);

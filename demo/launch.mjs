@@ -117,7 +117,7 @@ runtime = createDemoRuntime({
   pool, projectId: config.projectId, epochId: config.epochId, baseCommit: config.baseCommit,
   specRevision: approval.specRevision, intentRevision: 1, bindings: config.bindings, scopes,
   approved: { graph, approvedRef, profile, checkProfileDigest: config.checkProfileDigest, runnerImageDigest: profile.runnerImageDigest, imageIdentityKind: 'registry-manifest', policyVersion: '0.2.0' },
-  runDemoCandidate: input => runDemoCandidate({ ...input, baselineRepository: config.baselineRepository, privateRoot: config.privateRoot, trustedRoot: config.trustedRoot, profile, imageRef: config.imageRef, signal: abort.signal }),
+  runDemoCandidate: input => runDemoCandidate({ ...input, baselineRepository: config.baselineRepository, privateRoot: join(config.privateRoot, input.attemptId), trustedRoot: config.trustedRoot, trustedInventory: inventory.files, profile, imageRef: config.imageRef, signal: abort.signal }),
   projectDemoStatus: input => {
     if (!Array.isArray(input.snapshots)) throw new Error('Dispatched snapshots are required for projection.');
     return projectDemoStatus({
