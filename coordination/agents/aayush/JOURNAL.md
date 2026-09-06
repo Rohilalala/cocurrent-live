@@ -24,3 +24,12 @@ Evidence: `node --test packages/context/test/context.test.ts` 36/36 on Node v24.
 Positive controls preserved: exact frontend/backend mandatory sets, contract boundary identity, order invariance, the eight malformed-fixture diagnostics, no truncation over budget.
 
 Next: wait for coordinator review of CTX-01-002. No W1/CTX-02 work without a dispatch.
+
+## 2026-09-06 — CTX-01 milestone 2 (bounded optional context)
+Coordinator accepted milestone 1 (Q1–Q3 closed; 36/36 on Node 24.20.0, their diagnostic 6/6). Started this milestone from clean HEAD `1654d4f22837f82f92678e88ed87bc51315f192d`.
+
+Wrote the ranking policy into `packages/context/README.md` first, then implemented it in `src/optional.ts` and wired budgeted selection into `buildContext`. Candidates are requirement/constraint/decision/acceptance/check records at undirected distance 1–2; task, component and contract kinds are excluded, which is what keeps counterpart implementation records out of a frontend bundle. Order is (score desc, distance asc, ID asc) with score = 2×sharedTags + 3 if path-related + (4 − distance); path relatedness covers equality, directory containment and a trailing `/**` only. Mandatory text is budgeted first and never truncated; the first optional unit that does not fit defers itself and everything below it; if even the hint section does not fit, hints are dropped while `deferredIds` still reports them. Rendering version `ctx-render-0.3.0`; hash now covers `includedIds` and `deferredIds`.
+
+Evidence at `ef9f248bd3b547503d61f1cff0e5387cc778aad3`: 47/47 tests on Node v24.6.0 and v22.20.0; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..ef9f248` all exit 0; the new fixture and CTX-01-003.json both validate against their schemas. `pnpm typecheck`/`lint`/`build` remain not_run — FND integration gate, nothing borrowed or merged to fake it.
+
+Next: wait for coordinator review of CTX-01-003.

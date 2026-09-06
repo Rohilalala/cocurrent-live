@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 first milestone corrected under FIX-01 after coordinator review. Tested locally, uploaded. Not integrated, not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented and tested at ef9f248. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -18,6 +18,16 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Suite is 36 tests, passing on Node v24.6.0 (`/opt/homebrew/bin/node`) and v22.20.0. Node 24.20.0 is NOT installed here.
 - Coordinator handoff files (`aayush-CTX-01-001-REVIEW.md`, `aayush-CTX-01-001-diagnostic.mjs`) were never supplied to this laptop; the five failures were reproduced from the prompt instead.
 - Coordinator replies recorded: C4 confirmed; C1 stays provisional and local (blocked:false is NOT canStart; proposal baseRevision is NOT the approved revision); C2/C3 wait for an approved FND integration step, so the shape guard stays and is marked provisional.
+
+## CTX-01 milestone 2 (2026-09-06), tested at `ef9f248bd3b547503d61f1cff0e5387cc778aad3`
+- Optional context implemented in `packages/context/src/optional.ts`; policy documented in `packages/context/README.md` BEFORE coding, as the dispatch required.
+- Candidate kinds: requirement, constraint, decision, acceptance, check. Never task, component or contract — that exclusion is what preserves counterpart isolation. Distance 1-2, undirected, from any mandatory record.
+- Score = 2 x sharedTags + 3 if path-related + (4 - distance); order is score desc, distance asc, ID asc. Path relatedness = equality, directory containment, trailing `/**` only; other glob syntax gives no positive evidence.
+- Budget: mandatory first (blocked + untruncated on overflow, no optional at all); then complete optional units in rank order; first non-fitting record and all below become deferredIds; if hints alone do not fit, hints are dropped and deferredIds still reports them. Optional omission never blocks.
+- `RENDERING_VERSION` is now `ctx-render-0.3.0`; hash covers includedIds and deferredIds too.
+- Fixture `fixtures/graphs/valid-optional-context.json`: distance-1 tag+path match, three tied distance-2 records, multibyte prose, a three-hop record, a disconnected billing island.
+- Suite is 47 tests; the 36 earlier assertions are unchanged in meaning.
+- This dispatch superseded my earlier local comment that all optional ranking was CTX-02 work.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

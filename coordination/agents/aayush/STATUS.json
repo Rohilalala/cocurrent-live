@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "155cb5aa24aeeffd556b08dd55da27ef409a5536",
+  "headCommit": "ef9f248bd3b547503d61f1cff0e5387cc778aad3",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 FIX-01: Q1 approval gated on prepared sources, Q2 per-field intent ID and path validation, Q3 check descriptions rendered; 36 tests passing on Node v24.6.0 and v22.20.0",
-  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-002; do not start W1/CTX-02 without a dispatch.",
+  "lastCheckpoint": "2026-09-06 CTX-01 milestone 2: bounded optional context with documented ranking, budget and deferral; 47 tests passing on Node v24.6.0 and v22.20.0",
+  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-003; no further work without a dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }
