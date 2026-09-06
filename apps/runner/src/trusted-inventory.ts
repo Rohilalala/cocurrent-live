@@ -14,21 +14,28 @@
  *    approved them;
  *  - an execution engine. Nothing here runs the harness or a candidate.
  *
- * ATOMICITY LIMIT, stated rather than implied. A verification observes the tree
- * at one moment. Running it before and after some other step detects a change
- * that happened between the two observations; it is not a lock and not proof
- * against transient tampering inside either window. Immutable or read-only
- * storage supplies that boundary later, and this helper does not substitute for
- * it.
+ * ATOMICITY LIMIT, stated rather than implied. A verification walks entries
+ * sequentially; it does NOT observe the whole tree at one instant, and an entry
+ * verified early can change while a later one is still being read. Running the
+ * whole verification before and after some other step detects a change that
+ * happened between the two observations; it is not a lock and not proof against
+ * transient tampering inside either window. Immutable or read-only storage
+ * supplies that boundary later, and this helper does not substitute for it.
  *
  * Node builtins only. Pending shared adoption and container wiring.
  */
 import { createHash } from 'node:crypto';
-import { openSync, closeSync, fstatSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 
 /** Lowercase hex SHA-256 over the raw file bytes. Never normalized text. */
 const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+/**
+ * Flags for reading one inventory entry. Composed from fs.constants so the
+ * values are whatever the running platform actually defines.
+ */
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 export type InventoryProblem =
   | 'invalid_path'          // the declared path is not a safe relative POSIX path
@@ -107,10 +114,18 @@ function sha256Of(bytes: Buffer): string {
  * Read one entry's raw bytes, refusing anything that is not a regular file
  * reached without following a symlink.
  *
- * Every path component is checked with lstat, so a symlinked intermediate
- * directory is refused rather than followed. The file itself is opened with
- * O_NOFOLLOW and read from that descriptor, so the bytes hashed are the bytes
- * of the object that was validated.
+ * Every path component is checked with lstat, so a STATIC symlinked
+ * intermediate directory is refused rather than followed. The leaf is opened
+ * with O_NOFOLLOW and read from that descriptor, so the bytes hashed belong to
+ * the object that fstat validated.
+ *
+ * BOUNDARY, stated precisely. O_NOFOLLOW protects the FINAL path component
+ * only. Checking intermediate components with lstat before the open does NOT
+ * make the walk atomic: a directory replaced between its lstat and the open is
+ * still a race this cannot close, and there is no portable atomic directory
+ * walk here. Nothing in this module should be described as race-free
+ * containment. An immutable or read-only trusted root is the prerequisite that
+ * actually supplies that property.
  */
 function readEntry(root: string, relPath: string): { bytes: Buffer } | { problem: InventoryProblem; detail: string } {
   const segments = relPath.split('/');
@@ -147,15 +162,29 @@ function readEntry(root: string, relPath: string): { bytes: Buffer } | { problem
 
   let fd: number;
   try {
-    // O_NOFOLLOW so a leaf swapped for a symlink after the lstat cannot be read.
-    fd = openSync(absolute, 0);
+    // Real flags from fs.constants, never a numeric literal.
+    //
+    // O_NOFOLLOW: a leaf swapped for a symlink between the lstat above and this
+    // open is refused with ELOOP instead of being followed. An earlier revision
+    // passed a bare 0 here, which is O_RDONLY alone and provided none of this.
+    //
+    // O_NONBLOCK: a leaf swapped for a FIFO would otherwise block this open
+    // indefinitely with no reader on the other side, hanging the verification.
+    // With it the open returns and the fstat below refuses the descriptor. It is
+    // inert for regular files, which are the only thing that reaches the read.
+    fd = openSync(absolute, OPEN_FLAGS);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ELOOP') return { problem: 'symlink', detail: 'entry became a symlink during verification' };
+    if (code === 'ELOOP') return { problem: 'symlink', detail: 'entry became a symlink between the stat and the open' };
+    if (code === 'ENOENT') return { problem: 'missing', detail: 'entry disappeared between the stat and the open' };
     return { problem: 'unreadable', detail: `cannot open: ${code ?? String(error)}` };
   }
   try {
-    if (!fstatSync(fd).isFile()) return { problem: 'not_regular_file', detail: 'descriptor is not a regular file' };
+    // The descriptor, not the pathname, decides. Whatever the path names now,
+    // these bytes come from the object this fstat validated.
+    if (!fstatSync(fd).isFile()) {
+      return { problem: 'not_regular_file', detail: 'the opened descriptor is not a regular file' };
+    }
     return { bytes: readFileSync(fd) };
   } catch (error) {
     return { problem: 'unreadable', detail: `cannot read: ${(error as NodeJS.ErrnoException).code ?? String(error)}` };

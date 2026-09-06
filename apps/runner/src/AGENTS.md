@@ -11,7 +11,7 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 From repository root, on Node 24.20.0:
 ```sh
 node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
-  apps/runner/src/trusted-inventory.test.mjs
+  apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
@@ -75,9 +75,21 @@ these raw-byte SHA-256 digests?
   paths, duplicate inventory paths and malformed digests. Backslash is refused rather than treated as
   a separator, because a path meaning different things on POSIX and Windows cannot be compared
   byte-for-byte.
-- Refuses a symlinked entry AND a symlinked intermediate directory, and never follows a link out of
-  the root. Every component is `lstat`ed; the file is opened `O_NOFOLLOW` and read from that
-  descriptor. Regular files only.
+- Refuses a symlinked entry AND a statically symlinked intermediate directory, and never follows a
+  link out of the root. Every component is `lstat`ed; the leaf is opened with
+  `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` composed from `fs.constants`, and read from that descriptor.
+  Regular files only, decided by `fstat` on the descriptor rather than by the earlier `lstat`.
+- NEVER pass a numeric literal as open flags. A bare `0` is `O_RDONLY` alone and silently provides no
+  symlink protection at all; that was a real defect, and a comment claiming otherwise made it worse.
+  `O_NONBLOCK` is not decoration: without it a leaf swapped for a FIFO blocks the open forever with no
+  writer, hanging the verification. Any FIFO probe must run in a BOUNDED child process, never inline.
+- BOUNDARY: `O_NOFOLLOW` protects only the FINAL path component. `lstat`-ing intermediate components
+  before the open does NOT make the walk atomic — an intermediate directory replaced between its
+  `lstat` and the open is still an open race, and there is no portable atomic walk here. Never
+  describe this as race-free containment. An immutable or read-only trusted root is the prerequisite
+  that actually supplies that property.
+- The scan is sequential: it does NOT observe the whole tree at one instant, and an entry verified
+  early can change while a later one is still being read.
 - A bad ENTRY is an observation; a bad ROOT throws, because the question cannot be asked at all.
 - ATOMICITY LIMIT: a verification observes one moment. A pre/post pair detects a change BETWEEN the
   two observations. It is not a lock and not proof against transient tampering inside either window;

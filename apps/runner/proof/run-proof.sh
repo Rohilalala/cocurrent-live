@@ -12,5 +12,5 @@ cd "$ROOT"
 node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs \
   apps/runner/proof/layout.test.mjs apps/runner/proof/modes.test.mjs \
   apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
-  apps/runner/src/trusted-inventory.test.mjs
+  apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs
 "$PY" apps/runner/proof/schema_parity.py
