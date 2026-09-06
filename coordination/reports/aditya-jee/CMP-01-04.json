@@ -1,0 +1,152 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "20e7c1f8d67e2b247e8db420c214d0dd0770302b",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Aditya 3 - successor to Aditya Jee - CMP-01 milestone 2 - READY_FOR_REVIEW. Executor takeover: this work was produced by Aditya 3, the human-authorized successor to Aditya Jee, operating the existing aditya-jee companion assignment in the same worktree and on the same branch. The machine-readable assignment ID stays 'aditya-jee' here because the approved AgentReport schema enumerates that ID and has no aditya-3 entry; no shared schema was modified to rename it. Aditya Jee authored the accepted milestone 1 work at da290c0 and did not author this milestone. Scope delivered: the bounded manual repeat-capture and recovery proof, entirely on synthetic offline fixtures. An explicit full scan, run again after the fact, recovers the complete saved state relative to immutable baseline B: after a temp-file-then-rename atomic replacement (final bytes and surviving mode, not intermediate bytes); after a stretch with no capture call and no callback of any kind, recovering two edits, a deletion AND an earlier descendant commit and matching a fresh capture taken from a fresh binding; across a commit on the descendant branch, where the committed edit stays in the overlay and only restoring B's exact bytes removes it; and out of a detour through source the pilot cannot represent, where the intermediate captures refuse buildSnapshot by path and reason and the restored capture emits the actual final bytes. Participant HEAD, refs, private index bytes and saved files are asserted unchanged across EVERY capture interval, refusing intervals included, and the sibling worktree is asserted unaffected. Added the missing baseline-symlink (tree mode 120000) and baseline-gitlink (tree mode 160000) fixtures as opt-in, and retained the excluded dist-artifact control. All 59 milestone 1 tests and every R1-R4 and Unicode control are preserved unchanged and still pass; the suite is now 71. Non-vacuity was checked by mutation: four separate mutations of lib/capture.mjs each fail exactly the new tests that should catch them. NOT claimed: watcher or Chokidar timing, a 30-second reconciliation window, a real network reconnect, a durable cursor, transport, admission, SQLite, IPC, native client work, TypeScript typecheck, or any product end-to-end gate. The ancestor directory-replacement race remains narrowed, not eliminated.",
+  "changedPaths": [
+    "apps/companion/proof/test/recapture.test.mjs",
+    "apps/companion/proof/lib/fixture.mjs",
+    "apps/companion/proof/run-proof.sh",
+    "apps/companion/proof/README.md",
+    "apps/companion/proof/AGENTS.md",
+    "apps/companion/AGENTS.md",
+    "coordination/agents/aditya-jee/MEMORY.md",
+    "coordination/agents/aditya-jee/JOURNAL.md",
+    "coordination/agents/aditya-jee/STATUS.json",
+    "coordination/reports/aditya-jee/CMP-01-04.md",
+    "coordination/reports/aditya-jee/CMP-01-04.json"
+  ],
+  "tests": [
+    {
+      "command": "TMPDIR=\"$(mktemp -d)\" apps/companion/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single proof entrypoint, run at implementation HEAD 20e7c1f. tests 71, pass 71, fail 0, skipped 0, todo 0. Snapshot validator: allPassed true, negativeControlRejected true, session.a manifestHash 014bd3b79b412be9f469bd27a215cefff2eb56b2f285fb4067f552d510e450e1 (8 files), session.b daac3e32b6c32946c78205a3366113cd5bf0325e253053348f514a9ddfdf24dd (2 files). Both hashes are byte-identical to the accepted milestone 1 run, which is the evidence that the opt-in fixture change did not perturb milestone 1 output. TMPDIR is a fresh mktemp -d so a concurrent session cannot overwrite the fixed snapshot output basename."
+    },
+    {
+      "command": "node --test apps/companion/proof/test/recapture.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The 12 new milestone 2 tests in isolation: tests 12, pass 12, fail 0. Covers atomic replacement, repeat-capture determinism, unobserved-stretch recovery plus its event-list negative control, commit/branch transition, three unsupported-source recovery cycles, baseline symlink, baseline gitlink, baseline-extras-with-a-supported-edit, and preservation across a refusing interval with recovery after it."
+    },
+    {
+      "command": "node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs (the 59 preserved milestone 1 tests, inside the run above)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All 59 accepted milestone 1 tests still pass unchanged, including every R1 (symlinked-ancestor refusal and read avoidance), R2 (filesystem error is never a deletion), R3 (overlay budget counts included changed bytes) and R4 (unsupported relevant source blocks wire emission) control, and the U+FFFD-before-U+1F600 code-point ordering controls. No existing test was edited, weakened or deleted."
+    },
+    {
+      "command": "MUTATION CONTROL 1: set `eligible = complete` in lib/capture.mjs (drop the unsupported check), then node --test test/recapture.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: node exits 1, pass 6 / fail 6. The six failures are exactly the unsupported-source recovery and baseline-extras tests. Confirms those tests actually depend on the R4 eligibility rule rather than passing vacuously."
+    },
+    {
+      "command": "MUTATION CONTROL 2: delete the mode 160000 and mode 120000 classification blocks in lib/capture.mjs, then node --test test/recapture.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: node exits 1, pass 10 / fail 2. The two failures are exactly the new baseline-symlink and baseline-gitlink tests, so the new fixtures really do exercise those two code paths."
+    },
+    {
+      "command": "MUTATION CONTROL 3: read the baseline tree from HEAD instead of the baseline commit in lib/capture.mjs, then node --test test/recapture.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: node exits 1, pass 10 / fail 2. The two failures are exactly the unobserved-stretch recovery test and the commit/branch transition test. This is the direct evidence that both tests would catch a regression to HEAD-relative diffing."
+    },
+    {
+      "command": "MUTATION CONTROL 4: force mode '100644' for every captured file in lib/capture.mjs, then node --test test/recapture.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: node exits 1, pass 11 / fail 1. The single failure is the atomic-replacement test, confirming its mode assertion is load-bearing."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning pack check at implementation HEAD 20e7c1f, exit 0."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Graph simulation at implementation HEAD 20e7c1f, exit 0."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Full schema validation at implementation HEAD 20e7c1f, exit 0. Interpreter Python 3.14.7 with jsonschema 4.26.0 from this worktree's .venv-planning; compatibility was verified by running it, not assumed from the path existing."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Foundation-to-implementation-HEAD whitespace check at 20e7c1f, exit 0. The foundation-to-final-report-HEAD recheck is run after this report is committed; its result is recorded in coordination/agents/aditya-jee/MEMORY.md and in the handoff, because the final report HEAD does not exist while this file is being written."
+    },
+    {
+      "command": "AgentReport validation: Draft202012Validator({**schema, '$ref': '#/$defs/AgentReport'}, format_checker=FormatChecker()).validate(json.loads(Path('coordination/reports/aditya-jee/CMP-01-04.json').read_text()))",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the real specs/protocol.schema.json#/$defs/AgentReport definition with a FormatChecker attached. The schema's agent enum is [aditya, aditya-jee, satyam, priyanshu, aayush] with no aditya-3 entry, which is the concrete reason the machine-readable ID stays aditya-jee."
+    },
+    {
+      "command": "pnpm typecheck / pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "FND-01 has not landed: there is no pnpm workspace, root manifest, lockfile or TypeScript build in this worktree, and root manifests are Aditya's ownership, not mine. This proof is plain .mjs run by node --test; a passing JS proof is NOT a TypeScript typecheck."
+    },
+    {
+      "command": "Coordinator R1-R3 and R4 diagnostic scripts",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not re-run by me: those diagnostics are not present anywhere in this worktree, and the coordinator's local review copies are not my implementation worktree. What I can evidence is that the in-repo R1-R4 and Unicode controls they were written against are preserved unchanged and all pass inside the 71-test run. I make no claim about the coordinator's own diagnostic exit codes at this commit."
+    },
+    {
+      "command": "Chokidar / watcher event delivery, debounce and 30-second reconciliation timing",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "There is no watcher in this harness at all, by dispatch scope. The missed-observations case works by not calling capture, which is a strictly stronger gap than a dropped event, but it is evidence about the explicit full scan only. Nothing here may be cited as watcher timing or reconciliation-window evidence."
+    },
+    {
+      "command": "Transport, server admission, blob upload, sequence reservation and idempotency on the wire",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of dispatch scope and dependent on the server and runner. The identity requirements (hash the whole canonical manifest except manifestHash, ordered files, preserved array order, strictly increasing sequence with gaps allowed, exact retries reusing the same persisted manifest, monotonic across epochs for a session, identity reserved and persisted BEFORE send) remain requirements I have recorded, not persistence I have implemented or tested."
+    },
+    {
+      "command": "Real network reconnect and durable cursor recovery",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No network is used or reachable in these tests, by design. Recovery proven here is a local full rescan, not a reconnect."
+    },
+    {
+      "command": "SQLite local cache, IPC socket handshake, native client hooks, end-to-end product gates",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Explicitly excluded from this milestone pending a new reviewed dispatch. None exists in this worktree."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "CMP-01-03-CONTRACT-REQUEST.md (revision 3, supersedes revisions 1 and 2): split Snapshot omissions by SCOPE into excluded / unsupported / refusals, in manifest identity, with explicit consumer eligibility rules. UNAPPROVED and unchanged by this milestone. Until it is approved, buildSnapshot keeps refusing to emit whenever relevant source is unsupported; milestone 2 adds no wire field and does not treat reduced-coverage emission as approved.",
+    "CMP-01-01-CONTRACT-REQUEST.md request 2: deletion `mode` should be the baseline B mode. UNAPPROVED and unchanged since revision 1.",
+    "New, arising from this milestone and NOT acted on: baseline B itself can contain source this pilot cannot represent (a committed symlink at tree mode 120000, a committed gitlink at tree mode 160000). Those two paths make EVERY capture of such a project ineligible forever, and no rescan can fix it - only a contract that can carry the omission, or an explicit scope rule that puts them outside captured scope. This is a consequence of the accepted R4 rule, not a defect in it, and I have neither widened `excluded` nor weakened eligibility to hide it. Flagging it for Coordinator 2 and Aditya rather than deciding it."
+  ],
+  "remaining": [
+    "Full CMP-01 is NOT complete. Milestone 2 is the manual repeat-capture and recovery proof only.",
+    "No production companion exists. apps/companion/proof/ is a labelled proof harness: no Chokidar, no transport, no local SQLite cache, no IPC, no native client, no TypeScript.",
+    "The ancestor directory-replacement race is narrowed by a post-read dev/ino re-check, NOT eliminated: Node exposes no portable openat/O_RESOLVE_BENEATH. Nothing in this milestone is a race-safe confinement claim.",
+    "The atomic-replacement case proves the settled state after a rename is captured correctly. It does NOT test a capture racing a concurrent non-atomic writer.",
+    "The committed gitlink fixture is written with `git update-index --cacheinfo`, which is exactly the tree entry a submodule produces. It is evidence about the tree mode only, not about a checked-out submodule with a populated working tree.",
+    "Snapshot identity persistence (reserve and persist identity before send, exact retries reusing the same persisted manifest, monotonic sequence across epochs) is a recorded requirement with no implementation and no test yet.",
+    "Shared fixture and consumer integration with Coordinator 1 / Aditya remains pending; no integration baseline has been consumed.",
+    "The runner's UTF-16 path comparison mismatch is assigned to Aditya 2. Producer-side code-point ordering here is correct and was not reversed, and none of his source was edited."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya-jee/w0 in the worktree /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/cocurrent-aditya-jee, pushed to the verified remote origin https://github.com/Rohilalala/cocurrent-live.git. Implementation and tests were committed first at 20e7c1f8d67e2b247e8db420c214d0dd0770302b; reports and memory follow in a separate metadata commit that contains no implementation. Only assigned paths were staged. The push is force-free, targets refs/heads/agent/aditya-jee/w0 only, and touches no other branch and no other agent's work. Remote equality is verified with git ls-remote against the final local HEAD before upload is reported. Upload is source transport, NOT acceptance.",
+  "nextAction": "Wait for Coordinator 2's review of CMP-01 milestone 2. Do not start CMP-02, a Chokidar watcher or timing claim, SQLite, blob upload, IPC, native client work, a TypeScript migration, or integration baseline consumption before a new reviewed dispatch. The revision-3 omission/coverage request and the deletion-mode request remain unapproved, so the conservative unsupported-source wire refusal stays exactly as it is. Aditya Jee must receive a new coordinator dispatch before resuming edits to this assignment; ownership is sequential, not concurrent."
+}

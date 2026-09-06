@@ -121,3 +121,59 @@ validates against the real AgentReport schema; foundation-to-final-HEAD whitespa
 remains not_run.
 
 Next: wait for coordinator review. No CMP-02, watcher or transport work. Upload is transport, not acceptance.
+
+## 2026-09-06 — executor takeover: Aditya 3 assumes the aditya-jee assignment
+
+Human transferred this assignment from Aditya Jee to me, Aditya 3, in the same local worktree. Recording it
+before touching source, because a silent change of hand is the thing that makes a report untrustworthy later.
+
+Reconciled first, did not reset: worktree clean, HEAD `2818ffc`, branch `agent/aditya-jee/w0`, origin
+`https://github.com/Rohilalala/cocurrent-live.git`. Matches the coordinator's checkpoint exactly, so there was
+nothing newer to preserve and no evidence of a competing writer.
+
+Kept the machine-readable ID `aditya-jee` everywhere the approved schema enumerates it. Renaming it to
+`aditya-3` would have meant editing a shared schema I do not own, to solve a labelling problem that plain
+text solves. Attribution lives in the human-facing prose instead.
+
+Re-ran the accepted proof on MY toolchain before changing anything, because the predecessor recorded node
+v26.3.0 and this session has v24.20.0: 59/59 pass, both snapshots schema-valid, run-proof exit 0. An inherited
+green result is not evidence on a different interpreter.
+
+Next: CMP-01 milestone 2, the bounded manual repeat-capture/recovery proof. No watcher, transport, SQLite,
+IPC or TypeScript work.
+
+## 2026-09-06 — CMP-01 milestone 2: repeat-capture and recovery proof (Aditya 3)
+
+Built the bounded proof that an explicit full scan, run again after the fact, recovers the whole saved
+state relative to B: after an atomic rename, after a stretch with no observation at all, across a commit
+on the descendant branch, and out of a detour through source the pilot cannot represent.
+
+Did not modify `lib/capture.mjs`. The dispatch allows fixing real defects that surface inside the slice;
+none did, and inventing one to look productive would have been worse than a small diff. The work is one
+new test file, an opt-in fixture addition, and the wiring for both.
+
+Two things I got wrong and fixed:
+
+The sibling-worktree assertion failed first time. I had compared the whole observed state, and `git
+show-ref` reads the SHARED common ref store, so worktree A's deliberate commit legitimately shows up in
+worktree B's ref listing. The assertion was wrong, not the capture. Compared the sibling by its own HEAD,
+private index digest and files instead, and wrote it down as a landmine.
+
+I nearly put the committed symlink and gitlink straight into the shared baseline. That would have made
+every fixture ineligible and broken the R1 test, since `baseline_symlink`/`submodule` are classified
+before the ancestor walk. Made them opt-in instead, and the milestone 1 manifest hashes came out
+byte-identical, which is how I know the existing case matrix was left alone.
+
+Checked the new tests are not vacuous rather than trusting green: four mutations of `lib/capture.mjs`,
+each failing exactly the tests that should catch it. Re-ran the accepted suite on node v24.20.0 before
+editing anything, because the predecessor recorded v26.3.0 and an inherited pass is not evidence on a
+different interpreter.
+
+Raised, did not decide: baseline B can itself contain unrepresentable source, which makes every capture of
+such a project permanently ineligible. That follows from the accepted R4 rule rather than contradicting
+it, so I flagged it for Coordinator 2 and Aditya instead of widening `excluded` to make it go away.
+
+Evidence: 71/71 tests; run-proof exit 0; both milestone 1 snapshot hashes unchanged; validate_pack,
+simulate_graph, validate_schemas exit 0; report validates against the real AgentReport schema;
+foundation-to-implementation-HEAD whitespace exit 0. `pnpm` and the coordinator diagnostics remain
+not_run, with reasons. No watcher, transport, SQLite, IPC or TypeScript work was started.

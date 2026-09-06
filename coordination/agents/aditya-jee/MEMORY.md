@@ -112,5 +112,79 @@ FIX-01 iteration uploaded: implementation `611a850efbf759292bd2ca63ec61ab674d2bf
 `526851c4b82d0199e7c66854514487a7704d712d`, both verified present on the remote branch. `main` on the remote
 was at `c525557a59b91c36652052776110afe033afdf37` and was not touched by me.
 
+
+
+## Executor takeover (2026-09-06)
+**Aditya 3, successor to Aditya Jee, operating the existing aditya-jee companion assignment.** Human-authorized
+sequential transfer, reviewed by Coordinator 2. Not concurrent ownership: Aditya Jee must receive a new
+coordinator dispatch before resuming edits here.
+- Same worktree, same branch `agent/aditya-jee/w0`. No rename, no new worktree, no clone, no relocation.
+- Machine-readable assignment ID stays `aditya-jee` in AgentReport/STATUS, branch and coordination paths,
+  because the approved schema enumerates that ID and has no `aditya-3` entry. Attribution to Aditya 3 is
+  carried in plain-language summary/checkpoint text only. Shared schemas were NOT modified to rename it.
+- Transferred editable paths unchanged: `apps/companion/**`, `coordination/agents/aditya-jee/**`,
+  `coordination/reports/aditya-jee/**`. History preserved, appended to.
+- I did not stop, restart or reconfigure the predecessor's native session, and copied no credentials,
+  auth files, .env, session IDs or runtime DBs. The repository-local `.venv-planning` is reused sequentially.
+- Reconciled at takeover: worktree clean, HEAD `2818ffc258adcc392c0a00b9d677d1004b8add2d`, branch
+  `agent/aditya-jee/w0`, origin `https://github.com/Rohilalala/cocurrent-live.git`, foundation `460da92`,
+  accepted implementation `da290c0`. Exactly matches the coordinator's checkpoint; no competing writer found,
+  no newer work to preserve.
+- Toolchain observed by me (differs from predecessor's note of node v26.3.0): **node v24.20.0**
+  (`/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin/node`), git 2.50.1 (Apple Git-155), Python 3.14.7
+  in `.venv-planning` with jsonschema 4.26.0. Baseline re-verified on this toolchain before editing:
+  `run-proof.sh` exit 0, 59/59 tests, both snapshots schema-valid.
+- Superseded: the old "await R4 review" next action. Coordinator 2 ACCEPTED CMP-01 milestone 1 capture
+  correction at `da290c0` (59 tests, 2 snapshots, R1-R3 diagnostics 3/3, R4 diagnostic refused both
+  unsupported binary changes, planning/graph/schema/report/whitespace checks green). Full CMP-01 and product
+  integration remain INCOMPLETE. Revision-3 omission/coverage and deletion-mode contract requests remain
+  UNAPPROVED; conservative unsupported-source wire refusal stays.
+
+## Milestone 2 result (COMPLETE, submitted for review) — by Aditya 3
+Implementation commit: `20e7c1f8d67e2b247e8db420c214d0dd0770302b` (tested). baseCommit stays `460da92`.
+Reports `CMP-01-04.md` / `.json`. Coordinator 2 had ACCEPTED milestone 1 at `da290c0`; nothing was undone.
+
+Added `apps/companion/proof/test/recapture.test.mjs` (12 tests) + opt-in
+`createFixture({ baselineExtras: true })` (committed symlink mode 120000, committed gitlink mode 160000)
++ run-proof.sh wiring + README/AGENTS updates. `lib/capture.mjs` NOT modified: no defect surfaced inside
+this slice, so none was invented. Suite is now 71; all 59 milestone 1 tests and every R1-R4/Unicode
+control preserved unedited.
+
+Verified commands/exits (node v24.20.0, git 2.50.1, Python 3.14.7 + jsonschema 4.26.0, isolated TMPDIR):
+run-proof.sh 0 (71/71, allPassed true, negativeControlRejected true); recapture suite alone 0 (12/12);
+validate_pack / simulate_graph / validate_schemas 0; `git diff --check 460da92 20e7c1f` 0; CMP-01-04.json
+validates against the real AgentReport with FormatChecker. **Both snapshot manifest hashes are unchanged
+from milestone 1** (`014bd3b7...` 8 files, `daac3e32...` 2 files) — that is the evidence the opt-in
+fixture change did not perturb milestone 1 output.
+
+Non-vacuity CHECKED by mutation, not assumed. Four mutations of lib/capture.mjs on throwaway copies:
+`eligible = complete` -> exit 1, 6 fail (exactly the unsupported-recovery + baseline-extras tests);
+delete the 160000/120000 classification -> exit 1, 2 fail (exactly the two baseline-extras tests);
+baseline tree read from HEAD -> exit 1, 2 fail (exactly unobserved-stretch + commit-transition);
+force mode 100644 -> exit 1, 1 fail (exactly atomic replacement). Do this for every future suite.
+
+## Design facts learned in milestone 2 (verified)
+- **`git show-ref` is REPO-GLOBAL.** `observeParticipantState().refs` reads the shared common ref store, so
+  a sibling worktree's ref listing legitimately changes when the OTHER worktree commits. My first sibling
+  assertion failed on exactly that and it was the assertion that was wrong, not the capture. Compare a
+  sibling by its own HEAD + private index digest + files (`assertSiblingUnaffected`); keep the full
+  deepEqual (refs included) for a single capture interval, where nothing commits.
+- Baseline B can itself hold unrepresentable source (committed symlink / gitlink). Those make EVERY capture
+  of that project ineligible forever; no rescan fixes it, only a contract or a scope rule. Consequence of
+  the accepted R4 rule, NOT a defect in it. Raised for Coordinator 2 + Aditya; `excluded` was NOT widened
+  and eligibility was NOT weakened to hide it.
+- A gitlink fixture does not need `git submodule add` (which needs `protocol.file.allow` and a second
+  clone). `git update-index --add --cacheinfo 160000,<commit-oid>,<path>` writes exactly the tree entry a
+  submodule produces. Honest limit: evidence about the tree MODE only, not a checked-out submodule.
+- Baseline-extras must stay OPT-IN. Adding a mode 120000/160000 path to the shared BASELINE_FILES would
+  make every fixture ineligible and would break the R1 test, because `baseline_symlink`/`submodule` are
+  classified BEFORE the ancestor walk in captureOverlay.
+- Isolated `TMPDIR="$(mktemp -d)"` is required: the proof writes a FIXED output basename
+  (`$TMPDIR/cocurrent-cmp01-out`) that a concurrent sibling session would otherwise overwrite.
+
 ## Next action
-Wait for coordinator acceptance and the next bounded dispatch. Do NOT start CMP-02, the Chokidar watcher or transport work, and do not import Aditya's bootstrap.
+Wait for Coordinator 2's review of CMP-01 milestone 2. Do NOT start CMP-02, a Chokidar watcher or any
+timing claim, SQLite, blob upload, IPC, native client work, a TypeScript migration, or integration
+baseline consumption before a new reviewed dispatch. Revision-3 omission/coverage and deletion-mode
+requests remain UNAPPROVED, so the conservative unsupported-source wire refusal stays. Aditya Jee needs a
+new coordinator dispatch before resuming edits here; ownership is sequential, not concurrent.
