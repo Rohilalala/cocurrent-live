@@ -54,6 +54,15 @@ The production bridge must be rewritten on the SDK; this fixture is proof scaffo
 3. Root MCP SDK dependency (`@modelcontextprotocol/sdk` v2, exact version + split server/client entry points)
    is pending from Aditya.
 
+## Source transport (updated authorization)
+Branch push to `origin` was authorized after CAP-01-01 was written. `agent/satyam/w0` is now pushed to
+https://github.com/Rohilalala/cocurrent-live and tracks `origin/agent/satyam/w0`.
+Remote head verified equal to local head `98bea5c71a65d6fa0621074b0280a88fa7d788da` via `git ls-remote`.
+`main` remains untouched at `c525557a59b91c36652052776110afe033afdf37` locally and remotely.
+CAP-01-01.json's `sourceTransport` field predates this authorization and is superseded by CAP-01-02.json.
+Standing rules: keep using this branch for corrections, never a branch per iteration; no push to main,
+no force-push, no merging another agent's work. Uploading is not acceptance.
+
 ## Next action
-Wait for coordinator review of report CAP-01-01. Do not start W1. Do not expand to the second host or to
-hook/approval testing before the accepted baseline lands.
+Wait for coordinator review of reports CAP-01-01/CAP-01-02. Do not start W1. Do not expand to the second
+host or to hook/approval testing before the accepted baseline lands.
