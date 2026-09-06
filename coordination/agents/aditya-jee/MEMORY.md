@@ -229,13 +229,81 @@ The next code step needs the **reviewed shared toolchain/interfaces plus an exac
 When an exact dependency dispatch arrives, inspect the ACTUAL source and follow its owned-path adoption and
 tests. Until then: no monitor, no polling.
 
+## Consistency audit (COMPLETE, submitted for review) — by Aditya 3
+Implementation commit `a8cfd3c698bd1814890691bb6d8a25956d04e418` (tested). baseCommit stays `460da92`.
+Reports `CMP-01-05.md` / `.json`. Suite is now **88** (71 preserved + 17 new). Both snapshot manifest hashes
+still `014bd3b7...` / `daac3e32...`, unchanged from the accepted run.
+
+**NO correctness defect in lib/capture.mjs. No logic changed.** The one real defect was a SILENT CLAIM: the
+proof's own module header and README never said the manifest is not an atomic filesystem snapshot, although
+docs/SNAPSHOTS.md line 11 already says "a best-effort stable saved snapshot, not an OS-wide atomic
+transaction". Corrected by COMMENTS ONLY in capture.mjs (25 insertions / 1 deletion; a `git diff -U0`
+filtered to non-comment lines is empty; corroborated by unchanged manifest hashes) plus README/AGENTS.
+
+### The capture stage sequence (memorize; the whole audit hangs off it)
+resolve B + ancestry -> read B tree (ls-tree) -> **enumerate the working set ONCE (ls-files x2)** -> per
+candidate in code-point order: baseline tree-mode -> ancestor lstat chain -> leaf lstat -> open(O_NOFOLLOW)
+-> fstat -> bounded read -> fstat -> ancestor dev/ino recheck -> binary sniff -> hash -> compare vs B blob
+-> budget -> sort/account/decide -> buildSnapshot. Enumeration is once; reads walk afterwards. THAT GAP is
+where the guarantees live.
+
+### Proven guarantees (asserted)
+Per entry, sha256/size/mode describe bytes read through ONE descriptor. A file changing during its own read
+is retried (4 attempts) then REFUSED, never emitted with a hash matching nothing. One disturbance is
+absorbed by the retry and the emitted hash equals the settled bytes. **Mode comes from the POST-READ fstat,
+not the leaf lstat** — deliberate, so mode and bytes describe one observation. manifestHash covers the whole
+canonical body except manifestHash; sessionId AND sequence are inside it. Saved working-tree bytes are the
+source even when the index holds different content; a staged deletion with the file still on disk is an
+upsert.
+
+### Proven NON-guarantees (demonstrated, documented, not "fixed")
+Entries in one manifest are NOT from a single instant: a later path changed after an earlier one was read is
+captured newer. A path created after enumeration is INVISIBLE until the next scan. A mid-scan rename reads as
+a BARE DELETION. A file deleted mid-scan and recreated is still reported deleted. An explicit rescan resolves
+every one. Also: docs/SNAPSHOTS.md says RESCHEDULE after concurrent edits; this proof retries then refuses.
+Rescheduling is future watcher/adapter work.
+
+### NEW limitation found (widens an already-accepted one)
+Baseline-unrepresentable source is WIDER than the committed symlink (120000) / gitlink (160000) tree modes:
+an UNCHANGED ordinary blob committed in B whose CONTENT the pilot refuses — binary, or > maxFileBytes — also
+makes every capture of that project permanently ineligible under fixed B. No supported edit and no rescan
+clears it. Fixture: `createFixture({ baselineBlobs: true })`. Conservative refusal RETAINED; no exclusion
+widened, no wire field, no omission as deletion. Coordinator 2 already routed baseline compatibility to
+Coordinator 1; this only widens the fact base.
+
+### Method notes to reuse
+Deterministic barriers beat sleeps: `onOpenOf` / `onReadOf` in test/consistency.test.mjs patch a named
+path's openSync/readSync through the EXISTING lib/faults.mjs. Candidates are visited in code-point order, so
+firing on `src/alpha.ts` provably precedes `src/gamma.ts`. No threads, no wall clock, no new framework.
+**A mutation table that only shows successes is not evidence.** My 4th mutation (entry mode from leaf lstat
+instead of post-read fstat) was NOT caught first time: the test flipped the bit before that file's own lstat
+so it could not discriminate, and did not test the claim its name made. Added a chmod-DURING-read test,
+reworded the weaker one, re-ran the same mutation -> caught. Always re-run the mutation after strengthening.
+Node:test silently accepts a stray options object as TEST options — I passed `{baselineBlobs:true}` to
+`test()` instead of `withFixture()` and it ran without the fixture. Check the arg goes to the right call.
+
+### Provenance discipline (do not blur)
+My mutation experiments in CMP-01-04 and CMP-01-05 are AGENT-REPORTED, never independently rerun. The
+original R1-R3 / R4 diagnostic scripts are still NOT in this worktree and I have still NEVER run them; the
+coordinator ran them at the CMP-01-04 review and reported both passing — that is COORDINATOR evidence.
+
+### Shared-baseline status (accurate as of this audit)
+Still NO accepted consumer-baseline dispatch. Shared coverage/status work has moved well past my historical
+`6889480` note; the coordinator decision notes (graph-content-identity-decision-01,
+analysis-evidence-adoption-decision-01) reference newer revisions and add requirements. That is
+PROPOSED/CURRENT PEER WORK, NOT accepted integration. Nothing adopted, no branch imported, no waiting on an
+obsolete SHA. Future adapter toolchain target from those notes: **Node 24.20.0, pnpm 10.11.0, Vitest**, real
+child-process execution on process.execPath.
+
 ## Next action
-Await an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces. Do NOT
-start CMP-02, Chokidar, cache/transport, IPC or the TypeScript port. No further tests against unchanged
-source are requested; the scoped proof is accepted. Revision-3 omission/coverage and deletion-mode requests
-remain PENDING and unapproved, so the conservative unsupported-source wire refusal stays exactly as is.
-I remain owner of the companion assignment while awaiting that bounded dispatch. Aditya Jee may not resume
-writes without a new dispatch; ownership is sequential, not concurrent.
+STOP AND WAIT. No further tests against unchanged source are useful; no polling. The next code step requires
+an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces and file
+ownership; then inspect the ACTUAL source at a named SHA and follow its owned-path adoption and tests. Do NOT
+start CMP-02, Chokidar, cache/transport, IPC, blob upload, native integration or the TypeScript port, and do
+not adopt provisional shared types while no accepted baseline exists. Revision-3 omission/coverage and
+deletion-mode requests remain PENDING, so the conservative unsupported-source wire refusal stays exactly as
+is. I remain owner of the companion assignment. Aditya Jee may not resume writes without a new dispatch;
+ownership is sequential, not concurrent.
 
 ## Milestone 2 upload verification (recorded after the report commit)
 - Foundation-to-final-report-HEAD whitespace: `git diff --check 460da9252808ad564384b509b48eef2218b08c5c 7bab06e2c066af4e737a116f2cba9f1ffc37d952` -> **exit 0**.

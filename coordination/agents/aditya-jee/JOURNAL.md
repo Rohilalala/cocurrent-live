@@ -206,3 +206,45 @@ entries remain accurate rather than stale. Not importing that branch, not invent
 not creating a monitor or polling for it.
 
 Status moved to NEEDS_DISPATCH. Milestone 2 is accepted; the ticket is not.
+
+## 2026-09-06 — capture consistency and preservation audit (Aditya 3)
+
+Audited the real capture path rather than adding features to it. The whole audit hangs off one structural
+fact: the working set is enumerated ONCE, then paths are visited one at a time. Everything interesting
+lives in that gap.
+
+Went in expecting to find a bug and did not find one. What I found instead was a silent claim: the proof's
+own module header and README never said the manifest is not an atomic filesystem snapshot, even though
+docs/SNAPSHOTS.md line 11 has said so all along. A future adapter author reading `files[]` could have taken
+it for a single-instant view of the worktree. That is the defect the dispatch's invariant is actually
+about, so I fixed it where a consumer will see it and pinned every case by test. Comments only in
+capture.mjs — and I checked that claim rather than asserting it: the filtered diff has no non-comment line,
+and both snapshot manifest hashes came out unchanged.
+
+Resisted turning rows 5-7 of the matrix into a "fix". A whole-capture re-verification pass would have
+upgraded the guarantee and changed eligibility semantics, which is policy I was not given. Demonstrating
+the limitation and writing it down is the honest move; the tests assert what the code promises, not a
+stronger guarantee I would have liked it to make.
+
+Found one thing genuinely new: baseline-unrepresentable source is wider than the accepted symlink/gitlink
+tree modes. An unchanged binary or oversize blob committed in B keeps every capture permanently ineligible,
+and no rescan clears it. Retained the conservative refusal exactly as-is rather than widening an exclusion
+to make it go away, and routed it as evidence for the decision Coordinator 1 already holds.
+
+The mutation table is the part I would want a reviewer to read closely. The fourth mutation was NOT caught
+on the first run: my mode test flipped the bit before that file's own lstat, so it could not tell the leaf
+lstat from the post-read fstat and did not test the claim its own name made. I added a chmod-during-read
+test, reworded the weaker one to claim only what it proves, and re-ran the identical mutation until it
+failed. Reported the miss in the report, because a mutation table that only shows successes proves nothing.
+
+Also read the two coordinator decision notes for boundary context only. They confirm shared work has moved
+well past my historical 6889480 note and that there is still no accepted consumer-baseline dispatch. Said
+that plainly instead of adopting anything or waiting on a stale SHA, and recorded the Node 24.20.0 /
+pnpm 10.11.0 / Vitest target for whenever adoption is actually dispatched.
+
+Evidence: 88/88 tests; run-proof exit 0; both manifest hashes unchanged; validate_pack, simulate_graph,
+validate_schemas exit 0; whitespace checks exit 0; report validates against the real AgentReport schema.
+pnpm/TypeScript, the coordinator diagnostics, watcher scheduling, wire sequence enforcement, transport and
+native integration all remain not_run with reasons.
+
+Stopping here. Next step needs an exact dependency dispatch, not more tests against unchanged source.
