@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "ef3e086f2e6b57cc12333acba64b18aaf8471fef",
+  "headCommit": "0154a1d66bc77d250c32d73dcee1d14d19442d31",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 approved-reference integration: buildContext(graph, approvedRef, intent, limits) on shared 8a2565a; 95 Vitest tests, root build/typecheck/lint/test all pass on Node 24.20.0",
-  "nextAction": "Stop for coordinator review of CTX-01-010. No further implementation or dependency adoption before the next dispatch.",
+  "lastCheckpoint": "2026-09-06 demo context bridge: resolveDemoContext + package CLI over the real buildContext; 99 Vitest tests, CLI exercised on Node 24.20.0",
+  "nextAction": "Available for a concrete demo blocker. C1 owns HTTP/native glue and root toolchain integration on integration/hackathon-demo-20260906.",
   "uncommittedPaths": [],
   "blockers": []
 }

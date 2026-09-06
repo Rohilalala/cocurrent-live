@@ -88,6 +88,13 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Root adjustments (root tsconfig reference + 6 lockfile lines) exist ONLY in the composite worktree; exact diff proposed in `coordination/reports/aayush/CTX-01-010-root-adjustments.md`.
 - oxlint `--deny-warnings` forced `toSorted`/`toReversed` and hoisted helpers across my files.
 
+## Demo context bridge (2026-09-06), tested at `0154a1d66bc77d250c32d73dcee1d14d19442d31`
+- `resolveDemoContext({graph, approvedRef, taskId})` exported from packages/context; fixed demo tasks `task.api` / `task.ui` (`DEMO_TASK_IDS`). Builds only `{taskIds:[taskId]}` and returns the REAL bundle from `buildContext`; a test asserts deep equality with calling the boundary directly (bridge adds no policy).
+- Refusals: `INVALID_TASK` (NOT_A_DEMO_TASK / UNKNOWN_TASK_ID / NOT_A_TASK), `INVALID_APPROVED_REF` (no bundle), `INVALID_GRAPH`, `CONTEXT_BLOCKED` (PROJECT_MISMATCH / GRAPH_HASH_MISMATCH with empty renderedContext).
+- CLI `packages/context/src/cli.ts` (only filesystem module): `node packages/context/dist/cli.js <graph.json> <approved-ref.json> <taskId>`; stdout JSON, stderr diagnostics, exit 0/1/2.
+- Bootstrap pair: `fixtures/graphs/impact-base.json` + `fixtures/graphs/demo-approved-ref.json` (specRevision 1, graphHash ad12f39c…, deliberately != baseRevision 0).
+- Suite is 99 tests. C1 owns HTTP/native glue and root tsconfig/lockfile integration; branch stays `agent/aayush/w0`.
+
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.
 - Local Node is v22.20.0 (target is Node 24 LTS). Node's built-in `--test` runner plus default TypeScript type stripping executes `packages/context/**/*.ts` with zero dependencies, so the algorithm is proven by real execution without creating a competing root manifest. Type stripping does NOT type-check; no type checker has run on this code.
