@@ -1,0 +1,106 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "3990ec93c9dd97b17513fcc8bc83ef77c23e6710",
+  "branch": "agent/aayush/w0",
+  "summary": "Portable conformance vectors for Coordinator 1's approved-graph-content-identity decision, version 1. Fixtures, tests and documentation only: no production hash helper, no dependency adoption, no public buildContext signature change, no root manifest or lockfile, no peer edit, no foreign-branch merge, and production context source unchanged. The decision is recorded in packages/context/README.md and fixtures/graphs/interface-compat.json as policy decided with implementation pending on both sides; earlier conditional owner verdicts stand as issued, with only the graphHash question moving from BLOCKED_ON_NAMED_DECISION to a decided rule awaiting implementation. packages/context/test/graph-hash-reference.ts implements the decision literally and is test-only and self-contained, deliberately not reusing the package canonicalizer so the vectors are independent evidence; the production helper and shared canonicalizer remain Aditya's. Two vectors: the kept impact-base vector at 7331 pre-image bytes and ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd, and the new synthetic hash-vector-populated.json at 6765 bytes and 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d covering three sources, multi-entry node paths, tags and sourceRefs, multi-entry edge provenance, two retiredIds, two openQuestions with one blocking, two assumptions, at least two affectedIds each, and the tags U+FFFD and U+1F600 whose order differs between code-point and UTF-16 comparison. An independent Python normalizer reproduced both byte lengths and digests exactly. The earlier order-independence assertion reused the original pre-image edges and never exercised edge normalization; it is replaced by a complete re-normalization of an independently modified graph with every declared set array reversed including nested affectedIds and a baseRevision-only change. Fifteen valid content edits each change the digest and are mutually distinct, while duplicate identities, duplicate edge triples, duplicate set items and a lone surrogate are refused rather than deduplicated and are labelled input refusal; normalization leaves both inputs byte-identical. Semantic distinctions are asserted: content identity is not approval, not proposal identity and not an approved revision, a hashable graph can still be unapprovable, and updates remain unapprovable. Compatibility rows now use a documented status vocabulary with policy_decided_implementation_pending, and no pending refusal became a mock pass. Suite is 85 tests on Node v24.6.0 and v22.20.0 with the 78 earlier checks preserved.",
+  "changedPaths": [
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/hash-vector-populated.json",
+    "fixtures/graphs/interface-compat.json",
+    "packages/context/README.md",
+    "packages/context/test/context.test.ts",
+    "packages/context/test/graph-hash-reference.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 85, pass 85, fail 0. New checks: both vectors reproduce their literal byte length and digest with no wrapper, version prefix or trailing newline and with baseRevision the only excluded top-level field; the populated vector actually carries three sources, multi-entry set fields, two retiredIds, two questions with one blocking, two assumptions and the U+FFFD and U+1F600 tags; full re-normalization of an independently modified graph with every declared set array reversed and baseRevision changed reproduces both digests; fifteen valid content edits each change the digest and all differ; duplicate identities, duplicate edge triples, duplicate set items and a lone surrogate are refused with GraphIdentityError codes; inputs are byte-identical after normalization; identity is not approval, proposal identity or an approved revision, and updates stay unapprovable; and every compatibility row uses the documented status vocabulary. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 85, pass 85, fail 0. The 78 checks accepted at 8b32756 are preserved unchanged in meaning."
+    },
+    {
+      "command": "python3 <scratch>/vec.py fixtures/graphs/impact-base.json fixtures/graphs/hash-vector-populated.json",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Independent Python normalizer written from the decision text, using json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False) over the same normalization: 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd and 6765 bytes / 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d, identical to the Node reference helper. The script is scratch evidence outside the repository and is not committed."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true, including the new fixture, reference helper and INDEX entry."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this checkpoint."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator; schema=json.loads(pathlib.Path('specs/requirements.schema.json').read_text()); d=json.loads(pathlib.Path('fixtures/graphs/hash-vector-populated.json').read_text()); print([e.message for e in Draft202012Validator(schema).iter_errors(d)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The populated vector is Draft 2020-12 valid with zero errors. It is synthetic: its source documents do not exist, its source hashes are synthetic, no human approved it, and it is indexed under graphIdentityVectors rather than the approvable-graph list."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 3990ec93c9dd97b17513fcc8bc83ef77c23e6710",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to this checkpoint. Changed paths stay inside packages/context and fixtures/graphs."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-008.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: no adopted baseline exists and packages/context still has no manifest, tsconfig or project reference. Node type stripping is runtime execution, not type checking. No node_modules borrowed, no foreign branch merged."
+    },
+    {
+      "command": "server / runner / native-client integration checks",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Unavailable here and out of scope for a fixtures and documentation checkpoint."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Production helper recommendation for @cocurrent/contracts, owned by Aditya: graphContentPreImage(graph: RequirementsGraph): unknown and graphContentHash(graph: RequirementsGraph): string, the latter being sha256Hex(canonicalJson(graphContentPreImage(graph))). Refusals should use the package's existing problem or typed-error convention for duplicate identity, duplicate set item and malformed string rather than a silently repaired digest. This is a recommendation, not a dispatch; no peer file was edited.",
+    "Adopt both portable vectors into the shared golden fixtures beside the existing GOLDEN_* values, so a canonicalizer or normalization change fails loudly on both sides: fixtures/graphs/impact-base.json at 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd and fixtures/graphs/hash-vector-populated.json at 6765 bytes / 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d.",
+    "Recorded for the pending adoption, not implemented here: buildContext(graph, approvedRef, intent, limits) returns blocked structured reasons for a valid reference whose project or content hash disagrees, and refuses a malformed reference as a typed input error the server maps to INVALID_INPUT rather than inventing a revision; bundle.revision and its hash input use approvedRef.specRevision only; computeImpact and preview analysis keep inspecting unapproved proposals without manufacturing an approved reference, sharing one private non-authoritative selection routine."
+  ],
+  "remaining": [
+    "Shared graphContentHash implementation and its adoption, then the buildContext signature change under a dispatch naming the accepted source baseline and file ownership.",
+    "Aditya's F5/F6 coverage corrections, which keep the shared package uncleared as a whole.",
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID meaning. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "The atomic adoption migration itself: package manifest, tsconfig project reference, .js specifiers, Vitest, shared canonicalizer and the approved-revision change to bundle hashes, with real tsc and Vitest execution.",
+    "Server-side application of staleness after approval, native delivery and the rest of the W1 integration wave."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested fixtures, tests and documentation checkpoint is 3990ec93c9dd97b17513fcc8bc83ef77c23e6710; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0.",
+  "nextAction": "Await the exact shared-baseline adoption dispatch; no dependency adoption, signature change or further graph work before it."
+}

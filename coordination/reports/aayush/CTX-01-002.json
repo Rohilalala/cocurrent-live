@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "155cb5aa24aeeffd556b08dd55da27ef409a5536",
+  "branch": "agent/aayush/w0",
+  "summary": "FIX-01 correction of the three reviewed findings on the CTX-01 first milestone; no restart and no new milestone work. Q1: validateProposal without a prepared source manifest is now a preview, emitting SOURCE_MANIFEST_REQUIRED and returning approvable false while valid keeps the narrower meaning of structural and graph correctness; the tampered-hash plus invented-anchor candidate went from valid true / approvable true / zero diagnostics to approvable false with that diagnostic, and no trusted fact is derived from the candidate's own sources array. Q2: requirementIds and contractIds are validated per field against each node's approved kind, so requirementIds ['cmp.ui'] and contractIds ['req.email'] now block with INTENT_ID_WRONG_KIND naming the field, the ID and its actual kind, while unknown-ID and outside-closure rejection are preserved and declaring the correct mandatory IDs yields the same bundle hash as omitting them; plannedPaths reuse the pure isSafePath predicate so backslash traversal, machine prefixes, NUL, absolute paths and parent segments are rejected rather than rewritten. Q3: selected checks now render title, description, profile identity, verification class and the acceptance criteria they cover, once per check and in sorted order, with acceptance entries listing their verifying check IDs; the rendering version is ctx-render-0.2.0 and a description-only change now moves bundleHash, with full descriptions inside the byte accounting so an over-budget bundle blocks instead of truncating. All prior positive controls hold: exact frontend and backend mandatory sets, contract boundary identity, node and edge order invariance, the eight malformed-fixture diagnostics and no-truncation behavior. Suite is 36 tests, passing on Node v24.6.0 and v22.20.0. Interface shapes stay provisional and local per the coordinator's C1 reply, with server preconditions documented: blocked false is not canStart and a proposal baseRevision is not the approved revision.",
+  "changedPaths": [
+    "packages/context/src/select.ts",
+    "packages/context/src/shape.ts",
+    "packages/context/src/types.ts",
+    "packages/context/src/validate.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 36, pass 36, fail 0. Includes the five reproduced failures (Q1 no-manifest approval, Q2 swapped requirementIds and contractIds, Q2 backslash planned path, Q3 check description and hash) plus the preserved controls. Node 24.20.0 is not installed on this laptop; v24.6.0 is the available Node 24 line."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 36, pass 36, fail 0. Same suite on the second available runtime."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true, from the worktree-local environment built with the same interpreter from requirements-planning.txt."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 155cb5aa24aeeffd556b08dd55da27ef409a5536",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested correction commit. Changed paths are confined to packages/context, fixtures/graphs and this agent's own coordination directories."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-002.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: no root manifest, lockfile, tsc or Vitest exists at this baseline, and C2/C3 await a coordinator-approved FND integration step. Node type stripping is runtime execution, not type checking, so no type checker has run on this code."
+    },
+    {
+      "command": "node aayush-CTX-01-001-diagnostic.mjs /Users/aayushjaiswal/cocurrent-aayush",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The coordinator's diagnostic script and review file were not supplied to this session and are not present in the clone; they were not read. The five failing assertions were instead reproduced from the correction prompt and are now covered by tests in packages/context/test/context.test.ts."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "C1 provisional per the coordinator's reply: ContextService shapes stay local in packages/context/src/types.ts until they are reconciled with the wire schemas in specs/. Preconditions are now documented in the types: a proposal baseRevision is not the approved server revision, validateProposal approves nothing, and buildContext(...).blocked === false means context selection succeeded rather than canStart; approval, revision currency, prerequisite completion and scope leases remain server responsibilities.",
+    "C2 and C3 pending a coordinator-approved FND integration step: shared Ajv validators generated from specs/requirements.schema.json, and the package name, tsconfig and test command for packages/context. The hand-written shape guard is retained and marked provisional in its own header; no root workspace, lockfile or cross-agent branch merge was created to obtain a typecheck.",
+    "C4 confirmed and implemented: seed tasks' own affects edges supply mandatory components, requirements' affects edges do not import counterpart implementation plans, and counterpart identity stays a compact ID summary."
+  ],
+  "remaining": [
+    "Provenance and retirement validation against a previous approved revision; validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION when previous is non-null.",
+    "computeImpact: inverse revision impact and stale-bundle invalidation.",
+    "Update identity: added, changed and retired ID diff with baseRevision conflict handling.",
+    "Task-order prerequisites evaluated against accepted completion state; prerequisite task IDs are reported and the caller applies the approved rule.",
+    "Bounded optional context: deterministic relevance ranking and deferred IDs with retrieval hints; deferredIds is still always empty.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2 (CTX-02).",
+    "A real type check and the pnpm gates once the FND integration step is approved."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch reused, no force push, no push to main, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested correction commit is 155cb5aa24aeeffd556b08dd55da27ef409a5536; the final pushed HEAD including this report and the memory checkpoint is reported in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0. A Git bundle remains available as fallback if the coordinator cannot fetch.",
+  "nextAction": "Wait for coordinator review of CTX-01-002; do not start W1/CTX-02 without a dispatch."
+}

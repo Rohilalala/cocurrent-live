@@ -1,12 +1,12 @@
 {
   "agent": "priyanshu",
   "status": "NOT_STARTED",
-  "ticket": "RUN-01",
+  "ticket": "ANA-01",
   "baseCommit": null,
   "headCommit": null,
   "branch": null,
   "lastCheckpoint": null,
-  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "nextAction": "Read complete first prompt and verify dispatched baseline.",
   "uncommittedPaths": [],
   "blockers": []
 }

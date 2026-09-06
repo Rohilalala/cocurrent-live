@@ -16,11 +16,11 @@ The latest explicit human decision governs product scope. Approved contract file
 - Never overwrite a participant's branch, index or working tree during integration. Verification runs in private storage and constrained containers.
 
 ## Collaboration
-Aditya and Aditya Jee share one machine with separate worktrees, branches, ports, agent sessions and state. Other agents use separate laptop clones. Use coordination/WORKTREES.md. Do not edit the primary checkout in parallel. Never share writable node_modules, .env, runtime databases or session IDs between worktrees.
+Aditya, Aditya Jee and Aditya 2 share one machine with separate worktrees, branches, ports, agent sessions and state. Other agents use separate laptop clones. Use coordination/WORKTREES.md. Do not edit the primary checkout in parallel. Never share writable node_modules, .env, runtime databases or session IDs between worktrees.
 
 Only Aditya edits root manifests, lockfiles, shared schemas, migrations and shared API types during implementation. Other agents send concrete contract-change requests. Each agent edits its own memory/report files only. Coordinator-owned state, dispatch and baseline are authoritative; agents propose updates in their reports.
 
-No remote creation, push, deployment, destructive cleanup, automatic PR merge or external messaging is authorized by this foundation. A later dispatch may authorize an agent-branch push. Local commits of assigned work are permitted; no AI-generated commit trailers. Preserve user changes and checkpoints.
+The user has now explicitly authorized the coordinator to create and publish the public foundation repository at Rohilalala/cocurrent-live. Other remote mutations, deployment, destructive cleanup, automatic PR merge or external messaging are not authorized by this foundation. A later dispatch may authorize an agent-branch push. Local commits of assigned work are permitted; no AI-generated commit trailers. Preserve user changes and checkpoints.
 
 ## Run / test
 Available now: `python3 scripts/validate_pack.py`, `python3 scripts/simulate_graph.py`, `git diff --check`. Full schema check: `python3 scripts/validate_schemas.py` after installing requirements-planning.txt in a virtual environment. Product commands in docs/ENGINEERING.md are required after FND-01; missing commands are not passes.

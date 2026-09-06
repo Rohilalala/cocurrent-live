@@ -1,0 +1,2057 @@
+/**
+ * packages/context suite. Run with Vitest inside the workspace:
+ *
+ *   pnpm --filter @cocurrent/context test
+ *
+ * Behaviour tests drive the PRIVATE selection path (`selectContext`), which
+ * takes no approved reference; the approved boundary (`buildContext`) has its
+ * own section. These tests do the file I/O; the package under test stays pure.
+ */
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import {
+  buildContext,
+  canonicalJson,
+  ContextInputError,
+  selectContext,
+  computeImpact,
+  contextService,
+  diffGraphs,
+  ImpactInputError,
+  parseProposal,
+  pathsRelated,
+  rankOptionalCandidates,
+  RELATION_RULES,
+  validateProposal,
+} from '../src/index.js';
+import type { ApprovedSpecRef, ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.js';
+import { approvedRefProblems, graphContentHash, graphContentPreImage } from '@cocurrent/contracts';
+import {
+  GraphIdentityError,
+  referenceCanonicalJson,
+  referenceGraphIdentity,
+  referenceGraphPreImage,
+} from './graph-hash-reference.js';
+
+const ROOT = join(import.meta.dirname, '../../..');
+
+function readJson(relativePath: string): unknown {
+  return JSON.parse(readFileSync(join(ROOT, relativePath), 'utf8'));
+}
+
+const INDEX = readJson('fixtures/graphs/INDEX.json') as {
+  valid: { file: string; description: string }[];
+  invalid: { file: string; expectedCodes: string[]; description: string }[];
+  source: { id: string; path: string; anchors: string[] };
+};
+
+const EXAMPLE = readJson('specs/examples/requirements.json') as RequirementsGraph;
+const GLOBAL_GRAPH = readJson('fixtures/graphs/valid-account-global.json') as RequirementsGraph;
+
+/** The prepare step supplies source facts; the converter never asserts them. */
+function preparedManifest(): SourceManifest {
+  const bytes = readFileSync(join(ROOT, INDEX.source.path));
+  const anchors = [...readFileSync(join(ROOT, INDEX.source.path), 'utf8').matchAll(/\[([A-Z0-9-]+)\]/g)].map(
+    (match) => match[1] as string,
+  );
+  return {
+    entries: [
+      {
+        id: INDEX.source.id,
+        path: INDEX.source.path,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        anchors: [...new Set(anchors)],
+      },
+    ],
+  };
+}
+
+function codes(diagnostics: { code: string }[]): string[] {
+  return [...new Set(diagnostics.map((diagnostic) => diagnostic.code))].toSorted();
+}
+
+test('relation rules still mirror specs/relations.json', () => {
+  const spec = readJson('specs/relations.json') as {
+    relations: Record<string, { from: string[]; to: string[] }>;
+    acyclicRelations: string[];
+  };
+  assert.deepEqual(RELATION_RULES, spec.relations);
+  assert.deepEqual(spec.acyclicRelations, ['depends_on']);
+});
+
+test('the prepared source manifest matches the declared source record', () => {
+  const manifest = preparedManifest();
+  assert.equal(manifest.entries[0]?.sha256, EXAMPLE.sources[0]?.sha256);
+  assert.deepEqual(manifest.entries[0]?.anchors, INDEX.source.anchors);
+});
+
+test('supplied approved example passes shape and semantic validation', () => {
+  const result = validateProposal(EXAMPLE, null, preparedManifest());
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.valid, true);
+  assert.equal(result.approvable, true);
+  assert.equal(result.sourceVerification, 'verified');
+});
+
+test('global-constraint fixture passes validation', () => {
+  const result = validateProposal(GLOBAL_GRAPH, null, preparedManifest());
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.approvable, true);
+});
+
+test('validation without a prepared manifest is a preview, never approvable', () => {
+  const result = validateProposal(EXAMPLE);
+  assert.equal(result.sourceVerification, 'skipped');
+  assert.equal(result.valid, true, 'structure and graph semantics still hold');
+  assert.equal(result.approvable, false, 'unverified provenance cannot be approvable');
+  assert.deepEqual(codes(result.diagnostics), ['SOURCE_MANIFEST_REQUIRED']);
+});
+
+test('a tampered hash and an invented anchor are not approvable without a manifest', () => {
+  const candidate = structuredClone(EXAMPLE);
+  candidate.sources[0]!.sha256 = '0'.repeat(64);
+  candidate.nodes[0]!.sourceRefs = ['src-account#REQ-INVENTED'];
+  const result = validateProposal(candidate);
+  assert.equal(result.approvable, false);
+  assert.deepEqual(codes(result.diagnostics), ['SOURCE_MANIFEST_REQUIRED']);
+  assert.equal(result.sourceVerification, 'skipped', 'no source verdict is claimed from the document itself');
+});
+
+test('a source absent from the prepared manifest is reported', () => {
+  const manifest = preparedManifest();
+  const result = validateProposal(EXAMPLE, null, { entries: [] });
+  assert.ok(codes(result.diagnostics).includes('SOURCE_NOT_PREPARED'));
+  assert.equal(result.approvable, false);
+  assert.equal(validateProposal(EXAMPLE, null, manifest).approvable, true, 'positive control still approvable');
+});
+
+for (const testCase of INDEX.invalid) {
+  test(`malformed fixture ${testCase.file} reports ${testCase.expectedCodes.join(', ')}`, () => {
+    const graph = readJson(testCase.file);
+    const result = validateProposal(graph, null, preparedManifest());
+    assert.equal(result.valid, false, 'a malformed graph must not validate');
+    assert.equal(result.approvable, false);
+    assert.deepEqual(codes(result.diagnostics), [...testCase.expectedCodes].toSorted());
+    for (const diagnostic of result.diagnostics) {
+      assert.ok(diagnostic.message.length > 0, 'diagnostics must be concrete');
+      assert.ok(diagnostic.path.length > 0 || diagnostic.ids.length > 0, 'diagnostics must locate the defect');
+    }
+  });
+}
+
+test('semantic defects are invisible to shape validation alone', () => {
+  for (const testCase of INDEX.invalid) {
+    const graph = readJson(testCase.file);
+    const shape = parseProposal(graph);
+    if (testCase.expectedCodes.some((code) => code.startsWith('SHAPE_'))) {
+      assert.equal(shape.graph, null, `${testCase.file} must fail the shape boundary`);
+      continue;
+    }
+    assert.notEqual(shape.graph, null, `${testCase.file} is structurally well formed`);
+    assert.deepEqual(shape.diagnostics, [], `${testCase.file} passes shape validation but not semantics`);
+  }
+});
+
+test('a duplicate edge triple and a self edge are rejected', () => {
+  const graph = structuredClone(EXAMPLE);
+  graph.edges.push(structuredClone(graph.edges[0] as (typeof graph.edges)[number]));
+  graph.edges.push({
+    from: 'task.ui',
+    type: 'depends_on',
+    to: 'task.ui',
+    rationale: 'Synthetic negative case.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  // A self depends_on edge is both an invalid endpoint pair and a trivial ordering cycle.
+  // The preview run also reports its own missing prepared source manifest.
+  assert.deepEqual(codes(validateProposal(graph).diagnostics), [
+    'DUPLICATE_EDGE',
+    'SELF_EDGE',
+    'SOURCE_MANIFEST_REQUIRED',
+    'TASK_CYCLE',
+  ]);
+  assert.deepEqual(codes(validateProposal(graph, null, preparedManifest()).diagnostics), [
+    'DUPLICATE_EDGE',
+    'SELF_EDGE',
+    'TASK_CYCLE',
+  ]);
+});
+
+test('source hashes and anchors are checked against the prepared manifest, not the document', () => {
+  const manifest = preparedManifest();
+  const tampered = structuredClone(EXAMPLE);
+  tampered.sources[0]!.sha256 = '0'.repeat(64);
+  assert.ok(codes(validateProposal(tampered, null, manifest).diagnostics).includes('SOURCE_HASH_MISMATCH'));
+
+  const invented = structuredClone(EXAMPLE);
+  invented.nodes[0]!.sourceRefs = ['src-account#REQ-INVENTED'];
+  assert.ok(codes(validateProposal(invented, null, manifest).diagnostics).includes('SOURCE_ANCHOR'));
+});
+
+test('update validation against a previous revision reports itself as unimplemented', () => {
+  const result = validateProposal(EXAMPLE, EXAMPLE, preparedManifest());
+  assert.deepEqual(codes(result.diagnostics), ['UNIMPLEMENTED_UPDATE_VALIDATION']);
+  assert.equal(result.approvable, false);
+});
+
+test('frontend task receives the shared contract, rules and acceptance without the backend plan', () => {
+  const bundle = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  assert.equal(bundle.blocked, false);
+  assert.deepEqual(bundle.mandatoryIds, [
+    'ac.email',
+    'check.email',
+    'cmp.ui',
+    'con.lead',
+    'ctr.email',
+    'req.email',
+    'task.ui',
+  ]);
+  assert.ok(!bundle.mandatoryIds.includes('task.api'), 'the backend task record is not frontend context');
+  assert.ok(!bundle.mandatoryIds.includes('cmp.api'), 'the backend component record is not frontend context');
+
+  const boundary = bundle.contractBoundaries.find((item) => item.contractId === 'ctr.email');
+  assert.deepEqual(boundary?.providerComponentIds, ['cmp.api']);
+  assert.deepEqual(boundary?.providerTaskIds, ['task.api']);
+  assert.deepEqual(boundary?.consumerComponentIds, ['cmp.ui']);
+
+  assert.match(bundle.renderedContext, /PATCH \/account\/email/);
+  assert.match(bundle.renderedContext, /provided by: cmp\.api \(tasks task\.api\)/);
+  assert.match(bundle.renderedContext, /invalid input shows an editable field error/);
+  assert.match(bundle.renderedContext, /profile: account-integration/);
+  assert.ok(!bundle.renderedContext.includes('Validate input and persist account email.'));
+});
+
+test('backend task receives the same contract identity', () => {
+  const bundle = selectContext(EXAMPLE, { taskIds: ['task.api'] });
+  assert.ok(bundle.mandatoryIds.includes('ctr.email'));
+  assert.ok(bundle.mandatoryIds.includes('con.lead'));
+  assert.ok(!bundle.mandatoryIds.includes('task.ui'));
+  assert.equal(
+    bundle.contractBoundaries.find((item) => item.contractId === 'ctr.email')?.consumerTaskIds.join(','),
+    'task.ui',
+  );
+});
+
+test('output is independent of source node and edge order', () => {
+  const shuffled = structuredClone(EXAMPLE);
+  shuffled.nodes = shuffled.nodes.toReversed();
+  shuffled.edges = shuffled.edges.toReversed();
+  const forward = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  const reversed = selectContext(shuffled, { taskIds: ['task.ui'] });
+  assert.deepEqual(reversed, forward);
+  assert.equal(reversed.bundleHash, forward.bundleHash);
+
+  const reorderedIntent = selectContext(EXAMPLE, { taskIds: ['task.api', 'task.ui'] });
+  const canonicalIntent = selectContext(EXAMPLE, { taskIds: ['task.ui', 'task.api'] });
+  assert.equal(reorderedIntent.bundleHash, canonicalIntent.bundleHash);
+});
+
+test('global constraints and approved task order reach both tasks', () => {
+  const frontend = selectContext(GLOBAL_GRAPH, { taskIds: ['task.ui'] });
+  const backend = selectContext(GLOBAL_GRAPH, { taskIds: ['task.api'] });
+  assert.ok(frontend.mandatoryIds.includes('con.audit'));
+  assert.ok(backend.mandatoryIds.includes('con.audit'));
+  assert.match(frontend.renderedContext, /con\.audit .* \[global\]/);
+
+  assert.deepEqual(frontend.prerequisiteTaskIds, ['task.api']);
+  assert.deepEqual(backend.prerequisiteTaskIds, []);
+  assert.ok(!frontend.mandatoryIds.includes('task.api'), 'a prerequisite is reported, not inlined');
+
+  // A decision governing only the backend component stays out of frontend context.
+  assert.ok(backend.mandatoryIds.includes('dec.rest'));
+  assert.ok(!frontend.mandatoryIds.includes('dec.rest'));
+});
+
+test('mandatory content over budget blocks instead of truncating', () => {
+  const full = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  const squeezed = selectContext(EXAMPLE, { taskIds: ['task.ui'] }, { budgetBytes: 200 });
+  assert.equal(squeezed.blocked, true);
+  assert.deepEqual(
+    squeezed.blockedReasons.map((reason) => reason.code),
+    ['CONTEXT_TOO_LARGE'],
+  );
+  assert.equal(squeezed.renderedContext, full.renderedContext, 'no interface or constraint is cut to fit');
+  assert.deepEqual(squeezed.mandatoryIds, full.mandatoryIds);
+  assert.equal(squeezed.renderedBytes, Buffer.byteLength(full.renderedContext, 'utf8'));
+  assert.ok(squeezed.renderedBytes > 200);
+});
+
+test('unknown, non-task and contradictory intent IDs block instead of being accepted', () => {
+  const unknown = selectContext(EXAMPLE, { taskIds: ['task.nope'] });
+  assert.deepEqual(unknown.blockedReasons.map((reason) => reason.code), ['UNKNOWN_TASK_ID']);
+
+  const notATask = selectContext(EXAMPLE, { taskIds: ['req.email'] });
+  assert.deepEqual(notATask.blockedReasons.map((reason) => reason.code), ['NOT_A_TASK']);
+
+  const empty = selectContext(EXAMPLE, { taskIds: [] });
+  assert.deepEqual(empty.blockedReasons.map((reason) => reason.code), ['INVALID_INPUT']);
+
+  const contradictory = selectContext(EXAMPLE, { taskIds: ['task.ui'], requirementIds: ['req.email'], contractIds: ['ctr.other'] });
+  assert.deepEqual(contradictory.blockedReasons.map((reason) => reason.code), ['UNKNOWN_INTENT_ID']);
+
+  const outside = structuredClone(EXAMPLE);
+  outside.nodes.push({
+    id: 'ctr.unrelated',
+    kind: 'contract',
+    title: 'Unrelated contract',
+    description: 'Not connected to the account tasks.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: 'GET /unrelated', checkProfileId: '', acceptanceText: '' },
+  });
+  const claimed = selectContext(outside, { taskIds: ['task.ui'], contractIds: ['ctr.unrelated'] });
+  assert.deepEqual(claimed.blockedReasons.map((reason) => reason.code), ['INTENT_ID_OUTSIDE_CLOSURE']);
+});
+
+test('a consumed contract with no provider blocks the bundle as well as validation', () => {
+  const graph = structuredClone(EXAMPLE);
+  graph.edges = graph.edges.filter((edge) => edge.type !== 'provides');
+  const bundle = selectContext(graph, { taskIds: ['task.ui'] });
+  assert.deepEqual(bundle.blockedReasons.map((reason) => reason.code), ['MISSING_CONTRACT_PROVIDER']);
+  assert.deepEqual(bundle.blockedReasons[0]?.ids, ['ctr.email']);
+});
+
+test('planned paths must stay repository relative', () => {
+  const bundle = selectContext(EXAMPLE, { taskIds: ['task.ui'], plannedPaths: ['../outside/file.ts'] });
+  assert.deepEqual(bundle.blockedReasons.map((reason) => reason.code), ['INVALID_INPUT']);
+});
+
+test('canonical hashing sorts keys, keeps array order and rejects non-integers', () => {
+  assert.equal(canonicalJson({ b: 1, a: [2, 1] }), '{"a":[2,1],"b":1}');
+  // Compatibility change: the shared encoder replaced the local one and raises
+  // CanonicalJsonError instead of TypeError. The refusal itself is unchanged.
+  assert.throws(() => canonicalJson({ ratio: 0.5 }), /only integer numbers may be hashed/);
+});
+
+// --- FIX-01 regressions -----------------------------------------------------
+
+test('a mismatched hash and an invented anchor are caught when a manifest exists', () => {
+  const manifest = preparedManifest();
+  const tampered = structuredClone(EXAMPLE);
+  tampered.sources[0]!.sha256 = '0'.repeat(64);
+  const hashResult = validateProposal(tampered, null, manifest);
+  assert.deepEqual(codes(hashResult.diagnostics), ['SOURCE_HASH_MISMATCH']);
+  assert.equal(hashResult.approvable, false);
+
+  const invented = structuredClone(EXAMPLE);
+  invented.nodes[0]!.sourceRefs = ['src-account#REQ-INVENTED'];
+  const anchorResult = validateProposal(invented, null, manifest);
+  assert.deepEqual(codes(anchorResult.diagnostics), ['SOURCE_ANCHOR']);
+  assert.equal(anchorResult.approvable, false);
+});
+
+test('intent ID fields are validated by kind, not by membership in the closure', () => {
+  const requirementFieldHoldsComponent = selectContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['cmp.ui'],
+  });
+  assert.equal(requirementFieldHoldsComponent.blocked, true);
+  assert.deepEqual(requirementFieldHoldsComponent.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.deepEqual(requirementFieldHoldsComponent.blockedReasons[0]?.ids, ['cmp.ui']);
+  assert.match(requirementFieldHoldsComponent.blockedReasons[0]?.message ?? '', /requirementIds must name requirement records, but cmp\.ui is a component/);
+
+  const contractFieldHoldsRequirement = selectContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    contractIds: ['req.email'],
+  });
+  assert.deepEqual(contractFieldHoldsRequirement.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.match(
+    contractFieldHoldsRequirement.blockedReasons[0]?.message ?? '',
+    /contractIds must name contract records, but req\.email is a requirement/,
+  );
+
+  const bothWrong = selectContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['cmp.ui'],
+    contractIds: ['req.email'],
+  });
+  assert.deepEqual(bothWrong.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.deepEqual(bothWrong.blockedReasons[0]?.ids, ['cmp.ui', 'req.email']);
+});
+
+test('correctly typed intent IDs are accepted, and omitted lists stay optional', () => {
+  const declared = selectContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['req.email'],
+    contractIds: ['ctr.email'],
+  });
+  assert.equal(declared.blocked, false);
+  assert.deepEqual(declared.blockedReasons, []);
+
+  const omitted = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  assert.equal(omitted.blocked, false);
+  assert.equal(declared.bundleHash, omitted.bundleHash, 'declaring the mandatory IDs does not change the bundle');
+});
+
+test('unknown and correctly typed but out-of-closure intent IDs still block', () => {
+  const unknown = selectContext(EXAMPLE, { taskIds: ['task.ui'], contractIds: ['ctr.nope'] });
+  assert.deepEqual(unknown.blockedReasons.map((reason) => reason.code), ['UNKNOWN_INTENT_ID']);
+
+  const wider = structuredClone(EXAMPLE);
+  wider.nodes.push({
+    id: 'req.billing',
+    kind: 'requirement',
+    title: 'Unrelated billing requirement',
+    description: 'Not connected to the account tasks.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  const outside = selectContext(wider, { taskIds: ['task.ui'], requirementIds: ['req.billing'] });
+  assert.deepEqual(outside.blockedReasons.map((reason) => reason.code), ['INTENT_ID_OUTSIDE_CLOSURE']);
+  assert.deepEqual(outside.blockedReasons[0]?.ids, ['req.billing']);
+});
+
+test('planned paths follow the approved repository-relative path policy', () => {
+  const unsafe = [
+    'src\\..\\outside.ts',
+    '/etc/passwd',
+    '../outside/file.ts',
+    'C:/Users/someone/file.ts',
+    `src/${String.fromCharCode(0)}nul.ts`,
+    '',
+  ];
+  for (const path of unsafe) {
+    const bundle = selectContext(EXAMPLE, { taskIds: ['task.ui'], plannedPaths: [path] });
+    assert.deepEqual(
+      bundle.blockedReasons.map((reason) => reason.code),
+      ['INVALID_INPUT'],
+      `expected ${JSON.stringify(path)} to be rejected`,
+    );
+    assert.match(bundle.blockedReasons[0]?.message ?? '', /repository-relative/);
+  }
+
+  const legal = selectContext(EXAMPLE, { taskIds: ['task.ui'], plannedPaths: ['src/ui/email.ts'] });
+  assert.equal(legal.blocked, false, 'a legal relative path is a control, not a defect');
+});
+
+test('a mandatory check description reaches the rendering and changes the hash', () => {
+  const mutated = structuredClone(EXAMPLE);
+  const check = mutated.nodes.find((node) => node.id === 'check.email');
+  assert.ok(check);
+  check.description = 'UNIQUE-VERIFICATION-REQUIREMENT-XYZ: assert the 422 body carries code INVALID_EMAIL and field email.';
+
+  const before = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  const after = selectContext(mutated, { taskIds: ['task.ui'] });
+  assert.ok(after.mandatoryIds.includes('check.email'));
+  assert.match(after.renderedContext, /UNIQUE-VERIFICATION-REQUIREMENT-XYZ/);
+  assert.ok(!before.renderedContext.includes('UNIQUE-VERIFICATION-REQUIREMENT-XYZ'));
+  assert.notEqual(after.bundleHash, before.bundleHash, 'rendered-text changes must move the hash');
+
+  assert.match(after.renderedContext, /check\.email \[must\/automated\] Email integration check/);
+  assert.match(after.renderedContext, /profile: account-integration/);
+  assert.match(after.renderedContext, /covers acceptance: ac\.email/);
+  assert.match(after.renderedContext, /never authorizes a command and never reports a pass/);
+});
+
+test('a check shared by two acceptance criteria is mapped once without duplicated prose', () => {
+  const shared = structuredClone(EXAMPLE);
+  shared.nodes.push({
+    id: 'ac.email.error',
+    kind: 'acceptance',
+    title: 'Invalid email flow',
+    description: 'Second criterion covered by the same profile.',
+    sourceRefs: ['src-account#AC-EMAIL'],
+    paths: [],
+    tags: ['account'],
+    priority: 'must',
+    verification: 'automated',
+    details: { contractText: '', checkProfileId: '', acceptanceText: 'An invalid email returns 422 and stays editable.' },
+  });
+  shared.edges.push(
+    {
+      from: 'req.email',
+      type: 'accepted_by',
+      to: 'ac.email.error',
+      rationale: 'Second approved criterion for the same requirement.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+    {
+      from: 'ac.email.error',
+      type: 'verified_by',
+      to: 'check.email',
+      rationale: 'The same approved profile covers both criteria.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+  );
+
+  const bundle = selectContext(shared, { taskIds: ['task.ui'] });
+  assert.ok(bundle.mandatoryIds.includes('ac.email.error'));
+  const occurrences = bundle.renderedContext.split('Execute trusted fixture profile.').length - 1;
+  assert.equal(occurrences, 1, 'the check description appears once');
+  assert.match(bundle.renderedContext, /covers acceptance: ac\.email, ac\.email\.error/);
+});
+
+test('a larger mandatory description is accounted for at the byte-budget boundary', () => {
+  const mutated = structuredClone(EXAMPLE);
+  const check = mutated.nodes.find((node) => node.id === 'check.email');
+  assert.ok(check);
+  check.description = `${'verification detail '.repeat(40)}end.`;
+
+  const exact = selectContext(mutated, { taskIds: ['task.ui'] });
+  const atBudget = selectContext(mutated, { taskIds: ['task.ui'] }, { budgetBytes: exact.renderedBytes });
+  const underBudget = selectContext(mutated, { taskIds: ['task.ui'] }, { budgetBytes: exact.renderedBytes - 1 });
+
+  assert.equal(exact.renderedBytes, Buffer.byteLength(exact.renderedContext, 'utf8'));
+  assert.ok(exact.renderedContext.includes(check.description), 'the full description is inside the accounted bytes');
+  assert.equal(atBudget.blocked, false, 'exactly at the budget is not over it');
+  assert.equal(underBudget.blocked, true);
+  assert.deepEqual(underBudget.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
+  assert.equal(underBudget.renderedContext, exact.renderedContext, 'still no truncation');
+});
+
+// --- Milestone 2: bounded optional context ----------------------------------
+
+const OPTIONAL_GRAPH = readJson('fixtures/graphs/valid-optional-context.json') as RequirementsGraph;
+const OPTIONAL_INTENT = { taskIds: ['task.ui'] };
+const MANDATORY_ONLY_SET = [
+  'ac.email',
+  'check.email',
+  'cmp.ui',
+  'con.lead',
+  'ctr.email',
+  'req.email',
+  'task.ui',
+];
+
+/** Rendering when the budget forces a blocked mandatory-only result. */
+function mandatoryOnlyText(graph: RequirementsGraph): string {
+  const blocked = selectContext(graph, OPTIONAL_INTENT, { budgetBytes: 1 });
+  assert.equal(blocked.blocked, true);
+  return blocked.renderedContext;
+}
+
+test('every valid fixture still validates with prepared source facts', () => {
+  const manifest = preparedManifest();
+  for (const entry of INDEX.valid) {
+    const result = validateProposal(readJson(entry.file), null, manifest);
+    assert.deepEqual(result.diagnostics, [], `${entry.file} must validate`);
+    assert.equal(result.approvable, true);
+  }
+});
+
+test('optional context never changes the mandatory set or imports counterparts', () => {
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.deepEqual(bundle.mandatoryIds, MANDATORY_ONLY_SET);
+  assert.equal(bundle.blocked, false);
+
+  for (const id of ['cmp.api', 'task.api']) {
+    assert.ok(!bundle.includedIds.includes(id), `${id} must never be optional context`);
+    assert.ok(!bundle.deferredIds.includes(id), `${id} must not even be deferred`);
+  }
+  for (const id of bundle.includedIds) {
+    const kind = OPTIONAL_GRAPH.nodes.find((node) => node.id === id)?.kind;
+    if (!bundle.mandatoryIds.includes(id)) {
+      assert.ok(
+        ['requirement', 'constraint', 'decision', 'acceptance', 'check'].includes(kind ?? ''),
+        `${id} has kind ${kind}, which is not an optional candidate kind`,
+      );
+    }
+  }
+});
+
+test('unrelated and out-of-distance records are excluded, not deferred', () => {
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const reported = [...bundle.includedIds, ...bundle.deferredIds];
+  for (const id of ['req.billing', 'ac.billing', 'con.billing']) {
+    assert.ok(!reported.includes(id), `${id} is a disconnected record and must not be reported at all`);
+  }
+  assert.ok(!reported.includes('req.audit.export'), 'a record three hops away is outside the candidate scope');
+  assert.ok(!bundle.renderedContext.includes('Change billing plan'));
+  assert.ok(!bundle.renderedContext.includes('Export the audit log'));
+});
+
+test('optional ranking follows tag, path, distance and stable ID tie-break', () => {
+  const ranked = rankOptionalCandidates(OPTIONAL_GRAPH, MANDATORY_ONLY_SET);
+  assert.deepEqual(
+    ranked.map((candidate) => [candidate.id, candidate.score, candidate.distance]),
+    [
+      ['req.email.audit', 8, 1],
+      ['ac.audit', 2, 2],
+      ['dec.a11y', 2, 2],
+      ['dec.forms', 2, 2],
+    ],
+  );
+  const top = ranked[0];
+  assert.deepEqual(top?.sharedTags, ['account']);
+  assert.equal(top?.pathRelated, true);
+  // The last three tie on score and distance, so only the ID breaks the tie.
+  assert.deepEqual(ranked.slice(1).map((candidate) => candidate.id), ['ac.audit', 'dec.a11y', 'dec.forms']);
+
+  // Rendering order changed with ctx-render-0.4.0: dec.a11y and dec.forms
+  // govern req.email.audit, so they now render inside its unit as required
+  // rules instead of as later standalone entries. The candidates that head a
+  // unit still appear in ranking order.
+  const rendered = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT).renderedContext;
+  const unitHeads = ['req.email.audit', 'ac.audit'].map((id) => rendered.indexOf(`\n${id} [`));
+  assert.ok(unitHeads.every((position) => position > 0));
+  assert.deepEqual([...unitHeads].toSorted((a, b) => a - b), unitHeads, 'unit heads render in ranking order');
+  assert.ok(
+    rendered.indexOf('required rule dec.a11y') > unitHeads[0]! &&
+      rendered.indexOf('required rule dec.a11y') < unitHeads[1]!,
+    'a governing rule renders inside the unit of the record it governs',
+  );
+});
+
+test('path relatedness supports equality, containment and a trailing wildcard only', () => {
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/frontend/**'), true);
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/frontend/email/Form.ts'), true);
+  assert.equal(pathsRelated('apps/frontend', 'apps/frontend/email/Form.ts'), true);
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/backend/**'), false);
+  assert.equal(pathsRelated('apps/*/email', 'apps/frontend/email'), false, 'inner globs are not interpreted');
+  assert.equal(pathsRelated('apps/front?nd/**', 'apps/frontend/Form.ts'), false);
+  assert.equal(pathsRelated('apps/[a-z]/x', 'apps/a/x'), false);
+  assert.equal(pathsRelated('', 'apps/frontend/**'), false);
+});
+
+test('each rendered optional unit is complete', () => {
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const optionalIds = bundle.includedIds.filter((id) => !bundle.mandatoryIds.includes(id));
+  assert.deepEqual(optionalIds, ['ac.audit', 'dec.a11y', 'dec.forms', 'req.email.audit']);
+  for (const id of optionalIds) {
+    const node = OPTIONAL_GRAPH.nodes.find((candidate) => candidate.id === id);
+    assert.ok(node);
+    assert.ok(bundle.renderedContext.includes(`${id} [${node.priority}/${node.verification}] ${node.title}`));
+    assert.ok(bundle.renderedContext.includes(node.description), `${id} description must be complete`);
+  }
+  // Unit heads carry the relevance line; governing rules carry a required-rule
+  // line with their full text (ctx-render-0.4.0).
+  for (const id of ['req.email.audit', 'ac.audit']) {
+    const kind = OPTIONAL_GRAPH.nodes.find((node) => node.id === id)?.kind;
+    assert.match(bundle.renderedContext, new RegExp(`relevance: kind=${kind} distance=[12] score=\\d+`));
+  }
+  assert.match(bundle.renderedContext, /required rule dec\.a11y \[should\/not_applicable\] Accessible form errors/);
+  assert.match(bundle.renderedContext, /governed by: dec\.a11y, dec\.forms/);
+  assert.match(bundle.renderedContext, /acceptance: After a successful change, the audit list shows actor and timestamp\./);
+  assert.match(bundle.renderedContext, /manual criterion: no automated check can report this as verified\./);
+  assert.match(bundle.renderedContext, /not task seeds, not prerequisites and not authorization to edit anything/);
+});
+
+test('optional selection is independent of node, edge and intent order', () => {
+  const shuffled = structuredClone(OPTIONAL_GRAPH);
+  shuffled.nodes = shuffled.nodes.toReversed();
+  shuffled.edges = shuffled.edges.toReversed();
+  const forward = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const reversed = selectContext(shuffled, OPTIONAL_INTENT);
+  assert.deepEqual(reversed, forward);
+  assert.equal(reversed.bundleHash, forward.bundleHash);
+
+  const tight = Math.floor((forward.renderedBytes + Buffer.byteLength(mandatoryOnlyText(OPTIONAL_GRAPH), 'utf8')) / 2);
+  const forwardTight = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: tight });
+  const reversedTight = selectContext(shuffled, OPTIONAL_INTENT, { budgetBytes: tight });
+  assert.deepEqual(reversedTight, forwardTight, 'a partially deferred bundle is order independent too');
+});
+
+test('an exact byte budget includes every optional record, one byte less defers the last', () => {
+  const full = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.deepEqual(full.deferredIds, []);
+  assert.equal(full.renderedBytes, Buffer.byteLength(full.renderedContext, 'utf8'));
+  assert.ok(full.renderedBytes > full.renderedContext.length, 'the fixture carries multibyte text');
+
+  const exact = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes });
+  assert.equal(exact.blocked, false);
+  assert.deepEqual(exact.includedIds, full.includedIds);
+  assert.deepEqual(exact.deferredIds, []);
+
+  // dec.a11y and dec.forms are governing rules inside the first unit, so the
+  // last unit tried is ac.audit and that is what one byte less defers.
+  const oneLess = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes - 1 });
+  assert.equal(oneLess.blocked, false, 'an optional omission never blocks');
+  assert.deepEqual(oneLess.deferredIds, ['ac.audit'], 'the last unit that did not fit is the one deferred');
+  assert.ok(oneLess.renderedBytes <= full.renderedBytes - 1);
+  assert.match(oneLess.renderedContext, /# DEFERRED RELEVANT RECORDS \(NOT INCLUDED\)/);
+  assert.match(oneLess.renderedContext, /ac\.audit \[acceptance\] Audit entry visible/);
+  assert.ok(
+    !oneLess.renderedContext.includes('the audit list shows actor and timestamp'),
+    'a deferred record contributes a hint, not its prose',
+  );
+  assert.match(oneLess.renderedContext, /no retrieval operation exists yet/);
+  assert.match(oneLess.renderedContext, /データ入力/, 'an included unit keeps its multibyte governing rule');
+});
+
+test('when only mandatory text fits, hints are dropped but deferred IDs are still reported', () => {
+  const mandatoryBytes = Buffer.byteLength(mandatoryOnlyText(OPTIONAL_GRAPH), 'utf8');
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: mandatoryBytes });
+  assert.equal(bundle.blocked, false);
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, ['ac.audit', 'dec.a11y', 'dec.forms', 'req.email.audit']);
+  assert.equal(bundle.renderedBytes, mandatoryBytes, 'no mandatory byte was given up for a hint');
+  assert.ok(!bundle.renderedContext.includes('DEFERRED RELEVANT RECORDS'));
+  assert.match(bundle.renderedContext, /PATCH \/account\/email/);
+});
+
+test('mandatory overflow still blocks with no optional selection at all', () => {
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: 200 });
+  assert.equal(bundle.blocked, true);
+  assert.deepEqual(bundle.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, []);
+  assert.equal(bundle.renderedContext, mandatoryOnlyText(OPTIONAL_GRAPH), 'mandatory text stays complete');
+  assert.match(bundle.renderedContext, /invalid input shows an editable field error/);
+});
+
+test('a graph with no optional candidates renders no optional or deferred section', () => {
+  const bundle = selectContext(EXAMPLE, { taskIds: ['task.ui'] });
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, []);
+  assert.ok(!bundle.renderedContext.includes('OPTIONAL CONTEXT'));
+  assert.ok(!bundle.renderedContext.includes('DEFERRED RELEVANT RECORDS'));
+});
+
+// --- O1: optional records keep their governing rules -------------------------
+
+/** The coordinator's O1 reproduction, built on the committed fixture. */
+function graphWithLongGuardRule(): { graph: RequirementsGraph; ruleId: string; ruleText: string } {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  const source = graph.nodes.find((node) => node.kind === 'constraint');
+  assert.ok(source);
+  const rule = structuredClone(source);
+  rule.id = 'con.audit.guard';
+  rule.tags = [];
+  rule.description = `AUDIT_REQUIRED_RULE: redact addresses before recording them. ${'Required detail. '.repeat(500)}`;
+  graph.nodes.push(rule);
+  const governed = graph.nodes.find((node) => node.id === 'req.email.audit');
+  assert.ok(governed);
+  graph.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: rule.id,
+    rationale: 'Synthetic approved governance case',
+    sourceRefs: governed.sourceRefs,
+  });
+  return { graph, ruleId: rule.id, ruleText: rule.description };
+}
+
+test('O1: an optional record is never rendered without the rule that governs it', () => {
+  const { graph, ruleId, ruleText } = graphWithLongGuardRule();
+  assert.equal(validateProposal(graph, null, preparedManifest()).approvable, true, 'the fixture stays approvable');
+
+  // Sufficient budget: the requirement and its rule arrive together.
+  const roomy = selectContext(graph, OPTIONAL_INTENT);
+  assert.ok(roomy.includedIds.includes('req.email.audit'));
+  assert.ok(roomy.includedIds.includes(ruleId));
+  assert.ok(roomy.renderedContext.includes(ruleText), 'the governing rule text is delivered, not just named');
+  assert.match(roomy.renderedContext, /governed by: .*con\.audit\.guard/);
+
+  // Tight budget: the unit does not fit, so the requirement defers instead of
+  // rendering without its qualification.
+  const tight = selectContext(graph, OPTIONAL_INTENT, { budgetBytes: 4000 });
+  assert.equal(tight.blocked, false, 'an optional omission never blocks');
+  assert.ok(!tight.includedIds.includes('req.email.audit'), 'the dependent record defers with its rule');
+  assert.ok(!tight.includedIds.includes(ruleId));
+  assert.ok(!tight.renderedContext.includes('AUDIT_REQUIRED_RULE'));
+  assert.ok(tight.deferredIds.includes('req.email.audit'));
+  assert.deepEqual(tight.mandatoryIds, MANDATORY_ONLY_SET, 'mandatory selection is untouched');
+  assert.equal(
+    tight.includedIds.some((id) => tight.deferredIds.includes(id)),
+    false,
+    'includedIds and deferredIds stay disjoint',
+  );
+});
+
+test('O1: a governing rule outside the candidate distance limit is still delivered', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.nodes.push(
+    {
+      id: 'req.api.retry',
+      kind: 'requirement',
+      title: 'Retry a failed email write',
+      description: 'The service retries a failed email write once.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+      paths: [],
+      tags: [],
+      priority: 'should',
+      verification: 'not_applicable',
+      details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+    },
+    {
+      id: 'con.retry.window',
+      kind: 'constraint',
+      title: 'Retry window',
+      description: 'RETRY_WINDOW_RULE: a retry may only happen inside the same request window.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+      paths: [],
+      tags: [],
+      priority: 'must',
+      verification: 'not_applicable',
+      details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+    },
+  );
+  graph.edges.push(
+    {
+      from: 'req.api.retry',
+      type: 'affects',
+      to: 'cmp.api',
+      rationale: 'The retry requirement lands in the account service.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+    {
+      from: 'req.api.retry',
+      type: 'governed_by',
+      to: 'con.retry.window',
+      rationale: 'Approved constraint on retry behavior.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+  );
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const ranked = rankOptionalCandidates(graph, MANDATORY_ONLY_SET);
+  const retry = ranked.find((candidate) => candidate.id === 'req.api.retry');
+  assert.equal(retry?.distance, 2, 'the requirement is a distance-2 candidate through cmp.api');
+  assert.ok(
+    !ranked.some((candidate) => candidate.id === 'con.retry.window'),
+    'its rule is three hops away and is not itself a candidate',
+  );
+  assert.deepEqual(retry?.governingIds, ['con.retry.window']);
+
+  const bundle = selectContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('req.api.retry'));
+  assert.ok(bundle.includedIds.includes('con.retry.window'), 'the out-of-range rule is not silently lost');
+  assert.match(bundle.renderedContext, /RETRY_WINDOW_RULE/);
+  // Traversing through cmp.api for distance must not import the component.
+  assert.ok(!bundle.includedIds.includes('cmp.api'));
+  assert.ok(!bundle.includedIds.includes('task.api'));
+});
+
+test('O1: a rule shared by two optional records renders once', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.nodes.push({
+    id: 'req.email.notify',
+    kind: 'requirement',
+    title: 'Notify on email change',
+    description: 'The user receives a notification after an email change.',
+    sourceRefs: ['src-account#REQ-EMAIL'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  graph.edges.push(
+    {
+      from: 'req.email.notify',
+      type: 'accepted_by',
+      to: 'ac.email',
+      rationale: 'The approved criterion also covers the notification path.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+    {
+      from: 'req.email.notify',
+      type: 'governed_by',
+      to: 'dec.forms',
+      rationale: 'The same approved shared-form decision applies.',
+      sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    },
+  );
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const bundle = selectContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('req.email.audit'));
+  assert.ok(bundle.includedIds.includes('req.email.notify'));
+  const ruleText = graph.nodes.find((node) => node.id === 'dec.forms')?.description as string;
+  assert.equal(
+    bundle.renderedContext.split(ruleText).length - 1,
+    1,
+    'the shared rule text renders exactly once',
+  );
+  // Both dependents still name it, so the mapping is not lost by rendering once.
+  assert.equal(bundle.renderedContext.split('governed by: dec.forms').length - 1, 1);
+  assert.match(bundle.renderedContext, /governed by: dec\.a11y, dec\.forms/);
+});
+
+test('O1: a governing rule already in mandatory context is not duplicated', () => {
+  const graph = structuredClone(OPTIONAL_GRAPH);
+  graph.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: 'con.lead',
+    rationale: 'Contract approval also governs the audited change.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.deepEqual(validateProposal(graph, null, preparedManifest()).diagnostics, []);
+
+  const bundle = selectContext(graph, OPTIONAL_INTENT);
+  assert.ok(bundle.mandatoryIds.includes('con.lead'));
+  assert.equal(
+    bundle.renderedContext.split('Only the designated lead approves shared contract changes.').length - 1,
+    1,
+    'the mandatory rule text is not repeated in the optional section',
+  );
+  assert.match(bundle.renderedContext, /governed by: con\.lead, dec\.a11y, dec\.forms/);
+  assert.equal(bundle.includedIds.filter((id) => id === 'con.lead').length, 1);
+});
+
+test('O1: optional records without governance are unaffected', () => {
+  const bundle = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.ok(bundle.includedIds.includes('ac.audit'));
+  const acAudit = rankOptionalCandidates(OPTIONAL_GRAPH, MANDATORY_ONLY_SET).find(
+    (candidate) => candidate.id === 'ac.audit',
+  );
+  assert.deepEqual(acAudit?.governingIds, []);
+  const unitStart = bundle.renderedContext.indexOf('\nac.audit [');
+  const unitText = bundle.renderedContext.slice(unitStart, bundle.renderedContext.indexOf('\nOptional records are'));
+  assert.ok(!unitText.includes('required rule'), 'no governance section is invented for a record with no rules');
+  assert.ok(!unitText.includes('governed by:'));
+});
+
+// --- Isolated revision-impact checkpoint: diff and computeImpact -------------
+
+const IMPACT_PREVIOUS = readJson('fixtures/graphs/impact-base.json') as RequirementsGraph;
+const IMPACT_NEXT_CONTRACT = readJson('fixtures/graphs/impact-next-contract-text.json') as RequirementsGraph;
+const ALL_IMPACT_TASKS = ['task.api', 'task.iso', 'task.ui'];
+const ALL_IMPACT_COMPONENTS = ['cmp.api', 'cmp.iso', 'cmp.ui'];
+
+function withNode(
+  graph: RequirementsGraph,
+  id: string,
+  mutate: (node: RequirementsGraph['nodes'][number]) => void,
+): RequirementsGraph {
+  const copy = structuredClone(graph);
+  const node = copy.nodes.find((candidate) => candidate.id === id);
+  assert.ok(node, `${id} must exist in the fixture`);
+  mutate(node);
+  return copy;
+}
+
+test('the impact fixtures are valid approved-candidate graphs', () => {
+  const manifest = preparedManifest();
+  for (const graph of [IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT]) {
+    assert.deepEqual(validateProposal(graph, null, manifest).diagnostics, []);
+  }
+});
+
+test('identical and reordered graphs produce no impact', () => {
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, IMPACT_PREVIOUS), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+
+  const shuffled = structuredClone(IMPACT_PREVIOUS);
+  shuffled.nodes = shuffled.nodes.toReversed();
+  shuffled.edges = shuffled.edges.toReversed();
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, shuffled).changedIds, []);
+  assert.deepEqual(computeImpact(shuffled, IMPACT_PREVIOUS).affectedTaskIds, []);
+
+  // Object key order must not manufacture a change either.
+  const rekeyed = structuredClone(IMPACT_PREVIOUS);
+  rekeyed.nodes = rekeyed.nodes.map((node) => {
+    const entries = Object.entries(node).toReversed();
+    return Object.fromEntries(entries) as typeof node;
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rekeyed).changedIds, []);
+});
+
+test('set-like fields normalize, prose does not', () => {
+  const reordered = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.tags = node.tags.toReversed();
+    node.sourceRefs = node.sourceRefs.toReversed();
+    node.paths = node.paths.toReversed();
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, reordered).modifiedNodeIds, []);
+
+  const reworded = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.description = `${node.description} Reworded.`;
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, reworded).modifiedNodeIds, ['cmp.ui']);
+
+  const retagged = withNode(IMPACT_PREVIOUS, 'cmp.ui', (node) => {
+    node.tags = [...node.tags, 'new-tag'];
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, retagged).modifiedNodeIds, ['cmp.ui']);
+});
+
+test('a contract text change reaches both sides and nothing else', () => {
+  const diff = diffGraphs(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT);
+  assert.deepEqual(diff.modifiedNodeIds, ['ctr.email']);
+  assert.equal(diff.conservative, false);
+
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT), {
+    changedIds: ['ctr.email'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+});
+
+test('a governing constraint and a governing decision reach only their dependents', () => {
+  const constraintChanged = withNode(IMPACT_PREVIOUS, 'con.lead', (node) => {
+    node.description = 'Only the designated lead approves shared contract changes, and records the approval.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, constraintChanged), {
+    changedIds: ['con.lead'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  // dec.rest governs cmp.api only. Reverse traversal reaches cmp.api and
+  // task.api, and then task.ui because task.ui depends_on task.api: a changed
+  // predecessor reaches its dependents. task.iso stays out.
+  const decisionChanged = withNode(IMPACT_PREVIOUS, 'dec.rest', (node) => {
+    node.description = 'The account boundary uses REST with JSON bodies and no envelope.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, decisionChanged), {
+    changedIds: ['dec.rest'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+});
+
+test('acceptance and check changes reach the implementing tasks', () => {
+  const profileChanged = withNode(IMPACT_PREVIOUS, 'check.email', (node) => {
+    node.details.checkProfileId = 'account-integration-v2';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, profileChanged), {
+    changedIds: ['check.email'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  const acceptanceChanged = withNode(IMPACT_PREVIOUS, 'ac.email', (node) => {
+    node.details.acceptanceText = 'Valid save shows the returned email; invalid input shows an editable field error and keeps focus.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, acceptanceChanged).affectedTaskIds, ['task.api', 'task.ui']);
+});
+
+test('a changed task reaches the tasks that depend on it', () => {
+  // task.ui depends_on task.api in this fixture.
+  const predecessorChanged = withNode(IMPACT_PREVIOUS, 'task.api', (node) => {
+    node.description = 'Implement ctr.email in the account service, including the verified flag.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, predecessorChanged), {
+    changedIds: ['task.api'],
+    affectedTaskIds: ['task.api', 'task.ui'],
+    affectedComponentIds: ['cmp.api', 'cmp.ui'],
+  });
+
+  const dependentChanged = withNode(IMPACT_PREVIOUS, 'task.ui', (node) => {
+    node.description = 'Implement the email form against ctr.email with inline errors.';
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dependentChanged), {
+    changedIds: ['task.ui'],
+    affectedTaskIds: ['task.ui'],
+    affectedComponentIds: ['cmp.ui'],
+  }, 'a successor change does not reach its predecessor');
+});
+
+test('added, removed and repointed edges are visible and seed both endpoints', () => {
+  const rationaleChanged = structuredClone(IMPACT_PREVIOUS);
+  const consumes = rationaleChanged.edges.find(
+    (edge) => edge.from === 'cmp.ui' && edge.type === 'consumes' && edge.to === 'ctr.email',
+  );
+  assert.ok(consumes);
+  consumes.rationale = 'Restated provenance for the same approved consumption.';
+  const rationaleDiff = diffGraphs(IMPACT_PREVIOUS, rationaleChanged);
+  assert.deepEqual(rationaleDiff.modifiedEdges, [{ from: 'cmp.ui', type: 'consumes', to: 'ctr.email' }]);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rationaleChanged).changedIds, ['cmp.ui', 'ctr.email']);
+
+  // Removing the last edge connecting cmp.ui to the contract must not hide the
+  // tasks that depended on it: the union of old and new edges is traversed.
+  const edgeRemoved = structuredClone(IMPACT_PREVIOUS);
+  edgeRemoved.edges = edgeRemoved.edges.filter(
+    (edge) => !(edge.from === 'cmp.ui' && edge.type === 'consumes' && edge.to === 'ctr.email'),
+  );
+  const removedResult = computeImpact(IMPACT_PREVIOUS, edgeRemoved);
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, edgeRemoved).removedEdges, [
+    { from: 'cmp.ui', type: 'consumes', to: 'ctr.email' },
+  ]);
+  assert.deepEqual(removedResult.changedIds, ['cmp.ui', 'ctr.email']);
+  assert.deepEqual(removedResult.affectedTaskIds, ['task.api', 'task.ui']);
+
+  const edgeAdded = structuredClone(IMPACT_PREVIOUS);
+  edgeAdded.edges.push({
+    from: 'cmp.iso',
+    type: 'consumes',
+    to: 'ctr.email',
+    rationale: 'Proposed reuse of the account contract by the isolated component.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const addedResult = computeImpact(IMPACT_PREVIOUS, edgeAdded);
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, edgeAdded).addedEdges, [
+    { from: 'cmp.iso', type: 'consumes', to: 'ctr.email' },
+  ]);
+  assert.deepEqual(addedResult.changedIds, ['cmp.iso', 'ctr.email']);
+  assert.deepEqual(addedResult.affectedTaskIds, ['task.api', 'task.iso', 'task.ui']);
+});
+
+test('removed nodes keep their historical affected identity', () => {
+  const removed = structuredClone(IMPACT_PREVIOUS);
+  removed.nodes = removed.nodes.filter((node) => node.id !== 'task.iso');
+  removed.edges = removed.edges.filter((edge) => edge.from !== 'task.iso');
+  const diff = diffGraphs(IMPACT_PREVIOUS, removed);
+  assert.deepEqual(diff.removedNodeIds, ['task.iso']);
+  assert.deepEqual(diff.removedEdges, [
+    { from: 'task.iso', type: 'affects', to: 'cmp.iso' },
+    { from: 'task.iso', type: 'implements', to: 'req.iso' },
+  ]);
+
+  const result = computeImpact(IMPACT_PREVIOUS, removed);
+  assert.deepEqual(result.changedIds, ['cmp.iso', 'req.iso', 'task.iso']);
+  assert.deepEqual(result.affectedTaskIds, ['task.iso'], 'the removed task is still reported');
+  assert.deepEqual(result.affectedComponentIds, ['cmp.iso']);
+  // Observing a removal is not declaring the retirement authorized.
+  assert.deepEqual(
+    codes(validateProposal(removed, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+
+  const added = structuredClone(IMPACT_PREVIOUS);
+  added.nodes.push({
+    id: 'con.rate',
+    kind: 'constraint',
+    title: 'Rate limit',
+    description: 'Email changes are rate limited.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: ['account'],
+    priority: 'must',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  added.edges.push({
+    from: 'cmp.api',
+    type: 'governed_by',
+    to: 'con.rate',
+    rationale: 'Approved rate-limit constraint on the account service.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const addedResult = computeImpact(IMPACT_PREVIOUS, added);
+  assert.deepEqual(addedResult.changedIds, ['cmp.api', 'con.rate']);
+  // task.ui follows from its approved depends_on task.api edge, not from the
+  // new constraint itself; the isolated control task stays out.
+  assert.deepEqual(addedResult.affectedTaskIds, ['task.api', 'task.ui']);
+  assert.deepEqual(addedResult.affectedComponentIds, ['cmp.api', 'cmp.ui']);
+});
+
+test('global constraint changes fall back to a conservative whole-graph impact', () => {
+  const descriptionChanged = withNode(IMPACT_PREVIOUS, 'con.audit', (node) => {
+    node.description = 'Every account mutation records an audit entry with the actor.';
+  });
+  const diff = diffGraphs(IMPACT_PREVIOUS, descriptionChanged);
+  assert.equal(diff.conservative, true);
+  assert.match(diff.conservativeReasons[0] ?? '', /GLOBAL_CONSTRAINT_CHANGED: con\.audit/);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, descriptionChanged), {
+    changedIds: ['con.audit'],
+    affectedTaskIds: ALL_IMPACT_TASKS,
+    affectedComponentIds: ALL_IMPACT_COMPONENTS,
+  });
+
+  // Dropping the global tag is itself a global-scope change.
+  const tagRemoved = withNode(IMPACT_PREVIOUS, 'con.audit', (node) => {
+    node.tags = node.tags.filter((tag) => tag !== 'global');
+  });
+  assert.equal(diffGraphs(IMPACT_PREVIOUS, tagRemoved).conservative, true);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, tagRemoved).affectedTaskIds, ALL_IMPACT_TASKS);
+
+  const globalAdded = structuredClone(IMPACT_PREVIOUS);
+  globalAdded.nodes.push({
+    id: 'con.retention',
+    kind: 'constraint',
+    title: 'Retention window',
+    description: 'Audit records are kept for one year.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: ['global'],
+    priority: 'must',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, globalAdded), {
+    changedIds: ['con.retention'],
+    affectedTaskIds: ALL_IMPACT_TASKS,
+    affectedComponentIds: ALL_IMPACT_COMPONENTS,
+  });
+});
+
+test('graph-wide metadata changes are conservative, never a precise unaffected answer', () => {
+  const sourceChanged = structuredClone(IMPACT_PREVIOUS);
+  sourceChanged.sources[0]!.sha256 = 'a'.repeat(64);
+  const sourceDiff = diffGraphs(IMPACT_PREVIOUS, sourceChanged);
+  assert.deepEqual(sourceDiff.changedMetadata, ['sources']);
+  assert.equal(sourceDiff.conservative, true);
+  const sourceImpact = computeImpact(IMPACT_PREVIOUS, sourceChanged);
+  assert.deepEqual(sourceImpact.changedIds, [], 'no node or edge changed');
+  assert.deepEqual(sourceImpact.affectedTaskIds, ALL_IMPACT_TASKS);
+  assert.deepEqual(sourceImpact.affectedComponentIds, ALL_IMPACT_COMPONENTS);
+
+  const questionAdded = structuredClone(IMPACT_PREVIOUS);
+  questionAdded.openQuestions.push({
+    id: 'q.verified',
+    question: 'Does the 200 response include a verified flag?',
+    blocking: true,
+    affectedIds: ['ctr.email'],
+  });
+  assert.deepEqual(diffGraphs(IMPACT_PREVIOUS, questionAdded).changedMetadata, ['openQuestions']);
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, questionAdded).affectedTaskIds, ALL_IMPACT_TASKS);
+
+  // A baseRevision difference alone is a proposal marker, not a content change.
+  const rebased = structuredClone(IMPACT_PREVIOUS);
+  rebased.baseRevision = IMPACT_PREVIOUS.baseRevision + 1;
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rebased), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+});
+
+test('impact is order independent and leaves both inputs unchanged', () => {
+  const before = canonicalJson(IMPACT_PREVIOUS as never);
+  const beforeNext = canonicalJson(IMPACT_NEXT_CONTRACT as never);
+
+  const shuffledPrevious = structuredClone(IMPACT_PREVIOUS);
+  shuffledPrevious.nodes = shuffledPrevious.nodes.toReversed();
+  shuffledPrevious.edges = shuffledPrevious.edges.toReversed();
+  const shuffledNext = structuredClone(IMPACT_NEXT_CONTRACT);
+  shuffledNext.nodes = shuffledNext.nodes.toReversed();
+  shuffledNext.edges = shuffledNext.edges.toReversed();
+
+  assert.deepEqual(
+    computeImpact(shuffledPrevious, shuffledNext),
+    computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+  );
+  assert.deepEqual(diffGraphs(shuffledPrevious, shuffledNext), diffGraphs(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT));
+
+  assert.equal(canonicalJson(IMPACT_PREVIOUS as never), before, 'previous input is not mutated');
+  assert.equal(canonicalJson(IMPACT_NEXT_CONTRACT as never), beforeNext, 'next input is not mutated');
+});
+
+test('malformed and cross-project inputs are refused, not answered with empty impact', () => {
+  const malformed = { ...structuredClone(IMPACT_PREVIOUS), approved: true } as unknown as RequirementsGraph;
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, malformed),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'INVALID_INPUT',
+  );
+  assert.throws(
+    () => computeImpact(malformed, IMPACT_PREVIOUS),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'INVALID_INPUT',
+  );
+
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'some-other-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+
+  // A semantically invalid but structurally sound proposal may still be analysed.
+  const dangling = structuredClone(IMPACT_PREVIOUS);
+  dangling.edges.push({
+    from: 'cmp.ui',
+    type: 'consumes',
+    to: 'ctr.missing',
+    rationale: 'Cites a contract that was never declared.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.ok(codes(validateProposal(dangling, null, preparedManifest()).diagnostics).includes('DANGLING_EDGE'));
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dangling).changedIds, ['cmp.ui', 'ctr.missing']);
+});
+
+test('computeImpact is reachable through the provisional service object', () => {
+  assert.equal(typeof contextService.computeImpact, 'function');
+  assert.deepEqual(
+    contextService.computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+    computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
+  );
+  // Diff and impact do not unlock update approval.
+  assert.deepEqual(
+    codes(contextService.validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+});
+
+// --- IMP1: impact covers the context actually delivered ----------------------
+
+/** Tasks and components reported for a description-only edit of one record. */
+function impactOfDescriptionEdit(graph: RequirementsGraph, id: string): ImpactResult {
+  const next = withNode(graph, id, (node) => {
+    node.description = `${node.description} IMPACT_REVIEW_CHANGE`;
+  });
+  return computeImpact(graph, next);
+}
+
+test('IMP1: a change to any delivered record marks the receiving task affected', () => {
+  for (const id of ['req.email.audit', 'dec.forms', 'ac.audit']) {
+    const before = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+    const next = withNode(OPTIONAL_GRAPH, id, (node) => {
+      node.description = `${node.description} IMPACT_REVIEW_CHANGE`;
+    });
+    const after = selectContext(next, OPTIONAL_INTENT);
+
+    assert.equal(validateProposal(next, null, preparedManifest()).approvable, true, `${id} stays approvable`);
+    assert.ok(before.includedIds.includes(id), `${id} is delivered to task.ui today`);
+    assert.notEqual(after.bundleHash, before.bundleHash, `${id} changes task.ui's bundle`);
+
+    const impact = computeImpact(OPTIONAL_GRAPH, next);
+    assert.deepEqual(impact.changedIds, [id]);
+    assert.ok(impact.affectedTaskIds.includes('task.ui'), `${id} must reach task.ui`);
+    assert.ok(impact.affectedComponentIds.includes('cmp.ui'));
+  }
+});
+
+test('IMP1: a selection-membership change with no inverse path still reaches the task', () => {
+  // ac.audit has no inverse path to any task: the only records pointing at it
+  // are requirements that nothing implements. Retagging it changes the ranking
+  // inputs and the rendered relevance line, so the delivered bundle changes and
+  // the receiving task must be reported.
+  const retagged = withNode(OPTIONAL_GRAPH, 'ac.audit', (node) => {
+    node.tags = ['audit', 'account'];
+  });
+  const before = selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const after = selectContext(retagged, OPTIONAL_INTENT);
+  assert.notEqual(after.bundleHash, before.bundleHash);
+
+  const impact = computeImpact(OPTIONAL_GRAPH, retagged);
+  assert.deepEqual(impact.changedIds, ['ac.audit']);
+  assert.ok(impact.affectedTaskIds.includes('task.ui'));
+
+  // A new candidate that changes what the bundle offers is reported too.
+  const widened = structuredClone(OPTIONAL_GRAPH);
+  widened.nodes.push({
+    id: 'dec.copy',
+    kind: 'decision',
+    title: 'Shared copy deck',
+    description: 'Account form copy comes from the shared deck.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  widened.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: 'dec.copy',
+    rationale: 'Approved copy decision for the audited change.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const widenedImpact = computeImpact(OPTIONAL_GRAPH, widened);
+  assert.ok(widenedImpact.affectedTaskIds.includes('task.ui'));
+  assert.ok(selectContext(widened, OPTIONAL_INTENT).includedIds.includes('dec.copy'));
+});
+
+test('IMP1: a removed delivered record is found through the old relationships', () => {
+  const removed = structuredClone(OPTIONAL_GRAPH);
+  removed.nodes = removed.nodes.filter((node) => node.id !== 'ac.audit');
+  removed.edges = removed.edges.filter((edge) => edge.to !== 'ac.audit' && edge.from !== 'ac.audit');
+  assert.ok(selectContext(OPTIONAL_GRAPH, OPTIONAL_INTENT).includedIds.includes('ac.audit'));
+
+  const impact = computeImpact(OPTIONAL_GRAPH, removed);
+  assert.ok(impact.changedIds.includes('ac.audit'));
+  assert.ok(impact.affectedTaskIds.includes('task.ui'), 'the old delivery still counts');
+});
+
+test('IMP1: an unrelated record leaves every task unaffected', () => {
+  const impact = impactOfDescriptionEdit(OPTIONAL_GRAPH, 'req.billing');
+  assert.deepEqual(impact.changedIds, ['req.billing']);
+  assert.deepEqual(impact.affectedTaskIds, [], 'the disconnected billing island reaches no task');
+  assert.deepEqual(impact.affectedComponentIds, []);
+
+  // The same control on the impact fixtures: the isolated task stays out.
+  const contract = computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT);
+  assert.ok(!contract.affectedTaskIds.includes('task.iso'));
+  assert.ok(!contract.affectedComponentIds.includes('cmp.iso'));
+});
+
+// --- IMP2: ambiguous or reused identities are refused, never resolved by order
+
+function withContractTwin(
+  source: RequirementsGraph,
+  mutate?: (twin: RequirementsGraph['nodes'][number]) => void,
+): RequirementsGraph {
+  const copy = structuredClone(source);
+  const twin = structuredClone(copy.nodes.find((node) => node.id === 'ctr.email') as RequirementsGraph['nodes'][number]);
+  mutate?.(twin);
+  copy.nodes.push(twin);
+  return copy;
+}
+
+function isAmbiguousIdentity(error: unknown, fragment: string): boolean {
+  return (
+    error instanceof ImpactInputError &&
+    error.code === 'AMBIGUOUS_IDENTITY' &&
+    error.message.includes(fragment)
+  );
+}
+
+test('IMP2: duplicate node IDs are refused on either input and in either order', () => {
+  const withTwin = withContractTwin;
+  const conflicting = withTwin(IMPACT_PREVIOUS, (twin) => {
+    twin.description = `${twin.description} duplicate changed`;
+  });
+  const reversed = structuredClone(conflicting);
+  reversed.nodes = reversed.nodes.toReversed();
+  const identical = withTwin(IMPACT_PREVIOUS);
+
+  const ambiguous = (error: unknown): boolean => isAmbiguousIdentity(error, 'ctr.email');
+
+  for (const graph of [conflicting, reversed, identical]) {
+    assert.throws(() => computeImpact(IMPACT_PREVIOUS, graph), ambiguous);
+    assert.throws(() => computeImpact(graph, IMPACT_PREVIOUS), ambiguous, 'the previous input is checked too');
+    assert.throws(() => diffGraphs(IMPACT_PREVIOUS, graph), ambiguous);
+  }
+});
+
+test('IMP2: duplicate edge triples are refused whatever their rationale or order', () => {
+  const withDuplicateEdge = (rationale?: string): RequirementsGraph => {
+    const copy = structuredClone(IMPACT_PREVIOUS);
+    const first = structuredClone(copy.edges[0] as RequirementsGraph['edges'][number]);
+    if (rationale) first.rationale = rationale;
+    copy.edges.push(first);
+    return copy;
+  };
+  const different = withDuplicateEdge('different duplicated rationale');
+  const reversed = structuredClone(different);
+  reversed.edges = reversed.edges.toReversed();
+  const identical = withDuplicateEdge();
+  const provenanceVariant = withDuplicateEdge();
+  (provenanceVariant.edges.at(-1) as RequirementsGraph['edges'][number]).sourceRefs = ['src-account#AC-EMAIL'];
+
+  const ambiguous = (error: unknown): boolean => isAmbiguousIdentity(error, 'implements');
+
+  for (const graph of [different, reversed, identical, provenanceVariant]) {
+    assert.throws(() => computeImpact(IMPACT_PREVIOUS, graph), ambiguous);
+    assert.throws(() => computeImpact(graph, IMPACT_PREVIOUS), ambiguous);
+  }
+});
+
+test('IMP2: an ID that changes kind keeps both classifications', () => {
+  const becameRequirement = withNode(IMPACT_PREVIOUS, 'task.iso', (node) => {
+    node.kind = 'requirement';
+  });
+  const forward = computeImpact(IMPACT_PREVIOUS, becameRequirement);
+  assert.deepEqual(forward.changedIds, ['task.iso']);
+  assert.deepEqual(forward.affectedTaskIds, ['task.iso'], 'the historical task identity is not dropped');
+  assert.deepEqual(forward.affectedComponentIds, ['cmp.iso']);
+
+  // The same holds when the kind arrives rather than disappears.
+  const backward = computeImpact(becameRequirement, IMPACT_PREVIOUS);
+  assert.deepEqual(backward.affectedTaskIds, ['task.iso']);
+  assert.deepEqual(backward.affectedComponentIds, ['cmp.iso']);
+
+  const componentReplaced = withNode(IMPACT_PREVIOUS, 'cmp.iso', (node) => {
+    node.kind = 'contract';
+    node.details.contractText = 'Proposed contract text for the reused identity.';
+  });
+  assert.ok(computeImpact(IMPACT_PREVIOUS, componentReplaced).affectedComponentIds.includes('cmp.iso'));
+});
+
+test('IMP2: unique graphs with other semantic defects are still analysable', () => {
+  const dangling = structuredClone(IMPACT_PREVIOUS);
+  dangling.edges.push({
+    from: 'cmp.ui',
+    type: 'consumes',
+    to: 'ctr.absent',
+    rationale: 'Cites a contract that was never declared.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.ok(codes(validateProposal(dangling, null, preparedManifest()).diagnostics).includes('DANGLING_EDGE'));
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dangling).changedIds, ['cmp.ui', 'ctr.absent']);
+
+  // Permutation invariance and the earlier guards still hold after the change.
+  const permuted = structuredClone(IMPACT_PREVIOUS);
+  permuted.nodes = permuted.nodes.toReversed();
+  permuted.edges = permuted.edges.toReversed();
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, permuted), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'another-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+  // Impact never unlocks update approval.
+  assert.deepEqual(
+    codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+});
+
+// --- Interface review compatibility rows (CTX-01-007) ------------------------
+
+interface CompatRow {
+  id: string;
+  scenario: string;
+  status: 'executable_now' | 'pending_adoption' | 'pending_named_decision';
+  input?: Record<string, unknown>;
+  expected?: Record<string, unknown>;
+  expectedAfterAdoption?: string;
+  owner?: string;
+}
+
+const COMPAT = readJson('fixtures/graphs/interface-compat.json') as {
+  rows: CompatRow[];
+  graphIdentity: {
+    status: string;
+    vectors: {
+      graph: string;
+      sha256: string;
+      preImageBytes: number;
+      wrongOrderingControl?: { sha256: string; method: string; note: string };
+    }[];
+  };
+};
+
+test('every compatibility row is either executable here or explicitly pending', () => {
+  const ids = COMPAT.rows.map((row) => row.id);
+  assert.deepEqual([...new Set(ids)], ids, 'row IDs are unique');
+  for (const row of COMPAT.rows) {
+    if (row.status === 'executable_now') {
+      assert.ok(row.expected, `${row.id} must state a literal expectation`);
+      continue;
+    }
+    // A pending row documents who will refuse and why. It is never asserted as
+    // passing here: an unimplemented signature or shared boundary is a pending
+    // test, not a mock pass.
+    assert.ok(row.expectedAfterAdoption, `${row.id} must say what the future boundary does`);
+    assert.ok(row.owner, `${row.id} must name the owner of that refusal`);
+  }
+});
+
+test('executable compatibility rows match the current core exactly', () => {
+  const row = (id: string): CompatRow => {
+    const found = COMPAT.rows.find((candidate) => candidate.id === id);
+    assert.ok(found, `row ${id} must exist`);
+    return found;
+  };
+
+  const match = row('match').expected as Record<string, unknown>;
+  const bundle = selectContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] });
+  assert.equal(bundle.blocked, match.blocked);
+  assert.deepEqual(bundle.mandatoryIds, match.mandatoryIds);
+  assert.deepEqual(bundle.includedIds, match.includedIds);
+  assert.deepEqual(bundle.deferredIds, match.deferredIds);
+  assert.deepEqual(bundle.prerequisiteTaskIds, match.prerequisiteTaskIds);
+  assert.deepEqual(bundle.contractBoundaries, match.contractBoundaries);
+  assert.equal(bundle.renderingVersion, match.renderingVersion);
+  assert.equal(bundle.budgetBytes, match.budgetBytes);
+  // The private selection path carries no revision at all; only the approved
+  // entry point stamps one, and it comes from ApprovedSpecRef.specRevision.
+  assert.equal(bundle.revision, null);
+
+  const proposalRow = row('proposal-base-versus-approved-revision').expected as Record<string, unknown>;
+  assert.equal(proposalRow.bundleRevisionSource, 'approvedRef.specRevision');
+  const rebased = structuredClone(IMPACT_PREVIOUS);
+  rebased.baseRevision = IMPACT_PREVIOUS.baseRevision + 5;
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rebased), proposalRow.impactOfBaseRevisionOnlyChange);
+
+  const overflowRow = row('context-overflow').expected as Record<string, unknown>;
+  const squeezed = selectContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] }, { budgetBytes: 200 });
+  assert.equal(squeezed.blocked, overflowRow.blocked);
+  assert.deepEqual(squeezed.blockedReasons.map((reason) => reason.code), overflowRow.blockedReasonCodes);
+  assert.equal(squeezed.renderedContext, mandatoryOnlyText(IMPACT_PREVIOUS), 'mandatory text is complete');
+
+  const prerequisiteRow = row('unsatisfied-prerequisite').expected as Record<string, unknown>;
+  assert.deepEqual(bundle.prerequisiteTaskIds, prerequisiteRow.prerequisiteTaskIds);
+  assert.equal(bundle.blocked, prerequisiteRow.blocked);
+
+  // The cross-project rule already exists at the diff boundary today.
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'another-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+});
+
+// Graph content identity, version 1 (Coordinator 1 decision). The reference
+// implementation lives in test/graph-hash-reference.ts and is TEST ONLY: the
+// production helper and shared canonicalizer are Aditya's.
+const IDENTITY = COMPAT.graphIdentity;
+
+test('both graph-identity vectors reproduce their literal byte length and digest', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    const identity = referenceGraphIdentity(graph as never);
+    assert.equal(identity.preImageBytes, vector.preImageBytes, `${vector.graph} pre-image bytes`);
+    assert.equal(identity.sha256, vector.sha256, `${vector.graph} digest`);
+    assert.match(identity.sha256, /^[a-f0-9]{64}$/);
+    // No wrapper field, version prefix or trailing newline, and baseRevision is
+    // the only excluded top-level field.
+    assert.ok(identity.preImage.startsWith('{"assumptions"'), 'canonical object, no wrapper');
+    assert.ok(!identity.preImage.endsWith('\n'));
+    assert.ok(!identity.preImage.includes('"baseRevision"'));
+    for (const field of ['schemaVersion', 'projectId', 'sources', 'nodes', 'edges', 'retiredIds', 'openQuestions']) {
+      assert.ok(identity.preImage.includes(`"${field}"`), `${field} is content and stays in the pre-image`);
+    }
+  }
+});
+
+test('the populated vector actually exercises the metadata and Unicode rules', () => {
+  const graph = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  assert.ok(graph.sources.length >= 3);
+  assert.ok(graph.retiredIds.length >= 2);
+  assert.equal(graph.openQuestions.length, 2);
+  assert.equal(graph.assumptions.length, 2);
+  for (const item of [...graph.openQuestions, ...graph.assumptions]) {
+    assert.ok(item.affectedIds.length >= 2, `${item.id} needs at least two affectedIds`);
+  }
+  assert.ok(graph.openQuestions.some((question) => question.blocking));
+  assert.ok(graph.assumptions.every((assumption) => assumption.requiresLeadReview === true));
+  // Both characters must sit in the SAME set-semantic array, or the per-array
+  // comparator is never asked to compare them (finding H1).
+  const together = graph.nodes.find(
+    (node) => node.tags.includes('\u{1F600}') && node.tags.includes('\uFFFD'),
+  );
+  assert.ok(together, 'one node must carry both U+1F600 and U+FFFD in its tags');
+  assert.equal(together.id, 'req.export');
+  // U+FFFD sorts before U+1F600 by code point and after it by UTF-16 code unit,
+  // which is exactly the discrimination the decision's ordering rule needs.
+  assert.ok('\uFFFD'.codePointAt(0)! < '\u{1F600}'.codePointAt(0)!);
+  assert.deepEqual(['\u{1F600}', '\uFFFD'].toSorted(), ['\u{1F600}', '\uFFFD'], 'default sort disagrees');
+  assert.ok(graph.nodes.some((node) => node.paths.length >= 2 && node.sourceRefs.length >= 2));
+  assert.ok(graph.edges.some((edge) => edge.sourceRefs.length >= 2));
+  // Synthetic: no human approved it and its sources are not real documents.
+  assert.equal(graph.projectId, 'hash-vector-populated');
+});
+
+test('full re-normalization is order independent across every declared set array', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    // A complete second call on an independently modified object: every array
+    // the decision declares as a set is reversed, including nested affectedIds,
+    // and baseRevision is changed on its own.
+    const shuffled = structuredClone(graph);
+    shuffled.nodes = shuffled.nodes.toReversed();
+    shuffled.edges = shuffled.edges.toReversed();
+    shuffled.sources = shuffled.sources.toReversed();
+    shuffled.openQuestions = shuffled.openQuestions.toReversed();
+    shuffled.assumptions = shuffled.assumptions.toReversed();
+    shuffled.retiredIds = shuffled.retiredIds.toReversed();
+    shuffled.baseRevision = graph.baseRevision + 11;
+    for (const node of shuffled.nodes) {
+      node.paths = node.paths.toReversed();
+      node.tags = node.tags.toReversed();
+      node.sourceRefs = node.sourceRefs.toReversed();
+    }
+    for (const edge of shuffled.edges) edge.sourceRefs = edge.sourceRefs.toReversed();
+    for (const item of [...shuffled.openQuestions, ...shuffled.assumptions]) item.affectedIds = item.affectedIds.toReversed();
+
+    const identity = referenceGraphIdentity(shuffled as never);
+    assert.equal(identity.sha256, vector.sha256, `${vector.graph} survives a full reordering`);
+    assert.equal(identity.preImageBytes, vector.preImageBytes);
+  }
+});
+
+test('a wrong (UTF-16) tag ordering changes the digest', () => {
+  const vector = IDENTITY.vectors.find((candidate) => candidate.graph.endsWith('hash-vector-populated.json'));
+  assert.ok(vector?.wrongOrderingControl, 'the wrong-ordering control must be recorded');
+  const graph = readJson(vector.graph) as RequirementsGraph;
+
+  // Both characters live in one node's tags, so the per-array comparator is
+  // actually asked to compare them (finding H1: with them in separate arrays a
+  // broken comparator produced the same golden digest).
+  const node = graph.nodes.find((candidate) => candidate.id === 'req.export');
+  assert.ok(node?.tags.includes('\u{1F600}') && node.tags.includes('\uFFFD'));
+
+  const correct = referenceGraphIdentity(graph as never);
+  assert.equal(correct.sha256, vector.sha256);
+
+  // Substitute the wrong ordering INTO already-normalized content and encode it
+  // without re-running the normalizer, so the digest reflects that ordering.
+  const preImage = referenceGraphPreImage(graph as never) as { nodes: { tags: string[] }[] };
+  for (const entry of preImage.nodes) entry.tags = [...entry.tags].toSorted();
+  const wrongDigest = createHash('sha256')
+    .update(referenceCanonicalJson(preImage), 'utf8')
+    .digest('hex');
+  assert.notEqual(wrongDigest, correct.sha256, 'a UTF-16 ordering must not reproduce the golden digest');
+  assert.equal(wrongDigest, vector.wrongOrderingControl.sha256);
+
+  // The same array reversed in the source graph still normalizes to the golden
+  // digest, so the control discriminates ordering rather than input order.
+  const reversed = structuredClone(graph);
+  const reversedNode = reversed.nodes.find((candidate) => candidate.id === 'req.export');
+  reversedNode?.tags.reverse();
+  assert.equal(referenceGraphIdentity(reversed as never).sha256, vector.sha256);
+});
+
+test('duplicates and malformed strings are refused, never repaired into the original digest', () => {
+  const base = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const refuses = (mutate: (graph: RequirementsGraph) => void, code: string, label: string): void => {
+    const graph = structuredClone(base);
+    mutate(graph);
+    assert.throws(
+      () => referenceGraphIdentity(graph as never),
+      (error: unknown) => error instanceof GraphIdentityError && error.code === code,
+      label,
+    );
+  };
+
+  refuses((g) => g.nodes.push(structuredClone(g.nodes[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate node id');
+  refuses((g) => g.sources.push(structuredClone(g.sources[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate source id');
+  refuses((g) => g.openQuestions.push(structuredClone(g.openQuestions[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate question id');
+  refuses((g) => g.assumptions.push(structuredClone(g.assumptions[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate assumption id');
+  refuses((g) => g.edges.push(structuredClone(g.edges[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate edge triple');
+  refuses((g) => {
+    const node = g.nodes.find((candidate) => candidate.tags.length > 0);
+    node?.tags.push(node.tags[0] as string);
+  }, 'DUPLICATE_SET_ITEM', 'duplicate tag');
+  refuses((g) => g.retiredIds.push(g.retiredIds[0] as string), 'DUPLICATE_SET_ITEM', 'duplicate retired id');
+  refuses((g) => {
+    const question = g.openQuestions[0];
+    question?.affectedIds.push(question.affectedIds[0] as string);
+  }, 'DUPLICATE_SET_ITEM', 'duplicate affectedId');
+  refuses((g) => {
+    const node = g.nodes[0];
+    if (node) node.description = `${node.description} \uD800`;
+  }, 'MALFORMED_STRING', 'lone surrogate');
+
+  // These are INPUT REFUSAL controls, not content-identity controls: a refused
+  // graph has no digest at all, so it can never collide with the vector.
+  const clean = referenceGraphIdentity(base as never);
+  assert.equal(clean.sha256, '103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b');
+});
+
+test('every real content edit changes the digest', () => {
+  const base = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const baseline = referenceGraphIdentity(base as never).sha256;
+  const changes: [string, (graph: RequirementsGraph) => void][] = [
+    ['projectId', (g) => { g.projectId = 'hash-vector-populated-2'; }],
+    ['source hash', (g) => { (g.sources[0] as { sha256: string }).sha256 = 'b'.repeat(64); }],
+    ['source path', (g) => { (g.sources[0] as { path: string }).path = 'fixtures/sources/moved.md'; }],
+    ['node description', (g) => { const n = g.nodes[0]; if (n) n.description = `${n.description} Extra sentence.`; }],
+    ['node details', (g) => { const n = g.nodes.find((c) => c.kind === 'contract'); if (n) n.details.contractText = `${n.details.contractText} Extra clause.`; }],
+    ['check profile', (g) => { const n = g.nodes.find((c) => c.kind === 'check'); if (n) n.details.checkProfileId = 'export-integration-v2'; }],
+    ['node tag membership', (g) => { g.nodes[0]?.tags.push('added-tag'); }],
+    ['edge rationale', (g) => { const e = g.edges[0]; if (e) e.rationale = `${e.rationale} Restated.`; }],
+    ['edge provenance', (g) => { g.edges[0]?.sourceRefs.push('src-security#SEC-EXPORT'); }],
+    ['question blocking', (g) => { const q = g.openQuestions[0]; if (q) q.blocking = !q.blocking; }],
+    ['question text', (g) => { const q = g.openQuestions[0]; if (q) q.question = `${q.question} Please confirm.`; }],
+    ['question affectedIds', (g) => { g.openQuestions[1]?.affectedIds.push('req.export'); }],
+    ['assumption text', (g) => { const a = g.assumptions[0]; if (a) a.text = `${a.text} Reviewed.`; }],
+    ['assumption affectedIds', (g) => { g.assumptions[0]?.affectedIds.push('req.export'); }],
+    ['retirement membership', (g) => { g.retiredIds.push('ac.legacy.export'); }],
+  ];
+  const digests = new Map<string, string>();
+  for (const [label, mutate] of changes) {
+    const graph = structuredClone(base);
+    mutate(graph);
+    const digest = referenceGraphIdentity(graph as never).sha256;
+    assert.notEqual(digest, baseline, `${label} must change the digest`);
+    digests.set(label, digest);
+  }
+  assert.equal(new Set(digests.values()).size, changes.length, 'distinct edits give distinct digests');
+
+  // baseRevision alone is excluded content: same digest, deliberately.
+  const rebased = structuredClone(base);
+  rebased.baseRevision = base.baseRevision + 9;
+  assert.equal(referenceGraphIdentity(rebased as never).sha256, baseline);
+});
+
+test('normalization never mutates its input', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    const before = JSON.stringify(graph);
+    referenceGraphIdentity(graph as never);
+    assert.equal(JSON.stringify(graph), before, `${vector.graph} is untouched`);
+  }
+});
+
+test('graph identity is not approval, proposal identity or an approved revision', () => {
+  const graph = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const identity = referenceGraphIdentity(graph as never);
+
+  // Same content, different proposal base: identical content identity. The
+  // approved revision number and proposal identity are separate facts the
+  // server binds; graphHash never substitutes for either.
+  const rebased = structuredClone(graph);
+  rebased.baseRevision = graph.baseRevision + 1;
+  assert.equal(referenceGraphIdentity(rebased as never).sha256, identity.sha256);
+
+  // Hashability says nothing about semantic validity or approval: this graph
+  // has a blocking open question and unverified synthetic sources.
+  const result = validateProposal(graph);
+  assert.equal(result.approvable, false);
+  assert.ok(codes(result.diagnostics).includes('BLOCKING_QUESTION'));
+  assert.equal(result.sourceVerification, 'skipped');
+
+  // And the decided boundary still leaves updates unapprovable.
+  assert.deepEqual(
+    codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+});
+
+test('the status vocabulary is documented and every row uses it', () => {
+  const vocabulary = Object.keys(
+    (COMPAT as unknown as { statusVocabulary: Record<string, string> }).statusVocabulary,
+  );
+  assert.ok(vocabulary.includes('policy_decided_implementation_pending'));
+  for (const row of COMPAT.rows) {
+    assert.ok(vocabulary.includes(row.status), `${row.id} uses a documented status`);
+  }
+  assert.equal(IDENTITY.status, 'adopted_shared_helper');
+});
+
+test('the domain bundle shape the shared boundary expects is present today', () => {
+  const bundle = selectContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] });
+  // Fields DomainContextBundle declares (peer ce4a4a1 boundaries.ts).
+  for (const field of [
+    'revision',
+    'renderingVersion',
+    'mandatoryIds',
+    'includedIds',
+    'deferredIds',
+    'prerequisiteTaskIds',
+    'contractBoundaries',
+    'renderedContext',
+    'renderedBytes',
+    'budgetBytes',
+    'bundleHash',
+    'blocked',
+    'blockedReasons',
+  ]) {
+    assert.ok(field in bundle, `DomainContextBundle field ${field} must exist`);
+  }
+  // Fields it deliberately does NOT carry: server-resolved session facts.
+  for (const field of ['projectId', 'sessionId', 'intentRevision', 'eventCursor', 'canStart']) {
+    assert.ok(!(field in bundle), `${field} is a server fact and must not appear in the domain bundle`);
+  }
+  // Structural invariants toWireContextBundle enforces, satisfied here.
+  assert.ok(bundle.mandatoryIds.every((id) => bundle.includedIds.includes(id)));
+  assert.ok(!bundle.deferredIds.some((id) => bundle.includedIds.includes(id)));
+  assert.equal(bundle.blocked, bundle.blockedReasons.length > 0);
+  assert.match(bundle.bundleHash, /^[a-f0-9]{64}$/);
+  for (const reason of bundle.blockedReasons) {
+    assert.equal(typeof reason.code, 'string');
+    assert.equal(typeof reason.message, 'string');
+    assert.ok(Array.isArray(reason.ids));
+  }
+});
+
+// --- Approved boundary: buildContext(graph, approvedRef, intent, limits) -----
+
+/** A server-resolved reference for a graph, built from the shared helper. */
+function approvedRefFor(graph: RequirementsGraph, specRevision = 7): ApprovedSpecRef {
+  return {
+    projectId: graph.projectId,
+    specRevision,
+    graphHash: graphContentHash(graph),
+  };
+}
+
+test('a matching approved reference produces the same selection with an authoritative revision', () => {
+  const graph = IMPACT_PREVIOUS;
+  const approved = approvedRefFor(graph, 12);
+  const bundle = buildContext(graph, approved, { taskIds: ['task.ui'] });
+  const selection = selectContext(graph, { taskIds: ['task.ui'] }, {}, 12);
+
+  assert.equal(bundle.blocked, false);
+  assert.equal(bundle.revision, 12, 'the revision comes from the approved reference');
+  assert.notEqual(bundle.revision, graph.baseRevision, 'and not from the proposal base');
+  assert.deepEqual(bundle.mandatoryIds, selection.mandatoryIds);
+  assert.deepEqual(bundle.includedIds, selection.includedIds);
+  assert.equal(bundle.renderedContext, selection.renderedContext);
+  assert.equal(bundle.bundleHash, selection.bundleHash);
+  assert.match(bundle.renderedContext, /PATCH \/account\/email/);
+});
+
+test('the approved revision is inside the bundle hash pre-image', () => {
+  const graph = IMPACT_PREVIOUS;
+  const atSeven = buildContext(graph, approvedRefFor(graph, 7), { taskIds: ['task.ui'] });
+  const atEight = buildContext(graph, approvedRefFor(graph, 8), { taskIds: ['task.ui'] });
+
+  // Same graph content, two approved revisions: identical text, different hash.
+  assert.equal(atEight.renderedContext, atSeven.renderedContext);
+  assert.notEqual(atEight.bundleHash, atSeven.bundleHash);
+  assert.equal(atSeven.revision, 7);
+  assert.equal(atEight.revision, 8);
+
+  // A preview selection is never confusable with an approved bundle.
+  const preview = selectContext(graph, { taskIds: ['task.ui'] }, {}, null);
+  assert.equal(preview.revision, null);
+  assert.notEqual(preview.bundleHash, atSeven.bundleHash);
+});
+
+test('changing only the proposal baseRevision changes nothing under a fixed approved reference', () => {
+  const graph = IMPACT_PREVIOUS;
+  const approved = approvedRefFor(graph, 5);
+  const before = buildContext(graph, approved, { taskIds: ['task.ui'] });
+
+  const rebased = structuredClone(graph);
+  rebased.baseRevision = graph.baseRevision + 4;
+  // baseRevision is excluded from the content hash, so the same reference still
+  // matches, and the bundle is byte-identical.
+  assert.equal(graphContentHash(rebased), approved.graphHash);
+  const after = buildContext(rebased, approved, { taskIds: ['task.ui'] });
+  assert.equal(after.revision, 5);
+  assert.equal(after.bundleHash, before.bundleHash);
+  assert.equal(after.renderedContext, before.renderedContext);
+});
+
+test('a missing, malformed or unsafe approved reference is refused as a typed input error', () => {
+  const graph = IMPACT_PREVIOUS;
+  const valid = approvedRefFor(graph, 3);
+  const intent = { taskIds: ['task.ui'] };
+  const refused = (approved: unknown, label: string): ContextInputError => {
+    let caught: unknown;
+    try {
+      buildContext(graph, approved as ApprovedSpecRef, intent);
+    } catch (error) {
+      caught = error;
+    }
+    assert.ok(caught instanceof ContextInputError, `${label} must be refused`);
+    assert.equal(caught.code, 'INVALID_APPROVED_REF');
+    return caught;
+  };
+
+  refused(undefined, 'missing reference');
+  refused(null, 'null reference');
+  refused({}, 'empty reference');
+  refused({ ...valid, graphHash: 'A'.repeat(64) }, 'uppercase hash');
+  refused({ ...valid, graphHash: 'zz' }, 'short hash');
+  refused({ ...valid, projectId: '' }, 'empty project');
+  refused({ ...valid, specRevision: -1 }, 'negative revision');
+  refused({ ...valid, specRevision: 1.5 }, 'non-integer revision');
+
+  // A proposal handed in where an approved reference belongs.
+  const asProposal = refused({ ...valid, baseRevision: 3, proposalId: 'p1' }, 'proposal as approved');
+  assert.ok(asProposal.problems.some((problem) => problem.code === 'PROPOSAL_USED_AS_APPROVED'));
+
+  // Shared gap, guarded locally and reported: approvedRefProblems accepts an
+  // integer that is not a safe integer.
+  assert.deepEqual(approvedRefProblems({ ...valid, specRevision: 1e21 }), []);
+  const unsafe = refused({ ...valid, specRevision: 1e21 }, 'unsafe revision');
+  assert.ok(unsafe.problems.some((problem) => problem.code === 'UNSAFE_SPEC_REVISION'));
+
+  // No refusal ever invents a revision to satisfy the bundle shape.
+  for (const bad of [undefined, {}, { ...valid, specRevision: -1 }]) {
+    assert.throws(() => buildContext(graph, bad as ApprovedSpecRef, intent));
+  }
+});
+
+test('a well-shaped reference for the wrong project or hash blocks without rendering content', () => {
+  const graph = IMPACT_PREVIOUS;
+  const intent = { taskIds: ['task.ui'] };
+
+  const wrongProject = buildContext(
+    graph,
+    { ...approvedRefFor(graph, 4), projectId: 'some-other-project' },
+    intent,
+  );
+  assert.equal(wrongProject.blocked, true);
+  assert.deepEqual(wrongProject.blockedReasons.map((reason) => reason.code), ['PROJECT_MISMATCH']);
+  assert.equal(wrongProject.renderedContext, '');
+  assert.equal(wrongProject.renderedBytes, 0);
+  assert.deepEqual(wrongProject.mandatoryIds, []);
+  assert.deepEqual(wrongProject.includedIds, []);
+  assert.equal(wrongProject.revision, 4, 'the reference revision is reported, never invented');
+
+  const wrongHash = buildContext(graph, { ...approvedRefFor(graph, 4), graphHash: 'b'.repeat(64) }, intent);
+  assert.equal(wrongHash.blocked, true);
+  assert.deepEqual(wrongHash.blockedReasons.map((reason) => reason.code), ['GRAPH_HASH_MISMATCH']);
+  assert.equal(wrongHash.renderedContext, '');
+  assert.match(wrongHash.bundleHash, /^[a-f0-9]{64}$/);
+
+  // Not one byte of graph text leaks through either refusal.
+  for (const bundle of [wrongProject, wrongHash]) {
+    assert.ok(!bundle.renderedContext.includes('PATCH'));
+    assert.ok(!bundle.renderedContext.includes('task.ui'));
+  }
+
+  // An edited graph no longer matches a reference issued for the old content.
+  const approved = approvedRefFor(graph, 4);
+  const edited = structuredClone(graph);
+  const contract = edited.nodes.find((node) => node.id === 'ctr.email');
+  if (contract) contract.details.contractText = `${contract.details.contractText} Added clause.`;
+  const stale = buildContext(edited, approved, intent);
+  assert.deepEqual(stale.blockedReasons.map((reason) => reason.code), ['GRAPH_HASH_MISMATCH']);
+});
+
+test('a graph the shared boundary refuses is a typed input error, not a digest', () => {
+  // Two nodes sharing an id while differing in title: uniqueItems compares whole
+  // objects, so only the shared identity check catches this one.
+  const graph = structuredClone(IMPACT_PREVIOUS);
+  const twin = structuredClone(graph.nodes[0] as (typeof graph.nodes)[number]);
+  twin.title = `${twin.title} (regenerated)`;
+  graph.nodes.push(twin);
+  let caught: unknown;
+  try {
+    buildContext(graph, approvedRefFor(IMPACT_PREVIOUS, 2), { taskIds: ['task.ui'] });
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(caught instanceof ContextInputError);
+  assert.equal(caught.code, 'INVALID_GRAPH');
+  assert.ok(caught.problems.some((problem) => problem.code === 'DUPLICATE_IDENTITY'));
+
+  // An exactly repeated node is refused one gate earlier, by the schema's
+  // uniqueItems, and still never reaches a digest.
+  const identical = structuredClone(IMPACT_PREVIOUS);
+  identical.nodes.push(structuredClone(identical.nodes[0] as (typeof identical.nodes)[number]));
+  let schemaCaught: unknown;
+  try {
+    buildContext(identical, approvedRefFor(IMPACT_PREVIOUS, 2), { taskIds: ['task.ui'] });
+  } catch (error) {
+    schemaCaught = error;
+  }
+  assert.ok(schemaCaught instanceof ContextInputError);
+  assert.ok(schemaCaught.problems.some((problem) => problem.code === 'SCHEMA_INVALID'));
+});
+
+test('preview and impact never manufacture an approved reference', () => {
+  // computeImpact analyses two unapproved proposals and still reports delivered
+  // context, using the same private selection the approved path uses.
+  const changed = structuredClone(OPTIONAL_GRAPH);
+  const audit = changed.nodes.find((node) => node.id === 'req.email.audit');
+  if (audit) audit.description = `${audit.description} PREVIEW_CHANGE`;
+  const impact = computeImpact(OPTIONAL_GRAPH, changed);
+  assert.deepEqual(impact.changedIds, ['req.email.audit']);
+  assert.ok(impact.affectedTaskIds.includes('task.ui'));
+
+  // Neither graph could satisfy an approved reference: the fixtures are
+  // proposals, and nothing here builds one to reach the public wrapper.
+  const preview = selectContext(OPTIONAL_GRAPH, { taskIds: ['task.ui'] });
+  assert.equal(preview.revision, null);
+  assert.ok(preview.includedIds.includes('req.email.audit'));
+});
+
+test('the shared graph helper reproduces both committed vectors', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    assert.equal(graphContentHash(graph), vector.sha256, `${vector.graph} through the shared helper`);
+    assert.equal(
+      Buffer.byteLength(graphContentPreImage(graph), 'utf8'),
+      vector.preImageBytes,
+      `${vector.graph} pre-image bytes through the shared helper`,
+    );
+    // The test-only reference normalizer agrees with the production helper.
+    assert.equal(referenceGraphIdentity(graph as never).sha256, graphContentHash(graph));
+  }
+});
+
+test('optional units and the exact budget still behave under the approved boundary', () => {
+  const graph = OPTIONAL_GRAPH;
+  const approved = approvedRefFor(graph, 9);
+  const full = buildContext(graph, approved, OPTIONAL_INTENT);
+  assert.equal(full.revision, 9);
+  assert.deepEqual(full.mandatoryIds, MANDATORY_ONLY_SET);
+  assert.deepEqual(full.deferredIds, []);
+  assert.match(full.renderedContext, /required rule dec\.a11y/);
+
+  const atBudget = buildContext(graph, approved, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes });
+  assert.equal(atBudget.blocked, false);
+  assert.deepEqual(atBudget.includedIds, full.includedIds);
+
+  const oneLess = buildContext(graph, approved, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes - 1 });
+  assert.equal(oneLess.blocked, false);
+  assert.ok(oneLess.deferredIds.length > 0);
+  assert.match(oneLess.renderedContext, /# DEFERRED RELEVANT RECORDS \(NOT INCLUDED\)/);
+
+  const overflow = buildContext(graph, approved, OPTIONAL_INTENT, { budgetBytes: 200 });
+  assert.equal(overflow.blocked, true);
+  assert.deepEqual(overflow.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
+  assert.deepEqual(overflow.includedIds, overflow.mandatoryIds, 'mandatory text is still complete');
+});

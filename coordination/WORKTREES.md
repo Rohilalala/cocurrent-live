@@ -1,24 +1,11 @@
-# Clone and worktree topology
+# Current worktree topology
 
-The human first publishes this foundation and supplies a remote URL plus exact foundation SHA. Do not guess a URL, use an old repository or assume origin/main matches the dispatched commit. A tag named planning-v0.2.0 is a convenient marker only if the human also publishes that tag. The supplied exact commit is authoritative.
+There are SIX development sessions across four laptops. Aditya, Aditya Jee and Aditya 2 share one local Git repository but have three separate worktrees, branches, indexes and ignored runtime directories. Satyam, Priyanshu and Aayush each use their own laptop clone/worktree. Preparing a worktree does not start its native agent.
 
-## Shared laptop: Aditya and Aditya Jee
-Use ONE primary clone, e.g. a human-chosen `cocurrent-live` directory, and TWO sibling worktrees. Keep the primary checkout idle during parallel work. From that primary clone, verify the supplied foundation commit exists with `git show --no-patch <supplied-sha>`, then execute the following after replacing the angle-bracket SHA with the actual value (never paste placeholders as literal commands):
+Aditya and Aditya Jee retain foundation commit 460da9252808ad564384b509b48eef2218b08c5c unless a later reviewed integration explicitly changes it. New sessions resolve tag launch-v0.2.1 to their exact base SHA. The newer tag contains coordination/report updates and descends from the original runtime foundation. Do not reset existing work to the tag merely to synchronize documents.
 
-```sh
-git worktree add ../cocurrent-aditya -b agent/aditya/w0 <supplied-sha>
-git worktree add ../cocurrent-aditya-jee -b agent/aditya-jee/w0 <supplied-sha>
-git worktree list
-```
+Branches: agent/aditya/w0, agent/aditya-jee/w0, agent/aditya-2/w0, agent/satyam/w0, agent/priyanshu/w0 and agent/aayush/w0. Create no duplicate branch/worktree when one already exists. Aditya 2 uses development API 4360, isolated DB 5438 and Compose project cc-aditya-2. These are conventions; no service is running simply because a port number is assigned.
 
-Launch Aditya's native AI with working directory cocurrent-aditya; launch Aditya Jee's in cocurrent-aditya-jee. Their working directories, branches and native sessions MUST differ. Worktrees share Git objects and refs, so do not use the same branch or run common-repository maintenance during active work. Never change directories into the other agent's worktree to patch a dependency.
+The coordinator creates the third local worktree. Other-laptop agents follow their complete prompts to clone the public repository and create their own worktree. Never share writable node_modules, .env, local SQLite, sockets, cache or native credentials. Shared Git objects/refs do not make working files shared; do not copy another agent's uncommitted files or merge their branch without a reviewed dispatch.
 
-Separate node_modules installs, .env, .cocurrent-local DB/socket/cache/logs and Compose project names. Use cc-aditya versus cc-aditya-jee. Default development API ports 4310 versus 4320; isolated PostgreSQL ports 5433 versus 5434. A shared pnpm cache managed normally by pnpm is okay; shared writable node_modules or runtime SQLite is not. Both may intentionally connect to the same shared PRODUCT server, but must enroll as distinct worktree/native sessions.
-
-## Other laptops
-Satyam, Priyanshu and Aayush each clone the same published repository on their own laptop. Each verifies the supplied base SHA and creates a local implementation worktree with their own `agent/<id>/w0` branch using the same pattern. Machine-group IDs are in STATE.json. A local worktree path has no meaning on another laptop; source sharing requires Git transport.
-
-## Source transport
-Agents may commit their assigned branch locally. A later dispatch may set pushAllowed=true for that agent branch after the human has published the remote. Without that authorization, export a Git bundle of the branch and provide the bundle file to the human. A report includes exact base/head SHA, branch, source transport and changed paths. Pasted prose is not an implementation artifact.
-
-The coordinator fetches/imports source into an isolated integration worktree, reviews exact commits and tests combined changes. No automatic merge of PRs. Once accepted, publish a new shared baseline only under explicit authorization; next wave receives that exact SHA. Agents fetch it and create their next-wave worktree/branch from it. Do not rebase/reset dirty work, force-push, delete worktrees or silently reuse stale branches. If a branch already exists, inspect it and report its state instead of recreating it destructively.
+Cross-laptop source requires a Git bundle or an explicitly authorized branch push with actual write access. Public clone access is read-only. Reports contain exact source identity plus transport, not just prose. No force push, destructive reset, automatic PR merge or silent ownership takeover.

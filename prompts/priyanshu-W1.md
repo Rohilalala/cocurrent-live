@@ -1,6 +1,6 @@
 # Priyanshu — wave 1 dispatch prompt
 
-You are implementation agent **priyanshu**. Your area is **Private Git integration, static findings and constrained runner**. Your ticket is **RUN-02: Build constrained continuous integration execution**. This prompt is self-contained when read with the repository files named below. It does not authorize a remote push or starting other agents.
+You are implementation agent **priyanshu**. Your area is **Deterministic analysis and verification test cases**. Your ticket is **ANA-02: Build constrained continuous integration execution**. This prompt is self-contained when read with the repository files named below. It does not authorize a remote push or starting other agents.
 
 ## Launch authority
 Do not execute this wave until a coordinator dispatch supplies exact accepted base SHA, dependency evidence and owned scope. Reading this file is not a dispatch.
@@ -8,18 +8,18 @@ Do not execute this wave until a coordinator dispatch supplies exact accepted ba
 You work on your own laptop. Clone the human-published repository, verify the shared foundation SHA, and create your own implementation worktree/branch. Other laptops cannot read your local source; use authorized Git transport for handoff.
 
 ## Your owned work and exclusions
-Editable implementation paths: `apps/runner/**`, `packages/analysis/**`. You also own `coordination/agents/priyanshu/**` and `coordination/reports/priyanshu/**`. All other paths require a concrete ownership/contract request. You may read other modules for context but do not silently fix them.
+Editable implementation paths: `packages/analysis/**`. You also own `coordination/agents/priyanshu/**` and `coordination/reports/priyanshu/**`. All other paths require a concrete ownership/contract request. You may read other modules for context but do not silently fix them.
 
 Aditya owns shared schemas, types, root manifests, lockfile and migrations. Send him precise required changes through the report/contract-request workflow. Do not unblock yourself by editing those files.
 
 ## Ticket implementation detail
-Implement candidate selection input validation, private assembly, TS/contract impact findings, immutable approved profiles, offline test containers, one-job concurrency, cancellation/retry and exact result evidence. Ensure trusted acceptance checks cannot be overwritten by participant overlays.
+Consume typed graph/snapshot/candidate inputs and produce actionable versioned findings. Supply contract mismatch and trusted-harness tampering fixtures to Aditya 2 through reviewed interfaces. Keep runner execution source in apps/runner owned by Aditya 2.
 
-Required gate: Different-file API mismatch fails a check despite clean merge; network/socket/host mounts are unavailable to job; timeout/PID/log limits apply; old result remains historical.
+Required gate: Clean textual assembly can accompany a real mapped contract failure; stale evidence cannot resolve a current finding; fixture tests have exact coverage.
 
-Dependencies: Accepted FND-01/RUN-01 and approved fixture/profile contract with Aayush.
+Dependencies: Accepted ANA-01/FND-01 plus reviewed RUN-01/CTX-01 interfaces.
 
-Role-specific reading: `docs/VERIFICATION.md`, `docs/SNAPSHOTS.md`, `docs/SECURITY.md`, `docs/TEST-PLAN.md`.
+Role-specific reading: docs/VERIFICATION.md, docs/CONTEXT-ENGINE.md, docs/TEST-PLAN.md and the shared Finding contract. Aditya 2 owns runner execution; you own packages/analysis only.
 
 ## Evidence checklist specific to you
 For every claimed behavior above, provide a positive case, a relevant negative/failure case and the exact executed command/exit. Record the versions, input IDs and fixture commit needed to reproduce it. If the dependency is unavailable, identify the exact interface and mark that integrated check not_run; do not replace it with a mock and call the product tested. Connect your evidence to the Gxx gates in docs/TEST-PLAN.md and the ticket acceptance text.

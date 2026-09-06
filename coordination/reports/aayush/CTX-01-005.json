@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f",
+  "branch": "agent/aayush/w0",
+  "summary": "Isolated revision-impact checkpoint, not the W1 integration wave: pure graph diff and computeImpact(previous, next) inside packages/context, with the policy documented in packages/context/README.md before implementation. It reports which existing tasks and components may need refreshed context if a proposal were approved; it approves nothing, marks no session stale and makes no proposal active, and baseRevision stays a proposal marker while revision compare-and-swap and the active approved revision remain server inputs. Preconditions: both graphs pass the shape boundary and share a projectId, else ImpactInputError with INVALID_INPUT or PROJECT_MISMATCH, so a refused input never looks like an empty impact; a semantically invalid but structurally sound proposal may still be analysed. Nodes compare on kind, title, description, priority, verification, paths, tags, sourceRefs and all details fields, with paths, tags and sourceRefs compared as sets because the schema marks them uniqueItems and every other field, prose included, compared verbatim; canonical JSON comparison makes node, edge and key order irrelevant. Edge identity is the from/type/to triple with rationale and provenance changes visible, and a missing node is reported as removed without declaring the retirement authorized. changedIds is the sorted union of changed node IDs plus both endpoints of every changed edge including endpoints absent from next, and traversal runs backwards over the union of old and new edges with a visited set, so a deleted edge cannot hide its former dependents; affected components add the affects targets of affected tasks as a reporting step only. Global constraint changes, including adding or dropping the global tag, and graph-wide metadata changes to sources, retiredIds, openQuestions or assumptions fall back to a documented conservative whole-graph impact instead of a false precise answer. computeImpact is exported and the provisional contextService now implements the full local ContextService, while diffGraphs, GraphDiff, EdgeKey and ImpactInputError stay local. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION for a non-null previous, asserted by test. Suite is 66 tests on Node v24.6.0 and v22.20.0 with all 52 earlier checks preserved.",
+  "changedPaths": [
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/impact-base.json",
+    "fixtures/graphs/impact-next-contract-text.json",
+    "packages/context/README.md",
+    "packages/context/src/impact.ts",
+    "packages/context/src/index.ts",
+    "packages/context/src/types.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 66, pass 66, fail 0. New cases: identical and reordered graphs including reversed object keys give empty impact; ctr.email contract text gives changedIds [ctr.email], tasks [task.api, task.ui], components [cmp.api, cmp.ui] while the disconnected control island stays out; con.lead and dec.rest governance changes; check.email profile and ac.email acceptance changes; task.api predecessor change reaching task.ui while a task.ui change does not reach task.api; edge rationale change, removal of the last connecting cmp.ui consumes ctr.email edge still finding [task.api, task.ui], and an added cmp.iso consumes ctr.email edge reaching task.iso; removed task.iso keeping changedIds [cmp.iso, req.iso, task.iso] and affected [task.iso]/[cmp.iso]; added con.rate constraint; global constraint description change, global tag removal and a new global constraint each giving all tasks and components; sources and openQuestions changes giving the conservative whole-graph answer with empty changedIds; baseRevision alone giving no impact; set-like reordering not a change while a reworded description or new tag is; order-independent diff and impact with both inputs byte-identical afterwards; INVALID_INPUT and PROJECT_MISMATCH refusals; a dangling-edge proposal still analysable; and contextService.computeImpact matching the exported function while update approval stays refused. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 66, pass 66, fail 0. The 52 checks accepted at 6c4e17d are preserved unchanged in meaning."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true, including the two new fixtures and the README policy section."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this checkpoint."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator; schema=json.loads(pathlib.Path('specs/requirements.schema.json').read_text()); v=Draft202012Validator(schema); [print(f, not list(v.iter_errors(json.loads(pathlib.Path(f).read_text())))) for f in ['fixtures/graphs/impact-base.json','fixtures/graphs/impact-next-contract-text.json']]\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both impact fixtures are Draft 2020-12 valid, and validateProposal returns zero diagnostics for each with prepared source facts."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested implementation. Changed paths stay inside packages/context and fixtures/graphs."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-005.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: the workspace toolchain remains an FND integration gate and no root manifest, lockfile, tsc or Vitest exists at this baseline. No dependencies were borrowed from another worktree and no branch merged. Node type stripping is runtime execution, not type checking."
+    },
+    {
+      "command": "server / runner / native-client integration checks",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of scope for this isolated checkpoint and unavailable here. Impact is computed for review only; the server applies staleness after a real approval."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "diffGraphs, GraphDiff, EdgeKey and ImpactInputError are local and provisional, not a new wire operation. If the server wants a diff surface, its shape and error semantics should be agreed through a contract change rather than by extending the wire silently.",
+    "ContextService remains provisional and local. computeImpact returns potential impact for lead review; the server owns the approved revision, compare-and-swap, and applying staleness to sessions after a real approval."
+  ],
+  "remaining": [
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID continuity. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "Server-side application of staleness after approval, native delivery and the rest of the W1 integration wave.",
+    "FND integration gates: pnpm typecheck, lint, build and a real type check."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested implementation is 2ec9094fa3ee61e2cfb2fcbd36a93a89f9a76b7f; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0. A Git bundle remains available as fallback.",
+  "nextAction": "Wait for coordinator review of CTX-01-005 before further implementation or shared-interface adoption."
+}

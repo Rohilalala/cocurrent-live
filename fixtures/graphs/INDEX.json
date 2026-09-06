@@ -1,0 +1,104 @@
+{
+  "note": "Graph fixtures for packages/context. Owned by aayush (CTX-01). expectedCodes are diagnostic codes from packages/context/src/validate.ts; the invalid graphs other than the shape case are deliberately JSON-Schema-valid, which is exactly why semantic validation is a separate check.",
+  "valid": [
+    {
+      "file": "specs/examples/requirements.json",
+      "description": "Supplied approved account-email example; referenced, never copied, so the fixtures cannot drift from the spec."
+    },
+    {
+      "file": "fixtures/graphs/valid-account-global.json",
+      "description": "Same graph plus a global-tagged constraint, an architecture decision and an approved task-order edge."
+    },
+    {
+      "file": "fixtures/graphs/valid-optional-context.json",
+      "description": "Account graph plus optional-context candidates: a sibling requirement at distance 1 sharing the account tag and frontend path, two decisions and an audit criterion at distance 2 that tie on score, one multibyte description, a requirement three hops away that falls outside the distance scope, and a disconnected billing island that must never be ranked or deferred."
+    },
+    {
+      "file": "fixtures/graphs/impact-base.json",
+      "description": "Revision-impact previous graph: the account graph with a global constraint and approved task order, plus a disconnected isolated task/requirement/component control that must never appear as affected."
+    },
+    {
+      "file": "fixtures/graphs/impact-next-contract-text.json",
+      "description": "Revision-impact next graph: identical to impact-base except ctr.email.details.contractText adds a verified flag to the 200 response."
+    }
+  ],
+  "invalid": [
+    {
+      "file": "fixtures/graphs/invalid-duplicate-id.json",
+      "expectedCodes": [
+        "DUPLICATE_ID"
+      ],
+      "description": "Regeneration reused req.email for a second record; stable IDs must stay unique."
+    },
+    {
+      "file": "fixtures/graphs/invalid-dangling-edge.json",
+      "expectedCodes": [
+        "DANGLING_EDGE"
+      ],
+      "description": "A consumes edge points at an undeclared contract ID."
+    },
+    {
+      "file": "fixtures/graphs/invalid-edge-kind.json",
+      "expectedCodes": [
+        "EDGE_KIND"
+      ],
+      "description": "implements only allows task -> requirement; a component endpoint is rejected."
+    },
+    {
+      "file": "fixtures/graphs/invalid-task-cycle.json",
+      "expectedCodes": [
+        "TASK_CYCLE"
+      ],
+      "description": "task depends_on must stay acyclic; neither task could ever start."
+    },
+    {
+      "file": "fixtures/graphs/invalid-missing-provider.json",
+      "expectedCodes": [
+        "MISSING_PROVIDER"
+      ],
+      "description": "cmp.ui consumes ctr.email but no component provides it: the frontend would code against nothing."
+    },
+    {
+      "file": "fixtures/graphs/invalid-must-without-acceptance.json",
+      "expectedCodes": [
+        "MISSING_ACCEPTANCE"
+      ],
+      "description": "A must requirement with no acceptance record can never be shown as met."
+    },
+    {
+      "file": "fixtures/graphs/invalid-unsafe-path.json",
+      "expectedCodes": [
+        "UNSAFE_PATH"
+      ],
+      "description": "Component paths must be repository-relative patterns without traversal."
+    },
+    {
+      "file": "fixtures/graphs/invalid-shape-unknown-field.json",
+      "expectedCodes": [
+        "SHAPE_UNKNOWN_FIELD"
+      ],
+      "description": "A converter-supplied approved=true is rejected at the shape boundary; approval is never a document field."
+    }
+  ],
+  "source": {
+    "id": "src-account",
+    "path": "fixtures/sources/account-prd.md",
+    "anchors": [
+      "REQ-EMAIL",
+      "ARCH-ACCOUNT",
+      "AC-EMAIL",
+      "FIXTURE-DETAILS"
+    ]
+  },
+  "interfaceCompatibility": {
+    "file": "fixtures/graphs/interface-compat.json",
+    "description": "Context-owner interface review rows (CTX-01-007): expectations that are executable against the current pure core, and expectations pending the proposed shared boundary. A pending row is documented, never asserted as passing."
+  },
+  "graphIdentityVectors": {
+    "files": [
+      "fixtures/graphs/impact-base.json",
+      "fixtures/graphs/hash-vector-populated.json"
+    ],
+    "description": "Conformance vectors for Coordinator 1's approved-graph-content-identity decision, version 1. Literal byte lengths and digests live in fixtures/graphs/interface-compat.json. hash-vector-populated.json is synthetic: its source hashes and documents do not exist and it is not approved by anyone; it exists to exercise questions, assumptions, retirement metadata, multi-entry set fields and Unicode ordering."
+  }
+}

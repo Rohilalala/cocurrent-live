@@ -1,13 +1,14 @@
 {
   "scope": "PLANNING_SCHEMA_ONLY",
   "schemas": 4,
+  "agentReportIdentities": 6,
   "validFixtures": 5,
   "typedRequests": 22,
   "typedSuccessResults": 22,
   "typedErrorResults": 22,
   "negativeControls": 49,
   "allPassed": true,
-  "generatedAt": "2026-09-06T07:03:03.951562+00:00",
-  "command": "python3 scripts/validate_schemas.py --dependency-dir <compatible-local-dependencies>",
-  "exitCode": 0
+  "generatedAt": "2026-09-06T09:26:27.173164+00:00",
+  "exitCode": 0,
+  "revisionScope": "Six-session launch documentation and report-identity extension; no runtime implementation."
 }

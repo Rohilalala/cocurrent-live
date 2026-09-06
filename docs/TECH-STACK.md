@@ -19,3 +19,5 @@ Exact npm versions are an FND-01 deliverable because current versions must be pr
 Reuse upstream libraries for file watching, schema validation, transport, HTTP, DB jobs and test isolation. Build Cocurrent-specific graph rules/context selection, intent lifecycle, scope coordination, snapshot identity, candidate selection, stale-evidence logic and native command orchestration. Do not build a new LLM harness.
 
 Deferred: React/Vite dashboard, React Flow visualization, ElevenLabs voice, Redis, Kubernetes, cloud object storage and multi-tenant OAuth. Source links and version caveats are in SOURCE-AUDIT.md. The product has no dependency on a GitHub API for its core live loop.
+
+Implementation ownership update: Aditya 2 owns runner execution; Priyanshu owns analysis/test cases. The sixth development session does not change the product pilot’s five-participant runtime target.

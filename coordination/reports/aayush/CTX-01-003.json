@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "ef9f248bd3b547503d61f1cff0e5387cc778aad3",
+  "branch": "agent/aayush/w0",
+  "summary": "CTX-01 milestone 2: bounded optional context, pure and dependency-free, with the ranking policy written to packages/context/README.md before implementation. Candidates are requirement, constraint, decision, acceptance and check records within undirected graph distance 1 or 2 of a mandatory record; task, component and contract records are never candidates, which preserves counterpart isolation by construction so an API boundary cannot import counterpart implementation plans. Order is score descending, distance ascending, ID ascending, where score is two per shared tag plus three for a related declared path plus four minus distance; path relatedness supports only equality, directory containment and a trailing /** segment, and any other glob syntax yields no positive relevance evidence. Mandatory rendering is budgeted first and still blocks untruncated on overflow with no optional selection; otherwise complete optional units are added in ranking order while the optional and deferred sections still fit, the first record that does not fit stops inclusion, and it and every lower-ranked candidate become deferredIds. When the hint section itself cannot fit beside the mandatory text the hints are dropped while deferredIds still reports them, so no mandatory byte is given up for a hint, and an optional omission never blocks. mandatoryIds is unchanged, includedIds names exactly the rendered records, and unrelated or three-hop records appear in neither list. Rendering version is ctx-render-0.3.0 and the hash now covers includedIds and deferredIds. Fixture valid-optional-context.json exercises a distance-1 tag-and-path match, three tied distance-2 records, multibyte text, a three-hop record and a disconnected billing island. Suite is 47 tests on Node v24.6.0 and v22.20.0 with the 36 earlier assertions unchanged in meaning.",
+  "changedPaths": [
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/valid-optional-context.json",
+    "packages/context/AGENTS.md",
+    "packages/context/README.md",
+    "packages/context/src/index.ts",
+    "packages/context/src/optional.ts",
+    "packages/context/src/select.ts",
+    "packages/context/src/types.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 47, pass 47, fail 0. New cases cover unrelated and three-hop exclusion, tag/path/distance ranking with an ID tie-break, counterpart isolation for cmp.api and task.api, complete optional units, the exact byte budget and one byte below it with visible deferral of dec.forms, hints dropped when only mandatory text fits, unchanged mandatory overflow, order independence at full and partial budgets, and path semantics including rejected glob syntax. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 47, pass 47, fail 0."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true, including the new README and fixture."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this milestone."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator; schema=json.loads(pathlib.Path('specs/requirements.schema.json').read_text()); data=json.loads(pathlib.Path('fixtures/graphs/valid-optional-context.json').read_text()); print([e.message for e in Draft202012Validator(schema).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The new optional-context fixture is Draft 2020-12 valid with zero errors, and validateProposal accepts it with prepared source facts."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 ef9f248bd3b547503d61f1cff0e5387cc778aad3",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested implementation. Changed paths stay inside packages/context and fixtures/graphs."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-003.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: the workspace toolchain is an FND integration gate and no root manifest, lockfile, tsc or Vitest exists at this baseline. No foreign node_modules was borrowed and no branch merged to manufacture the gate. Node type stripping is runtime execution, not type checking."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Unchanged from CTX-01-002: ContextService stays provisional and local until reconciled with the wire schemas; the new OptionalCandidate metadata is local and provisional too, and no wire schema was modified. A proposal baseRevision is not a server-assigned approved revision, and buildContext(...).blocked === false is context-selection success, not canStart.",
+    "Deferred optional records are reported as readable ID, kind and title hints only. No retrieval operation is claimed to exist; if the adapter or server later exposes one, its exact name and arguments should be agreed before the rendering references it."
+  ],
+  "remaining": [
+    "Provenance and retirement validation against a previous approved revision; validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION when previous is non-null.",
+    "computeImpact: inverse revision impact and stale-bundle invalidation.",
+    "Update identity: added, changed and retired ID diff with baseRevision conflict handling.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A real retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2 (CTX-02).",
+    "FND integration gates: pnpm typecheck, lint, build and a real type check."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested implementation is ef9f248bd3b547503d61f1cff0e5387cc778aad3; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0. A Git bundle remains available as fallback.",
+  "nextAction": "Wait for coordinator review of CTX-01-003; do not start further work without a dispatch."
+}

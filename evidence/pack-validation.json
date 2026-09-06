@@ -1,12 +1,12 @@
 {
   "scope": "PLANNING_STRUCTURE_ONLY",
-  "files": 155,
-  "agents": 5,
-  "tickets": 15,
+  "files": 165,
+  "agents": 6,
+  "tickets": 18,
   "commands": 22,
   "errors": [],
   "allPassed": true,
-  "generatedAt": "2026-09-06T07:03:04.012375+00:00",
-  "command": "python3.14 scripts/validate_pack.py",
-  "exitCode": 0
+  "generatedAt": "2026-09-06T09:26:26.984799+00:00",
+  "exitCode": 0,
+  "revisionScope": "Six-session launch documentation and report-identity extension; no runtime implementation."
 }

@@ -25,3 +25,6 @@ A useful finding says: `ctr.email: frontend expects email; assembled backend res
 
 ## Trusted check entrypoint invariant
 Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.
+
+## Implementation ownership
+Aditya 2 owns apps/runner: private Git assembly, trusted harness execution, cancellation and runner evidence. Priyanshu owns packages/analysis: deterministic findings and reproducible verification cases. Aditya owns server scheduling/shared types. Interfaces move through review; no shared write ownership is implied by cross-component tests.

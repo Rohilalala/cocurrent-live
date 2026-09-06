@@ -1,0 +1,229 @@
+{
+  "note": "Context-owner interface review fixtures (CTX-01-007). Each row is either executable against the current pure core or pending the proposed shared boundary. A pending row is a documented expectation, never a mock pass: nothing here asserts that an unimplemented signature works.",
+  "reviewedPeerSource": {
+    "implementation": "ce4a4a14e6a828b18eaa2b67a48015514763fb37",
+    "reportHead": "a61579b48c3d75385a3254800d8ec158731d83c9",
+    "files": [
+      "packages/contracts/src/boundaries.ts",
+      "packages/contracts/src/canonical.ts",
+      "packages/contracts/src/index.ts",
+      "packages/contracts/package.json",
+      "packages/contracts/tsconfig.json",
+      "tsconfig.json",
+      "tsconfig.base.json",
+      "package.json",
+      "pnpm-workspace.yaml",
+      "coordination/reports/aditya/FND-01-03-adoption-plan.md"
+    ]
+  },
+  "rows": [
+    {
+      "id": "match",
+      "scenario": "Matching graph, approved reference and intent.",
+      "status": "executable_now",
+      "input": {
+        "graph": "fixtures/graphs/impact-base.json",
+        "intent": {
+          "taskIds": [
+            "task.ui"
+          ]
+        }
+      },
+      "expected": {
+        "blocked": false,
+        "mandatoryIds": [
+          "ac.email",
+          "check.email",
+          "cmp.ui",
+          "con.audit",
+          "con.lead",
+          "ctr.email",
+          "req.email",
+          "task.ui"
+        ],
+        "includedIds": [
+          "ac.email",
+          "check.email",
+          "cmp.ui",
+          "con.audit",
+          "con.lead",
+          "ctr.email",
+          "dec.rest",
+          "req.email",
+          "task.ui"
+        ],
+        "deferredIds": [],
+        "prerequisiteTaskIds": [
+          "task.api"
+        ],
+        "contractBoundaries": [
+          {
+            "contractId": "ctr.email",
+            "providerComponentIds": [
+              "cmp.api"
+            ],
+            "providerTaskIds": [
+              "task.api"
+            ],
+            "consumerComponentIds": [
+              "cmp.ui"
+            ],
+            "consumerTaskIds": [
+              "task.ui"
+            ]
+          }
+        ],
+        "renderingVersion": "ctx-render-0.5.0",
+        "budgetBytes": 24576,
+        "revisionSource": "approvedRef.specRevision (adopted); selectContext, the private preview path, carries revision null"
+      }
+    },
+    {
+      "id": "different-project",
+      "scenario": "Graph projectId differs from the approved reference's projectId.",
+      "status": "executable_now",
+      "input": {
+        "graph": "fixtures/graphs/impact-base.json",
+        "approvedRef": {
+          "projectId": "another-project"
+        }
+      },
+      "executableToday": "computeImpact already refuses a cross-project pair with ImpactInputError PROJECT_MISMATCH, which is the same rule at the diff boundary.",
+      "owner": "packages/context after the signature change; the server also checks approved.projectId against the session in toWireContextBundle",
+      "expected": {
+        "blocked": true,
+        "blockedReasonCodes": [
+          "PROJECT_MISMATCH"
+        ],
+        "renderedContext": "",
+        "note": "buildContext refuses before rendering; a malformed reference is a ContextInputError instead."
+      }
+    },
+    {
+      "id": "graph-hash-mismatch",
+      "scenario": "Correct project, but the graph content does not hash to approvedRef.graphHash.",
+      "status": "executable_now",
+      "owner": "packages/context for the check; Aditya for the shared graphContentHash helper",
+      "expected": {
+        "blocked": true,
+        "blockedReasonCodes": [
+          "GRAPH_HASH_MISMATCH"
+        ],
+        "renderedContext": "",
+        "note": "Compared with the shared graphContentHash before any text is rendered."
+      }
+    },
+    {
+      "id": "proposal-base-versus-approved-revision",
+      "scenario": "A proposal carrying baseRevision must not be treated as an approved revision.",
+      "status": "executable_now",
+      "input": {
+        "graph": "fixtures/graphs/impact-base.json",
+        "baseRevision": 0
+      },
+      "expected": {
+        "bundleRevisionSource": "approvedRef.specRevision",
+        "note": "baseRevision is excluded from the graph content hash, so changing it alone leaves both the reference match and the bundle byte-identical. Identical content at two approved revisions yields identical text and different bundle hashes.",
+        "impactOfBaseRevisionOnlyChange": {
+          "changedIds": [],
+          "affectedTaskIds": [],
+          "affectedComponentIds": []
+        }
+      }
+    },
+    {
+      "id": "context-overflow",
+      "scenario": "Mandatory rendering exceeds the byte budget.",
+      "status": "executable_now",
+      "input": {
+        "graph": "fixtures/graphs/impact-base.json",
+        "intent": {
+          "taskIds": [
+            "task.ui"
+          ]
+        },
+        "limits": {
+          "budgetBytes": 200
+        }
+      },
+      "expected": {
+        "blocked": true,
+        "blockedReasonCodes": [
+          "CONTEXT_TOO_LARGE"
+        ],
+        "mandatoryTextTruncated": false
+      }
+    },
+    {
+      "id": "unsatisfied-prerequisite",
+      "scenario": "The task has an approved predecessor that the server has not confirmed complete.",
+      "status": "executable_now",
+      "input": {
+        "graph": "fixtures/graphs/impact-base.json",
+        "intent": {
+          "taskIds": [
+            "task.ui"
+          ]
+        }
+      },
+      "expected": {
+        "prerequisiteTaskIds": [
+          "task.api"
+        ],
+        "blocked": false,
+        "note": "The core reports the prerequisite; it never decides canStart. decideCanStart with an empty satisfied set returning PREREQUISITES_INCOMPLETE remains a server decision."
+      }
+    },
+    {
+      "id": "stale-bundle-projection",
+      "scenario": "A bundle built from an older revision is projected while a newer revision is approved.",
+      "status": "pending_adoption",
+      "expectedAfterAdoption": "toWireContextBundle returns ok:false with BUNDLE_REVISION_MISMATCH and the caller rebuilds. Relabelling stale text with the current revision number is the failure this refuses.",
+      "owner": "apps/server via @cocurrent/contracts; packages/context supplies the domain bundle only"
+    }
+  ],
+  "statusVocabulary": {
+    "executable_now": "Asserted literally against the current pure core in packages/context/test.",
+    "policy_decided_implementation_pending": "Coordinator 1 has decided the rule; no code implements it yet on either side. Never asserted as a pass.",
+    "pending_adoption": "Behavior of a shared boundary that this package has not adopted. The row names the owner and the expected refusal; never asserted as a pass.",
+    "adopted_shared_helper": "The shared production implementation is consumed by packages/context and exercised by the suite.",
+    "implemented": "Implemented in packages/context and covered by the suite."
+  },
+  "graphIdentity": {
+    "status": "adopted_shared_helper",
+    "decision": "Coordinator 1, 'approved graph content identity, version 1', consumed from the dispatch that followed CTX-01-007 (reviewed at e8308e69af55b6dad14bfd4282ecf7f0f136d1dc).",
+    "rule": "Lowercase SHA-256 over UTF-8 canonical JSON of the normalized graph content. No wrapper field, version prefix or trailing newline. Include schemaVersion, projectId, sources, nodes, edges, retiredIds, openQuestions and assumptions; exclude only the top-level baseRevision. Sort sources/nodes/openQuestions/assumptions by id and edges by the actual (from,type,to) tuple. Sort node paths/tags/sourceRefs, edge sourceRefs, retiredIds and openQuestions/assumptions affectedIds as sets. Compare every string by Unicode code point. Refuse duplicate identity keys, duplicate edge triples, duplicate set items and malformed surrogates rather than repairing them. Copy before normalizing; never mutate the input. No trimming, case folding, Unicode normalization or prose rewriting.",
+    "notIdentityOf": "Content identity only. It is not human approval, not proposal identity (proposalHash), not an approved revision number, and it never substitutes for the approval transaction's concurrency checks. Identical content can recur at different approved revisions.",
+    "referenceImplementation": "Production: graphContentHash / graphContentPreImage from @cocurrent/contracts, consumed by packages/context. packages/context/test/graph-hash-reference.ts stays a TEST-ONLY independent reference and is not a product dependency.",
+    "vectors": [
+      {
+        "graph": "fixtures/graphs/impact-base.json",
+        "preImageBytes": 7331,
+        "sha256": "ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd",
+        "covers": "Account graph with a global constraint, approved task order and a disconnected control island. Empty openQuestions/assumptions/retiredIds.",
+        "independentlyReproduced": "Coordinator 1 in Python and with Aditya's compiled shared canonicalJson; and here by the test-only reference helper plus an independent Python script."
+      },
+      {
+        "graph": "fixtures/graphs/hash-vector-populated.json",
+        "preImageBytes": 6771,
+        "sha256": "103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b",
+        "covers": "Three sources, multi-entry node paths/tags/sourceRefs, multi-entry edge sourceRefs, two retiredIds, two openQuestions (one blocking) and two assumptions, each with two or more affectedIds, and the discriminating tags U+FFFD and U+1F600 in the SAME node tag array (req.export), so a wrong comparator actually changes the digest.",
+        "independentlyReproduced": "Test-only reference helper and an independent Python normalizer produced the same byte length and digest.",
+        "wrongOrderingControl": {
+          "method": "Take the correctly normalized pre-image, re-sort each node's tags with JavaScript default .sort() (UTF-16 code units), canonical-encode without re-running the normalizer.",
+          "sha256": "1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f",
+          "note": "Before the H1 correction U+FFFD and U+1F600 sat in different node tag arrays, so this wrong-ordering control produced 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d, identical to the then-correct vector: the golden test could not have caught a broken comparator. With both characters in one array the two digests differ."
+        }
+      }
+    ],
+    "productionHelperRecommendation": {
+      "signature": "graphContentPreImage(graph: RequirementsGraph): unknown and graphContentHash(graph: RequirementsGraph): string in @cocurrent/contracts, the latter being sha256Hex(canonicalJson(graphContentPreImage(graph))).",
+      "errors": "Refusals should surface as the package's existing problem/typed-error convention (duplicate identity, duplicate set item, malformed string), not as a silently repaired digest.",
+      "adoptVectors": "Both vectors above are portable: copy them into the shared golden fixtures beside GOLDEN_* so a canonicalizer or normalization change fails loudly on both sides. Owner: Aditya. This is a recommendation, not a dispatch, and no peer file was edited."
+    }
+  },
+  "previewAnalysis": {
+    "rule": "computeImpact and preview analysis call the private selectContext with revision null; they never fabricate an ApprovedSpecRef and there is no second selector. Only buildContext stamps an authoritative revision.",
+    "status": "implemented"
+  }
+}

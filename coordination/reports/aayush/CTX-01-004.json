@@ -1,0 +1,90 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "6c4e17dbf361190b1d307cd4ef3ab2505a3a682c",
+  "branch": "agent/aayush/w0",
+  "summary": "O1 correction for CTX-01 milestone 2: an optional record and every record it is governed_by in the approved graph now form one indivisible selection unit. Before, at ef9f248 with budgetBytes 4000, the coordinator's reproduction rendered req.email.audit while deferring con.audit.guard, so the AUDIT_REQUIRED_RULE text was absent and blocked stayed false; after, the same input defers the requirement together with its rule and the dispatch assertion passes, while the default budget delivers requirement and full rule text together. Governing rules are resolved from approved governed_by edges rather than prose, and the candidate-distance limit no longer filters them, so a rule three hops out still travels with the record it governs even though it is not itself a candidate. The whole unit including headings and rule descriptions is budgeted before inclusion; a rule already mandatory or already rendered by an earlier unit is rendered once while every dependent still lists it on a governed by line. Because a unit can be large, a unit that does not fit defers only itself and the next unit in ranking order is still tried; rank order continues to decide what is tried and nothing searches for a better packing. Supporting rules never enter mandatoryIds, never become task seeds or prerequisites, and the candidate-kind exclusion still keeps component, task and contract records out of optional context even when distance traversal passes through a component. includedIds covers mandatory records, included optional records and their supporting rules; deferredIds covers relevant records that did not fit; the two stay disjoint. Rendering version is ctx-render-0.4.0 and README documents how candidate relevance differs from required supporting context. Suite is 52 tests on Node v24.6.0 and v22.20.0, with all earlier controls preserved and only three expectations changed where unit rendering genuinely moved a governing rule under its dependent record.",
+  "changedPaths": [
+    "packages/context/README.md",
+    "packages/context/src/optional.ts",
+    "packages/context/src/select.ts",
+    "packages/context/src/types.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 52, pass 52, fail 0. New O1 cases: the reproduction at sufficient and insufficient budget, a governing rule outside the candidate distance limit still delivered, a shared rule rendered once, a rule already mandatory not duplicated, and records without governance unaffected. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 52, pass 52, fail 0."
+    },
+    {
+      "command": "node scratch/repro-o1.ts <package index> (coordinator O1 reproduction run against both revisions)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Before, importing packages/context/src exported from 8b62375: blocked false, req.email.audit included, con.audit.guard deferred, rule text absent, dispatch assertion FAILS. After, working tree at 6c4e17d, same graph and budgetBytes 4000: req.email.audit and its rule both deferred, rule text absent, assertion PASSES; at the default budget both are included with the full rule text. The script lives outside the repository as scratch evidence and is not committed."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 6c4e17dbf361190b1d307cd4ef3ab2505a3a682c",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested correction. Changed paths stay inside packages/context."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-004.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: the workspace toolchain remains an FND integration gate and no root manifest, lockfile, tsc or Vitest exists at this baseline. No dependencies were borrowed and no branch merged. Node type stripping is runtime execution, not type checking."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Unchanged: ContextService and the local OptionalCandidate metadata, which now carries governingIds, stay provisional and local until reconciled with the wire schemas in specs/. No wire schema was modified. A proposal baseRevision is not a server-assigned approved revision, and buildContext(...).blocked === false is context-selection success, not canStart.",
+    "Deferred optional records remain readable ID, kind and title hints only; no retrieval operation is claimed to exist. If the adapter or server later exposes one, its exact name and arguments should be agreed before the rendering references it."
+  ],
+  "remaining": [
+    "Provenance and retirement validation against a previous approved revision; validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION when previous is non-null.",
+    "computeImpact: inverse revision impact and stale-bundle invalidation.",
+    "Update identity: added, changed and retired ID diff with baseRevision conflict handling.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A real retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2 (CTX-02).",
+    "FND integration gates: pnpm typecheck, lint, build and a real type check."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested correction is 6c4e17dbf361190b1d307cd4ef3ab2505a3a682c; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0. A Git bundle remains available as fallback.",
+  "nextAction": "Wait for coordinator review of CTX-01-004; do not start further work without a dispatch."
+}

@@ -1,0 +1,123 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "ef3e086f2e6b57cc12333acba64b18aaf8471fef",
+  "branch": "agent/aayush/w0",
+  "summary": "Authorized atomic migration of packages/context onto the pinned shared integration candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4, verified in a temporary detached composite worktree at that SHA with only this package and its owned graph fixtures overlaid. Composite identity: shared 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 plus context ef3e086f2e6b57cc12333acba64b18aaf8471fef. No peer branch merged, no peer file edited, no root change committed on this branch. Public boundary is now buildContext(graph, approvedRef, intent, limits): the reference is validated through the shared approvedRefProblems first, and a missing, malformed, negative, non-integer, unsafe or proposal-shaped reference raises a typed ContextInputError rather than becoming a bundle, so revision 0 and the proposal baseRevision are never invented; a graph the shared boundary refuses to hash raises INVALID_GRAPH. Concrete shared gap found and guarded rather than patched in his package: approvedRefProblems tests Number.isInteger, so specRevision 1e21 passes with no problems, and buildContext adds UNSAFE_SPEC_REVISION with a test asserting both the gap and the guard; the recommended shared fix is Number.isSafeInteger. Content binding uses the shared production graphContentHash before any text exists: a well-shaped reference for the wrong project blocks with PROJECT_MISMATCH and a mismatched hash with GRAPH_HASH_MISMATCH, both with an empty renderedContext, asserted to leak no graph text. bundle.revision and the revision in the bundle-hash pre-image come only from approvedRef.specRevision, so identical content at two approved revisions renders identical text with different bundle hashes, a baseRevision-only change leaves the bundle byte-identical, and preview selections hash a preview marker; the rendering version is ctx-render-0.5.0 and that hash migration is tested rather than repinned. The former buildContext body is the private selectContext used by both the approved entry point and computeImpact with revision null, so preview analysis never fabricates an approved reference and there is no second selector. Shared adoption: the local canonicalizer is retired to a re-export of the shared encoder, with the documented compatibility change that a non-integer now raises CanonicalJsonError instead of TypeError, and ContextBundle, ContractBoundary and BlockedReason are now DomainContextBundle, ContractBoundarySummary and DomainBlockedReason; the graph shapes stay local because the shared RequirementsGraph types kind, priority and verification as plain string and cannot express the unions the relation and kind checks need. Package manifest, tsconfig with a project reference, a separate tsconfig for type-checking the suite and Vitest replace the Node test runner. All prior behaviour remains covered and UNIMPLEMENTED_UPDATE_VALIDATION stands. In the composite workspace on Node 24.20.0 and pnpm 10.11.0: package build, typecheck of sources and suite, 95 Vitest tests, root build, root typecheck, root lint with deny-warnings and the full recursive test run of 364 contracts, 37 server and 95 context tests all pass, and the built package exports were exercised directly.",
+  "changedPaths": [
+    "fixtures/graphs/interface-compat.json",
+    "packages/context/AGENTS.md",
+    "packages/context/README.md",
+    "packages/context/package.json",
+    "packages/context/src/approved.ts",
+    "packages/context/src/canonical.ts",
+    "packages/context/src/impact.ts",
+    "packages/context/src/index.ts",
+    "packages/context/src/optional.ts",
+    "packages/context/src/relations.ts",
+    "packages/context/src/select.ts",
+    "packages/context/src/shape.ts",
+    "packages/context/src/types.ts",
+    "packages/context/src/validate.ts",
+    "packages/context/test/context.test.ts",
+    "packages/context/test/graph-hash-reference.ts",
+    "packages/context/tsconfig.json",
+    "packages/context/tsconfig.test.json",
+    "packages/context/vitest.config.ts"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/context test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Vitest 5.0.0 on Node 24.20.0 in the composite worktree: 1 test file, 95 tests, 0 failures. New cases cover a matching approved reference producing the same selection with an authoritative revision, the approved revision inside the bundle-hash pre-image with identical text at revisions 7 and 8, a baseRevision-only change leaving the bundle byte-identical, nine malformed or unsafe reference refusals including the shared-gap 1e21 case, PROJECT_MISMATCH and GRAPH_HASH_MISMATCH blocking with an empty renderedContext and no leaked graph text, a duplicate-identity graph refused as INVALID_GRAPH and an exactly repeated node refused earlier as SCHEMA_INVALID, preview and impact running with no manufactured approval, both graph vectors through the shared production helper, and optional units and the exact byte budget under the approved boundary."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/context typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for sources plus tsc -p tsconfig.test.json for the suite, under the workspace tsconfig.base.json with strict, noUncheckedIndexedAccess, exactOptionalPropertyTypes, verbatimModuleSyntax and isolatedModules. First real compile of this package; the initial run failed on two genuine type errors in select.ts, which were fixed rather than suppressed."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/context build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b emitted dist with declarations against the built @cocurrent/contracts project reference."
+    },
+    {
+      "command": "node ./consume.mjs (imports packages/context/dist/index.js and packages/contracts/dist/index.js)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Through the BUILT package exports: buildContext with a matching reference returned revision 42, blocked false and 8 mandatory records; selectContext returned revision null; a wrong graphHash returned blocked true with GRAPH_HASH_MISMATCH and renderedContext length 0; an empty reference raised ContextInputError INVALID_APPROVED_REF; computeImpact on identical graphs returned empty impact."
+    },
+    {
+      "command": "pnpm build && pnpm typecheck && pnpm lint && pnpm test (root, recursive)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Root recursive build and typecheck pass; oxlint --deny-warnings apps packages passes after every warning in my own files was fixed (toSorted/toReversed, hoisted helpers); the recursive test run reports 364 contracts tests, 37 server tests and 95 context tests, all passing."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13 on the branch: \"errors\": [], \"allPassed\": true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this migration."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 ef3e086f2e6b57cc12333acba64b18aaf8471fef",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects. Changed paths are confined to packages/context and one owned fixture; no root file, peer package or coordinator state was committed on this branch."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-010.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts (previous branch-local runner)",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Intentionally retired: the suite is now Vitest and the package depends on @cocurrent/contracts, so it runs in the workspace. The composite recipe in CTX-01-010.md reproduces it; a branch-only run is no longer meaningful."
+    },
+    {
+      "command": "server / runner / native-client / Docker integration",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Unavailable and out of scope. Local package tests prove nothing about a running server, a real runner, a native client or a container."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Shared gap to fix in packages/contracts (his file, not edited by me): approvedRefProblems validates specRevision with Number.isInteger, so 1e21 returns no problems even though it can never be a server-assigned revision and cannot survive canonical encoding. Recommended fix is Number.isSafeInteger. packages/context guards it locally as UNSAFE_SPEC_REVISION and a test asserts both the gap and the guard.",
+    "Root adjustments needed before this package builds outside a composite worktree, recorded with their exact diff in coordination/reports/aayush/CTX-01-010-root-adjustments.md: one { \"path\": \"./packages/context\" } entry in the root tsconfig.json references and the six pnpm-lock.yaml lines for the new workspace package. Root manifests and the lockfile stay Aditya's; neither is committed on my branch.",
+    "toWireContextBundle and decideCanStart compare approved-versus-session identity but never bind the graph a bundle was built from to approved.projectId or approved.graphHash. That binding now lives in buildContext by agreement, so any server path that assembles a bundle another way still carries the obligation."
+  ],
+  "remaining": [
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID meaning. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state; decideCanStart consumes prerequisiteTaskIds but the satisfied set is server-supplied.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "Server-side application of staleness after approval, native delivery and the rest of the W1 integration wave; local package tests establish none of it.",
+    "Aditya's own pending superseded-evidence and shared status/exit corrections, which are not mine and were not worked around."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. The shared candidate was fetched read-only into refs/remotes/origin/* and inspected with git show and a detached worktree. Fetch my work with: git fetch origin agent/aayush/w0. The tested implementation is ef3e086f2e6b57cc12333acba64b18aaf8471fef; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0.",
+  "nextAction": "Stop for coordinator review of this integration checkpoint; no further implementation or dependency adoption before the next dispatch."
+}

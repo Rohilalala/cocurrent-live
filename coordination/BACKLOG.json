@@ -156,7 +156,7 @@
     },
     {
       "id": "RUN-01",
-      "agent": "priyanshu",
+      "agent": "aditya-2",
       "wave": 0,
       "title": "Prove candidate assembly without touching participant source",
       "scope": "Build local synthetic Git cases for disjoint, identical, same-line, delete/modify and three-participant overlays against B. Use private indexes/object storage and prove participant HEAD/refs/index/files remain unchanged. Define candidate identity and profile interface with Aditya; specify required fixture to Aayush.",
@@ -164,27 +164,25 @@
       "dependencies": "Independent local W0 proof; shared candidate/profile types are frozen by FND-01.",
       "status": "NOT_STARTED",
       "ownedPaths": [
-        "apps/runner/**",
-        "packages/analysis/**"
+        "apps/runner/**"
       ]
     },
     {
       "id": "RUN-02",
-      "agent": "priyanshu",
+      "agent": "aditya-2",
       "wave": 1,
       "title": "Build constrained continuous integration execution",
-      "scope": "Implement candidate selection input validation, private assembly, TS/contract impact findings, immutable approved profiles, offline test containers, one-job concurrency, cancellation/retry and exact result evidence. Ensure trusted acceptance checks cannot be overwritten by participant overlays.",
+      "scope": "Implement candidate selection input validation, private assembly, consume typed analysis findings from Priyanshu, immutable approved profiles, offline test containers, one-job concurrency, cancellation/retry and exact result evidence. Ensure trusted acceptance checks cannot be overwritten by participant overlays.",
       "acceptance": "Different-file API mismatch fails a check despite clean merge; network/socket/host mounts are unavailable to job; timeout/PID/log limits apply; old result remains historical.",
       "dependencies": "Accepted FND-01/RUN-01 and approved fixture/profile contract with Aayush.",
       "status": "NOT_STARTED",
       "ownedPaths": [
-        "apps/runner/**",
-        "packages/analysis/**"
+        "apps/runner/**"
       ]
     },
     {
       "id": "RUN-03",
-      "agent": "priyanshu",
+      "agent": "aditya-2",
       "wave": 2,
       "title": "Prove runner failure boundaries and measured pipeline",
       "scope": "Run API restart/job retry/cancel/stale-result and source adversarial fixtures, then the Windows/WSL two-session demo. Measure queue/time/memory and contribute five-session load results.",
@@ -192,8 +190,7 @@
       "dependencies": "Accepted RUN-02 plus server/companion fixture baseline.",
       "status": "NOT_STARTED",
       "ownedPaths": [
-        "apps/runner/**",
-        "packages/analysis/**"
+        "apps/runner/**"
       ]
     },
     {
@@ -215,7 +212,7 @@
       "agent": "aayush",
       "wave": 1,
       "title": "Complete import/revision impact and integration fixture",
-      "scope": "Implement proposal diff/retirement/provenance checks, inverse impact and revision invalidation. Supply pure ContextService APIs to server and exact readable output to Satyam. Build tiny TS frontend/backend contract fixture with immutable acceptance profiles agreed with Priyanshu.",
+      "scope": "Implement proposal diff/retirement/provenance checks, inverse impact and revision invalidation. Supply pure ContextService APIs to server and exact readable output to Satyam. Build tiny TS frontend/backend contract fixture with immutable acceptance profiles agreed with Aditya 2 and tested with Priyanshu.",
       "acceptance": "Contract change impacts relevant tasks; old revision remains authoritative before approval; fixture demonstrates both compatible and incompatible cross-file behavior with deterministic offline checks.",
       "dependencies": "Accepted FND-01/CTX-01 and reviewed context/profile types.",
       "status": "NOT_STARTED",
@@ -236,6 +233,45 @@
       "ownedPaths": [
         "packages/context/**",
         "fixtures/**"
+      ]
+    },
+    {
+      "id": "ANA-01",
+      "agent": "priyanshu",
+      "wave": 0,
+      "title": "Define deterministic findings and cross-file failure cases",
+      "scope": "Implement pure finding classification for explicit scope/path overlap, touched approved contracts and mapped consumer impact. Build bounded compatible/incompatible contract fixtures under packages/analysis. Distinguish overlap risk, textual conflict and test-backed incompatibility; do not infer arbitrary product meaning.",
+      "acceptance": "Deterministic finding IDs/order; positive and negative fixture cases; unknown/unmapped paths stay explicit; no universal semantic claim.",
+      "dependencies": "Independent fixture/classification proof; shared types reviewed by Aditya.",
+      "status": "NOT_STARTED",
+      "ownedPaths": [
+        "packages/analysis/**"
+      ]
+    },
+    {
+      "id": "ANA-02",
+      "agent": "priyanshu",
+      "wave": 1,
+      "title": "Integrate analysis with runner evidence",
+      "scope": "Consume typed graph/snapshot/candidate inputs and produce actionable versioned findings. Supply contract mismatch and trusted-harness tampering fixtures to Aditya 2 through reviewed interfaces. Keep runner execution source in apps/runner owned by Aditya 2.",
+      "acceptance": "Clean textual assembly can accompany a real mapped contract failure; stale evidence cannot resolve a current finding; fixture tests have exact coverage.",
+      "dependencies": "Accepted ANA-01/FND-01 plus reviewed RUN-01/CTX-01 interfaces.",
+      "status": "NOT_STARTED",
+      "ownedPaths": [
+        "packages/analysis/**"
+      ]
+    },
+    {
+      "id": "ANA-03",
+      "agent": "priyanshu",
+      "wave": 2,
+      "title": "Audit verification failures and evidence coverage",
+      "scope": "Run cross-file, stale-result and untrusted test-script/configuration fixtures against the integrated runner and server. Publish reproduction cases, exact exits and gaps; request owner fixes without editing their source.",
+      "acceptance": "G11/G12/G14 evidence with actual candidate/profile IDs; no mocked end-to-end pass or unqualified green with missing coverage.",
+      "dependencies": "Accepted ANA-02 and integrated RUN-02/FND-02/CTX-02 baseline.",
+      "status": "NOT_STARTED",
+      "ownedPaths": [
+        "packages/analysis/**"
       ]
     }
   ]

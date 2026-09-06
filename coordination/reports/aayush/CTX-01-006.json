@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "91a5092cf8f2c04cbb888e9f81e48dab4aff1859",
+  "branch": "agent/aayush/w0",
+  "summary": "IMP1 and IMP2 corrections to the isolated revision-impact checkpoint. IMP1 before: on valid-optional-context.json a description-only edit of req.email.audit, dec.forms or ac.audit gave a valid preview, the record was already in task.ui's bundle and bundleHash changed, yet computeImpact returned the changed ID with empty affectedTaskIds and affectedComponentIds. After: each of the three reports task.api and task.ui with cmp.api and cmp.ui. The fix keeps inverse reachability and adds a second rule: each task's delivered record set is recomputed with buildContext itself, so there is one implementation of selection rather than a divergent copy, and a task whose delivered set intersects changedIds is potentially affected. The delivered set is the mandatory closure, the optional candidates and their supporting rules, and prerequisite tasks rendered by ID and title; contract counterparts are excluded because only their IDs render and a change to the naming edge already appears as a changed endpoint. It is taken at an unlimited budget, documented as conservative because computeImpact has no active intent, budget or bundle cache and cannot prove which optional records a live session received. Optional records never become mandatory seeds, prerequisites or task-order dependencies, buildContext is unchanged, no edge was added or removed to make traversal reach a task, counterpart isolation holds and the disconnected controls stay unaffected. IMP2 before: first-occurrence map precedence let a duplicated ctr.email node or a duplicated edge triple return empty impact in one array order and full impact when reversed, and a task.iso kind change to requirement returned changedIds ['task.iso'] with no affected task or component. After: duplicate node IDs and duplicate from/type/to triples are refused on either input with ImpactInputError AMBIGUOUS_IDENTITY naming the identities, including identical duplicates, with no first, last or sorted precedence; uniquely identified proposals with other semantic defects stay analysable; and an ID whose kind differs between graphs keeps both classifications so historical task and component identity is never dropped. Old and new relationship union, explicit diff, conservative metadata and global handling, input immutability and the refusal to approve updates are unchanged, and UNIMPLEMENTED_UPDATE_VALIDATION still stands. Suite is 74 tests on Node v24.6.0 and v22.20.0 with all 66 earlier checks preserved.",
+  "changedPaths": [
+    "packages/context/README.md",
+    "packages/context/src/impact.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 74, pass 74, fail 0. New IMP1 cases: description edits of req.email.audit, dec.forms and ac.audit each change task.ui's bundleHash and report task.ui plus cmp.ui; retagging ac.audit, which has no inverse path to any task, is reported; a newly added governing decision that enters the bundle is reported; removing ac.audit is found through the old relationships; editing the disconnected req.billing island reports no task or component and task.iso/cmp.iso stay out of an account-side change. New IMP2 cases: conflicting, reversed and identical duplicate ctr.email records refused on either input; duplicate edge triples with different rationale, reversed order, identical, and provenance-only variants refused; task.iso kind replacement keeping affectedTaskIds ['task.iso'] and affectedComponentIds ['cmp.iso'] in both directions plus a component-to-contract replacement; dangling-edge proposals still analysable with permutation invariance, PROJECT_MISMATCH and the update-approval refusal preserved. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 74, pass 74, fail 0. The 66 checks reviewed at 2ec9094 are preserved unchanged in meaning."
+    },
+    {
+      "command": "node <scratch>/imp-repro.mjs <package index> (supplied reproduction, run against 8517e9d sources then the fix)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Before: the three description edits each returned affectedTaskIds [] and affectedComponentIds []; the duplicate node case returned empty impact and its reversed twin returned ctr.email with both tasks and both components; the duplicate edge case returned empty impact and its reversed twin returned a change; the kind replacement returned changedIds ['task.iso'] with no affected task. After: the three edits report task.api and task.ui with cmp.api and cmp.ui; all four duplicate cases throw ImpactInputError AMBIGUOUS_IDENTITY; the kind replacement reports task.iso and cmp.iso. Each case was captured separately so a refusal did not stop the rest. The script is scratch evidence outside the repository and is not claimed as a pass suite; its expectations are now regression assertions in the owned tests."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true. No fixture changed this iteration; both corrections build on the committed valid-optional-context.json and impact-base.json."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 91a5092cf8f2c04cbb888e9f81e48dab4aff1859",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to the tested correction. Changed paths stay inside packages/context."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-006.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: FND adoption is unavailable and no root manifest, lockfile, tsc or Vitest exists at this baseline. No dependencies were borrowed and no branch merged. Node type stripping is runtime execution, not type checking."
+    },
+    {
+      "command": "server / runner / native-client integration checks",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of scope for this correction and unavailable here. Impact remains potential impact for review; the server applies staleness after a real approval."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "ImpactInputError now carries a third code, AMBIGUOUS_IDENTITY, alongside INVALID_INPUT and PROJECT_MISMATCH. It remains local and provisional; if the server wants a diff or impact surface, its shape and error semantics should be agreed through a contract change rather than by extending the wire.",
+    "ContextService stays provisional and local, and Aditya's shared interface milestone was not consumed. computeImpact reports potential impact for lead review; the server owns the approved revision, compare-and-swap and applying staleness after approval."
+  ],
+  "remaining": [
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID meaning. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "Server-side application of staleness after approval, native delivery and the rest of the W1 integration wave.",
+    "FND integration gates: pnpm typecheck, lint, build and a real type check."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Fetch with: git fetch origin agent/aayush/w0. The tested correction is 91a5092cf8f2c04cbb888e9f81e48dab4aff1859; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0. A Git bundle remains available as fallback.",
+  "nextAction": "Wait for coordinator review of CTX-01-006 before further implementation or shared-interface adoption."
+}
