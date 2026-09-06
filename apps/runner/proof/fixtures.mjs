@@ -111,16 +111,65 @@ export function captureOverlay({ repoPath, baseCommit, projectId, sessionId, epo
   return { snapshot, blobs };
 }
 
-/** Exact participant state used for the preservation assertion. */
+/**
+ * Resolve a participant's Git directories through Git itself.
+ *
+ * A LINKED worktree's `.git` is a FILE containing `gitdir: <common>/worktrees/<name>`,
+ * so its private index lives in that resolved directory and NOT at `<root>/.git/index`.
+ * Assuming the latter throws ENOTDIR on every linked worktree.
+ */
+export function resolveGitDirs(repoPath) {
+  const gitDir = run(repoPath, ['rev-parse', '--path-format=absolute', '--git-dir']);
+  const commonDir = run(repoPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const root = run(repoPath, ['rev-parse', '--path-format=absolute', '--show-toplevel']);
+  return {
+    root,
+    gitDir,
+    commonDir,
+    isLinkedWorktree: gitDir !== commonDir,
+    // The private index of THIS worktree. Never <root>/.git/index for a linked one.
+    indexPath: path.join(gitDir, 'index'),
+  };
+}
+
+/**
+ * Exact participant state used for the preservation assertion.
+ * Works for a primary clone and for a linked worktree alike, because the index
+ * is located through the resolved Git dir rather than assumed.
+ */
 export function participantState(repoPath) {
   const files = {};
   for (const p of walk(repoPath)) files[p] = sha256Hex(readFileSync(path.join(repoPath, p)));
+  const dirs = resolveGitDirs(repoPath);
   return {
     head: run(repoPath, ['rev-parse', 'HEAD']),
     branch: run(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']),
     refs: run(repoPath, ['show-ref']),
     reflog: run(repoPath, ['reflog', 'show', '--format=%H %gs']),
-    indexSha256: sha256Hex(readFileSync(path.join(repoPath, '.git/index'))),
+    gitDir: dirs.gitDir,
+    commonDir: dirs.commonDir,
+    isLinkedWorktree: dirs.isLinkedWorktree,
+    indexSha256: sha256Hex(readFileSync(dirs.indexPath)),
     files,
+  };
+}
+
+/**
+ * A primary repository at baseline B plus TWO real linked worktrees created
+ * with `git worktree add`, each on its own branch. This is the layout two
+ * developers actually share on one laptop, and the one where `.git` is a file.
+ */
+export function createLinkedWorktreeScenario(scratch, baseFiles) {
+  const primary = createParticipantRepo(path.join(scratch, 'primary'), baseFiles);
+  const add = (name, branch) => {
+    const dest = path.join(scratch, name);
+    run(primary.repoPath, ['worktree', 'add', '-q', dest, '-b', branch, primary.baseCommit]);
+    return dest;
+  };
+  return {
+    primary,
+    baseCommit: primary.baseCommit,
+    a: add('wt-a', 'session/a'),
+    b: add('wt-b', 'session/b'),
   };
 }

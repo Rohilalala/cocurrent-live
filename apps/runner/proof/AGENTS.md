@@ -9,8 +9,9 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 # Run / test
 From repository root:
 ```sh
-apps/runner/proof/run-proof.sh          # both suites, then the schema parity gate
-node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs
+apps/runner/proof/run-proof.sh          # all three suites, then the schema parity gate
+node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs \
+  apps/runner/proof/layout.test.mjs
 .venv-planning/bin/python apps/runner/proof/schema_parity.py
 ```
 The Node suites have no dependencies, no network and no Docker. They create synthetic
@@ -45,6 +46,15 @@ Fixture repositories are removed on success — comment out the `rmSync` in the 
   validator under an explicit dependency dispatch; do not let it reach a production hot path,
   and do not copy another owner's unreviewed source into it.
 - `candidate.mjs` identity and canonicalization are PROVISIONAL, not accepted references.
+- A LINKED worktree's `.git` is a FILE. Its private index is at `<commonDir>/worktrees/<name>/index`,
+  never `<root>/.git/index` — assuming the latter throws ENOTDIR. Locate it with `resolveGitDirs`,
+  which asks Git. Preservation fingerprints must cover both linked participants and the primary.
+  Deliberate participant commits legitimately move common refs; only the runner interval must be inert.
+- A rename needs no new wire operation: it is a `delete` of the source plus an `upsert` of the
+  destination with the same bytes. Git's rename detection sees it through the synthetic commits.
+  Conflicting renames of one baseline file surface as `CONFLICT (rename/rename)` with no tree.
+- On a file/directory conflict Git relocates the loser to `<path>~<commit sha>`. That suffix is NOT
+  stable across runs — assert the involved path prefix and the conflict class, never the mangled name.
 - Manifest path order is Unicode CODE POINT order, not JavaScript's `<`, which compares UTF-16
   code units. The two disagree whenever a BMP character above U+D7FF meets an astral one:
   `src/\uFFFD.ts` sorts BEFORE `src/\u{1F600}.ts` by code point and AFTER it by code unit.
