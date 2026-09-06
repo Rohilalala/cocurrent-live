@@ -295,15 +295,60 @@ PROPOSED/CURRENT PEER WORK, NOT accepted integration. Nothing adopted, no branch
 obsolete SHA. Future adapter toolchain target from those notes: **Node 24.20.0, pnpm 10.11.0, Vitest**, real
 child-process execution on process.execPath.
 
+## Local capture scheduler (COMPLETE, submitted for review) — by Aditya 3
+Implementation commit `e832f507d5dcc3d6637f4135b8b330865258acc4` (tested). baseCommit stays `460da92`.
+Reports `CMP-01-06.md` / `.json`. Suite is now **110** (88 preserved + 22 new). Both snapshot manifest
+hashes still `014bd3b7...` / `daac3e32...`. `lib/capture.mjs` NOT modified by this dispatch.
+
+New `lib/scheduler.mjs` — decides WHEN to ask for a capture, owns nothing else. Timings from
+docs/SNAPSHOTS.md: 300ms quiet debounce, 2s max delay **armed on the burst's FIRST event and never
+extended**, one capture at a time, reconcile on start / explicit reconnect / HEAD-branch transition / every
+30s while bound. States `idle -> bound -> stopped`; stop is terminal + idempotent; `start()` on a stopped
+scheduler throws; every timer callback re-checks status so no late timer revives it.
+
+### Non-responsibilities enforced structurally (adding any = defect)
+NO Chokidar (notifySaved is explicit; every test event SYNTHETIC; watcher-side filtering belongs BEFORE
+this module). NO `sequence` allocation — a process-local counter would be a SECOND SESSION AUTHORITY;
+sequence stays at the caller's buildSnapshot boundary. NO baseline selection — a transition reconciles
+against the SAME B and `baseline_mismatch` keeps being reported until an explicit authorized `rebind`.
+NO server-acceptance or native-agent-delivery claim. Events are DIRTY HINTS ONLY: every capture asks for a
+FULL overlay; hints deduped/sorted/bounded at 1000 with an explicit `dirtyOverflow`.
+
+### Design decisions worth keeping
+- ONE pending reconciliation, held as a BOOLEAN, never a queue. Coalescing multiple triggers into one
+  follow-up is the CONTRACT, not a shortcut: a full overlay covers them all.
+- **The 2s deadline bounds the REQUEST, not the START.** A 2s start cannot be promised while a slower
+  capture is in flight. Said in code + README + a test, not implied away.
+- **On FAILURE, do NOT drain pending** — a failing callback plus arriving events would retry back-to-back.
+  Retained dirty state is driven by the next trigger or the 30s sweep instead.
+- **On START, DO consume pending** — the run about to begin computes a full overlay covering it; leaving
+  the flag set queues a redundant second capture after every success.
+- In-flight capture is NOT cancellable: on stop/rebind it is awaited and dropped by a GENERATION counter,
+  counted in `state().counters.suppressed`, never delivered to the new binding's consumer.
+- Timing tests use an INJECTED timer boundary (`timers:{now,set,clear}`), never wall-clock sleeps and never
+  a global timer patch — lib/faults.mjs already patches `fs`, and stacking global patches invites ordering
+  bugs. A 30s sweep costs one `advance(30_000)`.
+
+### Second escaped mutation in two dispatches — same lesson
+6 mutations run. The FIRST (drain pending after a failed capture) was NOT caught initially: my busy-spin
+test never had pending work set while a failing capture was in flight, so draining was a no-op for it. The
+test did not exercise the case its own name implied. Added a test where an event lands DURING a failing
+capture -> caught. **Pattern to watch: a test named for a scenario it does not actually construct.** Always
+re-run the mutation after strengthening, and report the miss.
+Also: two of my first scheduler test expectations were WRONG, not the code — triggers arriving during a
+capture MUST coalesce into one, and rebind's own reconcile legitimately becomes pending while the old
+capture drains. Fix the assertion to the contract; do not bend code toward a nicer trace.
+
 ## Next action
-STOP AND WAIT. No further tests against unchanged source are useful; no polling. The next code step requires
-an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces and file
-ownership; then inspect the ACTUAL source at a named SHA and follow its owned-path adoption and tests. Do NOT
-start CMP-02, Chokidar, cache/transport, IPC, blob upload, native integration or the TypeScript port, and do
-not adopt provisional shared types while no accepted baseline exists. Revision-3 omission/coverage and
-deletion-mode requests remain PENDING, so the conservative unsupported-source wire refusal stays exactly as
-is. I remain owner of the companion assignment. Aditya Jee may not resume writes without a new dispatch;
-ownership is sequential, not concurrent.
+STOP AT COMPLETION; do not poll or wait for another prompt. The **Chokidar v5 adapter** is the natural next
+step and needs its OWN dispatch, because it introduces a dependency this assignment may not add. Separately,
+the next shared-code step still requires an exact accepted-dependency adoption dispatch naming the reviewed
+shared toolchain/interfaces and file ownership; none exists, so nothing was adopted, imported or waited on.
+Do NOT start CMP-02, the local cache, transport, blob upload, IPC, native integration or the TypeScript
+port before such a dispatch. Sequence persistence stays out of scope: this scheduler creates no session
+authority. Revision-3 omission/coverage and deletion-mode requests remain PENDING, so the conservative
+unsupported-source wire refusal stays exactly as is. I remain owner of the companion assignment. Aditya Jee
+may not resume writes without a new dispatch; ownership is sequential, not concurrent.
 
 ## Milestone 2 upload verification (recorded after the report commit)
 - Foundation-to-final-report-HEAD whitespace: `git diff --check 460da9252808ad564384b509b48eef2218b08c5c 7bab06e2c066af4e737a116f2cba9f1ffc37d952` -> **exit 0**.

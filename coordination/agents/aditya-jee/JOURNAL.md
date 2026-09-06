@@ -248,3 +248,42 @@ pnpm/TypeScript, the coordinator diagnostics, watcher scheduling, wire sequence 
 native integration all remain not_run with reasons.
 
 Stopping here. Next step needs an exact dependency dispatch, not more tests against unchanged source.
+
+## 2026-09-06 — local capture scheduler (Aditya 3)
+
+Built the piece that decides WHEN to capture, and deliberately nothing else. The interesting work was
+subtraction: no Chokidar, no sequence counter, no baseline selection, no server claim. Each of those is a
+line I could have crossed while "being helpful" and each would have created a second authority over
+something that is not mine.
+
+The sequence one is the sharpest. A process-local counter would have been three lines and looked
+reasonable, and it would have quietly become a second session authority contradicting the server's
+monotonicity rules. The scheduler therefore has no sequence field at all — structural, not a comment.
+
+Two honest limits went into the code rather than into a footnote. The 2s maximum delay bounds when work is
+REQUESTED, not when a capture STARTS: with one capture at a time and a slow callback, a 2s start is not
+promisable, so I said that in the module header, the README and a test instead of implying otherwise. And
+an in-flight capture is not cancellable, so stop and rebind await it and drop the result by generation
+check, with the suppression counted rather than silent.
+
+The failure policy took a moment's thought. Draining the pending flag after a failure looks symmetric and
+is wrong: a failing callback plus arriving events retries back-to-back. Retaining the dirty state and
+letting the next trigger or the 30s sweep drive it is the version that cannot spin. The mirror decision —
+consuming the pending flag when a capture STARTS — came out of the same test run, because otherwise every
+success queued a redundant second capture.
+
+Two of my first test expectations were wrong, not the code: triggers arriving during a capture MUST
+coalesce into one, and rebind's own reconcile legitimately becomes pending while the old capture drains.
+Fixed the assertions to test the actual contract rather than bending the code toward a nicer-looking
+trace.
+
+For the second dispatch running, a mutation escaped my tests first time: my busy-spin test never actually
+constructed the case its name described. That is the pattern to watch — a test named for a scenario it
+does not build. Added the real case, re-ran the identical mutation until it failed, and reported the miss.
+
+Evidence: 110/110; run-proof exit 0; both manifest hashes unchanged; validate_pack, simulate_graph,
+validate_schemas exit 0; whitespace exit 0; report validates against the real AgentReport. Chokidar,
+persistence, transport, IPC, native and TypeScript gates all remain not_run with reasons.
+
+Stopping at completion, not polling. The Chokidar adapter needs its own dispatch because it adds a
+dependency I may not add on my own.
