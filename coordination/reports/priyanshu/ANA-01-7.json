@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "3c095c1a236deae7ec4bf78b101958e7bfd5fdb9",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Analysis-owner interface review of the shared evidence boundary. DOCUMENTATION-ONLY checkpoint: no production code, fixture, dependency, shared schema or root tooling changed, no peer branch was checked out or merged, and no new source test was run; the owned suite evidence is the accepted b151386 run of 113 passing tests. Peer source was fetched read-only into refs/peer/aditya/w0 and read at implementation ce4a4a14e6a828b18eaa2b67a48015514763fb37 and report head a61579b48c3d75385a3254800d8ec158731d83c9, covering packages/contracts/src evidence, runnerjob, fixtures, index, canonical and snapshot, the generated protocol surface, adoption plan revision 2, and the root and shared manifests and tsconfigs. Newer peer commits d69a8d8 and c3fe40df722680952a35f5c278f6af59a3ed409f, which touch packages/contracts/src/evidence.ts and add adoption plan revision 3, are visible and are identified separately; nothing in this review is based on them and no unseen change is adopted. The review note coordination/reports/priyanshu/ANA-01-7-interface-review.md carries the detail: a field-by-field comparison across six deliberately separated layers, namely source identity, participant association and order, execution consistency, approved check coverage, attempt ordering and provenance, so that overlapping field names never imply equivalent authority; one concrete processing sequence naming which boundary authenticates and parses the worker response, which resolves the approved profile, current job, source position, attempt ordinal and existing failure, where contradictions and stale observations are refused, where analysis computes findings, and where lifecycle changes commit; the exact input and export deltas for both sides with the authoritative source of every new fact; concrete resolutions for the four pending conformance gates; an adoption map; and a verdict per surface. The central structural recommendation is an input change rather than an ordering convention: ReconcileContext.verifiedCheckIds should become clearedCheckIds, populated only from a decideFailureClearing result with cleared true, so a proposed resolve is unrepresentable unless the stronger failure-clearing gate already succeeded and a later failed coverage check can never be demoted to an appended warning. A current mixed failed candidate still supplies valid passed-check evidence for its correctly scoped checks, which both packages agree on. Verdicts: candidate and profile identity, AttemptOrdering, compareSourcePosition as a partial relation, RunnerJob staying internal and the golden fixtures are ACCEPTABLE_AS_PROPOSED; CheckOutcome, ExecutionEvidence, ApprovedCheckMapping with acceptanceCoverage, ExistingFailure with decideFailureClearing, and the canonical and snapshot helpers are ACCEPTABLE_WITH_LISTED_CHANGES; two surfaces are BLOCKED_ON_NAMED_DECISION and are distinct from the known pending F5 and F6 implementation fixes, namely the encoding of a partially covering attempt, where my coverage-limited incomplete rule and the shared NO_EXECUTION_STATES rule together leave no legal representation for an attempt that ran while a required participant was missing, and the workspace toolchain, where the root engines range excludes the only Node runtime installed on this laptop. Three additional concrete findings are recorded: the shared validator rejects a failed check with a null exit code, which a killed or timed-out check produces; superseded is in neither non-terminal nor no-execution state list, so a superseded attempt can currently earn acceptance coverage upstream while my evidenceAuthority refuses it; and the two canonicalisers order object keys differently, by code point upstream and by UTF-16 code unit locally, which is latent for my current ASCII-keyed finding subjects but requires a pinned golden finding-id vector before the swap.",
+  "changedPaths": [
+    "coordination/reports/priyanshu/ANA-01-7-interface-review.md",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md",
+    "coordination/reports/priyanshu/ANA-01-7.md",
+    "coordination/reports/priyanshu/ANA-01-7.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test \"test/*.test.ts\"  (owned suite, NOT re-run this iteration)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Referenced evidence, not a new run: no executable source or fixture changed in this checkpoint, so the accepted implementation b151386125eb5c4b2a99a0dd05b659d653040fcd stands, with tests 113, pass 113, fail 0 on Node v25.5.0 locally and independently confirmed by Coordinator 1 on Node 24.20.0. This iteration adds documentation only."
+    },
+    {
+      "command": "git fetch origin refs/heads/agent/aditya/w0:refs/peer/aditya/w0  then  git show <sha>:<path>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Read-only peer review. Both named SHAs resolve as commits: ce4a4a14e6a828b18eaa2b67a48015514763fb37 (FND-01 milestone 2 correction: close F5-F8) and a61579b48c3d75385a3254800d8ec158731d83c9 (report, adoption plan revision 2, checkpoint). No checkout, reset, merge or peer write occurred; git rev-parse HEAD stayed e4b2b8db501be4d52c7346308e4dfb9f8f7edc64 and git status --short stayed empty during the review. Newer peer commits d69a8d8 and c3fe40df722680952a35f5c278f6af59a3ed409f were identified and deliberately not used."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors [], agents 6, tickets 18, commands 22. The new review note and reports parse and every documentation link resolves."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed with 7 positive assertions and 12 negative cases; unchanged planning reference."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Working tree clean of whitespace and conflict-marker errors at the reviewed checkpoint."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 3c095c1a236deae7ec4bf78b101958e7bfd5fdb9",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Foundation to reviewed checkpoint is clean. git diff --name-only from the foundation to HEAD touches only packages/analysis, coordination/agents/priyanshu and coordination/reports/priyanshu."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: schemas 4, agentReportIdentities 6, validFixtures 5, typedRequests 22, typedSuccessResults 22, typedErrorResults 22, negativeControls 49."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe -c \"jsonschema.validate(ANA-01-7.json, protocol.schema.json#/$defs/AgentReport)\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the approved AgentReport definition before being committed."
+    },
+    {
+      "command": "pnpm install / pnpm -r build / pnpm typecheck / pnpm lint / pnpm test against @cocurrent/contracts",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite and not authorized: adoption requires a coordinator dependency dispatch, and pnpm is not installed on this laptop. No manifest was edited, no workspace dependency added, no peer node_modules borrowed and no compile attempted. Node type stripping has established nothing about type correctness, so no successful compile or frozen interface is claimed. The real sequence is recorded in the review note."
+    },
+    {
+      "command": "runner, container, server and native integration",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite: those components do not exist in this worktree and no substitute was written. They remain pendingUpstream with named owners in fixtures/trusted-check/index.json; Coordinator 2 owns the runner review."
+    }
+  ],
+  "blockers": [
+    "BLOCKED_ON_NAMED_DECISION, encoding of a partially covering attempt: my rule treats incomplete as authoritative but coverage-limited, while the shared NO_EXECUTION_STATES rejects any executed outcome under incomplete, and my STATUS_PASSED_WITH_EXCLUDED_SESSIONS rejects the alternative encoding. Together the two leave no legal representation for an attempt that ran while a required participant was missing. Either encoding is implementable; a decision is needed before adoption.",
+    "BLOCKED_ON_NAMED_DECISION, workspace toolchain: the root engines range is >=24.20.0 <25 while the only Node runtime installed on this laptop is v25.5.0, and the test runner choice between my node --test and the root vitest 5.0.0 is unresolved. I will not edit root manifests to resolve either.",
+    "Known and already assigned, not rediscovered: the F5 mapping-authority repair and the F6 included-participant coverage repair are still open at the reviewed SHA. My COVERAGE_LIMITED non-resolving outcome is the safe fallback until F6 lands and must not be relaxed.",
+    "No Node 24 runtime and no workspace toolchain here, so the adoption verification sequence cannot be executed locally even after a dispatch."
+  ],
+  "contractRequests": [
+    "ReconcileContext input change so a resolve cannot precede its gate (to Aditya, primary structural request). Current: reconcileFindings(previous, current, { atRevision, verifiedCheckIds }) resolves an evidence-bound finding when verifiedCheckIds contains one of its affected ids. Proposed: { atRevision, clearedCheckIds, attemptIsCurrent }, where clearedCheckIds may be populated only from a decideFailureClearing result whose cleared field is true, and attemptIsCurrent comes from the server ordinal comparison. Effect: a proposed resolve becomes unrepresentable unless the stronger failure-clearing gate already succeeded, so a later failed coverage check can never be appended as a warning after a resolve was persisted. Coverage-derived verifiedCheckIds remains an input to the server clearing decision, not the resolve authority.",
+    "CurrencyContext gains job: RunnerJob and approvedProfile: CheckProfile (to Aditya). These replace activeCheckProfileDigest and activeRunnerImageDigest and let evidenceCurrency delegate ordering to candidateSnapshotHashes(job) and image comparison to executedImageMatchesApproved, after which both identityGaps entries are deleted rather than reworded. Authoritative source: the server approved-profile record and the resolved job.",
+    "F5 consumer-visible shape (to Aditya, known pending fix, stated once so the repair lands in one pass). executionEvidenceProblems(evidence, job, mapping) trusts mapping.checkProfileDigest as a label and never re-derives it from mapping.checks, so a consumer cannot distinguish an authentic mapping from a clone with one acceptance id replaced. Either take the CheckProfile and derive the mapping internally, or re-validate a supplied mapping against approved profile content before use.",
+    "F6 consumer-visible shape (to Aditya, known pending fix). ExistingFailure needs the failure's INCLUDED participants and the failing job or candidate identity, and decideFailureClearing must prove the current selection contains them. Excluded-session labels do not establish included coverage; with both excluded arrays empty an api-only job currently clears an api plus ui failure.",
+    "Decide failed with exitCode null (to Aditya and Aditya 2). checkOutcomeProblems raises FAILED_WITHOUT_NONZERO_EXIT when exitCode is null, but a killed or timed-out check has no exit code. Under the current rule the runner must synthesise a non-zero exit, which is a runner obligation nobody has agreed to. My rule permits failed with a null exit and requires only that a non-null exit be non-zero.",
+    "Treat superseded, and confirm cancelled, as proving nothing (to Aditya). superseded is in neither NON_TERMINAL_STATES nor NO_EXECUTION_STATES, so executionEvidenceProblems accepts it and acceptanceCoverage credits its passing checks; decideFailureClearing catches it only through STALE_ATTEMPT and only when ordering is supplied. My evidenceAuthority already refuses checking, cancelled and superseded.",
+    "Root tsconfig reference and dependency confirmation (to Aditya). Add { path: ./packages/analysis } to the root tsconfig references; confirm @cocurrent/contracts workspace:* as my only dependency with composite true and a reference to ../contracts in my own tsconfig, which I own. I edit no root manifest, lockfile or shared schema."
+  ],
+  "remaining": [
+    "Await an accepted shared-baseline adoption dispatch before any import of @cocurrent/contracts; nothing is frozen and no owner adoption has been approved.",
+    "At adoption: pin a golden finding-id vector before replacing the local canonicaliser, because the two implementations order object keys differently, by code point upstream and by UTF-16 code unit locally.",
+    "At adoption: move internal specifiers from .ts to .js, satisfy noUncheckedIndexedAccess and exactOptionalPropertyTypes, and accept readonly parameter types at the boundary functions.",
+    "At adoption: replace the hand-rolled structural Finding check with a compiler-checked parity assertion against the generated protocol types.",
+    "TypeScript compiler analysis of candidate source through the compiler API; still deferred and still an ANA ticket requirement.",
+    "Executing the tampering and acceptance fixtures inside the real runner image and profile, owned by Aditya 2 in RUN-02.",
+    "Integrated runner and server evidence for G10, G11, G12, G13 and G18.",
+    "Real acceptance evidence beyond the function level for ac.email: browser interactivity, focus, persistence and authentication need a real client and human acceptance."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Branch agent/priyanshu/w0 pushed to the authorized remote https://github.com/Rohilalala/cocurrent-live with 'git push -u origin HEAD:refs/heads/agent/priyanshu/w0', and the remote SHA verified equal to the final local HEAD with 'git ls-remote origin refs/heads/agent/priyanshu/w0'. Only this branch was pushed: no main push, no force push, no new iteration branch, no cross-agent merge, no deployment, no history rewrite and no AI commit trailers. The peer branch was fetched read-only into refs/peer/aditya/w0 and never merged or pushed. The reviewed checkpoint commit is 3c095c1a236deae7ec4bf78b101958e7bfd5fdb9, containing the interface review note; the report and memory commit that follows it changes only coordination/agents/priyanshu and coordination/reports/priyanshu, and the final pushed HEAD is stated in the readable report and the return message.",
+  "nextAction": "Await the accepted shared-baseline adoption dispatch. Two named decisions are needed first, the incomplete encoding and the workspace toolchain, and the assigned F5 and F6 repairs must land before the coverage gate can move out of my COVERAGE_LIMITED fallback. Adopt nothing until then, and re-check the two pending verdicts against d69a8d8 and c3fe40df rather than against this note if that source is later dispatched for review."
+}

@@ -3,18 +3,18 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "b151386125eb5c4b2a99a0dd05b659d653040fcd",
+  "headCommit": "3c095c1a236deae7ec4bf78b101958e7bfd5fdb9",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 correction T1",
-  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-6; adopt no shared interface or provisional FND helper and do not start ANA-02 without a dispatch.",
+  "lastCheckpoint": "2026-09-06 interface review (documentation only)",
+  "nextAction": "Await the accepted shared-baseline adoption dispatch; adopt no shared interface, and settle the two named decisions plus the assigned F5/F6 repairs first.",
   "uncommittedPaths": [],
   "blockers": [
-    "No Node 24 runtime and no workspace toolchain on this laptop; Node 24.20.0, pnpm typecheck, lint and build stay not_run.",
-    "Container isolation, image immutability, execution provenance and private Git assembly cannot be shown by a local fixture; they are pendingUpstream for Aditya 2 through Coordinator 2.",
-    "Production rejection or isolation of participant paths colliding with protected harness storage is not implemented anywhere.",
-    "Four conformance gates remain open: unchecked runner image, session-order versus hash-order, excluded-participant coverage proof, same-revision observation ordering."
+    "BLOCKED_ON_NAMED_DECISION: the encoding of a partially covering attempt; my coverage-limited incomplete rule and the shared NO_EXECUTION_STATES rule leave no legal representation.",
+    "BLOCKED_ON_NAMED_DECISION: workspace toolchain; root engines >=24.20.0 <25 excludes the only local runtime v25.5.0, and the test runner choice is unresolved.",
+    "Assigned and still open upstream: the F5 mapping-authority repair and the F6 included-participant coverage repair. COVERAGE_LIMITED stays the safe fallback until F6 lands.",
+    "No Node 24 runtime and no workspace toolchain here, so the adoption verification sequence cannot run locally even after a dispatch."
   ],
-  "milestone": "Correction T1: the trusted check now verifies the mapped acceptance ac.email through one shared scenario, not response shape alone. Runner, container, provenance and assembly gates stay pending upstream.",
+  "milestone": "Analysis-owner interface review of the shared evidence boundary. Documentation only: no source or fixture changed and the owned suite was not re-run; accepted b151386 evidence stands at 113 passing tests.",
   "pushedBranchSha": "7060a5f0d2fa20d8570be6c77cbb43a3a66696d6",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
@@ -22,7 +22,8 @@
     "9542388eae45906a64b15673ec832dfda1c24dd2",
     "2371c6c7d940faeb0ec644108df70468c9c533fe",
     "d23fc9cf2ebff9afddbb776a84da81a61e467aee",
-    "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1"
+    "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
+    "b151386125eb5c4b2a99a0dd05b659d653040fcd"
   ],
   "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json",
   "withdrawnContractRequests": [
@@ -30,5 +31,14 @@
   ],
   "manifestIdentityVector": "packages/analysis/fixtures/manifest-identity/vector.json",
   "trustedCheckFixture": "packages/analysis/fixtures/trusted-check/index.json",
-  "trustedAcceptanceScenario": "packages/analysis/fixtures/account/scenario.ts"
+  "trustedAcceptanceScenario": "packages/analysis/fixtures/account/scenario.ts",
+  "interfaceReview": "coordination/reports/priyanshu/ANA-01-7-interface-review.md",
+  "peerSourceReviewed": {
+    "implementation": "ce4a4a14e6a828b18eaa2b67a48015514763fb37",
+    "reportHead": "a61579b48c3d75385a3254800d8ec158731d83c9",
+    "newerNotReviewed": [
+      "d69a8d8",
+      "c3fe40df722680952a35f5c278f6af59a3ed409f"
+    ]
+  }
 }

@@ -1,6 +1,6 @@
 # priyanshu durable memory
 
-Status: first milestone ACCEPTED (P1/P2 closed); interface conformance checkpoint ACCEPTED with correction I1 closed. Trusted-check fixture checkpoint returned FIX (T1); the correction is implemented and pushed, awaiting review. Do not adopt a shared interface, consume the provisional FND milestone 2 helpers, or start ANA-02 without a dispatch.
+Status: first milestone ACCEPTED (P1/P2 closed); interface conformance checkpoint ACCEPTED with correction I1 closed. Trusted-check fixture checkpoint accepted after correction T1. Analysis-owner interface review of the shared evidence boundary is written and pushed, awaiting review. Adopt no shared interface until an accepted adoption dispatch. Do not adopt a shared interface, consume the provisional FND milestone 2 helpers, or start ANA-02 without a dispatch.
 
 ## Ownership
 Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shared schemas/root dependencies; Aditya 2 owns runner execution; Priyanshu owns analysis/test cases. No overlapping write ownership.
@@ -8,7 +8,7 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 ## Verified source state (2026-09-06)
 - Laptop: own Windows machine. Primary clone `cocurrent-live`, assigned worktree `cocurrent-priyanshu` beside it. Do not use another agent's absolute paths.
 - baseCommit `c525557a59b91c36652052776110afe033afdf37` = `git rev-parse launch-v0.2.1^{commit}` (matches the published main head at clone time).
-- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`, FIX-01 report `c4da1f6`. Conformance checkpoint implementation `2371c6c7d940faeb0ec644108df70468c9c533fe` (accepted with correction I1), I1 correction implementation `d23fc9cf2ebff9afddbb776a84da81a61e467aee` (accepted). Trusted-check fixture implementation `9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1`; T1 correction implementation `b151386125eb5c4b2a99a0dd05b659d653040fcd`.
+- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`, FIX-01 report `c4da1f6`. Conformance checkpoint implementation `2371c6c7d940faeb0ec644108df70468c9c533fe` (accepted with correction I1), I1 correction implementation `d23fc9cf2ebff9afddbb776a84da81a61e467aee` (accepted). Trusted-check fixture implementation `9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1`; T1 correction implementation `b151386125eb5c4b2a99a0dd05b659d653040fcd` (accepted). Interface review checkpoint `3c095c1a236deae7ec4bf78b101958e7bfd5fdb9` (documentation only).
 - Toolchain actually present: Node v25.5.0 (runs .ts directly, `node --test`), python3 3.10.11, git. pnpm and tsc are NOT installed; `pnpm typecheck` cannot run until FND-01.
 
 ## Verified decisions and facts
@@ -53,6 +53,14 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 - The index records each candidate script REAL exit code. acceptance-always-accepts passes the candidate own test and is refused only by the trusted scenario.
 - Practical limit to keep stating: a matching string represents the editable field error in this fixture vocabulary only; it proves nothing about browser interactivity, focus, persistence or authentication.
 
+## Shared evidence boundary review (see coordination/reports/priyanshu/ANA-01-7-interface-review.md)
+- Peer source read READ-ONLY at implementation `ce4a4a14e6a828b18eaa2b67a48015514763fb37` and report head `a61579b48c3d75385a3254800d8ec158731d83c9`, fetched into `refs/peer/aditya/w0`. Newer `d69a8d8` / `c3fe40df722680952a35f5c278f6af59a3ed409f` (adoption plan revision 3) exist and were NOT used; re-check the pending verdicts against them if dispatched.
+- Adoption plan revision 2 WITHDRAWS the earlier instruction to replace my safeguards. Keep `evidenceProblems`, `evidenceAuthority`, `verificationEligibility`, `assertConsistentEvidence`, `evidenceCurrency`, `ignoredEvidence`, `reconcileFindings`, `ANALYSIS_NOT_PROVEN`. Only `src/canonical.ts` canonicalJson/sha256Hex are duplication to delete; `findingId` stays local.
+- Structural request made: `ReconcileContext.verifiedCheckIds` -> `clearedCheckIds` + `attemptIsCurrent`, populated only from `decideFailureClearing(...).cleared === true`, so a resolve cannot precede its gate. Analysis proposes; the server persists.
+- TWO blocked decisions, distinct from the assigned F5/F6 fixes: (1) `incomplete` has no legal encoding — my coverage-limited rule vs their NO_EXECUTION_STATES vs my STATUS_PASSED_WITH_EXCLUDED_SESSIONS; (2) toolchain — root engines `>=24.20.0 <25` excludes my only runtime v25.5.0, plus node --test vs vitest.
+- Three further findings: `failed` with null exit is rejected upstream though a killed check has none; `superseded` is in neither state list upstream so it can earn coverage; the two canonicalisers order keys differently (code point vs UTF-16 code unit) so pin a golden finding-id vector BEFORE swapping canonicalisers.
+- Adoption cost when dispatched: `.ts` -> `.js` specifiers under nodenext, `noUncheckedIndexedAccess` guards, `exactOptionalPropertyTypes`, readonly parameter types, root tsconfig reference request to Aditya. Node type stripping proves nothing about types; no compile has been run.
+
 ## Outstanding assumptions and requests
 - `packages/analysis/package.json` is provisional and dependency-free; FND-01 owns workspace wiring, package name and script names.
 - Full-ticket gates still open: TypeScript compiler analysis, trusted-harness tampering cases (RUN-02), integrated runner/server evidence (G11/G12/G14/G18), Ajv-based wire validation.
@@ -61,4 +69,4 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 Push of this agent's own branch is authorized after every iteration and was performed again for FIX-01: `git push -u origin HEAD:refs/heads/agent/priyanshu/w0`, remote `https://github.com/Rohilalala/cocurrent-live.git`, remote SHA verified equal to local HEAD each time (iteration 1: `7060a5f`/`fc73672`). `refs/heads/main` was untouched at `c525557a59b91c36652052776110afe033afdf37`. The Git bundle `cocurrent-priyanshu-ANA-01.bundle` beside the clones remains a valid offline copy. Push only this branch; never main, never force, never a merge of another agent's branch.
 
 ## Next action
-Wait for coordinator review of `coordination/reports/priyanshu/ANA-01-6.md` (correction T1). Adopt no shared interface and no provisional FND helper; do not start ANA-02. The withdrawn `uniqueItems` request must not be acted on. Aditya 2 owns the runner side; coordinate only through reports via Coordinator 2. On resume, verify branch/HEAD/status against this file before editing.
+Wait for the accepted shared-baseline adoption dispatch after review of `coordination/reports/priyanshu/ANA-01-7.md`. Adopt no shared interface and no provisional FND helper; do not start ANA-02. The withdrawn `uniqueItems` request must not be acted on. Aditya 2 owns the runner side; coordinate only through reports via Coordinator 2. On resume, verify branch/HEAD/status against this file before editing.
