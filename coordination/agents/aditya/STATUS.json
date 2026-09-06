@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "f6f1a2eda09b76634e87b9b99365125443a60314",
+  "headCommit": "5dea7151f61220bc7e60b4049926d67cbb9c0f4c",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 demo runtime + loopback endpoints RUNNING; D1 corrected. API in coordination/reports/aditya/DEMO-API.md",
-  "nextAction": "Blocked on peer capability module paths: C2 runDemoCandidate (execution is SETUP_REQUIRED until then), Aayush resolveDemoContext (context 501), Priyanshu projectDemoStatus, and C1 baseline B + approved digests. Everything on my side runs.",
+  "lastCheckpoint": "2026-09-06 demo orchestration repairs 1-6 (5dea7151); 127 integration tests",
+  "nextAction": "Blocked only on peer capability module paths: C2 runDemoCandidate + image digest, Aayush resolveDemoContext, Priyanshu projectDemoStatus, C1 baseline B + approved digests.",
   "uncommittedPaths": [],
   "blockers": [
     "C2 runDemoCandidate module path + resolved image digest",

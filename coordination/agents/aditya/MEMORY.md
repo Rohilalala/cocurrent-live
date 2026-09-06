@@ -310,7 +310,7 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-DEMO PATH IS RUNNING at f6f1a2eda09b76634e87b9b99365125443a60314. apps/server/src/demo-runtime.ts
+DEMO PATH RUNNING + REPAIRED at 5dea7151f61220bc7e60b4049926d67cbb9c0f4c (was f6f1a2e). apps/server/src/demo-runtime.ts
 + demo-server.ts + demo-cli.ts, migration 0004 (session_snapshots, attempt_results). Exact API in
 coordination/reports/aditya/DEMO-API.md. Launch:
 COCURRENT_DEMO_CONFIG=… COCURRENT_DATABASE_URL=… node apps/server/dist/demo-cli.js
@@ -321,6 +321,14 @@ a stub runner. Loopback 127.0.0.1 + Bearer token from a 0600 file; never print t
 
 BLOCKED ON: C2 runDemoCandidate module path + image digest; Aayush resolveDemoContext; Priyanshu
 projectDemoStatus; C1 baseline B + approved digests.
+
+DEMO INVARIANTS (C1 found four defects here; do not regress): runner snapshots come from the
+DISPATCHED job.participants matched on (sessionId,sequence,manifestHash), NEVER latestSelection.
+Result sourcePosition comes from its own job; currentIdentity is the ACTUAL current attempt with
+ordinal + latest source, or null. historical = attempt mismatch OR source mismatch. runCurrent
+serializes on one chain and skips terminal attempts. recordResult refuses contradictory duplicates
+and emits only the PERSISTED result. Context bridge returns an ENVELOPE — unwrap, never spread.
+startDemoServer forces 127.0.0.1; token file must be a regular owner 0600 file, never a symlink.
 
 GOTCHA: `sequence` is inside the manifest pre-image, so identical files at a new sequence hash
 differently — the (project,session,manifest_hash) unique index is unreachable via ingestSnapshot.

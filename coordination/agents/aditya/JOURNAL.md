@@ -514,3 +514,35 @@ Evidence: build/typecheck/lint/format 0; 445 offline; 102 integration including 
 snapshot -> pass and a delayed stale result stored historically.
 
 Blocked only on peer module paths. Everything on my side runs.
+
+## 2026-09-06 — four orchestration defects C1 found in my demo runtime
+
+All four were real, and three share one root cause: I read "what is current NOW" where I needed
+"what this thing was dispatched against". The runner got latestSelection instead of the job's own
+participants. The projector got the latest sourcePosition instead of the result's. currentIdentity
+got the finished attempt instead of the actual current one. Same mistake, three places — I was
+reaching for the freshest fact when identity demanded the bound one.
+
+The concurrency defect was simpler and dumber: awaiting this.running and then letting every waiter
+start its own run. That is not a mutex, it is a starting gun. Chain + terminal-attempt check now.
+
+The duplicate-result defect is the one I should have caught myself: ON CONFLICT DO NOTHING with an
+ok:true return and an event built from the INCOMING payload. The database did the right thing and
+the method lied about it. Emitting the incoming rather than the persisted value is exactly the
+class of bug I have written reports about — reporting what you were handed instead of what is
+stored.
+
+Also fixed the context envelope: I was spreading {ok, taskId, bundle} straight into the response,
+which would have published `ok` as if it were bundle data and made a refusal look successful.
+
+And demo-cli never self-invoked: `file://${argv[1]}` is wrong for paths with spaces, and this
+project's path has spaces. It "worked" in my live test only because I ran the file directly and
+Node matched by luck of the comparison never mattering — worth remembering that an untested
+branch can look exercised.
+
+Mutation-checked every repair by reverting it. All four caught.
+
+Evidence: build/typecheck/lint/format 0; 445 offline; 127 integration on a NEW disposable database;
+relaunched live afterwards (401 / 200 / 501 / 0600 token).
+
+Still blocked only on peer module paths.
