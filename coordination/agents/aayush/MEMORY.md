@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 (docs/fixtures only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -64,6 +64,16 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Adoption (NOT done, needs dispatch): own package.json + tsconfig with `workspace:*` + project reference, ask Aditya for the ROOT tsconfig reference, rewrite `./x.ts` to `./x.js`, move tests to Vitest, then retire local `canonical.ts` and re-pin every bundleHash in the same commit. Watch `readonly` arrays and `exactOptionalPropertyTypes`.
 - Fixture `fixtures/graphs/interface-compat.json` (indexed): executable rows asserted literally; pending rows name owner + expected refusal and are NEVER asserted as passing.
 - Correction: the IMP1 half of my CTX-01-006 README edit had silently not applied (no assert on that `str.replace`). Traversal section is now fixed. LESSON: assert every scripted string replacement.
+
+## Graph content identity, version 1 (2026-09-06), checkpoint `3990ec93c9dd97b17513fcc8bc83ef77c23e6710`
+- Coordinator 1 DECIDED the graphHash rule (my BLOCKED_ON_NAMED_DECISION is resolved). Policy decided, implementation pending on BOTH sides. Other conditional verdicts from CTX-01-007 stand as issued; nothing is frozen or adopted.
+- Rule: lowercase SHA-256 over UTF-8 canonical JSON of normalized content; no wrapper/prefix/newline; exclude ONLY top-level `baseRevision`; sort sources/nodes/questions/assumptions by id and edges by (from,type,to); sort node paths/tags/sourceRefs, edge sourceRefs, retiredIds, affectedIds as sets; code-point ordering; REFUSE duplicate ids/triples/set items and malformed surrogates (never deduplicate); copy, never mutate; no trimming/case folding/Unicode normalization.
+- Vectors: `impact-base.json` = 7331 bytes / `ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd` (coordinator-verified). `hash-vector-populated.json` = 6765 bytes / `3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d` (synthetic; questions/assumptions/retirement/multi-set fields/U+FFFD vs U+1F600). Both reproduced by an independent Python normalizer.
+- Reference implementation: `packages/context/test/graph-hash-reference.ts` — TEST ONLY, self-contained. Production helper is Aditya's; recommended `graphContentPreImage` / `graphContentHash` in @cocurrent/contracts.
+- Fixed a real test defect: the old order-independence assertion reused the original pre-image's edges, so edge normalization was never exercised. Now a full re-normalization of an independently modified graph.
+- Boundary refinement from the coordinator: a MALFORMED approved reference is a typed input error (server maps to INVALID_INPUT), NOT a bundle with an invented revision; valid-reference PROJECT_MISMATCH / GRAPH_HASH_MISMATCH stay blocked bundles.
+- Do NOT re-pin bundle hashes mechanically; the approved-revision + serializer migration is one later atomic adoption with real tsc/Vitest.
+- Suite is 85 tests.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

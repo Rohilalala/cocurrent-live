@@ -79,3 +79,14 @@ Also corrected the README revision-impact traversal section: the IMP1 half of my
 Evidence at `8b3275696142029fe004b2958d486c99f9b3ed18`: 78/78 tests on Node v24.6.0 and v22.20.0 (74 preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..8b32756` all exit 0; CTX-01-007.json validates. `pnpm typecheck`/`lint`/`build` and server/native integration remain not_run — nothing adopted.
 
 Next: wait for the coordinator's graphHash decision and adoption authorization.
+
+## 2026-09-06 — graph-identity conformance vectors
+Coordinator accepted the context-owner review as a review milestone and issued the approved-graph-content-identity decision, version 1, resolving my BLOCKED_ON_NAMED_DECISION. Started from clean HEAD `e8308e69af55b6dad14bfd4282ecf7f0f136d1dc`.
+
+Wrote a test-only, self-contained reference normalizer (`packages/context/test/graph-hash-reference.ts`) implementing the decision literally, kept the verified `impact-base` vector (7331 bytes, `ad12f39c…`) and added a synthetic populated vector (`hash-vector-populated.json`, 6765 bytes, `3ad96ab5…`) covering questions, assumptions, retirement metadata, multi-entry set fields and U+FFFD versus U+1F600. An independent Python normalizer reproduced both exactly.
+
+Replaced the flawed order-independence assertion: it had reused the original pre-image's edges, so reversing the shuffled graph's edges never exercised edge normalization. It is now a complete re-normalization of an independently modified graph with every declared set array reversed, including nested `affectedIds`, plus a `baseRevision`-only change. Added fifteen content-sensitivity controls (all digests distinct), duplicate and lone-surrogate refusal controls labelled as input refusal, an immutability check, and assertions that identity is not approval, proposal identity or an approved revision.
+
+Evidence at `3990ec93c9dd97b17513fcc8bc83ef77c23e6710`: 85/85 tests on Node v24.6.0 and v22.20.0 (78 preserved); Python parity on both vectors; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py`, the fixture schema check and `git diff --check c525557..3990ec9` all exit 0; CTX-01-008.json validates. `pnpm typecheck`/`lint`/`build` and server/native integration remain not_run — nothing adopted.
+
+Next: wait for the exact shared-baseline adoption dispatch.
