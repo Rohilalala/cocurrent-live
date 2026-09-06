@@ -352,3 +352,41 @@ No Docker preflight repeated, no image pulled, no candidate executed on the host
 no message to any other agent.
 
 Stopping here. New self-checks are not coordinator acceptance.
+
+## 2026-09-06 — I1 trusted-inventory correction — READY_FOR_REVIEW
+
+Foundation `c525557a`, branch `agent/aditya-2/w0`. Prior source `c249955d`, prior report HEAD
+`1b57effa`. Correction implementation `86239e763a225d812ad0c0cd3c3a33c9319586c6`; report commit
+follows. Node v24.20.0, git 2.50.1. 170/170.
+
+The defect is the kind I should be most wary of: `readEntry` carried a comment stating that a leaf
+swapped for a symlink after the lstat could not be read, while the code passed a literal `0` to
+`openSync`. Zero is `O_RDONLY` alone. The protection never existed, and my own comment asserting it
+made the hole harder to see than if I had written nothing. Coordinator 2 found it by reading the
+source, not by running my tests, which is a fair verdict on the tests I wrote: my static symlink cases
+covered a pre-existing link and never touched the stat-to-open window at all.
+
+Reproduced before fixing, deliberately with a SAME-ROOT decoy holding identical bytes. An outside-root
+target would have been caught by the later escape check and would have masked whether the open itself
+refused anything. Before: flags 0, leaf became a symlink, `verified: true`. After: flags 260,
+`verified: false`, problem `symlink`.
+
+While fixing it I checked whether a leaf swapped to a non-regular file could block the open, and it
+can: a FIFO with no writer blocks `O_RDONLY|O_NOFOLLOW` indefinitely, which I established in a bounded
+child killed at four seconds rather than by running it here. `O_NONBLOCK` makes the open return so the
+`fstat` on the descriptor can refuse it.
+
+Two testing lessons worth keeping. On macOS `/var` aliases `/private/var`, so an uncanonicalised
+scratch root makes an `fs.openSync` interception barrier miss its path comparison entirely and the test
+passes while proving nothing — every race test now asserts the barrier actually ran. And each race test
+is paired with the identical barrier over an unchanged file, or the control is vacuous.
+
+I also tightened what the module claims rather than what it does. `O_NOFOLLOW` covers only the final
+component; lstat-ing intermediate components does not make the walk atomic, and the scan is sequential
+so it never observes the whole tree at one instant. An immutable or read-only trusted root is the real
+prerequisite, and I said so instead of implying the verifier supplies it. No native `openat` helper,
+sandbox or atomic guarantee was invented.
+
+Untouched: the supervisor, the assembly implementation and all earlier reports.
+
+Stopping here. New observations are mine, not coordinator acceptance.

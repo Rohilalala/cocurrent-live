@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-02 PREPARATORY phases 1-3 complete (supervisor audit+fix, trusted-inventory verifier, integration note), READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
+Status: RUN-02 PREPARATORY phases 1-3 plus I1 trusted-inventory correction complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -19,7 +19,8 @@ Status: RUN-02 PREPARATORY phases 1-3 complete (supervisor audit+fix, trusted-in
 - `28a668e5a82d4571f15f05682904d07f42a5fd67` — v1 report commit / correction continuation point.
 - `6cb1b4b928f5e220785f7312a16a1476b903f826` — supervisor lifecycle correction. `78c4c920` its report commit.
 - `d370543bb3452190cf829c7ee06cd3329025b4e3` — PHASE 1: leftover-descendant SIGTERM fix.
-- `c249955d07647139833adaeefa1c524dd36995a2` — PHASE 2: trusted-inventory verifier. FINAL TESTED SOURCE.
+- `c249955d07647139833adaeefa1c524dd36995a2` — PHASE 2 trusted-inventory verifier. `1b57effa` its report.
+- `86239e763a225d812ad0c0cd3c3a33c9319586c6` — I1 CORRECTION. FINAL TESTED SOURCE. 170/170.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -327,6 +328,35 @@ PHASE 3 integration note: `coordination/reports/aditya-2/RUN-02-PRE-03-integrati
 real exports. Missing: server-resolved job/attempt, tree materialisation to a host dir, container
 mounts, evidence ingestion/freshness. Host assembly and container mount are TWO STAGES of one
 pipeline, NOT two fixture formats. Candidate stdout/files are NOT trusted provenance.
+
+## I1 CORRECTION (verified 2026-09-06, Node 24.20.0) — 170/170
+DEFECT I FOUND ONLY BECAUSE COORDINATOR 2 READ THE SOURCE: `readEntry` claimed O_NOFOLLOW in a comment
+but called `openSync(absolute, 0)`. **0 is O_RDONLY ALONE — no O_NOFOLLOW.** The protection never
+existed and the comment made it harder to notice. Reproduced with a controlled SAME-ROOT symlink
+(outside-root would be caught by the escape check and hide whether the open refused):
+  BEFORE: flagsObserved=0, leaf became a symlink, `verified:true` — a successful forbidden follow.
+  AFTER:  flagsObserved=260, `verified:false`, problem `symlink`.
+FIX: flags from `fs.constants` = `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`. NEVER a numeric literal.
+O_NONBLOCK is NOT decoration — proven by BOUNDED child probe:
+  `O_RDONLY|O_NOFOLLOW` on a FIFO with no writer -> BLOCKS FOREVER (killed at 4s, exit 124).
+  `+O_NONBLOCK` -> returns at once, `fstat` says isFIFO, regular-file check refuses it.
+  NEVER run a FIFO open probe unbounded on this process.
+
+## Testing lessons from I1 (reusable)
+- macOS `/var` aliases `/private/var`. An UNCANONICALISED scratch root makes every `fs.openSync`
+  interception barrier miss its path comparison, so the test passes while proving NOTHING.
+  Always `realpathSync(mkdtempSync(...))` and ASSERT the barrier ran.
+- Pair every race test with the SAME barrier installed over an unchanged file, or the control is
+  vacuous.
+- Use a same-root decoy with IDENTICAL bytes: following it would otherwise "verify", so the test
+  fails loudly if the refusal regresses.
+
+## Boundary now stated precisely (do not overclaim)
+O_NOFOLLOW protects only the FINAL path component. lstat-ing intermediate components before the open
+does NOT make the walk atomic; an intermediate directory replaced between its lstat and the open is
+still an open race, and there is no portable atomic walk here. The scan is SEQUENTIAL — it does not see
+the whole tree at one instant. IMMUTABLE / READ-ONLY TRUSTED ROOT is the real prerequisite. Never call
+this race-free containment. No native openat helper, sandbox or atomic guarantee was invented.
 
 ## Next action
 Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No

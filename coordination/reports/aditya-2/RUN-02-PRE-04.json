@@ -1,0 +1,111 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "86239e763a225d812ad0c0cd3c3a33c9319586c6",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_INTEGRITY_CORRECTION_ONLY; this is a targeted correction and not acceptance of the runner milestone, and the ticket is RUN-02 only because AgentReport permits existing ticket IDs. Continued from source c249955d07647139833adaeefa1c524dd36995a2 and report HEAD 1b57effad579f6bfd7b41e130de0e78411f2b163 with a clean tree. I1: readEntry in trusted-inventory.ts documented that a leaf swapped for a symlink after the lstat could not be read, but it called openSync with a literal 0, which is O_RDONLY alone and carries no O_NOFOLLOW, so the claimed protection did not exist and the comment asserting it made the gap harder to notice. Reproduced before fixing on Node 24.20.0 using a controlled same-root symlink rather than an outside-root escape, because an outside-root target would have been caught by the later escape check and would have hidden whether the open itself refused anything: a canonicalised scratch root, two files with identical controlled bytes, and an interception of fs.openSync for the one exact canonical entry path that renamed the entry aside and put a symlink to the sibling in its place. Observed before the fix: barrier ran true, flagsObserved 0, O_NOFOLLOW 256 on this runtime, the leaf was a symlink afterwards, and the verification still returned verified true with the entry matched and no observations, which is a successful forbidden follow. Open flags are now composed from fs.constants as O_RDONLY, O_NOFOLLOW and O_NONBLOCK rather than a platform numeric literal, and the same reproduction now observes flags 260 including both bits and returns verified false with a symlink observation reading that the entry became a symlink between the stat and the open. A proven non-regular-file correction is included. A bounded child-process probe, never run inline on this process, showed that opening a FIFO with O_RDONLY and O_NOFOLLOW and no writer blocks indefinitely and had to be killed at a four second timeout with exit 124, while the same open with O_NONBLOCK returns immediately and fstat identifies the FIFO so the regular-file check refuses it. A leaf swapped for a FIFO between the lstat and the open would otherwise have hung the verification. O_NONBLOCK is inert for regular files, which are the only thing that reaches the read, and the descriptor rather than the earlier lstat decides. Six regressions were added and each race test asserts that the interception barrier actually matched the canonical path, because a test whose barrier never ran would pass while proving nothing; the scratch root is canonicalised with realpathSync since on macOS /var aliases /private/var and an uncanonicalised root makes every barrier comparison miss. The remaining boundary is stated rather than overclaimed: O_NOFOLLOW protects the final path component only, lstat-ing intermediate components before the open does not make the walk atomic, an intermediate directory replaced between its lstat and the open remains an open race, there is no portable atomic directory walk here, and the scan is sequential so it does not observe the whole tree at one instant. An immutable or read-only trusted root is the prerequisite that actually supplies race-free containment; this module does not and must not be described as doing so. No native openat helper, sandbox, aggregate fixtureDigest formula or portable atomic guarantee was invented.",
+  "changedPaths": [
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/inventory-race.test.mjs",
+    "apps/runner/src/trusted-inventory.ts"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 170, pass 170, fail 0: 164 previously reported tests retained unchanged plus 6 new I1 regressions, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Run once after the final source change, isolated TMPDIR, offline, no installs or network."
+    },
+    {
+      "command": "node --test apps/runner/src/inventory-race.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "6/6. A same-root symlink swapped in between the stat and the open is refused with problem symlink and nothing matched, with the test asserting the barrier ran and that the observed flags include O_NOFOLLOW. An unchanged regular file still verifies with the identical barrier installed, so the control is not vacuous. A swap to different regular-file content is caught as digest_mismatch with a non-null actual digest taken from the descriptor's bytes. The static leaf-symlink and intermediate-symlink refusals and the ordinary nested-file success are retained. The FIFO swap is refused as not_regular_file inside a bounded child process asserted not to have been killed for hanging. A final guard confirms mkfifo exists so that probe cannot silently degrade into a no-op."
+    },
+    {
+      "command": "node <I1 reproduction> against c249955d07647139833adaeefa1c524dd36995a2",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Intentional before-state evidence, captured prior to any change. barrierRan true, flagsObserved 0, O_NOFOLLOW 256 on this runtime, flagsIncludeNofollow false, leafIsSymlinkNow true, verified true, matched entry.txt, observations empty. The same reproduction against 86239e763a225d812ad0c0cd3c3a33c9319586c6 gives flagsObserved 260 with both O_NOFOLLOW and O_NONBLOCK set, verified false and a single symlink observation."
+    },
+    {
+      "command": "timeout 4 node <bounded FIFO probe> plain   # O_RDONLY|O_NOFOLLOW",
+      "exitCode": 124,
+      "result": "failed",
+      "evidence": "Deliberate, bounded evidence rather than a defect in owned source: opening a FIFO with no writer and without O_NONBLOCK blocks indefinitely, so the external four second timeout killed it with exit 124. This is exactly why O_NONBLOCK is required, and it is why such a probe must never be run unbounded on the agent or coordinator process."
+    },
+    {
+      "command": "timeout 4 node <bounded FIFO probe> nonblock   # + O_NONBLOCK",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The same open with O_NONBLOCK returns immediately and fstat reports isFIFO true, so the regular-file check on the descriptor refuses it instead of hanging."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible planning virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-04.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 86239e763a225d812ad0c0cd3c3a33c9319586c6",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit, and changed-path ownership over the same range stays within apps/runner and this agent's own coordination paths. process-supervisor.ts and proof/assembly.mjs are byte-untouched by this commit, confirmed by an empty diff --stat against the prior source. The same whitespace check was repeated against the final report HEAD and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Shared toolchain adoption has not happened, so no pnpm workspace, root manifest, lockfile or tsconfig exists. Node type stripping executes the .ts modules at runtime and is explicitly not typechecking; no static type check of trusted-inventory.ts or process-supervisor.ts exists. The approved local invocation actually used is node --test on Node v24.20.0."
+    },
+    {
+      "command": "Candidate execution, Docker or image work, shared interface adoption, root dependency or schema edits, process-supervisor refactor, assembly change",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None performed. No candidate was executed, no container created, no image pulled, built or run, no shared interface adopted, no dependency, schema, manifest or lockfile edited, and neither the supervisor nor the assembly implementation was modified by this correction."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "No new shared contract request is raised by this correction. J1 through J5, the Unicode and surrogate requests, the aggregate fixtureDigest pre-image and the candidate identity pre-image all carry forward unchanged with their recorded dispositions, and no package adoption is inferred from any dispatch.",
+    "Recorded for whoever specifies the trusted-root mount, and now demonstrated rather than asserted: file-descriptor flags cannot close a directory-replacement race. O_NOFOLLOW protects only the final path component, and there is no portable atomic directory walk available here, so an immutable or read-only trusted root is a genuine prerequisite of the container stage rather than a hardening nicety.",
+    "Recorded as an implementation hazard for any future verifier: passing a numeric literal as open flags silently loses protection, because a bare 0 is O_RDONLY and looks harmless next to a comment claiming O_NOFOLLOW. Compose flags from fs.constants. Include O_NONBLOCK whenever a path could be replaced by a FIFO or device between the stat and the open, since the open would otherwise block indefinitely."
+  ],
+  "remaining": [
+    "Immutable or read-only trusted-root mounting, which is the prerequisite that supplies race-free containment; intermediate-directory replacement between an lstat and the open remains an open race that file descriptor flags cannot close.",
+    "Container execution and isolation, including gate G14; this host-side verifier and the host supervisor provide none of it.",
+    "Approved-check execution inside a container and the trusted-harness invocation, including the fixed-entrypoint invariant with the candidate mounted separately.",
+    "Materialising an assembled tree to a host directory for mounting; assembly returns a tree and commit id today but nothing writes a working copy.",
+    "Runner image identity, the undecided aggregate fixtureDigest pre-image, and the candidate identity pre-image with a golden fixture; candidateIdentity remains provisional because it sorts bare hashes while docs/VERIFICATION.md specifies session-ID order.",
+    "Server-resolved job, attempt identity, persistence, evidence ingestion with current-attempt checks, stale-evidence freshness for gate G12 and excluded-participant visibility for gate G13.",
+    "Queueing, concurrency scheduling and retries, and adapting the existing assembly callers to the supervisor, which would become an unrelated async migration.",
+    "Static typecheck, lint and build of apps/runner/src once a shared workspace is accepted; runtime type stripping is not a substitute.",
+    "Result-to-Finding mapping, which stays with Priyanshu; TerminationReason remains local process lifecycle only and must never be mapped onto candidate passed, failed, incomplete or superseded.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; this correction is preparatory and asserts neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit 86239e763a225d812ad0c0cd3c3a33c9319586c6 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, followed by the report-only commit. The existing branch is reused, never forked per iteration. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message with both GitHub commit links, so the saved report identifies the tested implementation and no circular report-commit loop is needed. No force push, no push to main, no new branch, no cross-agent merge, no history rewrite, no destructive cleanup, no deployment and no message to the other session.",
+  "nextAction": "Stop at READY_FOR_REVIEW and await Coordinator 2; no polling and no recurring task. The next dependent step is the container stage with an immutable or read-only trusted mount, which is what actually closes the directory-replacement race this correction deliberately does not claim to close."
+}

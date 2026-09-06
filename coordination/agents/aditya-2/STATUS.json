@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "c249955d07647139833adaeefa1c524dd36995a2",
+  "headCommit": "86239e763a225d812ad0c0cd3c3a33c9319586c6",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 final unattended continuation, phases 1-3, PREPARATORY_PROCESS_PRIMITIVE_AND_INTEGRITY_ONLY. Phase 1 audited the supervisor and fixed one real defect: a leftover same-group descendant after a normal leader exit now receives SIGTERM before SIGKILL and escalatedToKill is truthful; the fix also exposed and repaired a vacuous TERM-resistant test. Phase 2 added a byte-exact trusted-file inventory verifier with symlink, path, digest and duplicate refusals and a documented atomicity limit, verified against Priyanshu b151386 read-only with full digests recomputed from source. Phase 3 produced an integration readiness note tied to real exports. 164/164 tests. Pushed d370543 and c249955 to origin agent/aditya-2/w0.",
-  "nextAction": "Stopped, awaiting Coordinator 2 review. No polling or recurring task. Next: materialise an assembled tree to a host directory, then a runner-internal resolved-job type, then the container stage, then evidence ingestion.",
+  "lastCheckpoint": "2026-09-06 I1 trusted-inventory correction, PREPARATORY_INTEGRITY_CORRECTION_ONLY. readEntry claimed O_NOFOLLOW but passed a literal 0, which is O_RDONLY alone, so a leaf swapped for a same-root symlink after the lstat was followed and verified true. Reproduced before fixing, then flags composed from fs.constants as O_RDONLY|O_NOFOLLOW|O_NONBLOCK; the same reproduction now observes flags 260 and refuses with a symlink observation. A bounded child probe proved a swapped-in FIFO blocks the open forever without O_NONBLOCK. Six regressions added, each asserting the interception barrier actually ran. Remaining directory-replacement race stated explicitly; immutable or read-only trusted root is the prerequisite. 170/170 tests. Pushed 86239e7 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. No polling or recurring task. Next dependent step is the container stage with an immutable or read-only trusted mount.",
   "uncommittedPaths": [],
   "blockers": []
 }
