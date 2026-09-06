@@ -1,9 +1,16 @@
-# FND-01 shared-interface adoption plan (proposed) — revision 3
+# FND-01 shared-interface adoption plan (proposed) — revision 4
 
 From: aditya (FND-01, branch `agent/aditya/w0`) · To: Coordinator 1, cc Coordinator 2
-Revision 3, for the FND-01-05 final coverage correction. Revisions 1 and 2 are superseded.
-Two consuming signatures changed again in this round; see **Breaking changes** below before
-adapting any caller.
+Revision 4, for the FND-01-08 graph-content identity and per-persisted-failure clearance
+work. Revisions 1-3 are superseded. One consuming type and one decision gate changed in this
+round; see **Breaking changes** below before adapting any caller.
+
+**Pinned dependency SHA.** The two graph conformance inputs under
+`packages/contracts/test/fixtures/graphs/` are byte-identical copies of Aayush's
+`fixtures/graphs/impact-base.json` and `fixtures/graphs/hash-vector-populated.json` at
+`87c0c0479987dce1ccbd2e67bd4a14ef005e478f`, obtained by read-only `git fetch`/`git show`.
+Their own sha256 values and the reason his test-only reference implementation was **not**
+copied are recorded in `PROVENANCE.md` beside them. No peer branch was merged.
 
 **Status: PROPOSED. Nothing is approved, frozen, or safe to adopt yet.** No consumer manifest
 was edited and no peer source was imported or merged. Adoption requires a coordinator
@@ -47,7 +54,15 @@ package root; deep imports into `dist/` are not supported.
 | `ExecutionEvidence`, `executionEvidenceProblems`, `checkOutcomeProblems`, `acceptanceCoverage` | `evidence` | A label is not a result; coverage is profile-scoped unless given a universe |
 | `compareSourcePosition`, `SourcePositionRelation` | `evidence` | **Partial** relation only |
 | `decideFailureClearing`, `ExistingFailure`, `ResolvedFailureSelection`, `AttemptOrdering` | `evidence` | Checked clearing decision with participant containment |
+| `graphContentPreImage`, `graphContentHash`, `graphContentProblems`, `GraphContentError` | `graph` | Approved graph content identity, v1 |
+| `RequirementsGraph`, `GraphNode`, `GraphEdge`, `GraphSource`, `GraphOpenQuestion`, `GraphAssumption`, `GraphNodeDetails` | `graph` | Structural types mirroring `specs/requirements.schema.json` |
+| `GRAPH_CONTENT_EXCLUDED_FIELD`, `GRAPH_SET_FIELDS` | `graph` | The one excluded field; the seven arrays with set semantics |
+| `validateRequirementsGraph` | `validate` | Ajv check of the requirements schema, strict, no coercion |
+| `matchFailureClearances`, `failureClearanceCaseProblems` | `clearance` | Per-persisted-failure decisions, one record per failure |
+| `PersistedFailureIdentity`, `FailureClearanceCase`, `ClearanceRecord`, `ClearanceMatch`, `ClearanceMatchInputs` | `clearance` | Clearance binding types |
+| `isOrdinal` | `evidence` | Server-assigned ordinals are positive safe integers |
 | `GOLDEN_*`, `ACCEPTED_SNAPSHOT_MANIFEST_DIGEST`, `GOLDEN_VECTOR_SCOPE` | `fixtures` | Literal vectors, independently computed |
+| `GOLDEN_GRAPH_IMPACT_BASE_BYTES/_DIGEST`, `GOLDEN_GRAPH_POPULATED_BYTES/_DIGEST`, `GOLDEN_GRAPH_UTF16_MISORDER_DIGEST` | `fixtures` | Graph vectors, including the UTF-16 negative control |
 | `manifestHash`, `signManifest`, `assertCanonicalManifest`, `comparePaths`, `SNAPSHOT_FIXTURE` | `snapshot` | Accepted in milestone 1 |
 
 Everything is pure: no I/O, no clock, no database, no network. Each function documents what
@@ -69,6 +84,10 @@ it assumes the server already authenticated or resolved; none of them authentica
 | `CanStartInputs` | gained `satisfiedPrerequisiteTaskIds`, `ambiguousTaskIds`, `scopeEligibility` |
 | `ResolvedSnapshotIdentity` | gained `specRevision`, `intentRevision` |
 | `GOLDEN_RUNNER_JOB.checkProfileDigest` | now the real `GOLDEN_PROFILE_DIGEST`, so candidate text/digest literals changed |
+| `ResolvedFailureSelection` | gained required `attemptId` — **revision 4** |
+| `decideFailureClearing` refused every non-`passed` status | now accepts any authoritative status; a complete `failed` candidate may clear a failure it fully re-proves. `NOT_A_PASS` is replaced by `NOT_AN_AUTHORITATIVE_OUTCOME` — **revision 4** |
+| `decideFailureClearing` ordinals | must be **positive** safe integers; `0` and negatives now yield `MISSING_ORDERING` — **revision 4** |
+| `decideFailureClearing` reasons | new `ACCEPTANCE_NOT_FULLY_REPROVEN` — **revision 4** |
 
 `mayClearFailure` was removed rather than commented, because it returned `true` for evidence
 whose own validator rejected it and for evidence describing a different candidate.
@@ -98,6 +117,38 @@ repaired source is expected to hash differently, and requiring equality would ma
 impossible for any fix to clear anything. A `null` selection is a visible gap
 (`MISSING_FAILURE_SELECTION`), never an assumed empty set.
 
+**Revision 4 adds graph content identity.** `graphContentHash(graph)` is the lowercase SHA-256
+over the shared canonical JSON of the normalized content; `graphContentPreImage(graph)` returns
+that text. Both accept `unknown` and refuse rather than hash: the requirements schema is
+validated first, malformed scalar Unicode is refused **before** sorting, and duplicate record
+IDs and duplicate `(from,type,to)` edge triples are refused because `uniqueItems` compares whole
+objects. `graphContentProblems(graph)` is the non-throwing form. Only the top-level
+`baseRevision` is excluded, and it is deleted from a copy rather than the survivors being listed,
+so a field added to `specs/requirements.schema.json` later still reaches the digest instead of
+being silently dropped. Exactly the seven arrays in `GRAPH_SET_FIELDS` are sorted; every other
+array keeps its declared order. All comparison is by Unicode code point. **Hashability is not
+approval**: `graphHash` never replaces `proposalHash` or a concurrency check, and identical
+content can recur at different approved revisions.
+
+**Revision 4 makes clearance per persisted failure.** `matchFailureClearances` runs
+`decideFailureClearing` once per supplied `FailureClearanceCase` and returns one
+`ClearanceRecord` per case — cleared or not, with every refusal reason attached — plus the
+`approved` subset. It is not a second clearance algorithm. Each case binds the failure's
+`findingId` **and** `version`, the version currently persisted, the previous candidate and
+attempt, and its resolved selection. `ResolvedFailureSelection` now also binds `attemptId`,
+because a retry of the same candidate produces the same `candidateDigest`. A record whose
+persisted version moved is refused with `FAILURE_VERSION_CHANGED`.
+
+**Local versus server authority, stated plainly.** Everything in this package is a local pure
+computation over facts the server has already resolved. The server owns: resolving the approved
+profile and graph from approval storage, resolving each failure's persisted row and version,
+assigning and re-reading attempt ordinals, authenticating the runner, and the apply transaction
+that re-checks the current source, the current attempt and each failure's version before
+writing. `failureClearanceCaseProblems` validates row shape at runtime because these rows cross
+a serialization boundary; it authenticates nothing. Scope-only risk reconciliation keeps its own
+server observation currency and must **not** be routed through the matcher, which would require
+inventing a runner attempt that never happened.
+
 ---
 
 ## Path-by-path adoption
@@ -126,15 +177,26 @@ Your accepted `6c4e17d` uses `.ts` extension imports and its own `canonical.ts`.
    supplies those to `toWireContextBundle`.
 4. Do **not** return `canStart`. Your own comment already says `blocked` is not `canStart`,
    and that is exactly right.
-5. **Proposed signature change, stated explicitly** (revision 1 wrongly said "keep the
-   signature" while describing a change): `buildContext(approvedGraph, intent, limits)` would
-   become `buildContext(approvedGraph, approved: ApprovedSpecRef, intent, limits)`, so
-   `bundle.revision` provably comes from an approved revision rather than from
-   `graph.baseRevision`. **This is a proposal for you and Coordinator 1, not a decision.**
-   Until it lands, the server must not paper over the gap: `toWireContextBundle` now
-   **refuses** a bundle whose `revision` disagrees with the approved reference rather than
-   stamping the current number onto older content.
-6. `Intent`: yours has optional fields; the wire `Intent` requires all seven. The server
+5. **Signature, per the coordinator graph-identity decision:**
+   `buildContext(graph, approvedRef, intent, limits)`. `bundle.revision` and its hash input use
+   `approvedRef.specRevision`, **never** `graph.baseRevision`. A malformed approved reference is
+   a **typed input error** refused before a normal `DomainContextBundle` is constructed — a
+   missing or unsafe revision must not be replaced by a made-up `0` or by the proposal's
+   `baseRevision` merely to satisfy the bundle shape; the server translates that to
+   `INVALID_INPUT`, and no new public error enum is needed. A **valid** reference with a
+   `PROJECT_MISMATCH` or `GRAPH_HASH_MISMATCH` stays a blocked bundle, blocked **before** any
+   graph text is rendered. `toWireContextBundle` still refuses rather than relabelling cached
+   text.
+6. Delete your local graph hasher; use `graphContentHash`. **You own the selector migration.**
+   Impact and preview analysis must keep inspecting unapproved old/new proposals without
+   inventing an `ApprovedSpecRef`: share the private selection routine between the validated
+   public `buildContext` entry and `computeImpact`, keep that internal path explicitly
+   non-authoritative, do not call the approved wrapper with a locally fabricated approved
+   reference, and do not let this become a second selection implementation.
+7. Your `graph-hash-reference.ts` stays test-only and stays in your package. It was deliberately
+   not copied into contracts: a second normalizer shipped for consumption is what the decision
+   exists to prevent, and copying it would also destroy its value as independent evidence.
+8. `Intent`: yours has optional fields; the wire `Intent` requires all seven. The server
    validates the wire object and projects down; you need no change.
 
 ### `packages/analysis` — Priyanshu, via Coordinator 1
@@ -158,13 +220,26 @@ that instruction is withdrawn.
    `MISSING_FAILURE_SELECTION`. Adopt it as the **caller-supplied decision layer above** your
    eligibility check, not as a replacement. Your I1 correction is accepted at `d23fc9cf` /
    `4c1ee857`; nothing here asks you to change it.
-4. `compareSourcePosition` is a low-level partial relation. Do **not** substitute it for your
+4. **Clearance is now per persisted failure.** Call `matchFailureClearances` with one
+   `FailureClearanceCase` per persisted failure and consume only `approved`. Do not pass a
+   `clearedCheckIds` list anywhere: two failures naming the same check get two independent
+   decisions, because their previous selections, previous attempts and record versions differ.
+   Note two behaviour changes: a **complete** `failed` candidate may now clear a failure it
+   fully re-proves while still failing other checks of its own (the candidate stays failed),
+   and a criterion is only re-proven when **every** approved check backing it passed in this
+   attempt — `covered` alone is not enough, which is why `ACCEPTANCE_NOT_FULLY_REPROVEN` exists.
+   `observedPassedAcceptanceIds` stays separate from authoritative `covered`; a `failed`/null
+   termination means interrupted execution and never a semantic assertion pass. Keep your
+   `COVERAGE_LIMITED` gate; incomplete, excluded-participant, superseded, cancelled and
+   checking records still clear nothing.
+5. `compareSourcePosition` is a low-level partial relation. Do **not** substitute it for your
    `evidenceCurrency`, which checks epoch, revision, profile and snapshot-set identity.
-5. Your local `Finding` reproduces the wire `Finding` exactly; no change, and I have not
-   touched that shape.
-6. Optional: derive coverage from `approvedMappingFromProfile(profile)` so an echoed
+6. Your local `Finding` reproduces the wire `Finding` exactly; no change, and I have not
+   touched that shape. **No public `Finding` field is added** — the clearance binding lives in
+   internal server metadata.
+7. Optional: derive coverage from `approvedMappingFromProfile(profile)` so an echoed
    acceptance ID cannot earn coverage.
-7. Your latest conformance checkpoint has a documentation/fixture correction pending for a
+8. Your latest conformance checkpoint has a documentation/fixture correction pending for a
    false duplicate-manifest claim. Note that the manifest pre-image contains `sessionId` and
    `sequence`, so identical files in two sessions do **not** produce equal manifest hashes —
    I had the mirror-image error in my own comments and corrected it in this round.
@@ -239,19 +314,31 @@ Still open, and none of them blocks this checkpoint:
   authority. Only the pure inputs are defined here; the persistence and transactions are later
   server work.
 
+**Resolved in revision 4 by coordinator decision:**
+
+- **Graph content identity is fixed at version 1.** Changing the policy later requires an
+  explicit compatibility decision, never silent digest drift.
+- **`buildContext(graph, approvedRef, intent, limits)`** is the adopted argument order. What
+  remains is Aayush's migration, not the signature question.
+
 **Still open:**
 
-1. `buildContext` signature change — remains an **owner-review gate**. Passing authoritative
-   approved identity explicitly is the intended direction, with `graphHash` bound to the graph
-   actually rendered. Reconcile the final signature with Aayush before adoption; nothing in
-   this round edits his package. Meanwhile the server does not paper over the gap:
-   `toWireContextBundle` refuses a revision mismatch rather than stamping a revision on old text.
+1. **Owner acceptance of these exports.** Aayush has not adopted `graphContentHash` or the new
+   `buildContext` order, and Priyanshu has not adopted `matchFailureClearances`. Both remain
+   owner-review gates; nothing in this round edits either package.
 2. Whether `Candidate` ever needs a visible attempt identity. Not proposed.
 3. **Execution provenance is not implemented and is not simulated.** `decideFailureClearing`
    decides current-evidence bookkeeping; nothing here attests that the approved image ran or
    that a runner report is honest. That attestation is upstream and pending.
 4. The authoritative universe of required acceptance criteria, needed for project-scoped
    coverage, comes from the approved graph and is not produced by this package.
+5. **The apply transaction is not implemented.** `ClearanceRecord` is computed from a read.
+   Persistence, provenance, auth, routes, the queue and analysis reconciliation are all out of
+   scope here and remain later server work.
+6. **Graph semantic validation is not this package's job.** `graphContentProblems` establishes
+   that a graph is hashable, not that it is a valid graph: dangling edges, cycles, unsafe paths
+   and missing providers are checked elsewhere, and `scripts/simulate_graph.py` plus Aayush's
+   invalid-* fixtures remain the gate for those.
 
 ## What adopting this does NOT give you
 
@@ -259,3 +346,8 @@ No authentication — the server requires a bearer token to be present and canno
 No snapshot admission, candidate persistence, scheduling or execution. No lead approval: a
 passing helper never implies approval, `canStart`, a successful run or full coverage. No
 interface freeze — no owner has reviewed any of this.
+
+A matching graph hash is not approval, provenance or semantic validity. A `ClearanceRecord` is
+not proof that anything executed, and computing one does not write it: the apply transaction
+still has to re-check the current source, the current attempt and each failure's version, and
+it does not exist yet.

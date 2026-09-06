@@ -31,6 +31,13 @@ error envelope's `details` array.
 - ajv and ajv-formats are CommonJS. Import the module and read `.default`; that spelling is
   correct both at runtime and under moduleResolution nodenext.
 - `Error` is a generated wire type and shadows the global if imported by name.
+- test/fixtures/graphs/*.json are byte-identical copies of a peer commit, with their sha256
+  recorded in PROVENANCE.md. They are listed in the root .prettierignore: reformatting them
+  changes the file bytes the provenance table pins, though not the graph content digest.
+  test/graph_hash.py is an independent Python expression of the same normalization rules and
+  must not be "simplified" to call the TypeScript helper.
+- graphContentPreImage refuses malformed strings BEFORE sorting. Ajv sees minLength and
+  pattern but not well-formedness, and a lone surrogate has no place in a code-point ordering.
 
 # Last updated
 2026-09-06
