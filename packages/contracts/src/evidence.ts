@@ -119,13 +119,16 @@ export function checkOutcomeProblems(check: CheckOutcome): BoundaryProblem[] {
 /* -------------------------------------------------------------------------- */
 
 /**
- * The authoritative statement of which check proves which acceptance criteria.
+ * Which check proves which acceptance criteria, derived from a profile.
  *
- * This is derived FROM the approved profile, so `checkProfileDigest` is computed
- * over the same content that produced the mapping. A caller cannot pair an
- * unrelated mapping object with a matching digest string, which is the whole
- * point: an approved check ID is not authority for whatever acceptance IDs a
- * runner report happens to echo back.
+ * This is a DERIVATION HELPER, not an authority. An earlier revision let callers
+ * pass one of these to the consuming functions and checked only that its
+ * `checkProfileDigest` string matched the job. That was not enforcement: the
+ * caller supplied both the content and the string, so cloning a genuine mapping,
+ * rewriting its acceptanceIds and leaving the digest untouched produced coverage
+ * for an invented criterion. The consuming APIs now take the approved
+ * `CheckProfile` itself and recompute its digest, so altered content cannot keep
+ * the old digest.
  */
 export interface ApprovedCheckMapping {
   readonly checkProfileDigest: string;
@@ -135,7 +138,7 @@ export interface ApprovedCheckMapping {
   }[];
 }
 
-/** Build the authoritative mapping from an approved profile. */
+/** Derive the mapping from an approved profile. Convenience for display and tests. */
 export function approvedMappingFromProfile(profile: CheckProfile): ApprovedCheckMapping {
   return {
     checkProfileDigest: checkProfileDigest(profile),
@@ -147,17 +150,65 @@ export function approvedMappingFromProfile(profile: CheckProfile): ApprovedCheck
 }
 
 /** Every acceptance criterion the approved profile claims to cover. */
-export function approvedAcceptanceIds(mapping: ApprovedCheckMapping): string[] {
-  return [...new Set(mapping.checks.flatMap((c) => c.acceptanceIds))].toSorted();
+export function approvedAcceptanceIds(profile: CheckProfile): string[] {
+  return [...new Set(profile.commands.flatMap((c) => c.acceptanceIds))].toSorted();
 }
 
-function approvedFor(mapping: ApprovedCheckMapping, checkId: string): readonly string[] | null {
-  return mapping.checks.find((c) => c.checkId === checkId)?.acceptanceIds ?? null;
+function approvedFor(profile: CheckProfile, checkId: string): readonly string[] | null {
+  return profile.commands.find((c) => c.checkId === checkId)?.acceptanceIds ?? null;
+}
+
+/**
+ * Runtime shape check for an approved profile.
+ *
+ * The profile crosses a serialization boundary between approval storage and
+ * this code, so its shape is re-established here rather than assumed from a
+ * TypeScript annotation. This also refuses an old-style raw
+ * `ApprovedCheckMapping`, which has `checks`/`checkProfileDigest` instead of
+ * `commands`, so a caller that was passing one gets a clear failure rather than
+ * a silently permissive result.
+ */
+export function approvedProfileProblems(value: unknown): BoundaryProblem[] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return [{ code: "NOT_AN_APPROVED_PROFILE", detail: "approved profile must be an object" }];
+  }
+  const v = value as Record<string, unknown>;
+  if (!Array.isArray(v.commands)) {
+    return [
+      {
+        code: "NOT_AN_APPROVED_PROFILE",
+        detail:
+          "approved profile must carry `commands`; a bare check->acceptance mapping is a derived value, not the authority",
+      },
+    ];
+  }
+  const problems: BoundaryProblem[] = [];
+  for (const raw of v.commands) {
+    if (typeof raw !== "object" || raw === null) {
+      problems.push({ code: "BAD_PROFILE_COMMAND", detail: "each command must be an object" });
+      continue;
+    }
+    const c = raw as Record<string, unknown>;
+    if (typeof c.checkId !== "string" || c.checkId.length === 0) {
+      problems.push({ code: "BAD_PROFILE_COMMAND", detail: "command checkId must be a string" });
+    }
+    if (!Array.isArray(c.acceptanceIds) || c.acceptanceIds.some((a) => typeof a !== "string")) {
+      problems.push({
+        code: "BAD_PROFILE_COMMAND",
+        detail: `acceptanceIds for ${String(c.checkId)} must be an array of strings`,
+      });
+    }
+  }
+  return problems;
 }
 
 /**
  * Whole-attempt consistency against the job it claims to verify and the
- * approved mapping that says what its checks are allowed to prove.
+ * APPROVED PROFILE that says what its checks are allowed to prove.
+ *
+ * `profile` must come from server approval storage. Hashing a participant-supplied
+ * document does not approve it, and this function cannot tell the difference — it
+ * only proves the profile it was given is the one the job was approved under.
  *
  * Note the asymmetry, which is deliberate and easy to get wrong: a `passed`
  * candidate requires EVERY approved check to have passed, but a `failed`
@@ -167,16 +218,20 @@ function approvedFor(mapping: ApprovedCheckMapping, checkId: string): readonly s
 export function executionEvidenceProblems(
   evidence: ExecutionEvidence,
   job: RunnerJob,
-  mapping: ApprovedCheckMapping,
+  profile: CheckProfile,
 ): BoundaryProblem[] {
+  const shape = approvedProfileProblems(profile);
+  if (shape.length > 0) return shape;
+
   const problems: BoundaryProblem[] = [];
   const bad = (code: string, detail: string): void => void problems.push({ code, detail });
 
-  // The mapping must describe the profile this job was approved under.
-  if (mapping.checkProfileDigest !== job.checkProfileDigest) {
+  // Recomputed from the profile's own content, so altered content cannot retain
+  // the job's digest.
+  if (checkProfileDigest(profile) !== job.checkProfileDigest) {
     bad(
-      "MAPPING_NOT_FOR_THIS_PROFILE",
-      "the supplied acceptance mapping was derived from a different approved profile",
+      "PROFILE_NOT_FOR_THIS_JOB",
+      "the supplied approved profile does not hash to this job's checkProfileDigest",
     );
   }
 
@@ -221,7 +276,7 @@ export function executionEvidenceProblems(
   }
 
   for (const check of evidence.checks) {
-    const approved = approvedFor(mapping, check.checkId);
+    const approved = approvedFor(profile, check.checkId);
     if (approved === null) {
       bad("UNAPPROVED_CHECK", `${check.checkId} is not part of the approved profile's checks`);
       continue;
@@ -251,7 +306,7 @@ export function executionEvidenceProblems(
     }
   }
   if (evidence.status === "passed") {
-    const missing = mapping.checks
+    const missing = profile.commands
       .map((c) => c.checkId)
       .filter((id) => !evidence.checks.some((c) => c.checkId === id && c.result === "passed"));
     if (missing.length > 0) {
@@ -280,39 +335,71 @@ export function executionEvidenceProblems(
 
 export type CoverageResult =
   | { readonly ok: false; readonly problems: readonly BoundaryProblem[] }
-  | { readonly ok: true; readonly covered: string[]; readonly uncovered: string[] };
+  | {
+      readonly ok: true;
+      /**
+       * `profile` means covered/uncovered are relative to the criteria this
+       * profile maps. `project` means an authoritative universe was supplied.
+       */
+      readonly scope: "profile" | "project";
+      readonly covered: string[];
+      readonly uncovered: string[];
+      /**
+       * Criteria in the supplied universe that the profile maps to NO check at
+       * all: manual or unverified gaps. Always empty in `profile` scope, because
+       * a profile cannot know what it fails to mention.
+       */
+      readonly unmapped: string[];
+    };
 
 /**
  * Which approved acceptance criteria this evidence actually covers.
  *
- * Coverage is derived from the APPROVED mapping, never from the acceptance IDs
- * a check reported: a runner that echoes an extra ID must not thereby earn
- * coverage for it. The evidence is validated first, so a `passed` label with a
- * nonzero or null exit cannot earn coverage either — the result is a discriminated
- * union precisely so a caller cannot skip that.
+ * Coverage comes from the APPROVED PROFILE, never from the acceptance IDs a
+ * check reported. The evidence is validated first, so a `passed` label with a
+ * nonzero or null exit earns nothing; the result is a discriminated union
+ * precisely so a caller cannot skip that.
  *
- * Only checks that genuinely passed contribute. A failed candidate's legitimate
- * passed check still covers its own approved criteria; its failed check does not.
- * Criteria the profile maps to no passing check stay visible as gaps (R18).
+ * SCOPE. Without `allRequiredAcceptanceIds` this is PROFILE-SCOPED: an empty
+ * `uncovered` means only that every criterion the profile mentions was covered.
+ * It does NOT mean the project has no uncovered criteria, because the approved
+ * graph may require criteria this profile never maps (R18). Pass the
+ * authoritative universe to get a project-scoped answer with those gaps visible
+ * in `unmapped`; otherwise keep that broader check upstream.
  */
 export function acceptanceCoverage(
   evidence: ExecutionEvidence,
   job: RunnerJob,
-  mapping: ApprovedCheckMapping,
+  profile: CheckProfile,
+  allRequiredAcceptanceIds?: readonly string[],
 ): CoverageResult {
-  const problems = executionEvidenceProblems(evidence, job, mapping);
+  const problems = executionEvidenceProblems(evidence, job, profile);
   if (problems.length > 0) return { ok: false, problems };
 
   const covered = new Set<string>();
   for (const check of evidence.checks) {
     if (check.result !== "passed" || check.exitCode !== 0) continue;
-    for (const a of approvedFor(mapping, check.checkId) ?? []) covered.add(a);
+    for (const a of approvedFor(profile, check.checkId) ?? []) covered.add(a);
   }
-  const all = approvedAcceptanceIds(mapping);
+  const mapped = approvedAcceptanceIds(profile);
+  const coveredList = [...covered].toSorted();
+
+  if (allRequiredAcceptanceIds === undefined) {
+    return {
+      ok: true,
+      scope: "profile",
+      covered: coveredList,
+      uncovered: mapped.filter((a) => !covered.has(a)),
+      unmapped: [],
+    };
+  }
+  const universe = [...new Set(allRequiredAcceptanceIds)].toSorted();
   return {
     ok: true,
-    covered: [...covered].toSorted(),
-    uncovered: all.filter((a) => !covered.has(a)),
+    scope: "project",
+    covered: coveredList,
+    uncovered: universe.filter((a) => !covered.has(a)),
+    unmapped: universe.filter((a) => !mapped.includes(a)),
   };
 }
 
@@ -387,12 +474,37 @@ export interface ExistingFailure {
 }
 
 /**
+ * The failing candidate's ACTUAL resolved participant selection, read back from
+ * trusted server storage and bound to the failure by candidate digest.
+ *
+ * This exists because comparing `excludedSessions` arrays proves nothing about
+ * the universe. A candidate can legitimately carry `excludedSessions: []` while
+ * simply selecting fewer participants, so a two-participant failure could be
+ * "cleared" by a one-participant pass with both exclusion arrays empty. Only the
+ * included identities establish containment.
+ *
+ * Session identities are compared, NOT snapshot hashes: a repaired source is
+ * expected to produce different hashes, and requiring equality would make it
+ * impossible for any fix to clear anything.
+ */
+export interface ResolvedFailureSelection {
+  /** Must equal the ExistingFailure's candidateDigest, or the pair is unbound. */
+  readonly candidateDigest: string;
+  readonly includedSessionIds: readonly string[];
+  readonly excludedSessionIds: readonly string[];
+}
+
+/**
  * Server-assigned ordering. NOT a clock.
  *
  * Two attempts of the same candidate share a source position and a spec
- * revision, so position comparison cannot order them. The server assigns each
- * attempt a monotonic ordinal and knows which ordinal is current; a delayed
- * older attempt therefore cannot present itself as the latest word.
+ * revision, so position comparison cannot order them. Ordinals are allocated by
+ * the server in the attempt-creation transaction, before dispatch, and are
+ * monotonic within a project. A runner-supplied ordinal is not authority. On
+ * result application the server resolves the persisted attempt, the current
+ * ordinal and the failure data atomically, so a stale read cannot clear a newer
+ * observation; that persistence is later server work, and only the pure inputs
+ * are defined here.
  */
 export interface AttemptOrdering {
   readonly attemptId: string;
@@ -405,8 +517,11 @@ export interface ClearingInputs {
   readonly evidence: ExecutionEvidence;
   /** The CURRENT job. Carries epoch, profile, image and policy identity. */
   readonly job: RunnerJob;
-  readonly mapping: ApprovedCheckMapping;
+  /** The approved profile, from server approval storage. */
+  readonly profile: CheckProfile;
   readonly existingFailure: ExistingFailure;
+  /** Resolved from trusted storage; absence is a gap, never an empty set. */
+  readonly failureSelection: ResolvedFailureSelection | null;
   readonly ordering: AttemptOrdering;
   readonly evidencePosition: SourcePosition;
   readonly currentPosition: SourcePosition;
@@ -425,16 +540,16 @@ export interface ClearingDecision {
  * decision with a visible reason rather than an optimistic default:
  *
  *  - the evidence is internally consistent and matches the current job
- *    (which is what carries epoch, profile, image and policy identity, so those
- *    changing is caught even when the source position is identical);
+ *    (which carries epoch, profile, image and policy identity, so those changing
+ *    is caught even when the source position is identical);
  *  - it actually passed;
  *  - it is the current attempt by server-assigned ordinal, not a delayed older
  *    one sharing the same revision and sequences;
  *  - its source position matches the current source;
- *  - it re-proves every check the failure recorded; and
- *  - it covers at least what the failure left uncovered, and excludes no
- *    participant the failure had included — a narrower run cannot clear a wider
- *    failure.
+ *  - it re-proves every check the failure recorded;
+ *  - it covers at least what the failure left uncovered; and
+ *  - its participant selection CONTAINS the failing candidate's resolved
+ *    selection. A superset is fine; dropping a participant is not.
  *
  * This decides current-evidence bookkeeping only. It does not attest that the
  * approved image ran or that the runner was honest; execution provenance is
@@ -442,9 +557,9 @@ export interface ClearingDecision {
  */
 export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
   const reasons: BoundaryProblem[] = [];
-  const { evidence, job, mapping, existingFailure, ordering } = input;
+  const { evidence, job, profile, existingFailure, failureSelection, ordering } = input;
 
-  const problems = executionEvidenceProblems(evidence, job, mapping);
+  const problems = executionEvidenceProblems(evidence, job, profile);
   if (problems.length > 0) {
     reasons.push({
       code: "EVIDENCE_INCONSISTENT",
@@ -491,7 +606,7 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
     });
   }
 
-  const coverage = acceptanceCoverage(evidence, job, mapping);
+  const coverage = acceptanceCoverage(evidence, job, profile);
   if (!coverage.ok) {
     reasons.push({
       code: "COVERAGE_UNAVAILABLE",
@@ -505,6 +620,31 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
       reasons.push({
         code: "COVERAGE_TOO_NARROW",
         detail: `does not cover what the failure left uncovered: ${missing.join(", ")}`,
+      });
+    }
+  }
+
+  // Participant containment, from the failing candidate's ACTUAL resolved
+  // selection. An absent selection is a gap, never an assumed empty set.
+  if (failureSelection === null) {
+    reasons.push({
+      code: "MISSING_FAILURE_SELECTION",
+      detail:
+        "the failing candidate's resolved participant selection was not supplied, so containment cannot be established",
+    });
+  } else if (failureSelection.candidateDigest !== existingFailure.candidateDigest) {
+    reasons.push({
+      code: "FAILURE_SELECTION_UNBOUND",
+      detail:
+        "the resolved selection is not bound to this failure's candidate digest; it may describe a different candidate",
+    });
+  } else {
+    const nowIncluded = new Set(job.participants.map((p) => p.sessionId));
+    const dropped = failureSelection.includedSessionIds.filter((s) => !nowIncluded.has(s));
+    if (dropped.length > 0) {
+      reasons.push({
+        code: "PARTICIPANTS_DROPPED",
+        detail: `the failing candidate included participants this candidate does not: ${dropped.join(", ")}`,
       });
     }
   }

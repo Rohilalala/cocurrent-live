@@ -3,6 +3,7 @@ import {
   acceptanceCoverage,
   approvedAcceptanceIds,
   approvedMappingFromProfile,
+  approvedProfileProblems,
   checkOutcomeProblems,
   compareSourcePosition,
   decideFailureClearing,
@@ -13,18 +14,20 @@ import type {
   CheckOutcome,
   ExecutionEvidence,
   ExistingFailure,
+  ResolvedFailureSelection,
   SourcePosition,
 } from "../src/evidence.js";
 import { GOLDEN_CHECK_PROFILE, GOLDEN_RUNNER_JOB } from "../src/fixtures.js";
 import { candidateDigest, candidateSnapshotHashes } from "../src/runnerjob.js";
 
 const job = GOLDEN_RUNNER_JOB;
-/** The authority: derived from the approved profile, so it binds to the job. */
-const mapping = approvedMappingFromProfile(GOLDEN_CHECK_PROFILE);
-const approvedChecks = mapping;
+/** The AUTHORITY is the approved profile itself, not a derived mapping object. */
+const profile = GOLDEN_CHECK_PROFILE;
+/** Derived view, used only to build fixtures and to prove it is NOT authority. */
+const mapping = approvedMappingFromProfile(profile);
 
 const approvedIdsFor = (checkId: string): string[] => [
-  ...(mapping.checks.find((c) => c.checkId === checkId)?.acceptanceIds ?? []),
+  ...(profile.commands.find((c) => c.checkId === checkId)?.acceptanceIds ?? []),
 ];
 
 const passedCheck = (checkId: string, acceptanceIds = approvedIdsFor(checkId)): CheckOutcome => ({
@@ -105,32 +108,28 @@ describe("a per-check label is not a result", () => {
 
 describe("attempt-level consistency against the job", () => {
   it("accepts consistent evidence for the golden job", () => {
-    expect(executionEvidenceProblems(base, job, approvedChecks)).toEqual([]);
+    expect(executionEvidenceProblems(base, job, profile)).toEqual([]);
   });
 
   it("rejects evidence describing a different candidate", () => {
     expect(
-      executionEvidenceProblems(
-        { ...base, candidateDigest: "9".repeat(64) },
-        job,
-        approvedChecks,
-      ).map((p) => p.code),
+      executionEvidenceProblems({ ...base, candidateDigest: "9".repeat(64) }, job, profile).map(
+        (p) => p.code,
+      ),
     ).toContain("CANDIDATE_MISMATCH");
   });
 
   it("rejects evidence produced under a different profile or image", () => {
     expect(
-      executionEvidenceProblems(
-        { ...base, checkProfileDigest: "9".repeat(64) },
-        job,
-        approvedChecks,
-      ).map((p) => p.code),
+      executionEvidenceProblems({ ...base, checkProfileDigest: "9".repeat(64) }, job, profile).map(
+        (p) => p.code,
+      ),
     ).toContain("PROFILE_DIGEST_MISMATCH");
     expect(
       executionEvidenceProblems(
         { ...base, executedImageDigest: `sha256:${"9".repeat(64)}` },
         job,
-        approvedChecks,
+        profile,
       ).map((p) => p.code),
     ).toContain("IMAGE_MISMATCH");
   });
@@ -138,7 +137,7 @@ describe("attempt-level consistency against the job", () => {
   it("rejects a snapshot set that is not the candidate's session-ordered selection", () => {
     const swapped = [...base.snapshotHashes].toReversed();
     expect(
-      executionEvidenceProblems({ ...base, snapshotHashes: swapped }, job, approvedChecks).map(
+      executionEvidenceProblems({ ...base, snapshotHashes: swapped }, job, profile).map(
         (p) => p.code,
       ),
     ).toContain("SNAPSHOT_SET_MISMATCH");
@@ -147,35 +146,31 @@ describe("attempt-level consistency against the job", () => {
   it("refuses to let attempt identity collapse into candidate identity", () => {
     // A retry is a new attempt of the same candidate, not a second verification.
     expect(
-      executionEvidenceProblems(
-        { ...base, attemptId: base.candidateDigest },
-        job,
-        approvedChecks,
-      ).map((p) => p.code),
+      executionEvidenceProblems({ ...base, attemptId: base.candidateDigest }, job, profile).map(
+        (p) => p.code,
+      ),
     ).toContain("ATTEMPT_IDENTITY_COLLAPSED");
   });
 
   it("rejects a check that the approved profile does not contain", () => {
     const evidence = { ...base, checks: [...base.checks, passedCheck("check.smuggled")] };
-    expect(executionEvidenceProblems(evidence, job, approvedChecks).map((p) => p.code)).toContain(
+    expect(executionEvidenceProblems(evidence, job, profile).map((p) => p.code)).toContain(
       "UNAPPROVED_CHECK",
     );
   });
 
   it("rejects the same check reported twice", () => {
     const evidence = { ...base, checks: [...base.checks, passedCheck("check.typecheck")] };
-    expect(executionEvidenceProblems(evidence, job, approvedChecks).map((p) => p.code)).toContain(
+    expect(executionEvidenceProblems(evidence, job, profile).map((p) => p.code)).toContain(
       "DUPLICATE_CHECK",
     );
   });
 
   it("rejects a session that is both selected and excluded", () => {
     expect(
-      executionEvidenceProblems(
-        { ...base, excludedSessions: ["session.api"] },
-        job,
-        approvedChecks,
-      ).map((p) => p.code),
+      executionEvidenceProblems({ ...base, excludedSessions: ["session.api"] }, job, profile).map(
+        (p) => p.code,
+      ),
     ).toContain("EXCLUDED_SESSION_INCLUDED");
   });
 });
@@ -183,13 +178,13 @@ describe("attempt-level consistency against the job", () => {
 describe("candidate state legality", () => {
   it("refuses to let a queued candidate prove anything", () => {
     const queued: ExecutionEvidence = { ...base, status: "queued" };
-    const codes = executionEvidenceProblems(queued, job, approvedChecks).map((p) => p.code);
+    const codes = executionEvidenceProblems(queued, job, profile).map((p) => p.code);
     expect(codes).toContain("EXECUTION_IN_NON_EXECUTING_STATE");
   });
 
   it("refuses a proven check while still checking", () => {
     const checking: ExecutionEvidence = { ...base, status: "checking" };
-    expect(executionEvidenceProblems(checking, job, approvedChecks).map((p) => p.code)).toContain(
+    expect(executionEvidenceProblems(checking, job, profile).map((p) => p.code)).toContain(
       "PROOF_BEFORE_COMPLETION",
     );
   });
@@ -199,7 +194,7 @@ describe("candidate state legality", () => {
       ...base,
       checks: [passedCheck("check.typecheck")],
     };
-    const problems = executionEvidenceProblems(partial, job, approvedChecks);
+    const problems = executionEvidenceProblems(partial, job, profile);
     expect(problems.map((p) => p.code)).toContain("PASSED_WITHOUT_FULL_COVERAGE");
     expect(problems.find((p) => p.code === "PASSED_WITHOUT_FULL_COVERAGE")?.detail).toContain(
       "check.contracts",
@@ -222,28 +217,26 @@ describe("candidate state legality", () => {
         },
       ],
     };
-    expect(executionEvidenceProblems(mixed, job, approvedChecks)).toEqual([]);
+    expect(executionEvidenceProblems(mixed, job, profile)).toEqual([]);
   });
 
   it("refuses failed when nothing actually failed", () => {
     expect(
-      executionEvidenceProblems({ ...base, status: "failed" }, job, approvedChecks).map(
-        (p) => p.code,
-      ),
+      executionEvidenceProblems({ ...base, status: "failed" }, job, profile).map((p) => p.code),
     ).toContain("FAILED_WITHOUT_A_FAILURE");
   });
 
   it("refuses execution outcomes in a conflict or setup_required state", () => {
     for (const status of ["conflict", "setup_required", "incomplete", "cancelled"] as const) {
       expect(
-        executionEvidenceProblems({ ...base, status }, job, approvedChecks).map((p) => p.code),
+        executionEvidenceProblems({ ...base, status }, job, profile).map((p) => p.code),
         status,
       ).toContain("EXECUTION_IN_NON_EXECUTING_STATE");
     }
   });
 });
 
-describe("coverage comes from the approved mapping, not the report", () => {
+describe("coverage comes from the approved profile, not the report", () => {
   it("counts only approved criteria of checks that genuinely passed", () => {
     const evidence: ExecutionEvidence = {
       ...base,
@@ -259,7 +252,7 @@ describe("coverage comes from the approved mapping, not the report", () => {
         },
       ],
     };
-    const coverage = acceptanceCoverage(evidence, job, mapping);
+    const coverage = acceptanceCoverage(evidence, job, profile);
     expect(coverage.ok).toBe(true);
     if (coverage.ok) {
       // The failed check's criteria stay uncovered; the passed one's do not.
@@ -278,10 +271,10 @@ describe("coverage comes from the approved mapping, not the report", () => {
         passedCheck("check.contracts"),
       ],
     };
-    expect(executionEvidenceProblems(invented, job, mapping).map((p) => p.code)).toContain(
+    expect(executionEvidenceProblems(invented, job, profile).map((p) => p.code)).toContain(
       "ACCEPTANCE_MAPPING_MISMATCH",
     );
-    const coverage = acceptanceCoverage(invented, job, mapping);
+    const coverage = acceptanceCoverage(invented, job, profile);
     expect(coverage.ok).toBe(false);
   });
 
@@ -294,7 +287,7 @@ describe("coverage comes from the approved mapping, not the report", () => {
         passedCheck("check.contracts"),
       ],
     };
-    expect(executionEvidenceProblems(misassigned, job, mapping).map((p) => p.code)).toContain(
+    expect(executionEvidenceProblems(misassigned, job, profile).map((p) => p.code)).toContain(
       "ACCEPTANCE_MAPPING_MISMATCH",
     );
   });
@@ -304,30 +297,102 @@ describe("coverage comes from the approved mapping, not the report", () => {
       ...base,
       checks: [{ ...passedCheck("check.typecheck"), exitCode: 1 }, passedCheck("check.contracts")],
     };
-    const coverage = acceptanceCoverage(contradictory, job, mapping);
+    const coverage = acceptanceCoverage(contradictory, job, profile);
     expect(coverage.ok).toBe(false);
     if (!coverage.ok) {
       expect(coverage.problems.map((p) => p.code)).toContain("PASSED_WITHOUT_ZERO_EXIT");
     }
   });
 
-  it("F5: a mapping derived from another profile does not bind to this job", () => {
-    const other = approvedMappingFromProfile({
-      ...GOLDEN_CHECK_PROFILE,
-      fixtureDigest: "9".repeat(64),
-    });
+  it("F5: a different approved profile does not hash to this job's digest", () => {
+    const other = { ...profile, fixtureDigest: "9".repeat(64) };
     expect(executionEvidenceProblems(base, job, other).map((p) => p.code)).toContain(
-      "MAPPING_NOT_FOR_THIS_PROFILE",
+      "PROFILE_NOT_FOR_THIS_JOB",
     );
+  });
+
+  it("F5: an altered mapping under the original digest is REFUSED at the boundary", () => {
+    // The earlier API took an ApprovedCheckMapping and checked only its digest
+    // STRING. The caller supplied both, so cloning a genuine mapping, rewriting
+    // its acceptanceIds and leaving the digest untouched produced coverage for
+    // an invented criterion. A derivation helper is not enforcement.
+    const forgedMapping = structuredClone(mapping) as unknown;
+    (forgedMapping as { checks: { acceptanceIds: string[] }[] }).checks[0]!.acceptanceIds = [
+      "acc.never-approved",
+    ];
+    const forgedEcho: ExecutionEvidence = {
+      ...base,
+      checks: [
+        { ...passedCheck("check.typecheck"), acceptanceIds: ["acc.never-approved"] },
+        passedCheck("check.contracts"),
+      ],
+    };
+    // A raw mapping is no longer accepted as authority at all.
+    expect(
+      executionEvidenceProblems(forgedEcho, job, forgedMapping as never).map((p) => p.code),
+    ).toEqual(["NOT_AN_APPROVED_PROFILE"]);
+    expect(acceptanceCoverage(forgedEcho, job, forgedMapping as never).ok).toBe(false);
+  });
+
+  it("F5: altering approved profile CONTENT cannot retain the old job digest", () => {
+    // The digest is recomputed from the profile, so an edit changes it.
+    const altered = {
+      ...profile,
+      commands: [
+        { ...profile.commands[0]!, acceptanceIds: ["acc.never-approved"] },
+        profile.commands[1]!,
+      ],
+    };
+    expect(executionEvidenceProblems(base, job, altered).map((p) => p.code)).toContain(
+      "PROFILE_NOT_FOR_THIS_JOB",
+    );
+  });
+
+  it("F5: rejects malformed profile input at runtime, across serialization", () => {
+    for (const bad of [null, 42, "profile", [], {}, { commands: "no" }]) {
+      expect(
+        approvedProfileProblems(bad).map((p) => p.code),
+        JSON.stringify(bad),
+      ).toContain("NOT_AN_APPROVED_PROFILE");
+    }
+    expect(approvedProfileProblems(profile)).toEqual([]);
+    // A round trip through JSON is still accepted.
+    expect(approvedProfileProblems(JSON.parse(JSON.stringify(profile)) as unknown)).toEqual([]);
+  });
+
+  it("F5: coverage is profile-scoped unless an authoritative universe is supplied", () => {
+    // An empty `uncovered` must not be read as "the project has no gaps": the
+    // approved graph can require criteria this profile never maps (R18).
+    const scoped = acceptanceCoverage(base, job, profile);
+    expect(scoped.ok).toBe(true);
+    if (scoped.ok) {
+      expect(scoped.scope).toBe("profile");
+      expect(scoped.uncovered).toEqual([]);
+      expect(scoped.unmapped).toEqual([]);
+    }
+
+    const project = acceptanceCoverage(base, job, profile, [
+      "acc.alpha",
+      "acc.compiles",
+      "acc.zeta",
+      "acc.manual-only",
+    ]);
+    expect(project.ok).toBe(true);
+    if (project.ok) {
+      expect(project.scope).toBe("project");
+      // The criterion no check maps stays visible as a gap.
+      expect(project.uncovered).toEqual(["acc.manual-only"]);
+      expect(project.unmapped).toEqual(["acc.manual-only"]);
+    }
   });
 
   it("reports every approved criterion no passing check covered", () => {
     const none: ExecutionEvidence = { ...base, status: "conflict", checks: [] };
-    const coverage = acceptanceCoverage(none, job, mapping);
+    const coverage = acceptanceCoverage(none, job, profile);
     expect(coverage.ok).toBe(true);
     if (coverage.ok) {
       expect(coverage.covered).toEqual([]);
-      expect(coverage.uncovered).toEqual(approvedAcceptanceIds(mapping));
+      expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
     }
   });
 });
@@ -369,15 +434,19 @@ describe("source position is a partial relation, not a decision", () => {
     // Two attempts can share a source position and verify different things.
     expect(compareSourcePosition({ ...current }, current)).toBe("same");
     const differentProfile = { ...base, checkProfileDigest: "9".repeat(64) };
-    expect(executionEvidenceProblems(differentProfile, job, mapping).length).toBeGreaterThan(0);
+    expect(executionEvidenceProblems(differentProfile, job, profile).length).toBeGreaterThan(0);
   });
 });
 
+/** The source position implied by a job's selected participants. */
+const positionOf = (j: typeof job): SourcePosition => ({
+  specRevision: j.specRevision,
+  sequences: Object.fromEntries(j.participants.map((p) => [p.sessionId, p.sequence])),
+});
+
 describe("F6: clearing a failure is a checked decision", () => {
-  const position: SourcePosition = {
-    specRevision: job.specRevision,
-    sequences: Object.fromEntries(job.participants.map((p) => [p.sessionId, p.sequence])),
-  };
+  const position = positionOf(job);
+
   const failure: ExistingFailure = {
     candidateDigest: candidateDigest(job),
     attemptId: "attempt.0",
@@ -385,23 +454,117 @@ describe("F6: clearing a failure is a checked decision", () => {
     uncoveredAcceptanceIds: ["acc.alpha", "acc.zeta"],
     excludedSessions: [],
   };
+  /** The failing candidate ACTUALLY included both sessions. */
+  const failureSelection: ResolvedFailureSelection = {
+    candidateDigest: candidateDigest(job),
+    includedSessionIds: ["session.api", "session.ui"],
+    excludedSessionIds: [],
+  };
   const ordering: AttemptOrdering = { attemptId: "attempt.1", ordinal: 2, currentOrdinal: 2 };
+
   const clear = (over: Partial<Parameters<typeof decideFailureClearing>[0]> = {}) =>
     decideFailureClearing({
       evidence: base,
       job,
-      mapping,
+      profile,
       existingFailure: failure,
+      failureSelection,
       ordering,
       evidencePosition: position,
       currentPosition: position,
       ...over,
     });
 
+  /** Evidence consistent with an arbitrary job. */
+  const evidenceFor = (j: typeof job): ExecutionEvidence => ({
+    ...base,
+    candidateDigest: candidateDigest(j),
+    epochId: j.epochId,
+    specRevision: j.specRevision,
+    snapshotHashes: candidateSnapshotHashes(j),
+    checkProfileDigest: j.checkProfileDigest,
+    executedImageDigest: j.runnerImageDigest,
+  });
+
   it("clears when a genuine current validated pass covers the failure", () => {
     const decision = clear();
     expect(decision.reasons).toEqual([]);
     expect(decision.cleared).toBe(true);
+  });
+
+  it("F6: refuses a real two-to-one participant reduction with both excluded arrays empty", () => {
+    // The reduced candidate simply selects fewer participants. Comparing
+    // excludedSessions arrays cannot see this: both are [].
+    const narrow = { ...job, participants: [job.participants[0]!] };
+    const narrowEvidence = evidenceFor(narrow);
+    expect(narrowEvidence.excludedSessions).toEqual([]);
+    expect(failureSelection.excludedSessionIds).toEqual([]);
+
+    const decision = clear({
+      evidence: narrowEvidence,
+      job: narrow,
+      evidencePosition: positionOf(narrow),
+      currentPosition: positionOf(narrow),
+    });
+    expect(decision.cleared).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("PARTICIPANTS_DROPPED");
+    expect(decision.reasons.find((r) => r.code === "PARTICIPANTS_DROPPED")?.detail).toContain(
+      "session.ui",
+    );
+  });
+
+  it("F6: clears with the same participants carrying newer, different snapshots", () => {
+    // A repaired source is EXPECTED to hash differently; requiring equal hashes
+    // would make it impossible for any fix to clear anything.
+    const repaired = {
+      ...job,
+      participants: [
+        { ...job.participants[0]!, manifestHash: `e${"1".repeat(63)}`, sequence: 8 },
+        { ...job.participants[1]!, manifestHash: `d${"2".repeat(63)}`, sequence: 5 },
+      ],
+    };
+    expect(candidateSnapshotHashes(repaired)).not.toEqual(candidateSnapshotHashes(job));
+
+    const decision = clear({
+      evidence: evidenceFor(repaired),
+      job: repaired,
+      evidencePosition: positionOf(repaired),
+      currentPosition: positionOf(repaired),
+    });
+    expect(decision.reasons).toEqual([]);
+    expect(decision.cleared).toBe(true);
+  });
+
+  it("F6: clears for a legitimate superset of the failing participants", () => {
+    const wider = {
+      ...job,
+      participants: [
+        ...job.participants,
+        { sessionId: "session.docs", manifestHash: `c${"3".repeat(63)}`, sequence: 2 },
+      ],
+    };
+    const decision = clear({
+      evidence: evidenceFor(wider),
+      job: wider,
+      evidencePosition: positionOf(wider),
+      currentPosition: positionOf(wider),
+    });
+    expect(decision.reasons).toEqual([]);
+    expect(decision.cleared).toBe(true);
+  });
+
+  it("F6: refuses a resolved selection not bound to the failure's candidate digest", () => {
+    const decision = clear({
+      failureSelection: { ...failureSelection, candidateDigest: "9".repeat(64) },
+    });
+    expect(decision.cleared).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("FAILURE_SELECTION_UNBOUND");
+  });
+
+  it("F6: treats a missing old selection as a gap, never an assumed empty set", () => {
+    const decision = clear({ failureSelection: null });
+    expect(decision.cleared).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("MISSING_FAILURE_SELECTION");
   });
 
   it("refuses a contradictory pass whose check exited nonzero", () => {
@@ -421,20 +584,18 @@ describe("F6: clearing a failure is a checked decision", () => {
   });
 
   it("refuses when epoch, profile or image changed even with identical sequences", () => {
-    // Source position cannot see any of these.
     for (const variant of [
       { ...base, epochId: "epoch.9" },
       { ...base, checkProfileDigest: "9".repeat(64) },
       { ...base, executedImageDigest: `sha256:${"9".repeat(64)}` },
     ]) {
       const decision = clear({ evidence: variant });
-      expect(decision.cleared, JSON.stringify(variant.epochId)).toBe(false);
+      expect(decision.cleared).toBe(false);
       expect(decision.reasons.map((r) => r.code)).toContain("EVIDENCE_INCONSISTENT");
     }
   });
 
   it("refuses a delayed older attempt sharing the same revision and sequences", () => {
-    // Position comparison cannot order two attempts; the server ordinal can.
     const decision = clear({ ordering: { ...ordering, ordinal: 1, currentOrdinal: 2 } });
     expect(decision.cleared).toBe(false);
     expect(decision.reasons.map((r) => r.code)).toContain("STALE_ATTEMPT");
@@ -464,9 +625,8 @@ describe("F6: clearing a failure is a checked decision", () => {
     expect(decision.reasons.map((r) => r.code)).toContain("COVERAGE_TOO_NARROW");
   });
 
-  it("refuses a run that drops a participant the failing candidate included", () => {
-    const narrower = { ...base, excludedSessions: ["session.absent"] };
-    const decision = clear({ evidence: narrower });
+  it("refuses a run that newly excludes a participant", () => {
+    const decision = clear({ evidence: { ...base, excludedSessions: ["session.absent"] } });
     expect(decision.cleared).toBe(false);
     expect(decision.reasons.map((r) => r.code)).toContain("PARTICIPANTS_DROPPED");
   });
@@ -479,6 +639,23 @@ describe("F6: clearing a failure is a checked decision", () => {
     const decision = clear({ currentPosition: moved });
     expect(decision.cleared).toBe(false);
     expect(decision.reasons.map((r) => r.code)).toContain("SOURCE_MOVED");
+  });
+
+  it("does not treat a newer source position as proof of broader coverage", () => {
+    // Advancing sequences says nothing about which participants were included.
+    const narrow = { ...job, participants: [job.participants[0]!] };
+    const advanced = {
+      ...narrow,
+      participants: [{ ...narrow.participants[0]!, sequence: 99 }],
+    };
+    const decision = clear({
+      evidence: evidenceFor(advanced),
+      job: advanced,
+      evidencePosition: positionOf(advanced),
+      currentPosition: positionOf(advanced),
+    });
+    expect(decision.cleared).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("PARTICIPANTS_DROPPED");
   });
 
   it("refuses anything that is not a pass", () => {
