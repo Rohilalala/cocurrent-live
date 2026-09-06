@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "db102d2608933ff184c3669bc8195aee6cf42a2a",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Three dispatched corrections to the demo runner, plus the lint and static-check gates. The SHA actually tested is db102d2608933ff184c3669bc8195aee6cf42a2a; the report HEAD is a later commit adding only this report, its JSON and agent-local memory, status and journal, with no source file differing between them. The completed M1b filename work was not restarted and no acknowledgment-only milestone was created. Correction 1, exact selected inputs: the job's participants and the submitted snapshots must now be a bijection over (sessionId, manifestHash, sequence), NUL-joined so no value can spell another tuple, with outstanding selections consumed as matched so a repeated submission is an extra rather than a re-match and any selection left outstanding is a refusal; each manifest must also agree with the job on projectId, epochId, baseCommit and specRevision. An omitted participant, an extra or duplicated submission, a contradictory session or sequence and a contradicting spec revision are all refused before any container is created, while a complete selection submitted in a different order is accepted because order is not identity. Correction 2, actual profile binding: demoCheckProfileDigest recomputes the digest from the profile's own canonical pre-image and it must equal the digest the job pins, while demoProfileViolation separately enforces the closed demo shape of exactly one check, the agreed executable and argv order, both mounts read-only, network none, non-root user, read-only rootfs, all capabilities dropped, no new privileges and numeric ceilings on timeout, output, memory, cpus, pids and tmpfs. Both are required: the digest alone would admit a self-consistent unpublished profile, the shape alone would admit a published-looking profile carrying a different fixture. The published digests b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89 and d97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43 were each reproduced independently here and are agreements with the coordinator, not agent-only evidence. Correction 3, non-blocking execution with real mid-run cancellation: spawnSync had held the event loop for the whole container run so nothing else could progress and a cancel took effect only after the deadline. Docker invocation is now asynchronous and honours an AbortSignal in three windows. Arming the flag at entry returns cancelled with no container created if the abort lands during assembly. The middle window was a real leak I found and fixed: the listener had been registered after the create await, so an abort arriving while docker create was in flight was never delivered and the container ran to the deadline; the flag is now armed before create and a container created inside that window is stopped and removed. During the run the owned container id is stopped with the grace spent once, its actual running state inspected, killed only if still running and removed, because signalling the docker CLI alone would leave the container up. The test aborts on the owned container actually existing, probed asynchronously so the probe cannot corrupt the responsiveness it measures, asserts the container was created so a pre-creation cancel cannot pass as a mid-run one, and has a 6s backstop.",
+  "changedPaths": [
+    "apps/runner/proof/admission.test.mjs",
+    "apps/runner/proof/assembly.mjs",
+    "apps/runner/proof/candidate.mjs",
+    "apps/runner/proof/fixtures.mjs",
+    "apps/runner/proof/layout.test.mjs",
+    "apps/runner/proof/modes.test.mjs",
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/proof/schema.mjs",
+    "apps/runner/src/demo-runner.test.mjs",
+    "apps/runner/src/demo-runner.ts",
+    "apps/runner/src/materialize-boundaries.test.mjs",
+    "apps/runner/src/materialize-tree.test.mjs",
+    "apps/runner/src/materialize-tree.ts",
+    "apps/runner/src/prepare-input.test.mjs",
+    "apps/runner/src/trusted-inventory.test.mjs"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Run five times, exit 0 every time: tests 234, pass 234, fail 0, then the schema parity gate with allPassed true. Node v24.20.0, git 2.50.1 (Apple Git-155), Docker 29.5.2, Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. Offline, isolated TMPDIR, no installs inside the run. Five runs rather than one because the mid-run cancellation test failed once under full-suite load while passing in isolation; that failure was root-caused to a real container leak, not written off as flakiness."
+    },
+    {
+      "command": "node --test apps/runner/src/demo-runner.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "24/24 in 9.34s across five groups. Real container evidence, meaning a container was created, ran and was reaped: the two-snapshot pass, the different-file missing-email failure and its restore, candidate script tampering failing to turn a break into a pass, the deadline case reporting incomplete, and the mid-run cancellation. Pre-execution spy evidence, meaning no container by design: the six original refusals, the five bijection cases and the four profile-binding cases. Per the dispatch a spy rather than a live container is used for deliberately invalid isolation settings, so no network-enabled control was ever run. The image is pinned by digest node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb with --pull never."
+    },
+    {
+      "command": "docker ps -aq --filter name=cc-demo-",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Zero survivors after every run. Survivor assertions were also narrowed from every cc-demo- container to the invocation's own attempt id, so parallel test files can no longer mask each other's leaks."
+    },
+    {
+      "command": "pnpm exec oxlint --deny-warnings apps packages (composite worktree)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "52 findings before, 0 after. Two were real errors: imports left unused by the move off spawnSync. Every unicorn/no-array-sort site sorted a fresh array and used the return value, so toSorted is behaviour-preserving; the explicit code-point comparators are byte identical and no source array that was relied on for mutation was changed. Helpers capturing nothing moved to module scope, including the independent code-point reference comparator in admission.test.mjs, copied verbatim so it remains an independent check of the production comparator. The root gate was not disabled and no file outside apps/runner was touched."
+    },
+    {
+      "command": "pnpm -r --sequential typecheck (composite worktree)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "3 errors before, 0 after, and two could not have been found by running the tests since type stripping executes but does not typecheck. An earlier signal?.aborted guard narrowed the flag to false for the rest of the function so the compiler judged both later re-checks dead; they are not, because the signal is mutated externally by the caller, which is exactly why they are re-checked. Reading through isAborted() keeps each narrowing local. Deleting the checks to silence the compiler would have removed mid-run cancellation entirely. Separately a conflict's messages is typed object[], so the callback's parameter annotation was not assignable."
+    },
+    {
+      "command": "pnpm -r --sequential build (composite worktree)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Composite build clean after the corrections. The composite worktree is detached at the shared candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 with only apps/runner overlaid; its root and lockfile were not committed."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors. git diff --name-only against the foundation lists only apps/runner/**, coordination/agents/aditya-2/** and coordination/reports/aditya-2/**, so nothing outside the three authorized paths changed."
+    },
+    {
+      "command": "git ls-remote origin refs/heads/agent/aditya-2/w0",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Origin is Rohilalala/cocurrent-live and the remote branch tip equals local HEAD. No main or force push, no history rewrite, no amend, no cross-agent merge and no AI trailers."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    {
+      "topic": "trustedInventory remains an explicit caller input",
+      "detail": "runDemoCandidate still takes trustedInventory explicitly rather than discovering it from a sidecar path, as agreed with C1. Unchanged by this round; restated so the integration call site is not surprised."
+    },
+    {
+      "topic": "Import and options are unchanged",
+      "detail": "No export was renamed or removed and no option changed meaning. C1 can move to db102d2608933ff184c3669bc8195aee6cf42a2a without editing the call site, provided trustedInventory is passed as before."
+    },
+    {
+      "topic": "Profile shape is a closed allow-list",
+      "detail": "demoProfileViolation admits exactly the published demo profile. A second check, a different executable or a raised ceiling is refused rather than generalized. If the demo profile is ever re-published, this constant and the pinned digest must change together."
+    }
+  ],
+  "remaining": [
+    "The bijection constrains identity, not authenticity: it proves the submitted set is exactly the selected set, not that a participant authored its snapshot.",
+    "Cancellation is proven across the three named windows. Behaviour if the docker daemon itself dies mid-run is not proven.",
+    "This is isolation, not a sandbox.",
+    "The bijection and profile-shape rules are my design and have not been reviewed by the coordinator."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit c2f37300abf270a26478956276f616bfc7988002 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, followed by the report-only commit. The existing branch is reused, never forked. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message with both GitHub commit links. The composite worktree used for static checking is detached at the shared candidate, was never committed to and holds no agent-branch commit. No force push, no push to main, no cross-agent merge, no history rewrite, no cleanup of existing data and no peer dispatch.",
+  "nextAction": "Await coordinator review of db102d2608933ff184c3669bc8195aee6cf42a2a. Do not start scheduling, retries, persistence or shared adoption.",
+  "priorReportedHead": "c2f37300abf270a26478956276f616bfc7988002",
+  "commitsCovered": [
+    "33a0a61 runner: preserve BOM filename bytes, and execute the demo candidate in a container",
+    "7eb47fc runner: bind demo execution to the selected job and keep it non-blocking",
+    "db102d2 runner: clear the composite lint gate and fix three static defects"
+  ]
+}

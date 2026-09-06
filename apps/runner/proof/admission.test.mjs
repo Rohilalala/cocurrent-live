@@ -56,8 +56,8 @@ function snapshot(over = {}) {
 /** Every loose object and index file the private store currently holds. */
 function storeFootprint(store, scratch) {
   const objects = gitText(store, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])
-    .split('\n').filter(Boolean).sort();
-  const indexes = readdirSync(scratch).filter((f) => f.endsWith('.index')).sort();
+    .split('\n').filter(Boolean).toSorted();
+  const indexes = readdirSync(scratch).filter((f) => f.endsWith('.index')).toSorted();
   return { objects, indexes };
 }
 
@@ -224,7 +224,7 @@ describe('A2: literal path bytes survive index construction', () => {
         files: [
           { path: decoy, operation: 'upsert', sha256: sha256Hex(b), size: b.byteLength, mode: '100644' },
           { path: quoted, operation: 'upsert', sha256: sha256Hex(a), size: a.byteLength, mode: '100644' },
-        ].sort((x, y) => (x.path < y.path ? -1 : 1)),
+        ].toSorted((x, y) => (x.path < y.path ? -1 : 1)),
       });
       const seeded = writeSnapshotCommit(s.store, seed, new Map([[sha256Hex(a), a], [sha256Hex(b), b]]),
         path.join(s.scratch, 'seed.index'));
@@ -348,9 +348,9 @@ describe('candidate identity ordering is provisional, and the difference is real
       { sessionId: 'session.api', manifestHash: `f${'0'.repeat(63)}` },
       { sessionId: 'session.ui', manifestHash: `0${'0'.repeat(63)}` },
     ];
-    const bySession = [...participants].sort((a, b) => (a.sessionId < b.sessionId ? -1 : 1))
+    const bySession = [...participants].toSorted((a, b) => (a.sessionId < b.sessionId ? -1 : 1))
       .map((p) => p.manifestHash);
-    const byHash = [...participants].map((p) => p.manifestHash).sort();
+    const byHash = [...participants].map((p) => p.manifestHash).toSorted();
     assert.notDeepEqual(bySession, byHash,
       'fixture must actually distinguish the two ordering rules');
 
@@ -375,19 +375,20 @@ describe('candidate identity ordering is provisional, and the difference is real
 // the companion's source. U+FFFD (BMP, 65533) must sort BEFORE U+1F600 (astral,
 // 128512). JavaScript's `<` disagrees, because the astral character is stored
 // as the surrogate pair U+D83D U+DE00 and 0xFFFD > 0xD83D.
+/** Independent reference: expand to code points and compare numerically. */
+function codePointOrder(a, b) {
+  const A = [...a], B = [...b];
+  for (let i = 0; i < Math.min(A.length, B.length); i += 1) {
+    const d = A[i].codePointAt(0) - B[i].codePointAt(0);
+    if (d !== 0) return d < 0 ? -1 : 1;
+  }
+  return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1);
+}
+
 describe('A4: manifest paths are ordered by Unicode code point', () => {
   const BMP = 'src/�.ts';        // U+FFFD REPLACEMENT CHARACTER
   const ASTRAL = 'src/\u{1F600}.ts';  // U+1F600 GRINNING FACE
 
-  /** Independent reference: expand to code points and compare numerically. */
-  function codePointOrder(a, b) {
-    const A = [...a], B = [...b];
-    for (let i = 0; i < Math.min(A.length, B.length); i += 1) {
-      const d = A[i].codePointAt(0) - B[i].codePointAt(0);
-      if (d !== 0) return d < 0 ? -1 : 1;
-    }
-    return A.length === B.length ? 0 : (A.length < B.length ? -1 : 1);
-  }
 
   test('the fixture actually discriminates the two ordering rules', () => {
     // Guard the guard: if this ever stops holding, every test below is vacuous.
@@ -516,11 +517,11 @@ describe('A4: manifest paths are ordered by Unicode code point', () => {
     assert.equal(typeof assembly.comparePathsByCodePoint, 'function',
       'assembly.mjs must export a code-point path comparator');
     const paths = ['src/a.ts', 'src/z.ts', 'src/é.ts', BMP, ASTRAL, 'src/\u{10000}.ts'];
-    const byComparator = [...paths].sort(assembly.comparePathsByCodePoint);
-    const byCodePoint = [...paths].sort(codePointOrder);
+    const byComparator = [...paths].toSorted(assembly.comparePathsByCodePoint);
+    const byCodePoint = [...paths].toSorted(codePointOrder);
     assert.deepEqual(byComparator, byCodePoint);
     // And it is genuinely different from JavaScript's default string sort.
-    assert.notDeepEqual(byComparator, [...paths].sort());
+    assert.notDeepEqual(byComparator, [...paths].toSorted());
   });
 
   test('an unpaired surrogate is refused rather than silently renamed', () => {

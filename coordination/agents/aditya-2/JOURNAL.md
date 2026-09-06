@@ -469,3 +469,46 @@ Lint handled proportionately: fixed the four substantive findings, reported the 
 a named gap rather than mass-rewriting `sort()` across passing tests at the end of a long task.
 
 Stopping here. The container stage is blocked on decisions that are not mine.
+
+## 2026-09-07 — the demo runner bound to its job, and a leak I nearly shipped
+
+Three corrections. Two were straightforward and one was not.
+
+The bijection is the one I should have written first. A membership test asks "was this snapshot
+selected?", which quietly permits a job to select three participants, receive two, and execute anyway.
+The right question is whether the selected set and the submitted set are the *same* set. Consuming
+outstanding selections as they match turns four separate bugs — omission, extra, duplicate,
+contradiction — into one invariant, and makes a reordered-but-complete selection an accepted case
+rather than an accident, because order was never identity.
+
+Profile binding needed two checks, not one, and I only saw why after writing the first. Recomputing the
+digest catches a profile that is not the published one. It does not catch a profile that is internally
+consistent but weaker, because such a profile hashes to its own digest perfectly well. The shape
+allow-list catches that. Conversely the shape alone would admit anything published-looking carrying a
+different fixture. Neither check subsumes the other.
+
+The third correction is where I nearly shipped a leak. Moving off `spawnSync` was the easy half. I
+registered the abort listener after `await docker(create)` — so an abort arriving *during* creation was
+never delivered, and the container ran to its full ten-second deadline. It surfaced as a full-suite
+failure that passed in isolation, which is exactly the shape of thing I am tempted to call flaky and
+re-run. It was not flaky. It was a real container leak with a timing-dependent trigger, and treating the
+intermittency as evidence rather than noise is what found it.
+
+Two smaller self-inflicted ones. My assertion read `checks[0]` of an array that is correctly empty when
+cancellation lands before execution — the code was right and the assertion was wrong. And aborting on a
+fixed 300ms timer raced assembly, so under load the test was not exercising mid-run cancellation at all
+even when green. It now waits for the container to actually exist and asserts that it did, so a
+pre-creation cancel can never pass itself off as a mid-run one. A green test that proves nothing is
+worse than a red one.
+
+The composite typecheck earned its keep again, and this time the compiler was wrong about the program in
+an instructive way. An earlier `signal?.aborted` guard narrows the flag to `false` for the rest of the
+function, so TypeScript declared both later re-checks dead. They are not: the signal is mutated
+externally, which is the entire reason they exist. Had I "fixed" the warning the obvious way I would
+have deleted mid-run cancellation. Reading through `isAborted()` keeps the narrowing local and leaves a
+comment saying why, so the next person does not re-delete it.
+
+Lint I had previously deferred as forty stylistic findings. It was fifty-two by now, two of them real
+errors. Every `sort` site turned out to sort a fresh array and use the return value, so `toSorted` is
+genuinely behaviour-preserving rather than merely rule-satisfying — worth checking one by one rather
+than assuming, since the code-point comparators are load-bearing and had to survive byte-identical.

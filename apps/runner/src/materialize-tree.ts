@@ -254,8 +254,8 @@ function walkMaterialized(root: string, rel = ''): string[] {
  * one directory.
  */
 function verifyMaterialized(destination: string, planned: readonly MaterializedFile[]): void {
-  const onDisk = walkMaterialized(destination).sort();
-  const expected = planned.map((f) => f.path).sort();
+  const onDisk = walkMaterialized(destination).toSorted();
+  const expected = planned.map((f) => f.path).toSorted();
   if (onDisk.length !== expected.length || onDisk.some((p, i) => p !== expected[i])) {
     throw new MaterializationError('inventory_mismatch',
       `materialized inventory does not match the plan; expected ${expected.length} paths `
