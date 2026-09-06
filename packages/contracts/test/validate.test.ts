@@ -370,6 +370,21 @@ describe("agent report schema", () => {
   it("rejects an agent name outside the team", () => {
     expect(validateAgentReport({ ...report, agent: "coordinator" }).ok).toBe(false);
   });
+
+  it("accepts every one of the six launch-v0.2.1 agent identities", () => {
+    // The sixth agent, aditya-2, owns apps/runner. This branch predates that
+    // launch revision, so the enum was widened to match it exactly.
+    const identities = ["aditya", "aditya-2", "aditya-jee", "satyam", "priyanshu", "aayush"];
+    for (const agent of identities) {
+      expect(validateAgentReport({ ...report, agent }), agent).toEqual({ ok: true });
+    }
+    const enumerated = (
+      protocolSchema.$defs.AgentReport as {
+        properties: { agent: { enum: string[] } };
+      }
+    ).properties.agent.enum;
+    expect(enumerated).toEqual(identities);
+  });
 });
 
 describe("validateDef", () => {

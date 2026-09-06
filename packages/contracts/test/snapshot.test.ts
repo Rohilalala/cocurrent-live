@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { canonicalHash } from "../src/canonical.js";
+import { ACCEPTED_SNAPSHOT_MANIFEST_DIGEST } from "../src/fixtures.js";
 import {
   SNAPSHOT_FIXTURE,
   SnapshotManifestError,
@@ -61,6 +62,28 @@ describe("manifest identity", () => {
 });
 
 describe("shared fixture", () => {
+  it("matches the accepted digest pinned as an independent literal", () => {
+    // SNAPSHOT_FIXTURE.manifestHash is produced by the helper under test, so it
+    // cannot detect a change in the helper itself. This literal is the value
+    // recorded in docs/SNAPSHOTS.md and reviewed by the coordinator.
+    expect(SNAPSHOT_FIXTURE.manifestHash).toBe(ACCEPTED_SNAPSHOT_MANIFEST_DIGEST);
+    expect(manifestHash(SNAPSHOT_FIXTURE.manifest)).toBe(ACCEPTED_SNAPSHOT_MANIFEST_DIGEST);
+  });
+
+  it("hash checking and path ordering do not replace schema validation", () => {
+    // A manifest can be canonically ordered, correctly hashed, and still be an
+    // invalid Snapshot. Identity is not admission.
+    const wrongMode = {
+      ...SNAPSHOT_FIXTURE.manifest,
+      files: [{ ...SNAPSHOT_FIXTURE.manifest.files[0]!, mode: "120000" }],
+    };
+    expect(() => assertCanonicalManifest(wrongMode)).not.toThrow();
+    const signed = { ...wrongMode, manifestHash: manifestHash(wrongMode) };
+    expect(verifyManifestHash(signed as never)).toBe(true);
+    // ... yet the wire schema rejects it outright.
+    expect(validateSnapshot(signed).ok).toBe(false);
+  });
+
   it("matches its recorded canonical text and digest", () => {
     expect(manifestPreImage(SNAPSHOT_FIXTURE.manifest)).toBe(SNAPSHOT_FIXTURE.canonicalText);
     expect(manifestHash(SNAPSHOT_FIXTURE.manifest)).toBe(SNAPSHOT_FIXTURE.manifestHash);

@@ -21,6 +21,8 @@ Producer and consumer share one implementation: `manifestHash`, `signManifest`, 
 
 `SNAPSHOT_FIXTURE` in `@cocurrent/contracts` is the reviewable cross-implementation vector: a complete manifest, its canonical text and its expected digest `67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2`. It deliberately mixes ASCII, U+FF41 and U+1F600 paths so an implementation that sorted with the default comparison produces a different digest rather than silently agreeing on ASCII-only data. A Python check in the same suite reproduces the digest, keeping the planning scripts and the server in agreement. The companion must consume this same fixture and helper after an accepted dependency dispatch.
 
+Manifest identity is not admission. A manifest can be canonically ordered and correctly hashed and still be an invalid `Snapshot`, and hash checking says nothing about capture eligibility: whether the epoch is current, whether the session was authorized, whether refused or oversized source was silently omitted. Verifying `manifestHash` and path ordering therefore never replaces full schema validation or the admission checks, and a test asserting only the digest proves only the digest.
+
 If `limitations` later becomes an approved required field, it enters the same hash, and schema, canonical ordering, examples, generated types and consumers migrate together. This clarification does not by itself approve that pending field.
 
 ## Network and sequencing

@@ -440,6 +440,7 @@
           "type": "string",
           "enum": [
             "aditya",
+            "aditya-2",
             "aditya-jee",
             "satyam",
             "priyanshu",

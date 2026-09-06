@@ -624,7 +624,7 @@ export interface Candidate {
 }
 export interface AgentReport {
   schemaVersion: "0.2.0";
-  agent: "aditya" | "aditya-jee" | "satyam" | "priyanshu" | "aayush";
+  agent: "aditya" | "aditya-2" | "aditya-jee" | "satyam" | "priyanshu" | "aayush";
   ticket: string;
   status: "READY_FOR_REVIEW" | "BLOCKED" | "PAUSED_LIMIT" | "NEEDS_DECISION" | "NEEDS_DISPATCH";
   baseCommit: string;

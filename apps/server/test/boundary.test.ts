@@ -295,6 +295,110 @@ describe("operation boundary", () => {
   });
 });
 
+describe("documented failure statuses match the implementation", () => {
+  /**
+   * specs/openapi.json records the status mapping apps/server/src/errors.ts
+   * implements. These cases prove the document describes real behaviour rather
+   * than an aspiration, and that every documented failure is still a valid
+   * envelope for its own operation.
+   */
+  it("returns each documented status with its documented error code", async () => {
+    const cases: Array<{ status: number; code: string; run: () => Promise<unknown> }> = [
+      {
+        status: 401,
+        code: "UNAUTHENTICATED",
+        run: () =>
+          app.inject({ method: "POST", url: "/v1/operations/define", payload: defineBody }),
+      },
+      {
+        status: 400,
+        code: "INVALID_INPUT",
+        run: () =>
+          app.inject({
+            method: "POST",
+            url: "/v1/operations/define",
+            headers: { ...BEARER, "content-type": "application/json" },
+            payload: "{not json",
+          }),
+      },
+      {
+        status: 404,
+        code: "NOT_FOUND",
+        run: () =>
+          app.inject({
+            method: "POST",
+            url: "/v1/operations/define.please",
+            headers: BEARER,
+            payload: defineBody,
+          }),
+      },
+      {
+        status: 501,
+        code: "CAPABILITY_MISSING",
+        run: () =>
+          app.inject({
+            method: "POST",
+            url: "/v1/operations/define",
+            headers: BEARER,
+            payload: defineBody,
+          }),
+      },
+    ];
+    for (const c of cases) {
+      const res = (await c.run()) as { statusCode: number; json: () => unknown };
+      expect(res.statusCode, c.code).toBe(c.status);
+      const body = res.json() as { operation: string; error: { code: string } };
+      expect(body.error.code).toBe(c.code);
+      // 404 answers on an unrouted operation, so it uses the generic envelope.
+      if (c.status !== 404) {
+        expect(validateOperationResult("define", body), JSON.stringify(body)).toEqual({ ok: true });
+      }
+    }
+  });
+
+  it("documents 413 and 415 with a preserved operation discriminator", async () => {
+    const unsupported = await app.inject({
+      method: "POST",
+      url: "/v1/operations/spec.approve",
+      headers: { ...BEARER, "content-type": "application/octet-stream" },
+      payload: "binary",
+    });
+    expect([400, 415]).toContain(unsupported.statusCode);
+    const body = unsupported.json() as { operation: string; error: { code: string } };
+    expect(body.operation).toBe("spec.approve");
+    expect(body.error.code).toBe("INVALID_INPUT");
+    expect(validateOperationResult("spec.approve", body)).toEqual({ ok: true });
+
+    const { config, problems } = loadConfig({ COCURRENT_MAX_BODY_BYTES: "256" });
+    const small = buildServer({ config, problems, pool: null });
+    await small.ready();
+    try {
+      const big = await small.inject({
+        method: "POST",
+        url: "/v1/operations/spec.approve",
+        headers: BEARER,
+        payload: { ...defineBody, pad: "x".repeat(4096) },
+      });
+      expect(big.statusCode).toBe(413);
+      const bigBody = big.json() as { operation: string };
+      expect(bigBody.operation).toBe("spec.approve");
+      expect(validateOperationResult("spec.approve", bigBody)).toEqual({ ok: true });
+    } finally {
+      await small.close();
+    }
+  });
+
+  it("keeps every documented status reachable from the implemented mapping", () => {
+    // Guards the document against drifting away from errors.ts.
+    expect(statusForErrorCode("CAPABILITY_MISSING")).toBe(501);
+    expect(statusForErrorCode("SETUP_REQUIRED")).toBe(503);
+    expect(statusForErrorCode("OFFLINE")).toBe(503);
+    expect(statusForErrorCode("NOT_FOUND")).toBe(404);
+    expect(statusForErrorCode("INTERNAL")).toBe(500);
+    expect(statusForErrorCode("RATE_LIMITED")).toBe(429);
+  });
+});
+
 describe("transport endpoints that are not implemented yet", () => {
   it("refuses snapshot submission, heartbeat and event replay", async () => {
     const calls = [

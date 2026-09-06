@@ -1,6 +1,10 @@
+export * from "./boundaries.js";
 export * from "./canonical.js";
+export * from "./evidence.js";
+export * from "./fixtures.js";
 export * from "./operations.js";
 export * from "./schemas.js";
+export * from "./runnerjob.js";
 export * from "./snapshot.js";
 export * from "./validate.js";
 export type * from "./generated/protocol.js";
