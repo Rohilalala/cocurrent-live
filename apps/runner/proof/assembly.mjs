@@ -349,7 +349,12 @@ export function assemble(store, snapshotCommits) {
  * corrupted string. A name that legitimately CONTAINS U+FFFD is valid UTF-8
  * and decodes normally, so the two cases stay distinguishable.
  */
-const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+// `fatal` refuses invalid UTF-8. `ignoreBOM: true` is required as well and its
+// name is the opposite of what it does: WITHOUT it the decoder silently strips
+// a leading EF BB BF, so a tree entry named "\uFEFFsource.ts" would come back as
+// "source.ts" and materialize under a filename the tree never contained. With
+// it, U+FEFF is treated as an ordinary character and the bytes round-trip.
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 export function treeEntries(store, treeish) {
   const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish]).stdout;
@@ -368,7 +373,11 @@ export function treeEntries(store, treeish) {
       // in this file, and shadowing it here would be a genuine hazard.
       let decodedPath = null;
       try {
-        decodedPath = STRICT_UTF8.decode(pathBytes);
+        const candidate = STRICT_UTF8.decode(pathBytes);
+        // Re-encode and compare: a decode that is not byte-exact has invented a
+        // name, whatever the reason. Treat that as unrepresentable rather than
+        // trusting the decoder's defaults.
+        decodedPath = Buffer.from(candidate, 'utf8').equals(pathBytes) ? candidate : null;
       } catch {
         decodedPath = null; // not representable; the caller must refuse it
       }

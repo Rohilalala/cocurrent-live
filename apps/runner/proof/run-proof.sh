@@ -14,5 +14,5 @@ node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test
   apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
   apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs \
   apps/runner/src/materialize-tree.test.mjs apps/runner/src/materialize-boundaries.test.mjs \
-  apps/runner/src/prepare-input.test.mjs
+  apps/runner/src/prepare-input.test.mjs apps/runner/src/demo-runner.test.mjs
 "$PY" apps/runner/proof/schema_parity.py

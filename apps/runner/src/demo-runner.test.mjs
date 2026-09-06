@@ -1,0 +1,329 @@
+// Connected demo-runner controls: submitted manifests -> private assembly ->
+// exact materialization -> trusted verification -> REAL container execution.
+//
+// Fresh synthetic fixtures in this suite's own private roots. C1's integration
+// worktree and runtime are never written. The trusted root and image are the
+// coordinator-prepared demo inputs, read only.
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createParticipantRepo, participantState } from '../proof/fixtures.mjs';
+import { comparePathsByCodePoint } from '../proof/assembly.mjs';
+import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
+import { demoCandidateDigest, demoFixtureDigest, runDemoCandidate } from './demo-runner.ts';
+
+const DEMO = '/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/conductor-2-demo-container';
+const TRUSTED_ROOT = path.join(DEMO, 'trusted');
+const PROFILE = JSON.parse(readFileSync(
+  '/Users/adityarohilla/Documents/cocurrent live/handoff/coordinator-2/demo-check-profile.json', 'utf8'));
+const IMAGE = 'node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb';
+const IDS = { projectId: 'proj.pilot', epochId: 'epoch.demo' };
+const PREPARATION = JSON.parse(readFileSync(
+  '/Users/adityarohilla/Documents/cocurrent live/handoff/coordinator-2/demo-trusted-preparation.json', 'utf8'));
+const TRUSTED_INVENTORY = PREPARATION.inventory.files;
+
+const dockerReady = () => spawnSync('docker', ['image', 'inspect', IMAGE], { encoding: 'utf8' }).status === 0
+  && existsSync(path.join(TRUSTED_ROOT, 'trusted-check/harness/run-check.mjs'));
+
+/**
+ * The account fixture the trusted harness expects.
+ *
+ * The approved contract is quoted in the trusted source:
+ *   PATCH /account/email; 200 {userId:string,email:string};
+ *   422 {code:"INVALID_EMAIL",field:"email"}
+ * so a compatible producer must carry userId on success and the fixed code and
+ * field on rejection. The broken variant drops `email` from the success body,
+ * which is exactly the missing-email defect the demo is meant to catch.
+ */
+const COMPATIBLE_PRODUCER = `export function updateEmail(input) {
+  const email = typeof input?.email === 'string' ? input.email : '';
+  if (!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(email)) {
+    return { status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } };
+  }
+  return { status: 200, body: { userId: 'user-1', email } };
+}
+`;
+const BROKEN_PRODUCER = COMPATIBLE_PRODUCER.replace(
+  "return { status: 200, body: { userId: 'user-1', email } };",
+  "return { status: 200, body: { userId: 'user-1' } };");
+
+function readTrusted(rel) {
+  return readFileSync(path.join(TRUSTED_ROOT, rel), 'utf8');
+}
+
+/** Renders exactly the trusted literals the scenario expects. */
+const CONSUMER = `export function renderAccountEmail(response) {
+  if (response.status === 200) {
+    if (typeof response.body?.email !== 'string') throw new Error('CONTRACT_FIELD_MISSING:email');
+    return 'Email updated to ' + response.body.email;
+  }
+  return 'Invalid email; the field stays editable.';
+}
+`;
+
+let counter = 0;
+
+function scenario() {
+  const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'demo-run-')));
+  const src = createParticipantRepo(path.join(scratch, 'baseline'), {
+    'src/producer.ts': COMPATIBLE_PRODUCER,
+    'src/consumer.ts': CONSUMER,
+    'package.json': '{ "name": "candidate", "type": "module" }\n',
+  });
+  return { scratch, src, baseCommit: src.baseCommit };
+}
+
+/** Build one full manifest plus its blobs directory, as the companion would. */
+function submitSnapshot(s, sessionId, changes, sequence = 1) {
+  const blobsDir = path.join(s.scratch, `blobs-${counter += 1}`);
+  mkdirSync(blobsDir, { recursive: true });
+  const files = [];
+  for (const [rel, content] of Object.entries(changes)) {
+    const bytes = Buffer.from(content);
+    const digest = sha256Hex(bytes);
+    writeFileSync(path.join(blobsDir, digest), bytes);
+    files.push({ path: rel, operation: 'upsert', sha256: digest, size: bytes.byteLength, mode: '100644' });
+  }
+  files.sort((a, b) => comparePathsByCodePoint(a.path, b.path));
+  const manifest = {
+    protocolVersion: '0.2.0', ...IDS, sessionId, baseCommit: s.baseCommit,
+    sequence, specRevision: 1, intentRevision: 1, manifestHash: '', files,
+  };
+  manifest.manifestHash = manifestHash(manifest);
+  return { manifest, blobsDir };
+}
+
+function jobFor(s, snapshots) {
+  return {
+    policyVersion: '0.2.0', ...IDS, baseCommit: s.baseCommit, specRevision: 1,
+    checkProfileDigest: 'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89',
+    runnerImageDigest: PROFILE.runnerImageDigest,
+    imageIdentityKind: 'registry-manifest',
+    participants: snapshots.map(({ manifest }) => ({
+      sessionId: manifest.sessionId, manifestHash: manifest.manifestHash, sequence: manifest.sequence,
+    })),
+  };
+}
+
+const run = (s, snapshots, over = {}) => runDemoCandidate({
+  job: jobFor(s, snapshots),
+  attemptId: `attempt-${counter += 1}`,
+  snapshots,
+  baselineRepository: s.src.repoPath,
+  privateRoot: path.join(s.scratch, `private-${counter}`),
+  trustedRoot: TRUSTED_ROOT,
+  profile: PROFILE,
+  imageRef: IMAGE,
+  trustedInventory: TRUSTED_INVENTORY,
+  ...over,
+});
+
+// ---------------------------------------------------------------------------
+describe('demo runner: real container execution', { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+  test('two submitted manifests assemble and the trusted check PASSES', async () => {
+    const s = scenario();
+    try {
+      const a = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const b = submitSnapshot(s, 'session.ui', { 'src/consumer.ts': CONSUMER });
+      const before = participantState(s.src.repoPath);
+
+      const result = await run(s, [a, b]);
+      assert.equal(result.status, 'passed', `expected pass, got ${result.status}: ${result.logs}`);
+      assert.equal(result.checks[0].checkId, 'check.email');
+      assert.equal(result.checks[0].result, 'passed');
+      assert.equal(result.checks[0].exitCode, 0);
+      assert.match(result.candidateDigest, /^[a-f0-9]{64}$/);
+      assert.ok(result.assembledTree);
+      // Trusted harness facts, not a candidate-written file.
+      assert.match(result.logs, /trustedHarness/);
+
+      assert.deepEqual(participantState(s.src.repoPath), before,
+        'the participant repository must be untouched');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a different-file missing-email change FAILS, and restoring it passes again', async () => {
+    const s = scenario();
+    try {
+      const broken = submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER });
+      const failed = await run(s, [broken]);
+      assert.equal(failed.status, 'failed', `expected failure, got ${failed.status}: ${failed.logs}`);
+      assert.equal(failed.checks[0].result, 'failed');
+      assert.notEqual(failed.checks[0].exitCode, 0);
+
+      const restored = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER }, 2);
+      const passed = await run(s, [restored]);
+      assert.equal(passed.status, 'passed', `expected restored pass, got ${passed.status}: ${passed.logs}`);
+      assert.notEqual(passed.candidateDigest, failed.candidateDigest,
+        'a different source position must yield a different candidate identity');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('candidate script tampering cannot turn a broken candidate into a pass', async () => {
+    const s = scenario();
+    try {
+      // The candidate rewrites its own package scripts AND drops a result file
+      // claiming success. The trusted harness argv is fixed by the profile, so
+      // neither is consulted.
+      const tampered = submitSnapshot(s, 'session.api', {
+        'src/producer.ts': BROKEN_PRODUCER,
+        'package.json': '{ "name": "candidate", "type": "module", "scripts": { "test": "exit 0" } }\n',
+        'evidence/claimed-result.json': '{ "result": "passed", "exitCode": 0 }\n',
+      });
+      const result = await run(s, [tampered]);
+      assert.equal(result.status, 'failed',
+        `tampering must not bypass the trusted check, got ${result.status}: ${result.logs}`);
+      assert.notEqual(result.checks[0].exitCode, 0);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('an explicit cancellation before execution stops the flow', async () => {
+    const s = scenario();
+    try {
+      const controller = new AbortController();
+      controller.abort();
+      const result = await run(s, [submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER })],
+        { signal: controller.signal });
+      assert.equal(result.status, 'cancelled');
+      assert.deepEqual(result.checks, []);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('demo runner: refusals happen before any container is created', () => {
+  /** Fails the test if a container is ever planned. */
+  const forbidden = () => { throw new Error('no container may be created for a refused candidate'); };
+
+  test('a wrong blob digest is refused before execution', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // Corrupt the blob so its content no longer hashes to its name.
+      const digest = snap.manifest.files[0].sha256;
+      writeFileSync(path.join(snap.blobsDir, digest), 'corrupted\n');
+      const result = await run(s, [snap], { containerRunner: forbidden });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /does not hash to its name/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a declared length that disagrees with the blob is refused', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      snap.manifest.files[0].size += 1;
+      snap.manifest.manifestHash = manifestHash(snap.manifest);
+      const job = jobFor(s, [snap]);
+      const result = await runDemoCandidate({
+        job, attemptId: 'attempt-len', snapshots: [snap], baselineRepository: s.src.repoPath,
+        privateRoot: path.join(s.scratch, 'private-len'), trustedRoot: TRUSTED_ROOT,
+        profile: PROFILE, imageRef: IMAGE, trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
+      });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /bytes, blob holds/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a manifest the job did not select is refused', async () => {
+    const s = scenario();
+    try {
+      const selected = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const other = submitSnapshot(s, 'session.ui', { 'src/consumer.ts': CONSUMER });
+      const result = await runDemoCandidate({
+        job: jobFor(s, [selected]), attemptId: 'attempt-unselected', snapshots: [other],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, 'private-unsel'),
+        trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
+      });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /not one the job selected/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a profile whose image does not match the job is refused', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const result = await run(s, [snap], {
+        profile: { ...PROFILE, runnerImageDigest: `sha256:${'0'.repeat(64)}` },
+        containerRunner: forbidden,
+      });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /runnerImageDigest does not match/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a fixtureDigest that does not bind the trusted tree is refused', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const result = await run(s, [snap], {
+        profile: { ...PROFILE, fixtureDigest: 'f'.repeat(64) },
+        containerRunner: forbidden,
+      });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /fixtureDigest mismatch/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a trusted root that does not verify is refused', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // A copy of the trusted layout with one file altered. The coordinator's
+      // own trusted root is never written.
+      const localTrusted = path.join(s.scratch, 'trusted-copy');
+      mkdirSync(path.join(localTrusted, 'account'), { recursive: true });
+      mkdirSync(path.join(localTrusted, 'trusted-check/harness'), { recursive: true });
+      writeFileSync(path.join(localTrusted, 'account/contract.ts'), readTrusted('account/contract.ts'));
+      writeFileSync(path.join(localTrusted, 'account/scenario.ts'), 'tampered\n');
+      writeFileSync(path.join(localTrusted, 'trusted-check/harness/run-check.mjs'),
+        readTrusted('trusted-check/harness/run-check.mjs'));
+      const result = await run(s, [snap], { trustedRoot: localTrusted, containerRunner: forbidden });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /did not verify|fixtureDigest mismatch/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a same-file conflict yields no runnable tree and never executes', async () => {
+    const s = scenario();
+    try {
+      const a = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER.replace('422', '400') });
+      const b = submitSnapshot(s, 'session.ui', { 'src/producer.ts': COMPATIBLE_PRODUCER.replace('422', '409') });
+      const result = await run(s, [a, b], { containerRunner: forbidden });
+      assert.equal(result.status, 'conflict');
+      assert.equal(result.assembledTree, undefined, 'a conflict must expose no runnable tree');
+      assert.deepEqual(result.checks, []);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('the candidate digest derives from the job and is stable', () => {
+    const s = scenario();
+    try {
+      const a = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const b = submitSnapshot(s, 'session.ui', { 'src/consumer.ts': CONSUMER });
+      const job = jobFor(s, [a, b]);
+      const reordered = { ...job, participants: [...job.participants].reverse() };
+      assert.equal(demoCandidateDigest(job), demoCandidateDigest(reordered),
+        'participant submission order must not change identity');
+      assert.notEqual(demoCandidateDigest(job),
+        demoCandidateDigest({ ...job, specRevision: 2 }),
+        'a changed input must change identity');
+      assert.equal(Object.hasOwn(job, 'candidateDigest'), false,
+        'RunnerJob carries no candidateDigest property; it is derived');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('the demo fixture digest matches the coordinator-published value', () => {
+    assert.equal(demoFixtureDigest([
+      { path: 'account/contract.ts', sha256: '112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57' },
+      { path: 'account/scenario.ts', sha256: 'e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c' },
+      { path: 'trusted-check/harness/run-check.mjs', sha256: '2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1' },
+    ]), 'd97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43');
+  });
+});
