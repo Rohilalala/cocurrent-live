@@ -14,6 +14,7 @@
 import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 /**
  * Why the invocation stopped. Local process lifecycle ONLY.
@@ -44,6 +45,21 @@ export interface RunProcessOptions {
   readonly timeoutMs: number;
   /** How long SIGTERM is given before SIGKILL escalation. */
   readonly graceMs: number;
+  /**
+   * Bounded wait for stdio to close AFTER the leader has exited.
+   *
+   * A process that escaped the owned group can still hold the inherited pipe
+   * open, so `close` alone is not a bound. When this elapses the owned pipe
+   * handles are destroyed and the invocation settles with
+   * `output.pipesSettled: false`.
+   */
+  readonly pipeSettleMs: number;
+  /**
+   * Bounded budget for CONFIRMING that the owned process group is gone.
+   * Signal delivery is not reaping: a group can still be present microseconds
+   * after a successful SIGKILL and gone shortly after.
+   */
+  readonly cleanupConfirmMs: number;
   /** Combined stdout+stderr byte cap on RETAINED output. */
   readonly maxOutputBytes: number;
   /** Optional trusted cancellation source. */
@@ -60,6 +76,12 @@ export interface OutputCapture {
   readonly observedBytes: number;
   /** True when observedBytes exceeded what was retained. */
   readonly truncated: boolean;
+  /**
+   * True when stdio closed on its own. False when the pipe-settlement deadline
+   * elapsed and the owned handles were destroyed, which means output may be
+   * incomplete because something outside the owned group still held the pipe.
+   */
+  readonly pipesSettled: boolean;
 }
 
 export interface CleanupFact {
@@ -67,12 +89,16 @@ export interface CleanupFact {
   readonly groupSignalled: boolean;
   /** SIGTERM was ignored, so SIGKILL was sent after the grace. */
   readonly escalatedToKill: boolean;
+  /** The owned group was established as gone within cleanupConfirmMs. */
+  readonly confirmedGone: boolean;
   /**
-   * True when the owned group could not be established as gone. A failed
-   * cleanup is reported as a fact; it is never reported as a clean completion
-   * and never leaves the promise pending.
+   * True when the owned group could not be established as gone within its
+   * bounded budget. A failed cleanup is reported as a fact; it is never
+   * reported as a clean completion and never leaves the promise pending.
    */
   readonly failed: boolean;
+  /** Milliseconds spent confirming group disappearance. */
+  readonly confirmMs: number;
   readonly detail: string | null;
 }
 
@@ -92,6 +118,12 @@ export interface ProcessResult {
   readonly spawnError: string | null;
   /** The process group this invocation owned, for test attribution. */
   readonly pid: number | null;
+  /**
+   * True when the leader's own exit was observed. A leader can exit while an
+   * escaped process still holds the inherited pipe, so this is tracked
+   * separately from settlement.
+   */
+  readonly leaderExited: boolean;
 }
 
 export class SupervisorUsageError extends Error {
@@ -102,6 +134,9 @@ export class SupervisorUsageError extends Error {
     this.code = code;
   }
 }
+
+/** setTimeout coerces anything above this to 1ms, so it is a hard input bound. */
+export const MAX_TIMER_MS = 2_147_483_647;
 
 /** Only platforms where a POSIX process group can be created and signalled. */
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux'];
@@ -141,11 +176,39 @@ function assertUsable(options: RunProcessOptions): void {
   if (!cwdStat.isDirectory()) {
     throw new SupervisorUsageError('cwd_not_directory', `cwd is not a directory: ${options.cwd}`);
   }
-  for (const bound of ['timeoutMs', 'graceMs', 'maxOutputBytes'] as const) {
-    const value = options[bound];
-    if (!Number.isInteger(value) || value <= 0) {
-      throw new SupervisorUsageError('invalid_bound', `${bound} must be a positive integer, got ${String(value)}`);
+  // Every value that reaches setTimeout must fit a 32-bit signed integer.
+  // Node silently coerces anything larger to 1ms with only a warning, which
+  // turns a nominally huge timeout into an immediate kill. Reject the input;
+  // never clamp it, because clamping would substitute a bound the caller did
+  // not ask for and hide the mistake.
+  for (const timer of ['timeoutMs', 'graceMs', 'pipeSettleMs', 'cleanupConfirmMs'] as const) {
+    const value = options[timer];
+    if (!Number.isSafeInteger(value) || value < 1 || value > MAX_TIMER_MS) {
+      throw new SupervisorUsageError(
+        'invalid_timer_range',
+        `${timer} must be a safe integer in [1, ${MAX_TIMER_MS}] milliseconds, got ${String(value)}`,
+      );
     }
+  }
+  if (!Number.isSafeInteger(options.maxOutputBytes) || options.maxOutputBytes < 1) {
+    throw new SupervisorUsageError(
+      'invalid_bound',
+      `maxOutputBytes must be a positive safe integer, got ${String(options.maxOutputBytes)}`,
+    );
+  }
+}
+
+/**
+ * Confirm the owned group has actually gone, within a bounded budget.
+ * A successful signal is delivery, not reaping, so a single immediate probe
+ * reports a false failure. Only a genuinely expired budget is a failure.
+ */
+async function confirmGroupGone(pid: number, budgetMs: number): Promise<boolean> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    if (groupIsGone(pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await delay(Math.min(10, Math.max(1, deadline - Date.now())));
   }
 }
 
@@ -197,9 +260,24 @@ function groupIsGone(pid: number): boolean {
 /**
  * Run one bounded child process in its own POSIX process group.
  *
- * Resolves EXACTLY once, after the child has terminated and its stdio has
- * closed. A successful spawn, a stdout EOF or a delivered SIGTERM are none of
- * them completion.
+ * Resolves EXACTLY once. A successful spawn, a stdout EOF or a delivered
+ * SIGTERM are none of them completion.
+ *
+ * TOTAL DEADLINE. Settlement is bounded even when something outside the owned
+ * group holds the inherited pipe open, so the worst case is approximately:
+ *
+ *     timeoutMs + graceMs + pipeSettleMs + cleanupConfirmMs
+ *
+ * plus scheduling slack. Every component is validated to a 32-bit timer range,
+ * so no component can silently become 1ms. These are Node timers on a single
+ * event loop: they are not real-time guarantees, and a blocked event loop or a
+ * heavily loaded host defers them. The confirmation budget is consumed by ~10ms
+ * polls, so its resolution is coarse by design.
+ *
+ * NOT CONTAINMENT. A process that escapes the owned group is neither signalled
+ * nor claimed to be contained. It may keep its own copy of the inherited
+ * descriptor after this invocation detaches its handles; that is reported as
+ * `output.pipesSettled: false` and the captured output may be incomplete.
  */
 export async function runProcess(options: RunProcessOptions): Promise<ProcessResult> {
   // Uniform contract: this function NEVER throws synchronously. A usage error
@@ -216,10 +294,17 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
     signal: null,
     durationMs: elapsedMs(),
     terminationReason: reason,
-    output: { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), retainedBytes: 0, observedBytes: 0, truncated: false },
-    cleanup: { groupSignalled: false, escalatedToKill: false, failed: false, detail: null },
+    output: {
+      stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), retainedBytes: 0,
+      observedBytes: 0, truncated: false, pipesSettled: true,
+    },
+    cleanup: {
+      groupSignalled: false, escalatedToKill: false, confirmedGone: true,
+      failed: false, confirmMs: 0, detail: null,
+    },
     spawnError,
     pid: null,
+    leaderExited: false,
   });
 
   // Cancellation before spawn launches nothing at all.
@@ -290,21 +375,47 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
   // A REFERENCED deadline: the process must not exit while a child is bounded.
   deadlineTimer = setTimeout(() => beginShutdown('timeout'), options.timeoutMs);
 
-  const settlement = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; spawnError: string | null }>(
-    (resolve) => {
-      let done = false;
-      const finish = (value: { code: number | null; signal: NodeJS.Signals | null; spawnError: string | null }): void => {
-        if (done) return;
-        done = true;
-        resolve(value);
-      };
-      // 'error' means the child never ran.
-      child.once('error', (error: Error) => finish({ code: null, signal: null, spawnError: error.message }));
-      // 'close' fires after termination AND stdio teardown, which is the only
-      // point at which the captured output is known to be complete.
-      child.once('close', (code, signal) => finish({ code, signal, spawnError: null }));
-    },
-  );
+  let leaderExited = false;
+  let leaderCode: number | null = null;
+  let leaderSignal: NodeJS.Signals | null = null;
+  let pipesSettled = true;
+  let pipeTimer: NodeJS.Timeout | null = null;
+
+  // Settlement is bounded INDEPENDENTLY of 'close'. 'close' waits for stdio to
+  // end, and a process that escaped the owned group can hold the inherited pipe
+  // open for as long as it likes, so waiting only on 'close' is unbounded. The
+  // leader's own exit is tracked separately, and once it is seen the invocation
+  // gives stdio a bounded window to finish before detaching its own handles.
+  const spawnFailure = await new Promise<string | null>((resolve) => {
+    let done = false;
+    const finish = (value: string | null): void => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    child.once('error', (error: Error) => finish(error.message));
+    child.once('exit', (code, signal) => {
+      leaderExited = true;
+      leaderCode = code;
+      leaderSignal = signal;
+      pipeTimer = setTimeout(() => {
+        // The leader is gone but something still holds the pipe. Settle with
+        // explicit evidence rather than waiting on a process we do not own.
+        pipesSettled = false;
+        finish(null);
+      }, options.pipeSettleMs);
+    });
+    // 'close' means stdio actually ended, so the captured output is complete.
+    child.once('close', (code, signal) => {
+      if (!leaderExited) {
+        leaderExited = true;
+        leaderCode = code;
+        leaderSignal = signal;
+      }
+      pipesSettled = true;
+      finish(null);
+    });
+  });
 
   // Listeners and timers are removed on every path, so no stale timer can
   // affect a later invocation and no handle is left dangling.
@@ -313,27 +424,47 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
   child.stderr.removeAllListeners('data');
   if (deadlineTimer !== null) clearTimeout(deadlineTimer);
   if (killTimer !== null) clearTimeout(killTimer);
+  if (pipeTimer !== null) clearTimeout(pipeTimer);
 
-  if (settlement.spawnError !== null) {
-    return notStarted('spawn_failed', settlement.spawnError);
+  if (spawnFailure !== null) return notStarted('spawn_failed', spawnFailure);
+
+  // The leader has gone, but a descendant may still hold the group. Attempt
+  // cleanup, then CONFIRM disappearance within a bounded budget: a successful
+  // SIGKILL is delivery, not reaping, so probing once immediately reports a
+  // false failure. Only an expired budget is a real failure.
+  let cleanupFailed = false;
+  let confirmedGone = true;
+  let confirmMs = 0;
+  if (pid !== null) {
+    const confirmStart = process.hrtime.bigint();
+    if (!groupIsGone(pid)) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+        groupSignalled = true;
+        escalatedToKill = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ESRCH') cleanupDetail = `final SIGKILL failed: ${code ?? String(error)}`;
+      }
+      confirmedGone = await confirmGroupGone(pid, options.cleanupConfirmMs);
+      if (!confirmedGone) {
+        cleanupFailed = true;
+        cleanupDetail = cleanupDetail
+          ?? `owned process group ${pid} still present after SIGKILL and ${options.cleanupConfirmMs}ms confirmation`;
+      }
+    }
+    confirmMs = Number(process.hrtime.bigint() - confirmStart) / 1e6;
   }
 
-  // The leader has gone, but a descendant may still hold the group. Establish
-  // that the group this invocation created is actually gone; if it is not,
-  // report a failed-cleanup FACT rather than a clean completion.
-  let cleanupFailed = false;
-  if (pid !== null && !groupIsGone(pid)) {
-    try {
-      process.kill(-pid, 'SIGKILL');
-      groupSignalled = true;
-      escalatedToKill = true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ESRCH') cleanupDetail = `final SIGKILL failed: ${code ?? String(error)}`;
-    }
-    if (!groupIsGone(pid)) {
-      cleanupFailed = true;
-      cleanupDetail = cleanupDetail ?? `process group ${pid} still present after SIGKILL`;
+  // Only AFTER the owned-group cleanup attempt: detach this invocation's own
+  // pipe handles. Nothing outside the owned group is signalled, and no claim is
+  // made about containing an escaped process; it may still hold its own copy of
+  // the inherited descriptor. That is recorded as pipesSettled: false.
+  if (!pipesSettled) {
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (cleanupDetail === null) {
+      cleanupDetail = `stdio did not close within ${options.pipeSettleMs}ms; owned pipe handles detached`;
     }
   }
 
@@ -342,8 +473,8 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
     // The ACTUAL observed exit code and signal are preserved even when a
     // cancellation or timeout raced with a normal exit. No exit code is ever
     // invented, and 137 is never synthesised from a SIGKILL.
-    exitCode: settlement.code,
-    signal: settlement.signal,
+    exitCode: leaderCode,
+    signal: leaderSignal,
     durationMs: elapsedMs(),
     terminationReason: shutdownCause ?? 'exited',
     output: {
@@ -352,9 +483,11 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
       retainedBytes: stdout.retainedBytes + stderr.retainedBytes,
       observedBytes: stdout.observedBytes + stderr.observedBytes,
       truncated: stdout.observedBytes + stderr.observedBytes > stdout.retainedBytes + stderr.retainedBytes,
+      pipesSettled,
     },
-    cleanup: { groupSignalled, escalatedToKill, failed: cleanupFailed, detail: cleanupDetail },
+    cleanup: { groupSignalled, escalatedToKill, confirmedGone, failed: cleanupFailed, confirmMs, detail: cleanupDetail },
     spawnError: null,
     pid,
+    leaderExited,
   };
 }

@@ -29,6 +29,8 @@ const base = (dir) => ({
   env: MINIMAL_ENV,
   timeoutMs: 250,
   graceMs: 100,
+  pipeSettleMs: 250,
+  cleanupConfirmMs: 500,
   maxOutputBytes: 1 << 16,
 });
 
@@ -125,7 +127,7 @@ describe('case 2: nothing is invented when the child never runs', () => {
       );
       await assert.rejects(
         runProcess({ ...base(w.dir), argv: [], timeoutMs: 0 }),
-        (error) => error.code === 'invalid_bound',
+        (error) => error.code === 'invalid_timer_range',
       );
     } finally { rmSync(w.dir, { recursive: true, force: true }); }
   });

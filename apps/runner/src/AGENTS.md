@@ -9,7 +9,7 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 # Run / test
 From repository root, on Node 24.20.0:
 ```sh
-node --test apps/runner/src/process-supervisor.test.mjs
+node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
@@ -44,6 +44,19 @@ carries the reason a group could not be established as gone. Synthetic child pro
   a delivered SIGTERM are none of them completion. Clear every timer and listener on every path.
 - Parameter properties, enums and other non-erasable TypeScript are rejected by Node's strip-only
   mode. Keep the module erasable.
+- Settlement is bounded INDEPENDENTLY of `close`. A process that escapes the owned group can hold the
+  inherited pipe open forever, so waiting only on `close` is unbounded. The leader's exit is tracked
+  separately; after it, stdio gets `pipeSettleMs` and then the owned handles are destroyed and the
+  result carries `output.pipesSettled: false`. Never wait on a process this invocation does not own.
+- A successful SIGKILL is DELIVERY, not reaping. Probing `kill(-pid, 0)` once immediately reports a
+  false cleanup failure. Confirm disappearance by polling within `cleanupConfirmMs`; only a genuinely
+  expired budget sets `cleanup.failed`.
+- Every timer input must be a safe integer in `[1, MAX_TIMER_MS]`. Node coerces anything larger to 1ms
+  with only a warning, turning a huge timeout into an immediate kill. Reject; NEVER clamp, because
+  clamping substitutes a bound the caller did not ask for. `maxOutputBytes` must be a positive SAFE
+  integer: `Number.isInteger` alone accepts values above 2^53.
+- Worst-case settlement is about `timeoutMs + graceMs + pipeSettleMs + cleanupConfirmMs` plus
+  scheduling slack. These are Node timers on one event loop, not real-time guarantees.
 - Out of scope here on purpose: queueing, concurrency, retries, attempt/candidate identity,
   persistence, trusted-harness import, images and shared evidence mapping.
 

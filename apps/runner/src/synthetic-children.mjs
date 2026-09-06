@@ -75,6 +75,67 @@ setTimeout(() => {
 }, 20);
 `,
 
+  // Leader spawns a DETACHED, self-limiting child that INHERITS stdout/stderr,
+  // unrefs it and exits 0. The grandchild is in its OWN group, so it escapes
+  // this invocation's group while still holding the inherited pipe. Settlement
+  // must be bounded despite that. Self-limiting so nothing outlives the test.
+  'escaped-pipe-holder.mjs': `
+import { spawn } from 'node:child_process';
+const holdMs = Number(process.argv[2]);
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), ' + holdMs + ')'], {
+  detached: true,
+  stdio: ['ignore', 'inherit', 'inherit'],
+});
+child.unref();
+process.stdout.write('leader-done');
+process.exit(0);
+`,
+
+  // Leader starts a SAME-group, stdio-ignore, unref'd self-limiting child and
+  // exits first. The group outlives its leader briefly, so confirming the group
+  // is gone needs a bounded budget rather than one immediate probe.
+  'group-outlives-leader.mjs': `
+import { spawn } from 'node:child_process';
+const liveMs = Number(process.argv[2]);
+const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), ' + liveMs + ')'], {
+  stdio: 'ignore',
+});
+child.unref();
+process.exit(0);
+`,
+
+  // Same as above, but the descendant INHERITS the pipes, so the leader exits
+  // first while stdio stays open inside the owned group.
+  'group-outlives-leader-piped.mjs': `
+import { spawn } from 'node:child_process';
+const liveMs = Number(process.argv[2]);
+const child = spawn(process.execPath,
+  ['-e', 'setTimeout(() => { process.stdout.write("descendant-done"); process.exit(0); }, ' + liveMs + ')'],
+  { stdio: ['ignore', 'inherit', 'inherit'] });
+child.unref();
+process.stdout.write('leader-done;');
+process.exit(0);
+`,
+
+  // A same-group descendant that ignores SIGTERM but self-limits, so the owned
+  // group survives the grace and must be confirmed gone after escalation.
+  'term-resistant-descendant.mjs': `
+import { spawn } from 'node:child_process';
+const liveMs = Number(process.argv[2]);
+const child = spawn(process.execPath,
+  ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), ' + liveMs + ')'],
+  { stdio: 'ignore' });
+child.unref();
+process.exit(0);
+`,
+
+  // Sleeps a chosen time, then exits cleanly. Used to prove a later invocation
+  // outlives the previous invocation's timer windows undisturbed.
+  'sleep-then-exit.mjs': `
+const ms = Number(process.argv[2]);
+setTimeout(() => { process.stdout.write('slept-' + ms); process.exit(0); }, ms);
+`,
+
   // Exits almost immediately, for racing cancellation against natural exit.
   'quick-exit.mjs': `
 process.stdout.write('quick');
