@@ -17,6 +17,8 @@ import {
   buildContext,
   canonicalJson,
   ContextInputError,
+  DEMO_TASK_IDS,
+  resolveDemoContext,
   selectContext,
   computeImpact,
   contextService,
@@ -28,7 +30,8 @@ import {
   RELATION_RULES,
   validateProposal,
 } from '../src/index.js';
-import type { ApprovedSpecRef, ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.js';
+import type { ApprovedSpecRef, ContextBundle, ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.js';
+import type { DemoResolution } from '../src/demo.js';
 import { approvedRefProblems, graphContentHash, graphContentPreImage } from '@cocurrent/contracts';
 import {
   GraphIdentityError,
@@ -2054,4 +2057,125 @@ test('optional units and the exact budget still behave under the approved bounda
   assert.equal(overflow.blocked, true);
   assert.deepEqual(overflow.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
   assert.deepEqual(overflow.includedIds, overflow.mandatoryIds, 'mandatory text is still complete');
+});
+
+// --- Demo context bridge -----------------------------------------------------
+
+const DEMO_GRAPH = readJson('fixtures/graphs/impact-base.json') as RequirementsGraph;
+const DEMO_REF = readJson('fixtures/graphs/demo-approved-ref.json') as ApprovedSpecRef;
+
+test('the demo bootstrap reference matches the demo graph', () => {
+  // The reference stands in for approved storage: its hash is the accepted
+  // content vector, and its revision is a bootstrap value, not baseRevision.
+  assert.equal(DEMO_REF.graphHash, graphContentHash(DEMO_GRAPH));
+  assert.equal(DEMO_REF.projectId, DEMO_GRAPH.projectId);
+  assert.notEqual(DEMO_REF.specRevision, DEMO_GRAPH.baseRevision);
+  assert.deepEqual(DEMO_TASK_IDS, ['task.api', 'task.ui']);
+});
+
+test('both demo tasks resolve real bundles carrying the shared contract', () => {
+  const resolved: Record<string, ContextBundle> = {};
+  for (const taskId of DEMO_TASK_IDS) {
+    const resolution = resolveDemoContext({ graph: DEMO_GRAPH, approvedRef: DEMO_REF, taskId });
+    assert.ok(resolution.ok, `${taskId} must resolve`);
+    assert.equal(resolution.taskId, taskId);
+    const bundle = resolution.bundle;
+    resolved[taskId] = bundle;
+
+    assert.equal(bundle.revision, DEMO_REF.specRevision, 'revision comes from the approved reference');
+    assert.equal(bundle.blocked, false);
+    assert.ok(bundle.mandatoryIds.includes(taskId));
+    assert.ok(bundle.mandatoryIds.includes('ctr.email'), 'the shared contract is mandatory for both');
+    assert.ok(bundle.mandatoryIds.includes('con.lead'));
+    assert.match(bundle.renderedContext, /PATCH \/account\/email/);
+    // Same bundle as calling the boundary directly: the bridge adds no policy.
+    assert.deepEqual(bundle, buildContext(DEMO_GRAPH, DEMO_REF, { taskIds: [taskId] }));
+  }
+
+  // One contract identity, correct provider and consumer on both sides.
+  for (const taskId of DEMO_TASK_IDS) {
+    const boundary = resolved[taskId]?.contractBoundaries.find((item) => item.contractId === 'ctr.email');
+    assert.deepEqual(boundary?.providerComponentIds, ['cmp.api']);
+    assert.deepEqual(boundary?.providerTaskIds, ['task.api']);
+    assert.deepEqual(boundary?.consumerComponentIds, ['cmp.ui']);
+    assert.deepEqual(boundary?.consumerTaskIds, ['task.ui']);
+  }
+  // Counterpart isolation still holds through the bridge.
+  assert.ok(!resolved['task.ui']?.mandatoryIds.includes('cmp.api'));
+  assert.ok(!resolved['task.api']?.mandatoryIds.includes('cmp.ui'));
+  assert.equal(resolved['task.ui']?.deferredIds.length, 0);
+});
+
+test('the bridge refuses an unknown, non-task or non-demo task with real reasons', () => {
+  const refuse = (taskId: string): DemoResolution => {
+    const resolution = resolveDemoContext({ graph: DEMO_GRAPH, approvedRef: DEMO_REF, taskId });
+    assert.equal(resolution.ok, false, `${taskId} must be refused`);
+    return resolution;
+  };
+
+  const notDemo = refuse('task.iso');
+  assert.equal(notDemo.ok, false);
+  assert.equal(notDemo.code, 'INVALID_TASK');
+  assert.deepEqual(notDemo.reasons.map((reason) => reason.code), ['NOT_A_DEMO_TASK']);
+
+  assert.equal(refuse('req.email').ok, false, 'a real non-task ID is still not a demo task');
+  assert.equal(refuse('task.nope').ok, false);
+  assert.equal(refuse('').ok, false);
+
+  // A demo task ID absent from the supplied graph reports the real reason.
+  const withoutApi = structuredClone(DEMO_GRAPH);
+  withoutApi.nodes = withoutApi.nodes.filter((node) => node.id !== 'task.api');
+  const missing = resolveDemoContext({ graph: withoutApi, approvedRef: DEMO_REF, taskId: 'task.api' });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.ok === false && missing.reasons[0]?.code, 'UNKNOWN_TASK_ID');
+
+  // And one whose kind changed is reported as what it actually is.
+  const retyped = structuredClone(DEMO_GRAPH);
+  const node = retyped.nodes.find((candidate) => candidate.id === 'task.api');
+  if (node) node.kind = 'requirement';
+  const wrongKind = resolveDemoContext({ graph: retyped, approvedRef: DEMO_REF, taskId: 'task.api' });
+  assert.equal(wrongKind.ok, false);
+  assert.equal(wrongKind.ok === false && wrongKind.reasons[0]?.code, 'NOT_A_TASK');
+});
+
+test('the bridge refuses a wrong or malformed approved reference without leaking graph text', () => {
+  const wrongProject = resolveDemoContext({
+    graph: DEMO_GRAPH,
+    approvedRef: { ...DEMO_REF, projectId: 'another-project' },
+    taskId: 'task.ui',
+  });
+  assert.equal(wrongProject.ok, false);
+  assert.equal(wrongProject.ok === false && wrongProject.code, 'CONTEXT_BLOCKED');
+  assert.deepEqual(
+    wrongProject.ok === false ? wrongProject.reasons.map((reason) => reason.code) : [],
+    ['PROJECT_MISMATCH'],
+  );
+  assert.equal(wrongProject.ok === false ? wrongProject.bundle?.renderedContext : 'x', '');
+
+  const wrongHash = resolveDemoContext({
+    graph: DEMO_GRAPH,
+    approvedRef: { ...DEMO_REF, graphHash: 'd'.repeat(64) },
+    taskId: 'task.api',
+  });
+  assert.equal(wrongHash.ok, false);
+  assert.deepEqual(
+    wrongHash.ok === false ? wrongHash.reasons.map((reason) => reason.code) : [],
+    ['GRAPH_HASH_MISMATCH'],
+  );
+  const blockedText = wrongHash.ok === false ? (wrongHash.bundle?.renderedContext ?? 'x') : 'x';
+  assert.equal(blockedText, '');
+  assert.ok(!JSON.stringify(wrongHash).includes('PATCH /account/email'), 'no graph text in the refusal');
+
+  // A malformed reference is a refusal, never a bundle with an invented revision.
+  const malformed = resolveDemoContext({
+    graph: DEMO_GRAPH,
+    approvedRef: {} as ApprovedSpecRef,
+    taskId: 'task.ui',
+  });
+  assert.equal(malformed.ok, false);
+  assert.equal(malformed.ok === false && malformed.code, 'INVALID_APPROVED_REF');
+  assert.equal(malformed.ok === false ? malformed.bundle : undefined, undefined);
+  assert.ok(
+    malformed.ok === false && malformed.reasons.some((reason) => reason.code === 'MISSING_SPEC_REVISION'),
+  );
 });

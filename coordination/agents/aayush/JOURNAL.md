@@ -112,3 +112,10 @@ Verified in a detached composite worktree at the shared SHA with my package over
 Evidence at `ef3e086f2e6b57cc12333acba64b18aaf8471fef`; planning pack, graph and schema checks and `git diff --check c525557..ef3e086` all exit 0. Server, runner, native and Docker integration remain not_run.
 
 Next: stop for coordinator review of CTX-01-010.
+
+## 2026-09-06 — demo context bridge
+Priority shifted to a local demo. Preserved the migration (implementation `ef3e086`, checkpoint `d9c855f`) and added the smallest callable bridge: `resolveDemoContext({graph, approvedRef, taskId})` over the real `buildContext`, plus a package-local CLI. Bootstrap reference committed as a fixture whose `specRevision` deliberately differs from the graph's `baseRevision`.
+
+Verified in a fresh composite worktree at shared `8a2565a` on Node 24.20.0: build, source+suite typecheck, 99 Vitest tests, root lint, and three CLI invocations (`task.api` and `task.ui` exit 0, `task.iso` exit 1). Tested bridge commit `0154a1d66bc77d250c32d73dcee1d14d19442d31`, pushed.
+
+Next: available for a concrete demo blocker; C1 wires HTTP/native to the same helper.

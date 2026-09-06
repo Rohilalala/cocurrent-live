@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "0154a1d66bc77d250c32d73dcee1d14d19442d31",
+  "branch": "agent/aayush/w0",
+  "summary": "Demo context bridge for the local demo, built on the preserved migration (implementation ef3e086f2e6b57cc12333acba64b18aaf8471fef, checkpoint d9c855f34e96450d27e72d41277cb4e7f3afdffd); nothing was rerun or redesigned. resolveDemoContext({graph, approvedRef, taskId}) is exported from packages/context: it accepts only the fixed demo tasks task.api and task.ui, builds the existing minimal typed Intent from that explicit selection, and returns the real DomainContextBundle from buildContext(graph, approvedRef, intent, limits); a test asserts the bundle is deep-equal to calling the boundary directly, so the bridge adds no policy. It invents no ID, constructs no ApprovedSpecRef, decides no canStart and claims no approval, and the reference comes from trusted bootstrap rather than graph.baseRevision. Refusals carry real reasons read from the supplied graph: NOT_A_DEMO_TASK, UNKNOWN_TASK_ID and NOT_A_TASK under INVALID_TASK, INVALID_APPROVED_REF for a malformed reference with no bundle at all, INVALID_GRAPH for an unhashable graph, and CONTEXT_BLOCKED carrying PROJECT_MISMATCH or GRAPH_HASH_MISMATCH with an empty renderedContext so no graph text escapes. A package-local CLI at src/cli.ts is the only module touching the filesystem: it takes graph path, approved-reference path and task ID, writes resolution JSON to stdout and diagnostics to stderr, and exits 0 resolved, 1 refused, 2 bad invocation. fixtures/graphs/demo-approved-ref.json is the trusted bootstrap reference for impact-base.json with the accepted content hash and a bootstrap specRevision that deliberately differs from the graph baseRevision. No model call, server, approval boolean, native hook, new general configuration or credential. Verified in a composite worktree at shared candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 on Node 24.20.0: package build, source and suite typecheck, 99 Vitest tests, three CLI invocations and root lint with deny-warnings all pass.",
+  "changedPaths": [
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/demo-approved-ref.json",
+    "packages/context/package.json",
+    "packages/context/src/cli.ts",
+    "packages/context/src/demo.ts",
+    "packages/context/src/index.ts",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/context test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Vitest on Node 24.20.0: 99 tests, 0 failures. The 95 earlier assertions are preserved; four bridge tests cover both demo tasks resolving with ctr.email mandatory on each side and provider cmp.api/task.api plus consumer cmp.ui/task.ui on both bundles with counterpart isolation intact, the revision taken from the approved reference rather than baseRevision, refusal of unknown, non-task, non-demo and empty task IDs with the real reason, and wrong project, wrong hash and malformed reference refusals with no graph text in the payload."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/context build && pnpm --filter @cocurrent/context typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for sources and tsc -p tsconfig.test.json for the suite, in the composite worktree at shared 8a2565a."
+    },
+    {
+      "command": "node packages/context/dist/cli.js fixtures/graphs/impact-base.json fixtures/graphs/demo-approved-ref.json <taskId>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "task.api exit 0 with 'resolved task.api at approved revision 1: 9 records, 1934 bytes' and mandatory ac.email, check.email, cmp.api, con.audit, con.lead, ctr.email, dec.rest, req.email, task.api; task.ui exit 0 with 9 records and 2385 bytes; task.iso exit 1 with 'refused (INVALID_TASK): NOT_A_DEMO_TASK'; no arguments exits 2 with usage on stderr."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings apps packages, including the two new source files."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py && git diff --check c525557a59b91c36652052776110afe033afdf37 0154a1d66bc77d250c32d73dcee1d14d19442d31",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning pack allPassed true and no whitespace defects; changed paths stay inside packages/context and fixtures/graphs."
+    },
+    {
+      "command": "HTTP, native-client and server integration",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Owned by C1 on integration/hackathon-demo-20260906. A resolved bundle is not canStart and not human approval; local package tests establish nothing about a running server or native client."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Root integration remains C1's or Aditya's: packages/context needs { \"path\": \"./packages/context\" } in the root tsconfig.json and the lockfile entry for @cocurrent/context. The exact diff is in coordination/reports/aayush/CTX-01-010-root-adjustments.md; no root file is committed on this branch.",
+    "Standing shared gap, guarded locally as UNSAFE_SPEC_REVISION: approvedRefProblems validates specRevision with Number.isInteger, so 1e21 passes; recommended fix is Number.isSafeInteger."
+  ],
+  "remaining": [
+    "C1 wires HTTP and native commands to the same resolveDemoContext helper; the final demo runs with actual callbacks, not mocked context.",
+    "Update validation against a previous revision stays unimplemented: UNIMPLEMENTED_UPDATE_VALIDATION still stands and updates are not approvable.",
+    "Server authority is untouched: canStart, approval, scope leases, prerequisite completion and staleness remain server decisions.",
+    "Optional-context enhancements, retirement updates and deferred-record retrieval were deliberately not added for the demo."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0; same branch, no force push, no main push, no cross-agent merge. C1 fetches with: git fetch origin agent/aayush/w0. Tested bridge commit 0154a1d66bc77d250c32d73dcee1d14d19442d31; the report-inclusive HEAD is in the accompanying chat message and verified with git ls-remote.",
+  "nextAction": "Available for a concrete demo blocker; C1 owns HTTP and native glue and the root toolchain integration."
+}

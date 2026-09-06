@@ -100,5 +100,10 @@
       "fixtures/graphs/hash-vector-populated.json"
     ],
     "description": "Conformance vectors for Coordinator 1's approved-graph-content-identity decision, version 1. Literal byte lengths and digests live in fixtures/graphs/interface-compat.json. hash-vector-populated.json is synthetic: its source hashes and documents do not exist and it is not approved by anyone; it exists to exercise questions, assumptions, retirement metadata, multi-entry set fields and Unicode ordering."
+  },
+  "demoBootstrap": {
+    "graph": "fixtures/graphs/impact-base.json",
+    "approvedRef": "fixtures/graphs/demo-approved-ref.json",
+    "description": "Trusted bootstrap pair for the demo context bridge. The approved reference stands in for what the server would read from approved storage: its graphHash is the accepted content vector for impact-base.json and its specRevision is a bootstrap value, NOT the graph's baseRevision. A syntactically valid reference is not human approval."
   }
 }
