@@ -1,4 +1,8 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
@@ -125,6 +129,67 @@ function problem(code: string, detail: string): BoundaryProblem {
   return { code, detail };
 }
 
+/** sha256 of a file, streamed so a large blob is not held in memory. */
+async function hashFile(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  await new Promise<void>((resolve, reject) => {
+    createReadStream(path)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("error", reject)
+      .on("end", resolve);
+  });
+  return hash.digest("hex");
+}
+
+/**
+ * Every upsert in the manifest must have its bytes staged at
+ * `blobsDir/<sha256>`, and those bytes must actually hash to that name.
+ *
+ * A deletion carries `sha256: null` and has no blob by definition.
+ */
+async function verifyBlobs(
+  manifest: {
+    files: ReadonlyArray<{ path: string; operation: string; sha256: string | null; size: number }>;
+  },
+  blobsDir: string,
+): Promise<BoundaryProblem[]> {
+  const problems: BoundaryProblem[] = [];
+  for (const file of manifest.files) {
+    if (file.operation === "delete") continue;
+    if (typeof file.sha256 !== "string") {
+      problems.push(problem("BLOB_DIGEST_MISSING", `${file.path} declares no sha256`));
+      continue;
+    }
+    const blobPath = join(blobsDir, file.sha256);
+    try {
+      const info = await stat(blobPath);
+      if (!info.isFile()) {
+        problems.push(problem("BLOB_MISSING", `${file.path}: ${file.sha256} is not a file`));
+        continue;
+      }
+      if (info.size !== file.size) {
+        problems.push(
+          problem(
+            "BLOB_SIZE_MISMATCH",
+            `${file.path}: manifest says ${String(file.size)} bytes, blob is ${String(info.size)}`,
+          ),
+        );
+        continue;
+      }
+    } catch {
+      problems.push(problem("BLOB_MISSING", `${file.path}: no staged bytes for ${file.sha256}`));
+      continue;
+    }
+    const actual = await hashFile(blobPath);
+    if (actual !== file.sha256) {
+      problems.push(
+        problem("BLOB_DIGEST_MISMATCH", `${file.path}: staged bytes hash to ${actual}`),
+      );
+    }
+  }
+  return problems;
+}
+
 /**
  * Composes the pieces into a runnable demo.
  *
@@ -248,6 +313,13 @@ export class DemoRuntime {
       );
     }
     if (problems.length > 0) return { ok: false, problems };
+
+    // The manifest declares bytes; admission has to see them. A manifest whose
+    // blobs are missing or do not hash to their declared sha256 describes source
+    // that cannot be assembled, and admitting it would let a candidate claim to
+    // verify content nobody holds.
+    const blobProblems = await verifyBlobs(manifest as never, blobsDir);
+    if (blobProblems.length > 0) return { ok: false, problems: blobProblems };
 
     const latest = await this.latestSequence(m.sessionId);
     if (!Number.isSafeInteger(m.sequence) || m.sequence <= 0) {
