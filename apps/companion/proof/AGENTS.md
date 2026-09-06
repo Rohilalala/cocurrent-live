@@ -1,13 +1,16 @@
 # Purpose
 Isolated local proof harness for CMP-01 capture behaviour. It exercises baseline-relative overlay
-capture and participant-state preservation on synthetic fixtures. It is NOT the production companion.
+capture, repeat-capture recovery and participant-state preservation on synthetic fixtures. It is NOT
+the production companion.
 
 # Ownership
-Aditya Jee. Read the root AGENTS.md, docs/SNAPSHOTS.md and docs/REPOSITORY-MAP.md before editing.
+Aditya 3, successor to Aditya Jee, operating the existing `aditya-jee` assignment. The machine-readable
+assignment ID stays `aditya-jee` in reports, STATUS and coordination paths because the approved schema
+enumerates it. Read the root AGENTS.md, docs/SNAPSHOTS.md and docs/REPOSITORY-MAP.md before editing.
 
 # Run / test
 From repository root:
-`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs`
+`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs apps/companion/proof/test/recapture.test.mjs`
 `.venv-planning/bin/python apps/companion/proof/validate_snapshot.py "$TMPDIR/cocurrent-cmp01-out"/session.a.snapshot.json "$TMPDIR/cocurrent-cmp01-out"/session.b.snapshot.json`
 Both together: `apps/companion/proof/run-proof.sh`
 The tests must run before the validator; the tests emit the snapshots the validator reads.
@@ -32,6 +35,15 @@ verification coverage. A test that needs an emitted Snapshot must use a clean fi
 Sort paths and canonical object keys with `compareCodePoints`, never JavaScript's default string
 comparison, which uses UTF-16 code units and disagrees with the server on non-BMP paths.
 `lib/faults.mjs` patches builtin `fs` and is test-only; never import it from capture code.
+`createFixture({ baselineExtras: true })` records a committed symlink and a committed gitlink in B. It is
+opt-in because both are unsupported source that makes EVERY capture of that fixture ineligible, which would
+invalidate the milestone 1 case matrix. Its gitlink is written with `update-index --cacheinfo`, so it is
+evidence about the tree mode only, not about a checked-out submodule.
+`observeParticipantState().refs` is `git show-ref`, which reads the SHARED common ref store: a sibling
+worktree's branch tip legitimately moves there when the other worktree commits. Compare a sibling by its own
+HEAD, private index digest and files (`assertSiblingUnaffected` in test/recapture.test.mjs), never by `refs`.
+test/recapture.test.mjs proves EXPLICIT full-scan recovery only. It contains no watcher, so it is not
+evidence about Chokidar timing, a 30-second reconciliation window, a real reconnect or a durable cursor.
 
 # Last updated
 2026-09-06

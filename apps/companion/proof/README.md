@@ -1,4 +1,4 @@
-# CMP-01 milestone 1: baseline-relative capture proof
+# CMP-01 milestones 1 and 2: baseline-relative capture and repeat-capture recovery proof
 
 Scope classification: **LOCAL_CAPTURE_PROOF_ONLY**. Synthetic fixtures, offline, no server, no
 network, no native client. It is not product end-to-end evidence.
@@ -28,6 +28,15 @@ network, no native client. It is not product end-to-end evidence.
 | A policy-excluded build artifact still leaves the capture eligible | `lib/capture.mjs` |
 | Paths and canonical keys sort by Unicode code point, not UTF-16 code unit | `lib/capture.mjs` |
 | Output validates against `specs/protocol.schema.json#/$defs/Snapshot`, with a negative control | `validate_snapshot.py` |
+| A temp-file-then-rename atomic replacement lands in the next explicit capture with its FINAL bytes and mode | `test/recapture.test.mjs` |
+| Repeating a capture with nothing changed yields a byte-identical overlay and the same `manifestHash` | `test/recapture.test.mjs` |
+| One explicit full scan after an entirely unobserved stretch recovers two edits, a deletion AND an earlier descendant commit | `test/recapture.test.mjs` |
+| An event-list-driven reconciler misses changes the full scan finds (negative control) | `test/recapture.test.mjs` |
+| Committing a dirty edit keeps it in the overlay; restoring B's bytes removes it while the commit stays on the branch | `test/recapture.test.mjs` |
+| Supported -> unsupported -> restored source refuses emission in the middle and emits the ACTUAL final bytes after | `test/recapture.test.mjs` |
+| A committed baseline symlink (mode 120000) and a committed gitlink (mode 160000) are unsupported source, never deletions | `test/recapture.test.mjs` |
+| A capture that refuses an ancestor mutates nothing, and the next explicit scan recovers fully | `test/recapture.test.mjs` |
+| Every capture interval preserves HEAD, refs, private index bytes and saved files, refusing intervals included | `test/recapture.test.mjs` |
 
 ## Three skip classes, deliberately not interchangeable
 
@@ -61,10 +70,19 @@ race-safe during-read resource enforcement is still outstanding.
 
 ## What this does NOT prove
 
-Chokidar saved-event delivery and debounce timing, atomic-save and dropped-event recovery, the 30s
-reconciliation loop, blob upload, sequence/idempotency on the wire, durable reconnect cursors, the
-SQLite local cache, IPC socket handshake, native client hooks, and any product end-to-end behaviour.
-Those remain open CMP-01/CMP-02 work.
+Chokidar saved-event delivery and debounce timing, the 30s reconciliation loop, blob upload,
+sequence/idempotency on the wire, durable reconnect cursors, the SQLite local cache, IPC socket
+handshake, native client hooks, and any product end-to-end behaviour. Those remain open CMP-01/CMP-02
+work.
+
+Milestone 2 covers recovery by an **explicit full scan only**. There is no watcher in this harness, so
+its "missed observations" case works by simply not calling capture at all — a strictly stronger gap than
+a dropped event, but evidence about the full scan, not about event delivery. It is not a Chokidar timing
+claim, a 30-second reconciliation claim, a real network reconnect or a durable-cursor claim. Likewise the
+atomic-replacement case proves the settled state after a rename is captured correctly; it does not test a
+concurrent capture racing a non-atomic writer. The committed gitlink is written with
+`update-index --cacheinfo`, so it is evidence about the tree mode, not about a checked-out submodule.
+A JS proof passing is not a TypeScript typecheck.
 
 ## Why plain `.mjs` and not TypeScript
 
@@ -80,5 +98,14 @@ directly once the shared bootstrap is accepted.
 apps/companion/proof/run-proof.sh
 ```
 
-Recorded environment: node v26.3.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0
-from `requirements-planning.txt` in this worktree's `.venv-planning`.
+Recorded environment for the milestone 2 run: node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7
+with jsonschema 4.26.0 from `requirements-planning.txt` in this worktree's `.venv-planning`. The
+milestone 1 run was recorded on node v26.3.0; milestone 2 re-ran the whole suite on v24.20.0 before
+adding anything, because an inherited green result is not evidence on a different interpreter.
+
+Set an isolated `TMPDIR` before running, so concurrent sessions cannot overwrite each other's fixed
+snapshot output basename:
+
+```sh
+TMPDIR="$(mktemp -d)" apps/companion/proof/run-proof.sh
+```

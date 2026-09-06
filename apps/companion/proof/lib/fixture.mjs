@@ -58,10 +58,27 @@ export const BASELINE_FILES = Object.freeze({
 });
 
 /**
+ * Baseline paths that exist only in the `baselineExtras` variant: relevant
+ * source recorded in B that this pilot cannot represent at all.
+ */
+export const BASELINE_SYMLINK_PATH = 'src/base-link.ts';
+export const BASELINE_GITLINK_PATH = 'vendor/mod';
+
+/**
  * Create a primary clone at B with two linked worktrees.
+ *
+ * @param {{baselineExtras?: boolean}} [options] Set `baselineExtras: true` to
+ *   record a committed symlink (tree mode 120000) and a committed gitlink (tree
+ *   mode 160000) in B. Opt-in, because both are relevant-but-unsupported source
+ *   that makes EVERY capture of the worktree ineligible by design, which would
+ *   invalidate the milestone 1 case matrix. The gitlink is written directly with
+ *   `update-index --cacheinfo`, because that IS the tree entry a submodule
+ *   produces; `git submodule add` would need `protocol.file.allow` and a second
+ *   clone for no extra coverage. It is therefore a synthetic gitlink, not a
+ *   checked-out submodule, and is only evidence about the tree mode.
  * @returns {{scratch:string, primary:string, baseCommit:string, worktrees:{a:string,b:string}}}
  */
-export function createFixture() {
+export function createFixture({ baselineExtras = false } = {}) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'cocurrent-cmp01-'));
   const primary = path.join(scratch, 'primary');
   mkdirSync(primary);
@@ -73,6 +90,15 @@ export function createFixture() {
   }
   git(primary, ['add', '-A']);
   git(primary, ['commit', '-q', '-m', 'Synthetic baseline B']);
+  if (baselineExtras) {
+    symlinkSync('alpha.ts', path.join(primary, BASELINE_SYMLINK_PATH));
+    git(primary, ['add', BASELINE_SYMLINK_PATH]);
+    // A gitlink points at a commit object. Reuse the commit just made: the
+    // pointed-at commit is never resolved by capture, only its tree mode is.
+    const gitlinkOid = git(primary, ['rev-parse', 'HEAD']);
+    git(primary, ['update-index', '--add', '--cacheinfo', `160000,${gitlinkOid},${BASELINE_GITLINK_PATH}`]);
+    git(primary, ['commit', '-q', '-m', 'Baseline extras: committed symlink and gitlink']);
+  }
   const baseCommit = git(primary, ['rev-parse', 'HEAD']);
 
   const a = path.join(scratch, 'wt-a');
