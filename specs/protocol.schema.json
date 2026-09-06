@@ -1,0 +1,1415 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cocurrent Live protocol 0.1.0",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
+    },
+    "Hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "GitSha": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{40}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "Path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(/|$))(?!.*\\\\)(?!.*[\\u0000-\\u001f\\u007f]).+$"
+    },
+    "Cursor": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18})$"
+    },
+    "Ack": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "eventCursor": {
+          "$ref": "#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "ok",
+        "eventCursor"
+      ]
+    },
+    "Error": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "UNAUTHORIZED",
+            "FORBIDDEN",
+            "NOT_FOUND",
+            "INVALID_INPUT",
+            "CONFLICT",
+            "BASE_MISMATCH",
+            "MISSING_BLOB",
+            "RESYNC_REQUIRED",
+            "LIMIT_EXCEEDED",
+            "SETUP_REQUIRED",
+            "UNSUPPORTED",
+            "INTERNAL"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    "Health": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "degraded"
+          ]
+        },
+        "protocolVersion": {
+          "const": "0.1.0"
+        }
+      },
+      "required": [
+        "status",
+        "protocolVersion"
+      ]
+    },
+    "SessionCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "epochId": {
+          "$ref": "#/$defs/Id"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "claude-code",
+            "codex"
+          ]
+        },
+        "workspaceBinding": {
+          "$ref": "#/$defs/Hash"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "session-context",
+              "prompt-context",
+              "tool-context",
+              "tool-deny"
+            ]
+          },
+          "maxItems": 4
+        }
+      },
+      "required": [
+        "sessionId",
+        "taskId",
+        "epochId",
+        "provider",
+        "workspaceBinding",
+        "capabilities"
+      ]
+    },
+    "IntentRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Path"
+          },
+          "maxItems": 100
+        },
+        "contractIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "sessionId",
+        "summary",
+        "paths",
+        "contractIds"
+      ]
+    },
+    "UpsertEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/Path"
+        },
+        "action": {
+          "const": "upsert"
+        },
+        "blobHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2097152
+        },
+        "executable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "action",
+        "blobHash",
+        "size",
+        "executable"
+      ]
+    },
+    "DeleteEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/Path"
+        },
+        "action": {
+          "const": "delete"
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ]
+    },
+    "SnapshotEntry": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/UpsertEntry"
+        },
+        {
+          "$ref": "#/$defs/DeleteEntry"
+        }
+      ]
+    },
+    "Snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolVersion": {
+          "const": "0.1.0"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/Id"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "epochId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "baseSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "headSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "sourcePolicyHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "stability": {
+          "type": "string",
+          "enum": [
+            "stable",
+            "provisional"
+          ]
+        },
+        "capturedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SnapshotEntry"
+          },
+          "maxItems": 2000
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "snapshotId",
+        "sessionId",
+        "epochId",
+        "revision",
+        "baseSha",
+        "headSha",
+        "sourcePolicyHash",
+        "stability",
+        "capturedAt",
+        "entries"
+      ]
+    },
+    "SnapshotAccepted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {
+          "$ref": "#/$defs/Id"
+        },
+        "promoted": {
+          "type": "boolean"
+        },
+        "eventCursor": {
+          "$ref": "#/$defs/Cursor"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "promoted",
+        "eventCursor"
+      ]
+    },
+    "TaskView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "ownerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "goal": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "acceptanceText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "contractIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "taskId",
+        "ownerId",
+        "title",
+        "goal",
+        "acceptanceText",
+        "contractIds"
+      ]
+    },
+    "SessionView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "taskId": {
+          "$ref": "#/$defs/Id"
+        },
+        "ownerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "claude-code",
+            "codex"
+          ]
+        },
+        "latestRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "snapshotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "live",
+            "changing",
+            "offline",
+            "base-mismatch",
+            "unknown"
+          ]
+        },
+        "lastSeen": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "sessionId",
+        "taskId",
+        "ownerId",
+        "provider",
+        "latestRevision",
+        "snapshotId",
+        "freshness",
+        "lastSeen"
+      ]
+    },
+    "ContractView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contractId": {
+          "$ref": "#/$defs/Id"
+        },
+        "path": {
+          "$ref": "#/$defs/Path"
+        },
+        "approvedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "approvedText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "proposedRevision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposalText": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 4000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedSnapshotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "contractId",
+        "path",
+        "approvedRevision",
+        "approvedText",
+        "proposedRevision",
+        "proposalText",
+        "observedSnapshotId"
+      ]
+    },
+    "IssueView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issueId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "overlap",
+            "interface_changed",
+            "decision_needed",
+            "merge_conflict",
+            "verification_failed",
+            "interaction_failure",
+            "unknown_coverage"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "open",
+            "resolved",
+            "superseded"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "affectedTaskIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 10
+        },
+        "sourceSnapshotIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 10
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Path"
+          },
+          "maxItems": 100
+        },
+        "contractId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidateId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "issueId",
+        "revision",
+        "kind",
+        "state",
+        "summary",
+        "affectedTaskIds",
+        "sourceSnapshotIds",
+        "paths",
+        "contractId",
+        "candidateId"
+      ]
+    },
+    "SnapshotRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "sessionId",
+        "revision",
+        "snapshotId"
+      ]
+    },
+    "ContractRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "contractId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "contractId",
+        "revision"
+      ]
+    },
+    "CandidateInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolVersion": {
+          "const": "0.1.0"
+        },
+        "projectId": {
+          "$ref": "#/$defs/Id"
+        },
+        "epochId": {
+          "$ref": "#/$defs/Id"
+        },
+        "baseSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "snapshots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SnapshotRef"
+          },
+          "maxItems": 10
+        },
+        "contractRevisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractRef"
+          },
+          "maxItems": 50
+        },
+        "checkProfileHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "toolchainHash": {
+          "$ref": "#/$defs/Hash"
+        },
+        "runnerImageDigest": {
+          "$ref": "#/$defs/Hash"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "projectId",
+        "epochId",
+        "baseSha",
+        "snapshots",
+        "contractRevisions",
+        "checkProfileHash",
+        "toolchainHash",
+        "runnerImageDigest"
+      ]
+    },
+    "CandidateView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "candidateId": {
+          "$ref": "#/$defs/Id"
+        },
+        "candidateKey": {
+          "$ref": "#/$defs/Hash"
+        },
+        "groupId": {
+          "$ref": "#/$defs/Id"
+        },
+        "groupRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "queued",
+            "assembling",
+            "checking",
+            "passed",
+            "failed",
+            "merge_conflict",
+            "infrastructure_error",
+            "cancelled"
+          ]
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "current",
+            "stale"
+          ]
+        },
+        "input": {
+          "$ref": "#/$defs/CandidateInput"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerificationResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "candidateId",
+        "candidateKey",
+        "groupId",
+        "groupRevision",
+        "state",
+        "freshness",
+        "input",
+        "result"
+      ]
+    },
+    "GroupView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupId": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 10
+        },
+        "desiredCandidateId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coverage": {
+          "type": "string",
+          "enum": [
+            "complete",
+            "incomplete",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "groupId",
+        "revision",
+        "sessionIds",
+        "desiredCandidateId",
+        "coverage"
+      ]
+    },
+    "StateView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolVersion": {
+          "const": "0.1.0"
+        },
+        "projectId": {
+          "$ref": "#/$defs/Id"
+        },
+        "epochId": {
+          "$ref": "#/$defs/Id"
+        },
+        "baseSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "eventCursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskView"
+          },
+          "maxItems": 100
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "maxItems": 10
+        },
+        "contracts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractView"
+          },
+          "maxItems": 50
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupView"
+          },
+          "maxItems": 10
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IssueView"
+          },
+          "maxItems": 200
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CandidateView"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "projectId",
+        "epochId",
+        "baseSha",
+        "eventCursor",
+        "tasks",
+        "sessions",
+        "contracts",
+        "groups",
+        "issues",
+        "candidates"
+      ]
+    },
+    "EventRefs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/Id"
+        },
+        "contractId": {
+          "$ref": "#/$defs/Id"
+        },
+        "candidateId": {
+          "$ref": "#/$defs/Id"
+        },
+        "issueId": {
+          "$ref": "#/$defs/Id"
+        },
+        "groupId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": []
+    },
+    "EventEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolVersion": {
+          "const": "0.1.0"
+        },
+        "projectId": {
+          "$ref": "#/$defs/Id"
+        },
+        "seq": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "session_updated",
+            "snapshot_accepted",
+            "contract_changed",
+            "candidate_updated",
+            "issue_updated",
+            "group_updated"
+          ]
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "refs": {
+          "$ref": "#/$defs/EventRefs"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "projectId",
+        "seq",
+        "type",
+        "occurredAt",
+        "refs"
+      ]
+    },
+    "ContextView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "eventCursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "live",
+            "stale",
+            "unknown"
+          ]
+        },
+        "approvedContracts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractView"
+          },
+          "maxItems": 50
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IssueView"
+          },
+          "maxItems": 50
+        },
+        "contextText": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "sessionId",
+        "eventCursor",
+        "freshness",
+        "approvedContracts",
+        "issues",
+        "contextText"
+      ]
+    },
+    "PreflightRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "toolName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Path"
+          },
+          "maxItems": 100
+        },
+        "pathCoverage": {
+          "type": "string",
+          "enum": [
+            "known",
+            "unknown"
+          ]
+        },
+        "hookEvent": {
+          "type": "string",
+          "enum": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PreToolUse",
+            "PostToolUse",
+            "PostCompact"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "toolName",
+        "paths",
+        "pathCoverage",
+        "hookEvent"
+      ]
+    },
+    "PreflightResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "continue",
+            "pause"
+          ]
+        },
+        "contextText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "alertIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 50
+        },
+        "eventCursor": {
+          "$ref": "#/$defs/Cursor"
+        },
+        "freshness": {
+          "type": "string",
+          "enum": [
+            "live",
+            "stale",
+            "unknown"
+          ]
+        },
+        "pathCoverage": {
+          "type": "string",
+          "enum": [
+            "known",
+            "unknown"
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "contextText",
+        "alertIds",
+        "eventCursor",
+        "freshness",
+        "pathCoverage"
+      ]
+    },
+    "ActivityRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Path"
+          },
+          "maxItems": 100
+        },
+        "toolName": {
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "sessionId",
+        "paths",
+        "toolName"
+      ]
+    },
+    "DeliveryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/Id"
+        },
+        "issueId": {
+          "$ref": "#/$defs/Id"
+        },
+        "issueRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "emitted",
+            "acknowledged"
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "issueId",
+        "issueRevision",
+        "stage"
+      ]
+    },
+    "ProposalRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedApprovedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "sourceSnapshotId": {
+          "$ref": "#/$defs/Id"
+        }
+      },
+      "required": [
+        "expectedApprovedRevision",
+        "text",
+        "sourceSnapshotId"
+      ]
+    },
+    "DecisionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedApprovedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "proposalRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        }
+      },
+      "required": [
+        "expectedApprovedRevision",
+        "proposalRevision",
+        "decision"
+      ]
+    },
+    "GroupUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "sessionIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Id"
+          },
+          "maxItems": 10
+        }
+      },
+      "required": [
+        "expectedRevision",
+        "sessionIds"
+      ]
+    },
+    "ClaimRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runnerId": {
+          "$ref": "#/$defs/Id"
+        },
+        "supportedProfileHashes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hash"
+          },
+          "maxItems": 20
+        }
+      },
+      "required": [
+        "runnerId",
+        "supportedProfileHashes"
+      ]
+    },
+    "ClaimResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "attemptId": {
+                  "$ref": "#/$defs/Id"
+                },
+                "leaseToken": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "leaseExpiresAt": {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                "candidateId": {
+                  "$ref": "#/$defs/Id"
+                },
+                "candidateKey": {
+                  "$ref": "#/$defs/Hash"
+                },
+                "input": {
+                  "$ref": "#/$defs/CandidateInput"
+                }
+              },
+              "required": [
+                "attemptId",
+                "leaseToken",
+                "leaseExpiresAt",
+                "candidateId",
+                "candidateKey",
+                "input"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job"
+      ]
+    },
+    "LeaseRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leaseToken": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "attemptId",
+        "leaseToken"
+      ]
+    },
+    "CheckResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "argv": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "maxItems": 30
+        },
+        "exitCode": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -1,
+              "maximum": 255
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "timeout",
+            "not_run",
+            "unsupported"
+          ]
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600000
+        },
+        "diagnostics": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "argv",
+        "exitCode",
+        "outcome",
+        "durationMs",
+        "diagnostics",
+        "truncated"
+      ]
+    },
+    "VerificationResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "merge_conflict",
+            "infrastructure_error",
+            "cancelled"
+          ]
+        },
+        "attribution": {
+          "type": "string",
+          "enum": [
+            "none",
+            "baseline_failure",
+            "individual_failure",
+            "interaction_failure",
+            "unattributed_failure"
+          ]
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CheckResult"
+          },
+          "maxItems": 20
+        },
+        "artifactHashes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hash"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "state",
+        "attribution",
+        "startedAt",
+        "finishedAt",
+        "checks",
+        "artifactHashes"
+      ]
+    },
+    "CompleteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {
+          "$ref": "#/$defs/Id"
+        },
+        "leaseToken": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "candidateId": {
+          "$ref": "#/$defs/Id"
+        },
+        "candidateKey": {
+          "$ref": "#/$defs/Hash"
+        },
+        "result": {
+          "$ref": "#/$defs/VerificationResult"
+        }
+      },
+      "required": [
+        "attemptId",
+        "leaseToken",
+        "candidateId",
+        "candidateKey",
+        "result"
+      ]
+    }
+  }
+}

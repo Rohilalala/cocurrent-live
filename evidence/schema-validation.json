@@ -1,0 +1,62 @@
+{
+  "generatedAt": "2026-09-06T05:28:49.791341+00:00",
+  "validator": "jsonschema 4.26.0",
+  "dialect": "Draft 2020-12 with FormatChecker",
+  "schemaDocumentsValid": 2,
+  "cases": [
+    {
+      "case": "snapshot.json",
+      "outcome": "passed"
+    },
+    {
+      "case": "event.json",
+      "outcome": "passed"
+    },
+    {
+      "case": "agent-report.json",
+      "outcome": "passed"
+    },
+    {
+      "case": "negative revision",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unknown field",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "numeric event cursor",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "impossible timestamp",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unsafe path shape '/etc/passwd'",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unsafe path shape '../outside.ts'",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unsafe path shape 'a/../outside.ts'",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unsafe path shape 'a\\\\outside.ts'",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unsafe path shape 'a\\nb.ts'",
+      "outcome": "rejected_as_expected"
+    },
+    {
+      "case": "unknown report agent",
+      "outcome": "rejected_as_expected"
+    }
+  ],
+  "scope": "Contract schemas and examples, not product runtime validation or full OpenAPI meta-schema validation",
+  "productTestsRun": false
+}

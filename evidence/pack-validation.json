@@ -1,0 +1,13 @@
+{
+  "generatedAt": "2026-09-06T05:29:45.812721+00:00",
+  "classification": "PLANNING_INTEGRITY_ONLY",
+  "checks": 1056,
+  "failures": [],
+  "markdownFiles": 69,
+  "jsonFiles": 11,
+  "tickets": 15,
+  "agents": 5,
+  "httpOperations": 19,
+  "schemaValidation": "Explicit packet-keyword subset; full Draft 2020-12 engine is a FND-01 requirement.",
+  "productTestsRun": false
+}

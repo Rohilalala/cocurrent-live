@@ -1,0 +1,76 @@
+{
+  "protocolVersion": "0.1.0",
+  "productState": "PLANNING_BASELINE",
+  "t0": null,
+  "deadline": null,
+  "github": {
+    "created": false,
+    "url": null,
+    "publicationAuthorizedNow": false
+  },
+  "acceptedBaseline": "initial planning commit; resolve with git rev-parse main before dispatch",
+  "agents": [
+    {
+      "id": "aditya",
+      "label": "aditya",
+      "role": "Foundation and control service",
+      "backup": "priyanshu",
+      "branch": "agent/aditya",
+      "worktree": "../wt-aditya",
+      "availability": "UNKNOWN",
+      "activeTicket": null,
+      "attempt": 0,
+      "resetAt": null
+    },
+    {
+      "id": "aditya-jee",
+      "label": "aditya jee",
+      "role": "Local companion and capture",
+      "backup": "satyam",
+      "branch": "agent/aditya-jee",
+      "worktree": "../wt-aditya-jee",
+      "availability": "UNKNOWN",
+      "activeTicket": null,
+      "attempt": 0,
+      "resetAt": null
+    },
+    {
+      "id": "satyam",
+      "label": "satyam",
+      "role": "Claude Code and Codex adapters",
+      "backup": "aditya-jee",
+      "branch": "agent/satyam",
+      "worktree": "../wt-satyam",
+      "availability": "UNKNOWN",
+      "activeTicket": null,
+      "attempt": 0,
+      "resetAt": null
+    },
+    {
+      "id": "priyanshu",
+      "label": "priyanshu",
+      "role": "Routing and verification runner",
+      "backup": "aditya",
+      "branch": "agent/priyanshu",
+      "worktree": "../wt-priyanshu",
+      "availability": "UNKNOWN",
+      "activeTicket": null,
+      "attempt": 0,
+      "resetAt": null
+    },
+    {
+      "id": "aayush",
+      "label": "aayush",
+      "role": "Dashboard, fixture and acceptance",
+      "backup": "aditya",
+      "branch": "agent/aayush",
+      "worktree": "../wt-aayush",
+      "availability": "UNKNOWN",
+      "activeTicket": null,
+      "attempt": 0,
+      "resetAt": null
+    }
+  ],
+  "decisions": [],
+  "dispatches": []
+}

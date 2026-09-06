@@ -1,0 +1,355 @@
+{
+  "version": "0.1.0",
+  "tasks": [
+    {
+      "id": "FND-01",
+      "owner": "aditya",
+      "wave": 0,
+      "title": "Bootstrap workspace and freeze executable contracts",
+      "dependsOn": [],
+      "paths": [
+        "packages/contracts",
+        "apps/server",
+        "infra"
+      ],
+      "tests": [
+        "T-16"
+      ],
+      "acceptance": "Pin exact toolchain and lockfile; implement contract validation/export entrypoints and real root scripts; create server scaffold and local Postgres setup without fake passing product gates.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "SNAP-00",
+      "owner": "aditya-jee",
+      "wave": 0,
+      "title": "Prove stable saved-tree capture without participant mutation",
+      "dependsOn": [],
+      "paths": [
+        "apps/companion"
+      ],
+      "tests": [
+        "T-02",
+        "T-03",
+        "T-04"
+      ],
+      "acceptance": "A bounded local proof reconstructs baseline overlay including committed-plus-dirty/new/deleted source; participant index/refs unchanged; race and epoch mismatch visible.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "CAP-01",
+      "owner": "satyam",
+      "wave": 0,
+      "title": "Prove native interactive hooks and document actual coverage",
+      "dependsOn": [],
+      "paths": [
+        "packages/adapters"
+      ],
+      "tests": [
+        "T-08",
+        "T-09"
+      ],
+      "acceptance": "Record real host proof per provider or BLOCKED_ON_USER_TEST with exact manual procedure; canned hook JSON is insufficient.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "RUN-00",
+      "owner": "priyanshu",
+      "wave": 0,
+      "title": "Prove synthetic candidate assembly and isolated execution",
+      "dependsOn": [],
+      "paths": [
+        "apps/runner",
+        "packages/analysis"
+      ],
+      "tests": [
+        "T-11",
+        "T-12",
+        "T-23"
+      ],
+      "acceptance": "Real Git merge/conflict proof in private repo, actual isolated check, scope/timeout evidence or explicit engine blocker.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "UX-00",
+      "owner": "aayush",
+      "wave": 0,
+      "title": "Define executable demo and event-driven UI states",
+      "dependsOn": [],
+      "paths": [
+        "apps/web",
+        "fixtures"
+      ],
+      "tests": [
+        "T-13",
+        "T-26"
+      ],
+      "acceptance": "Synthetic compatibility fixture recipe and executable acceptance assertions; UI state table includes old-pass/new-edit case; no root dependencies edits.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "API-01",
+      "owner": "aditya",
+      "wave": 1,
+      "title": "Implement control API and durable event/state path",
+      "dependsOn": [
+        "FND-01"
+      ],
+      "paths": [
+        "apps/server",
+        "packages/contracts",
+        "infra"
+      ],
+      "tests": [
+        "T-01",
+        "T-16",
+        "T-19",
+        "T-21"
+      ],
+      "acceptance": "Real PostgreSQL APIs for enroll/snapshot/blob/state/events/proposals/groups and runner jobs; same-project auth and idempotency.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "SNAP-01",
+      "owner": "aditya-jee",
+      "wave": 1,
+      "title": "Implement companion capture/upload/cache/IPC",
+      "dependsOn": [
+        "FND-01",
+        "SNAP-00"
+      ],
+      "paths": [
+        "apps/companion"
+      ],
+      "tests": [
+        "T-02",
+        "T-03",
+        "T-04",
+        "T-17",
+        "T-18",
+        "T-22"
+      ],
+      "acceptance": "Real saved source travels through declared API; SQLite outbox/cache and socket endpoints conform; CLI join/status/sync.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "ADP-01",
+      "owner": "satyam",
+      "wave": 1,
+      "title": "Implement tested native adapters and MCP workflow",
+      "dependsOn": [
+        "FND-01",
+        "CAP-01"
+      ],
+      "paths": [
+        "packages/adapters"
+      ],
+      "tests": [
+        "T-08",
+        "T-09",
+        "T-10",
+        "T-20"
+      ],
+      "acceptance": "Separate tested provider integrations, safe project install, bridge to companion, bounded context and explicit unsupported modes.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "RUN-01",
+      "owner": "priyanshu",
+      "wave": 1,
+      "title": "Implement routing, worker and real combined checks",
+      "dependsOn": [
+        "FND-01",
+        "RUN-00",
+        "UX-00"
+      ],
+      "paths": [
+        "apps/runner",
+        "packages/analysis"
+      ],
+      "tests": [
+        "T-05",
+        "T-06",
+        "T-11",
+        "T-12",
+        "T-13",
+        "T-30"
+      ],
+      "acceptance": "Explicit contract routing and actual stable snapshot combination/check results through API; deterministic keys and correct attribution.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "UI-01",
+      "owner": "aayush",
+      "wave": 1,
+      "title": "Implement live dashboard and first integrated scenario",
+      "dependsOn": [
+        "FND-01",
+        "UX-00"
+      ],
+      "paths": [
+        "apps/web",
+        "fixtures"
+      ],
+      "tests": [
+        "T-07",
+        "T-15",
+        "T-26"
+      ],
+      "acceptance": "Live authenticated fetch/SSE UI with versioned group/issue/decision states and real-service E2E connection as dependencies arrive.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "API-02",
+      "owner": "aditya",
+      "wave": 2,
+      "title": "Harden stale state, leases, authorization and integration",
+      "dependsOn": [
+        "API-01",
+        "SNAP-01",
+        "ADP-01",
+        "RUN-01",
+        "UI-01"
+      ],
+      "paths": [
+        "apps/server",
+        "packages/contracts",
+        "infra"
+      ],
+      "tests": [
+        "T-14",
+        "T-16",
+        "T-19",
+        "T-21",
+        "T-24"
+      ],
+      "acceptance": "Old completions and revoked principals cannot change current authority; first vertical slice integrated and root gates meaningful.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "SNAP-02",
+      "owner": "aditya-jee",
+      "wave": 2,
+      "title": "Prove recovery, capture boundary and source exclusions",
+      "dependsOn": [
+        "SNAP-01",
+        "API-01"
+      ],
+      "paths": [
+        "apps/companion"
+      ],
+      "tests": [
+        "T-03",
+        "T-04",
+        "T-17",
+        "T-18",
+        "T-22",
+        "T-25"
+      ],
+      "acceptance": "Crash/reconnect/replay and source safety tests with real storage/HTTP pass; no lost latest snapshot or participant mutation.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "ADP-02",
+      "owner": "satyam",
+      "wave": 2,
+      "title": "Validate actual provider delivery and bounded overhead",
+      "dependsOn": [
+        "ADP-01",
+        "SNAP-01",
+        "API-01"
+      ],
+      "paths": [
+        "packages/adapters"
+      ],
+      "tests": [
+        "T-08",
+        "T-09",
+        "T-10",
+        "T-20",
+        "T-28"
+      ],
+      "acceptance": "Both claimed providers pass native connected workflow, timeout/offline/compaction and measured local overhead; limits explicitly documented.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "RUN-02",
+      "owner": "priyanshu",
+      "wave": 2,
+      "title": "Harden combined verification and measure throughput",
+      "dependsOn": [
+        "RUN-01",
+        "API-01",
+        "SNAP-01"
+      ],
+      "paths": [
+        "apps/runner",
+        "packages/analysis"
+      ],
+      "tests": [
+        "T-12",
+        "T-13",
+        "T-23",
+        "T-24",
+        "T-29",
+        "T-30"
+      ],
+      "acceptance": "Lease/timeout/cache/attribution and stale evidence behavior pass under injected failures; real runner measurement recorded.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    },
+    {
+      "id": "E2E-01",
+      "owner": "aayush",
+      "wave": 2,
+      "title": "Run acceptance matrix and assemble pilot release evidence",
+      "dependsOn": [
+        "UI-01",
+        "API-01",
+        "SNAP-01",
+        "ADP-01",
+        "RUN-01"
+      ],
+      "paths": [
+        "apps/web",
+        "fixtures"
+      ],
+      "tests": [
+        "T-07",
+        "T-15",
+        "T-26",
+        "T-27"
+      ],
+      "acceptance": "Real two-session live demo, all test IDs accounted for, screenshots and exact-version performance evidence; no unreported skip.",
+      "status": "NOT_STARTED",
+      "attempt": 0,
+      "acceptedCommit": null
+    }
+  ]
+}

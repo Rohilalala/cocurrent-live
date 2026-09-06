@@ -1,0 +1,21 @@
+{
+  "generatedAt": "2026-09-06T05:22:13.974020+00:00",
+  "classification": "LOCAL_PRIMITIVE_PROOF_ONLY",
+  "gitVersion": "git version 2.50.1 (Apple Git-155)",
+  "assertions": {
+    "disjointSyntheticMerge": true,
+    "bothContentsPreserved": true,
+    "sameLineConflictDetected": true,
+    "participantHeadUnchanged": true,
+    "participantRefsUnchanged": true,
+    "participantIndexBytesUnchanged": true,
+    "participantWorkingFilesUnchanged": true
+  },
+  "notProven": [
+    "native hooks",
+    "distributed snapshot capture",
+    "container isolation",
+    "product execution"
+  ],
+  "scratchRetained": "/var/folders/qx/jhvb6z4n1p1d_m825g4716440000gn/T/cocurrent-git-proof-2v5fmzv_"
+}

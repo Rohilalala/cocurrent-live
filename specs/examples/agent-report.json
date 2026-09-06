@@ -1,0 +1,36 @@
+{
+  "reportVersion": 1,
+  "agentId": "satyam",
+  "ticketId": "CAP-01",
+  "attempt": 1,
+  "status": "NEEDS_DISPATCH",
+  "generatedAt": "2026-09-06T04:54:31Z",
+  "branch": "agent/satyam",
+  "baseCommit": null,
+  "headCommit": null,
+  "gitStatus": "Example only; no agent has run.",
+  "summary": "Synthetic report demonstrating the return shape, not actual evidence.",
+  "changedFiles": [],
+  "requirements": [
+    "PRD-05"
+  ],
+  "completed": [],
+  "tests": [],
+  "evidencePaths": [],
+  "blockers": [
+    {
+      "code": "EXAMPLE_ONLY",
+      "detail": "No dispatch supplied in this synthetic example.",
+      "requiredAction": "Coordinator supplies exact baseline SHA and attempt."
+    }
+  ],
+  "contractChanges": [],
+  "dependencyRequests": [],
+  "nextAction": "Read actual dispatch before implementation.",
+  "handoff": {
+    "checkpointPath": null,
+    "uncommittedPaths": [],
+    "activeProcesses": [],
+    "resetAt": null
+  }
+}
