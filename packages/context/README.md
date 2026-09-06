@@ -242,12 +242,37 @@ changed check reaches its acceptance, that acceptance's requirement and the
 implementing tasks; a changed constraint or decision reaches everything
 `governed_by` it; a changed task reaches the tasks that `depends_on` it.
 
-`affectedTaskIds` are the reached records whose kind is `task`, taking the kind
-from `next` and falling back to `previous` so a removed task keeps its
-historical identity. `affectedComponentIds` are the reached components plus the
-`affects` targets of the affected tasks; that last step is a reporting expansion
-only and is not traversed further, so a shared component cannot drag in every
-other task that touches it.
+Inverse reachability alone is **not** an exhaustive account of context impact:
+optional relevance is undirected, and a supporting rule can sit outside every
+inverse path, so a change to a delivered record could otherwise report no
+affected task at all. A second rule therefore runs beside it. For each task in
+either graph the **delivered record set** is recomputed with `buildContext`
+itself — one implementation of selection, never a second divergent copy — and a
+task whose delivered set intersects `changedIds` is potentially affected. That
+set is the mandatory closure, the optional candidates and their supporting
+rules, and the prerequisite tasks rendered by ID and title. Contract
+counterparts are excluded from it: only their IDs are rendered, and a change to
+the edge naming them already appears as a changed edge endpoint.
+
+The delivered set is taken at an **unlimited budget**, which is deliberately
+conservative. `computeImpact` has no active intent, budget or bundle cache, so
+it cannot prove which optional records a live session received, and a record a
+budgeted session would have deferred is still named in that session's
+rendering. Optional records are read here only to decide impact; they never
+become mandatory seeds, prerequisites or task-order dependencies, and
+`buildContext` is unchanged.
+
+Cost is one selection pass per task per graph. That has not been measured at the
+pilot's maximum graph size, so no performance claim is made here.
+
+`affectedTaskIds` are the union of the inversely reached tasks and the tasks
+whose delivered set changed. A record's kind is taken from **both** graphs, so a
+removed task, or one whose ID now denotes another kind, keeps its historical
+identity. `affectedComponentIds` are the reached components plus the `affects`
+targets of the affected tasks; that last step is a reporting expansion only and
+is not traversed further, so a shared component cannot drag in every other task
+that touches it. A disconnected task stays unaffected by a change elsewhere,
+which is where the precision the graph does establish remains visible.
 
 Potentially affected means "may need refreshed context". It is not a failed
 test, not a task-order dependency and not a bar on starting other work.

@@ -89,5 +89,9 @@
       "AC-EMAIL",
       "FIXTURE-DETAILS"
     ]
+  },
+  "interfaceCompatibility": {
+    "file": "fixtures/graphs/interface-compat.json",
+    "description": "Context-owner interface review rows (CTX-01-007): expectations that are executable against the current pure core, and expectations pending the proposed shared boundary. A pending row is documented, never asserted as passing."
   }
 }

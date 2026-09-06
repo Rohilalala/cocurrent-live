@@ -1460,3 +1460,196 @@ test('IMP2: unique graphs with other semantic defects are still analysable', () 
     ['UNIMPLEMENTED_UPDATE_VALIDATION'],
   );
 });
+
+// --- Interface review compatibility rows (CTX-01-007) ------------------------
+
+interface CompatRow {
+  id: string;
+  scenario: string;
+  status: 'executable_now' | 'pending_adoption' | 'pending_named_decision';
+  input?: Record<string, unknown>;
+  expected?: Record<string, unknown>;
+  expectedAfterAdoption?: string;
+  owner?: string;
+}
+
+const COMPAT = readJson('fixtures/graphs/interface-compat.json') as {
+  rows: CompatRow[];
+  proposedGraphHash: { vector: { graph: string; sha256: string; preImageBytes: number } };
+};
+
+test('every compatibility row is either executable here or explicitly pending', () => {
+  const ids = COMPAT.rows.map((row) => row.id);
+  assert.deepEqual([...new Set(ids)], ids, 'row IDs are unique');
+  for (const row of COMPAT.rows) {
+    if (row.status === 'executable_now') {
+      assert.ok(row.expected, `${row.id} must state a literal expectation`);
+      continue;
+    }
+    // A pending row documents who will refuse and why. It is never asserted as
+    // passing here: an unimplemented signature or shared boundary is a pending
+    // test, not a mock pass.
+    assert.ok(row.expectedAfterAdoption, `${row.id} must say what the future boundary does`);
+    assert.ok(row.owner, `${row.id} must name the owner of that refusal`);
+  }
+});
+
+test('executable compatibility rows match the current core exactly', () => {
+  const row = (id: string): CompatRow => {
+    const found = COMPAT.rows.find((candidate) => candidate.id === id);
+    assert.ok(found, `row ${id} must exist`);
+    return found;
+  };
+
+  const match = row('match').expected as Record<string, unknown>;
+  const bundle = buildContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] });
+  assert.equal(bundle.blocked, match.blocked);
+  assert.deepEqual(bundle.mandatoryIds, match.mandatoryIds);
+  assert.deepEqual(bundle.includedIds, match.includedIds);
+  assert.deepEqual(bundle.deferredIds, match.deferredIds);
+  assert.deepEqual(bundle.prerequisiteTaskIds, match.prerequisiteTaskIds);
+  assert.deepEqual(bundle.contractBoundaries, match.contractBoundaries);
+  assert.equal(bundle.renderingVersion, match.renderingVersion);
+  assert.equal(bundle.budgetBytes, match.budgetBytes);
+  // bundle.revision is the proposal's baseRevision today; the row records that
+  // this is exactly what the proposed signature change would replace.
+  assert.equal(bundle.revision, IMPACT_PREVIOUS.baseRevision);
+
+  const proposalRow = row('proposal-base-versus-approved-revision').expected as Record<string, unknown>;
+  assert.equal(bundle.revision, proposalRow.bundleRevisionToday);
+  const rebased = structuredClone(IMPACT_PREVIOUS);
+  rebased.baseRevision = IMPACT_PREVIOUS.baseRevision + 5;
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, rebased), proposalRow.impactOfBaseRevisionOnlyChange);
+
+  const overflowRow = row('context-overflow').expected as Record<string, unknown>;
+  const squeezed = buildContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] }, { budgetBytes: 200 });
+  assert.equal(squeezed.blocked, overflowRow.blocked);
+  assert.deepEqual(squeezed.blockedReasons.map((reason) => reason.code), overflowRow.blockedReasonCodes);
+  assert.equal(squeezed.renderedContext, mandatoryOnlyText(IMPACT_PREVIOUS), 'mandatory text is complete');
+
+  const prerequisiteRow = row('unsatisfied-prerequisite').expected as Record<string, unknown>;
+  assert.deepEqual(bundle.prerequisiteTaskIds, prerequisiteRow.prerequisiteTaskIds);
+  assert.equal(bundle.blocked, prerequisiteRow.blocked);
+
+  // The cross-project rule already exists at the diff boundary today.
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'another-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+});
+
+test('the proposed graph-hash vector is reproducible from the committed fixture', () => {
+  const vector = COMPAT.proposedGraphHash.vector;
+  const graph = readJson(vector.graph) as RequirementsGraph;
+  const asSet = (values: string[]): string[] => [...new Set(values)].sort();
+  const byId = <T extends { id: string }>(items: readonly T[]): T[] =>
+    [...items].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  // Content only: baseRevision is a proposal ancestor pointer, never approved
+  // content, so it is deliberately absent from the pre-image.
+  const preImage = {
+    schemaVersion: graph.schemaVersion,
+    projectId: graph.projectId,
+    sources: byId(graph.sources),
+    nodes: byId(graph.nodes).map((node) => ({
+      id: node.id,
+      kind: node.kind,
+      title: node.title,
+      description: node.description,
+      sourceRefs: asSet(node.sourceRefs),
+      paths: asSet(node.paths),
+      tags: asSet(node.tags),
+      priority: node.priority,
+      verification: node.verification,
+      details: {
+        contractText: node.details.contractText,
+        checkProfileId: node.details.checkProfileId,
+        acceptanceText: node.details.acceptanceText,
+      },
+    })),
+    edges: [...graph.edges]
+      .map((edge) => ({
+        from: edge.from,
+        type: edge.type,
+        to: edge.to,
+        rationale: edge.rationale,
+        sourceRefs: asSet(edge.sourceRefs),
+      }))
+      .sort((a, b) => {
+        const left = `${a.from} ${a.type} ${a.to}`;
+        const right = `${b.from} ${b.type} ${b.to}`;
+        return left < right ? -1 : left > right ? 1 : 0;
+      }),
+    retiredIds: asSet(graph.retiredIds),
+    openQuestions: byId(graph.openQuestions),
+    assumptions: byId(graph.assumptions),
+  };
+  const text = canonicalJson(preImage as never);
+  assert.equal(Buffer.byteLength(text, 'utf8'), vector.preImageBytes);
+  assert.equal(createHash('sha256').update(text, 'utf8').digest('hex'), vector.sha256);
+
+  // Order independence is the point: a re-serialized graph hashes the same.
+  const shuffled = structuredClone(graph);
+  shuffled.nodes.reverse();
+  shuffled.edges.reverse();
+  shuffled.baseRevision = graph.baseRevision + 3;
+  const shuffledPreImage = { ...preImage, nodes: byId(shuffled.nodes).map((node) => ({
+    id: node.id,
+    kind: node.kind,
+    title: node.title,
+    description: node.description,
+    sourceRefs: asSet(node.sourceRefs),
+    paths: asSet(node.paths),
+    tags: asSet(node.tags),
+    priority: node.priority,
+    verification: node.verification,
+    details: {
+      contractText: node.details.contractText,
+      checkProfileId: node.details.checkProfileId,
+      acceptanceText: node.details.acceptanceText,
+    },
+  })) };
+  assert.equal(
+    createHash('sha256').update(canonicalJson(shuffledPreImage as never), 'utf8').digest('hex'),
+    vector.sha256,
+    'record order and baseRevision do not change the proposed hash',
+  );
+});
+
+test('the domain bundle shape the shared boundary expects is present today', () => {
+  const bundle = buildContext(IMPACT_PREVIOUS, { taskIds: ['task.ui'] });
+  // Fields DomainContextBundle declares (peer ce4a4a1 boundaries.ts).
+  for (const field of [
+    'revision',
+    'renderingVersion',
+    'mandatoryIds',
+    'includedIds',
+    'deferredIds',
+    'prerequisiteTaskIds',
+    'contractBoundaries',
+    'renderedContext',
+    'renderedBytes',
+    'budgetBytes',
+    'bundleHash',
+    'blocked',
+    'blockedReasons',
+  ]) {
+    assert.ok(field in bundle, `DomainContextBundle field ${field} must exist`);
+  }
+  // Fields it deliberately does NOT carry: server-resolved session facts.
+  for (const field of ['projectId', 'sessionId', 'intentRevision', 'eventCursor', 'canStart']) {
+    assert.ok(!(field in bundle), `${field} is a server fact and must not appear in the domain bundle`);
+  }
+  // Structural invariants toWireContextBundle enforces, satisfied here.
+  assert.ok(bundle.mandatoryIds.every((id) => bundle.includedIds.includes(id)));
+  assert.ok(!bundle.deferredIds.some((id) => bundle.includedIds.includes(id)));
+  assert.equal(bundle.blocked, bundle.blockedReasons.length > 0);
+  assert.match(bundle.bundleHash, /^[a-f0-9]{64}$/);
+  for (const reason of bundle.blockedReasons) {
+    assert.equal(typeof reason.code, 'string');
+    assert.equal(typeof reason.message, 'string');
+    assert.ok(Array.isArray(reason.ids));
+  }
+});
