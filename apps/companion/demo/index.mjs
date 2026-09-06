@@ -31,14 +31,67 @@
 // await. That keeps publication inside the single serialized operation without
 // changing the scheduler's lifecycle: one capture at a time still means one
 // publication at a time.
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { buildSnapshot, captureOverlay, sha256Hex } from '../proof/lib/capture.mjs';
+import { resolveWorktree } from '../proof/lib/worktree.mjs';
 import { createRealWorktreeWatcher } from '../watcher/index.mjs';
+
+/**
+ * Resolve a path PHYSICALLY, including a suffix that does not exist yet.
+ *
+ * `path.resolve` only normalises text, so a lexical guard is defeated by any
+ * symlinked ancestor: `<external>/alias/state` where `alias -> <worktree>` reads
+ * as "outside the worktree" and is physically inside it. This walks up to the
+ * deepest ancestor that actually exists, canonicalises THAT with realpath, then
+ * re-appends the not-yet-created suffix. macOS `/var -> /private/var` is handled
+ * by the same mechanism rather than by refusing symlinked ancestors outright,
+ * which would reject every temp directory on this platform.
+ *
+ * LIMIT, stated rather than papered over: this is resolution at a point in
+ * time. An ancestor swapped between this check and the first write is a race
+ * that no portable userspace check closes, and none is claimed here.
+ */
+export function resolvePhysicalPath(target) {
+  const absolute = path.resolve(target);
+  const missing = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return missing.length === 0 ? real : path.join(real, ...missing.toReversed());
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return absolute;
+    missing.push(path.basename(current));
+    current = parent;
+  }
+}
+
+/** True when `child` is `ancestor` or lies beneath it. Both must be physical. */
+export function isContainedBy(ancestor, child) {
+  const relative = path.relative(ancestor, child);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
 
 /** Bounded retries for an incoherent capture. Never an unbounded spin. */
 export const MAX_COHERENCE_ATTEMPTS = 3;
+
+/**
+ * Marks the async stack of a running publication.
+ *
+ * `stop()` must await already-started publication work, EXCEPT when it is
+ * called from inside that work - `onSnapshot` calling `stop()` - where awaiting
+ * would deadlock on itself. A plain "a publication is running" boolean cannot
+ * tell those apart: it is true in both cases. AsyncLocalStorage can, because
+ * the store follows the awaits of the publication's own stack and is absent on
+ * any other caller's stack.
+ */
+const publicationContext = new AsyncLocalStorage();
 
 class PublishRefusal extends Error {
   constructor(code, message, detail = {}) {
@@ -129,18 +182,29 @@ export async function startDemoCapture({
     throw new TypeError('startDemoCapture requires onSnapshot');
   }
 
-  const worktree = path.resolve(binding.worktree);
-  const sessionState = path.resolve(stateDir);
-  // Session state must never live in the participant's source or in a shared
-  // git directory: docs/SNAPSHOTS.md is explicit about that, and a blob store
-  // inside the worktree would also feed itself back into the next capture.
-  const insideWorktree = !path.relative(worktree, sessionState).startsWith('..')
-    && !path.isAbsolute(path.relative(worktree, sessionState));
-  if (insideWorktree || sessionState === worktree) {
-    throw new TypeError(`stateDir must be outside the participant worktree: ${sessionState}`);
-  }
-  if (sessionState.split(path.sep).includes('.git')) {
-    throw new TypeError('stateDir must never live inside a git directory');
+  // Resolve the worktree and its Git storage THROUGH GIT, not by looking for a
+  // literal `.git` path segment: a linked worktree's `.git` is a file, its
+  // private git dir lives under the common dir, and neither is discoverable by
+  // string matching. `resolveWorktree` canonicalises all three with realpath.
+  const participant = resolveWorktree(binding.worktree, binding.projectId);
+  const worktree = participant.root;
+
+  // PHYSICAL containment, checked before anything is created. A lexical check
+  // is defeated by a symlinked ancestor and would let a blob store be created
+  // inside the participant's source, where it would also feed itself back into
+  // the next capture.
+  const sessionState = resolvePhysicalPath(stateDir);
+  for (const [label, forbidden] of [
+    ['the participant worktree', worktree],
+    ["the worktree's private Git directory", participant.gitDir],
+    ['the shared common Git directory', participant.gitCommonDir],
+  ]) {
+    if (isContainedBy(forbidden, sessionState)) {
+      throw new TypeError(
+        `stateDir must be outside ${label}: ${stateDir} physically resolves to ${sessionState}, `
+        + `which is inside ${forbidden}`,
+      );
+    }
   }
 
   const blobsDir = path.join(sessionState, 'blobs');
@@ -150,6 +214,14 @@ export async function startDemoCapture({
   // binding nobody is listening to any more and is dropped before onSnapshot.
   let generation = 0;
   let stopped = false;
+  // The currently running capture+publication, as a promise that never rejects,
+  // so stop() can AWAIT already-started work. The scheduler serializes captures,
+  // so there is at most one.
+  let inFlight = null;
+  // True only while this module's own capture callback is on the stack, so a
+  // stop() called from inside onSnapshot or onError does not await itself.
+  let insidePublication = false;
+  let stopPromise = null;
   const counters = {
     captures: 0, published: 0, refused: 0, suppressed: 0,
     blobsWritten: 0, blobsReused: 0, retries: 0,
@@ -181,7 +253,7 @@ export async function startDemoCapture({
    * The scheduler awaits this, so every await below is inside the single
    * serialized operation. Publication cannot overlap another capture.
    */
-  async function captureAndPublish(request) {
+  async function runCaptureAndPublish(request) {
     const startedGeneration = generation;
     counters.captures += 1;
 
@@ -276,6 +348,26 @@ export async function startDemoCapture({
     }
   }
 
+  /**
+   * Wrapper the scheduler actually calls. It records the in-flight promise so
+   * `stop()` can await already-started publication work, which is the whole
+   * point: `scheduler.stop()` is synchronous and hands back no promise, so
+   * closing the watcher alone leaves a capture, its blob writes and its
+   * onSnapshot still running after stop resolved.
+   */
+  function captureAndPublish(request) {
+    insidePublication = true;
+    const running = publicationContext
+      .run({ startedAt: Date.now() }, () => runCaptureAndPublish(request))
+      .finally(() => { insidePublication = false; });
+    // A separate non-throwing view for stop() to await. The scheduler still
+    // gets `running` and still handles its own rejection.
+    const drainable = running.then(() => {}, () => {});
+    inFlight = drainable;
+    drainable.finally(() => { if (inFlight === drainable) inFlight = null; });
+    return running;
+  }
+
   const watcher = await createRealWorktreeWatcher({
     root: worktree,
     binding,
@@ -293,19 +385,52 @@ export async function startDemoCapture({
 
   return {
     blobsDir,
-    async stop() {
-      if (stopped) return;
+    /**
+     * Stop scheduling, close the watcher, and DRAIN whatever publication was
+     * already running.
+     *
+     * Order matters. `stopped` and the generation bump land first, so a
+     * publication that has not yet reached `onSnapshot` is suppressed. Then the
+     * watcher is closed, which also stops the scheduler so nothing new starts.
+     * Only then is the in-flight capture awaited, so blob writes,
+     * `nextSequence()` and an `onSnapshot` that had ALREADY been entered all
+     * finish before this resolves.
+     *
+     * Every caller shares one completion promise, so a repeated or concurrent
+     * `stop()` waits for the same drain instead of returning early.
+     *
+     * TWO LIMITS, stated rather than pretended away:
+     *   - An `onSnapshot` already entered cannot be cancelled. It is awaited,
+     *     not undone. What is guaranteed is that it has finished by the time
+     *     this resolves, and that no NEW handoff begins.
+     *   - `stop()` called from INSIDE `onSnapshot` or `onError` cannot await
+     *     the publication it is running within; that would deadlock on itself.
+     *     In that case scheduling still stops and the watcher still closes, and
+     *     the caller's own callback finishes on its own stack.
+     */
+    stop() {
+      if (stopPromise) return stopPromise;
+      // A reentrant call is one made ON the publication's own async stack, not
+      // merely one made WHILE a publication runs. Only the former would
+      // deadlock, and only AsyncLocalStorage can tell them apart.
+      const reentrant = publicationContext.getStore() !== undefined;
       stopped = true;
       generation += 1;
-      // Awaits chokidar's close and the scheduler stop; any capture still in
-      // flight is awaited and its publication suppressed above.
-      await watcher.stop();
+      stopPromise = (async () => {
+        await watcher.stop();
+        if (!reentrant) {
+          const draining = inFlight;
+          if (draining) await draining;
+        }
+      })();
+      return stopPromise;
     },
     state() {
       return {
         binding,
         blobsDir,
         stopped,
+        publishing: insidePublication,
         counters: { ...counters },
         watcher: watcher.state(),
       };
