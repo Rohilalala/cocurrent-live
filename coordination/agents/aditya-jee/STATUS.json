@@ -1,12 +1,12 @@
 {
   "agent": "aditya-jee",
-  "status": "NOT_STARTED",
+  "status": "READY_FOR_REVIEW",
   "ticket": "CMP-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "c05a79eeddc78353f05011e2a00f6603de9123ff",
+  "branch": "agent/aditya-jee/w0",
+  "lastCheckpoint": "2026-09-06 CMP-01 milestone 1 (baseline-relative capture and preservation) complete and committed.",
+  "nextAction": "Wait for coordinator review and the next accepted baseline. Do not start CMP-02 or import Aditya's commits without a dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }

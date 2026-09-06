@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "c05a79eeddc78353f05011e2a00f6603de9123ff",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "First milestone of CMP-01 only: baseline-relative capture and participant-state preservation, proved on a synthetic two-worktree fixture. READY_FOR_REVIEW applies to this milestone, not the full ticket. Adds apps/companion/proof, an isolated dependency-free Node harness (node:test, node:crypto, node:child_process, node:fs) used because FND-01 has not landed; the production companion stays TypeScript + Chokidar and this is labelled LOCAL_CAPTURE_PROOF_ONLY. The overlay is computed as saved working state versus the baseline tree B rather than git diff HEAD, so a change committed on the descendant branch is included, and a committed change later undone in the saved file correctly produces no entry; both directions are asserted against git diff HEAD as negative controls. Also covers staged and unstaged edits, a new untracked file, committed and working-tree deletions with sha256 null and size 0, an executable-mode-only change, path safety, sorting and uniqueness, and refusal of a worktree that does not descend from B. Symlink, oversize and binary inputs are reported by reason instead of being silently dropped, and baseline-tracked excluded paths such as .env.local and dist/ are refused by a hard filter that .gitignore cannot provide, while .env.example is correctly captured. Enumeration uses git ls-files and git ls-tree and never git status, because git status rewrites the participant index; HEAD, refs, index bytes and every working file are hashed immediately before and after each capture and asserted byte-identical, with the deliberate fixture edits made before the before-observation. The two worktrees resolve their .git files to distinct private git dirs, bindings, indexes and ignored local state locations off one shared common dir, and produce different manifest hashes. Emitted snapshots validate against specs/protocol.schema.json#/$defs/Snapshot with a negative control. No transport code exists in this milestone, so nothing here is mocked and nothing here proves Chokidar timing, upload, reconnect, native hooks or product end-to-end behaviour.",
+  "changedPaths": [
+    "apps/companion/AGENTS.md",
+    "apps/companion/proof/AGENTS.md",
+    "apps/companion/proof/README.md",
+    "apps/companion/proof/lib/capture.mjs",
+    "apps/companion/proof/lib/fixture.mjs",
+    "apps/companion/proof/lib/git.mjs",
+    "apps/companion/proof/lib/preserve.mjs",
+    "apps/companion/proof/lib/worktree.mjs",
+    "apps/companion/proof/run-proof.sh",
+    "apps/companion/proof/test/capture.test.mjs",
+    "apps/companion/proof/validate_snapshot.py"
+  ],
+  "tests": [
+    {
+      "command": "node --test apps/companion/proof/test/capture.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 27, suites 5, pass 27, fail 0. Covers two-worktree identity, committed descendant change, git-diff-HEAD negative control, committed-then-undone file absent, staged and unstaged edits, new file, committed and working-tree deletions, mode-only change, unsupported symlink/oversize/binary, baseline-tracked excluded paths, path safety and ordering, baseline_mismatch refusal, and HEAD/refs/index-bytes/working-file preservation across capture."
+    },
+    {
+      "command": ".venv-planning/bin/python apps/companion/proof/validate_snapshot.py \"$TMPDIR/cocurrent-cmp01-out\"/session.a.snapshot.json \"$TMPDIR/cocurrent-cmp01-out\"/session.b.snapshot.json",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both captured snapshots valid against specs/protocol.schema.json#/$defs/Snapshot; allPassed true; negativeControlRejected true (a deletion carrying a digest and mode 100640 is refused). session.a manifestHash 44f63271e493b87c2b11844bda4b054b39c2135675d9361ca13a976dd96fd3d6 over 8 file entries; session.b manifestHash d4d3415eb556efecffb6d015b086286fc4c4dfae7625e5501c3821a6ec2146f9 over 2."
+    },
+    {
+      "command": "apps/companion/proof/run-proof.sh",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single reproduction entry point: runs the node test suite then the Snapshot schema validation in order."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, files 165 after the new directory, agents 5, tickets 15, commands 22."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "7 positive assertions and 12 negative diagnostic cases pass. Planning reference only; unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true; 4 schemas, 5 fixtures, 22 typed requests, 49 negative controls. Virtual environment created in this worktree only from requirements-planning.txt with the same interpreter that runs the validator."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors in the committed change."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite absent: FND-01 has not landed, so there is no pnpm workspace, root manifest, lockfile or TypeScript configuration in this worktree. An absent command is not a pass. This milestone therefore ships as a labelled zero-dependency Node proof harness rather than a production TypeScript module."
+    },
+    {
+      "command": "Chokidar saved-event, atomic-save, dropped-event and 30s reconciliation timing tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Explicitly deferred by the milestone scope and not implemented. No watcher code exists in this commit; nothing here should be read as evidence about event timing or recovery."
+    },
+    {
+      "command": "Blob upload, snapshot submission sequencing, durable reconnect and IPC socket tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No transport, server or IPC code exists in this milestone. Deliberately not simulated: a mocked success response would prove nothing about capture, and the milestone gate does not depend on it."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Snapshot limitations field: specs/protocol.schema.json#/$defs/Snapshot sets additionalProperties false and has no place to declare paths the companion refused (symlink, submodule, binary, file_too_large, excluded_path, unsafe_path, changed_during_capture). docs/SNAPSHOTS.md requires reporting them explicitly, so a compliant companion currently must either discard that information or emit an invalid snapshot, and consumers cannot distinguish unchanged from refused. Proposes a required sorted limitations[] of {path, reason} included in the canonical manifest hash. Full request with schema, example and consumer impact in coordination/reports/aditya-jee/CMP-01-01-CONTRACT-REQUEST.md.",
+    "Deletion mode semantics: files[].mode is required with enum 100644|100755 even when operation is delete and sha256 is null, but docs/SNAPSHOTS.md does not say what value a deletion carries. Two implementations can therefore produce different manifestHash values for the same saved state, breaking hash idempotency. Proposes documenting it as the mode the path had in baseline B, which is what this implementation emits."
+  ],
+  "remaining": [
+    "Chokidar v5 saved-file event handling: watch the resolved worktree root, filter .git, node_modules, .env variants, caches, build output and lead allowlist exclusions.",
+    "Atomic-save handling and write-settling; 300ms quiet-period debounce with a 2s maximum delay.",
+    "Dropped-event recovery and full reconciliation on startup, reconnect, every HEAD or branch transition, and every 30 seconds.",
+    "Full unsupported-file matrix, including fixture coverage for submodules (gitlink 160000) and baseline symlinks (120000), which are implemented but not yet fixture-covered, plus overlay-cap enforcement during reads.",
+    "Retry behaviour when a file changes during capture: currently classified as changed_during_capture and excluded; capture-sequence recording and rescheduling are not implemented.",
+    "Per-worktree local state: SQLite cache via better-sqlite3 under the ignored .cocurrent-local directory, durable event cursor persisted transactionally with cache changes.",
+    "Authenticated project-scoped blob upload, idempotent by digest, with upload completing before snapshot acceptance.",
+    "Snapshot submission sequencing: monotonic per-session sequence, same sequence plus same manifest idempotent, same sequence plus different content conflicting, lower sequences never replacing latest.",
+    "Durable reconnect and resume without duplicate state transitions, with reconciliation following every resume (PRD-09, gate G16).",
+    "Local IPC over a Unix domain socket with the shared operation envelope, local binding handshake, owner-only permissions, request deadlines and bounded messages; socket and cache binding to be specified to Aditya and Satyam.",
+    "Epoch transition handling: refuse a stale epoch, mark old evidence historical, require reconciliation against the new baseline.",
+    "Port apps/companion/proof pure functions to strict TypeScript and ESM once FND-01 lands, and replace the one git cat-file blob spawn per shared path with a single git cat-file --batch stream.",
+    "Full gates G08 and G09 acceptance in docs/TEST-PLAN.md; this milestone covers only their capture and isolation slices, not the atomic-save, dropped-event or reconnect scenarios."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local Git only. Implementation commit c05a79eeddc78353f05011e2a00f6603de9123ff on branch agent/aditya-jee/w0, in the object store shared with cocurrent-live and cocurrent-aditya on this laptop, so the coordinator can read it directly. No remote exists and no push is authorized. A git bundle can be produced on request if review moves to another machine.",
+  "nextAction": "Wait for coordinator review and the next accepted baseline. Do not start CMP-02 or import Aditya's commits without an explicit dispatch. On dispatch, begin the Chokidar watcher and reconciliation milestone in apps/companion, and consume any accepted Snapshot limitations field."
+}
