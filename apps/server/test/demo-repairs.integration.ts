@@ -596,6 +596,105 @@ describe.runIf(DATABASE_URL !== "")("demo orchestration repairs", () => {
 
   /* ====================================================================== */
 
+  /**
+   * Restart re-read. A candidate prepared by one runtime instance must be
+   * completed by a DIFFERENT instance on a DIFFERENT pool, because that is what
+   * a process restart looks like from the database's point of view.
+   *
+   * The out-of-process SIGKILL cases live in the local probe under
+   * .cocurrent-local/server-readiness/; this is the part that belongs in the
+   * package suite.
+   */
+  describe("restart recovery", () => {
+    it("a second runtime on a fresh pool completes work the first one prepared", async () => {
+      const preparer = makeRuntime({});
+      await admitBoth(preparer, 1, "v1");
+      const prepared = await preparer.prepareCurrent();
+      if (!prepared.ok) throw new Error("prepare failed");
+      const prepRows = await pool.query<{ a: string; j: string; p: string }>(
+        `SELECT (SELECT count(*) FROM attempts)::text a,
+                (SELECT count(*) FROM runner_jobs)::text j,
+                (SELECT count(*) FROM pending_dispatches)::text p`,
+      );
+      expect(prepRows.rows[0]).toEqual({ a: "1", j: "1", p: "1" });
+
+      // Nothing ran yet: no result exists to mistake for a pass.
+      const before = await pool.query<{ n: string }>(
+        "SELECT count(*)::text AS n FROM attempt_results",
+      );
+      expect(before.rows[0]?.n).toBe("0");
+
+      // A genuinely separate pool, as a restarted process would have.
+      const fresh = createPool(DATABASE_URL)!;
+      try {
+        const calls: RunnerCall[] = [];
+        const restarted = createDemoRuntime({
+          pool: fresh,
+          projectId: PROJECT,
+          epochId: EPOCH,
+          baseCommit: BASE,
+          specRevision: SPEC,
+          bindings: BINDINGS,
+          approved: APPROVED,
+          runDemoCandidate: async ({ job, attemptId, snapshots }) => {
+            calls.push({
+              attemptId,
+              sequences: snapshots.map((s) =>
+                Number((s.manifest as { sequence: number }).sequence),
+              ),
+              contents: [],
+            });
+            return {
+              candidateDigest: (job as RunnerJob) && candidateOf(job as RunnerJob),
+              attemptId,
+              status: "passed",
+              checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
+            } satisfies DemoRunnerResult;
+          },
+        });
+
+        const ran = await restarted.runCurrent();
+        expect(ran.ok).toBe(true);
+        // It picked up the attempt the FIRST instance prepared, with that
+        // attempt's own dispatched snapshots.
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.attemptId).toBe(prepared.attemptId);
+        expect(calls[0]?.sequences.toSorted()).toEqual([1, 1]);
+
+        const status = await restarted.readStatus("session.api");
+        if (!status.ok) throw new Error("status failed");
+        expect((status.status["attempt"] as { attemptId: string }).attemptId).toBe(
+          prepared.attemptId,
+        );
+        expect(status.status["state"]).toBe("current");
+      } finally {
+        await fresh.end();
+      }
+    });
+
+    it("an attempt with no stored result is retryable, not silently passed", async () => {
+      const preparer = makeRuntime({});
+      await admitBoth(preparer, 1, "v1");
+      const prepared = await preparer.prepareCurrent();
+      if (!prepared.ok) throw new Error("prepare failed");
+
+      // This is the state a process killed mid-execution leaves behind.
+      const status = await preparer.readStatus();
+      if (!status.ok) throw new Error("status failed");
+      expect(status.status["state"]).toBe("pending");
+      expect(status.status["result"]).toBeNull();
+
+      // And it is still runnable afterwards.
+      const calls: RunnerCall[] = [];
+      const runner = makeRuntime({ calls });
+      const ran = await runner.runCurrent();
+      expect(ran.ok).toBe(true);
+      expect(calls.map((c) => c.attemptId)).toEqual([prepared.attemptId]);
+    });
+  });
+
+  /* ====================================================================== */
+
   describe("context envelope", () => {
     function withBridge(bridge: () => Promise<unknown>): DemoRuntime {
       return createDemoRuntime({
@@ -607,26 +706,50 @@ describe.runIf(DATABASE_URL !== "")("demo orchestration repairs", () => {
         bindings: BINDINGS,
         approved: APPROVED,
         resolveDemoContext: bridge as never,
-      });
+        // Eligibility is now a mandatory server fact; without it readContext
+        // refuses with ELIGIBILITY_UNAVAILABLE rather than authorizing.
+        getContextEligibility: () => ({
+          expectedSpecRevision: SPEC,
+          expectedIntentRevision: 1,
+          currentIntentRevision: 1,
+          satisfiedPrerequisiteTaskIds: [],
+          ambiguousTaskIds: [],
+          scopeEligibility: "granted" as const,
+          scopeConflicts: [],
+          verificationSetupComplete: true,
+        }),
+      } as never);
     }
 
-    it("publishes only the bundle, never the envelope fields", async () => {
+    it("publishes the bundle's own fields flat, never the envelope fields", async () => {
       const runtime = withBridge(async () => ({
         ok: true,
         taskId: "task.api",
-        bundle: { renderedContext: "real text", revision: 1, blocked: false },
+        bundle: {
+          renderedContext: "real text",
+          revision: SPEC,
+          bundleHash: "a".repeat(64),
+          blocked: false,
+          blockedReasons: [],
+          mandatoryIds: ["req.email"],
+          includedIds: ["req.email"],
+          deferredIds: [],
+          prerequisiteTaskIds: [],
+        },
       }));
       const result = await runtime.readContext("session.api", "task.api");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
-      expect(result.context["bundle"]).toEqual({
-        renderedContext: "real text",
-        revision: 1,
-        blocked: false,
-      });
-      // The envelope discriminator must not leak in as if it were bundle data.
+      // FLAT: the adapter client reads these directly off the context payload.
+      expect(result.context["renderedContext"]).toBe("real text");
+      expect(result.context["revision"]).toBe(SPEC);
+      expect(result.context["blocked"]).toBe(false);
+      // The envelope discriminator must not leak in as if it were bundle data,
+      // and the nested wrapper is gone.
       expect(result.context["ok"]).toBeUndefined();
-      expect(result.context["canStart"]).toBeUndefined();
+      expect(result.context["bundle"]).toBeUndefined();
+      // canStart is present, and it is the SERVER decision.
+      expect(result.context["canStart"]).toBe(true);
     });
 
     it("refuses a refusal envelope with its code and reasons", async () => {

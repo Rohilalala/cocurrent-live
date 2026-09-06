@@ -392,9 +392,29 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
         resolveDemoContext: async () => ({
           ok: true,
           taskId: "task.api",
-          bundle: { renderedContext: "from the real helper" },
+          bundle: {
+            renderedContext: "from the real helper",
+            revision: SPEC,
+            bundleHash: "a".repeat(64),
+            blocked: false,
+            blockedReasons: [],
+            mandatoryIds: ["req.email"],
+            includedIds: ["req.email"],
+            deferredIds: [],
+            prerequisiteTaskIds: [],
+          },
         }),
-      });
+        getContextEligibility: () => ({
+          expectedSpecRevision: SPEC,
+          expectedIntentRevision: 1,
+          currentIntentRevision: 1,
+          satisfiedPrerequisiteTaskIds: [],
+          ambiguousTaskIds: [],
+          scopeEligibility: "granted" as const,
+          scopeConflicts: [],
+          verificationSetupComplete: true,
+        }),
+      } as never);
       const wrongSession = await runtime.readContext("session.other", "task.api");
       expect(wrongSession.ok).toBe(false);
       const wrongTask = await runtime.readContext("session.api", "task.ui");
@@ -403,7 +423,9 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
       const good = await runtime.readContext("session.api", "task.api");
       expect(good.ok).toBe(true);
       if (good.ok) {
-        expect(good.context["bundle"]).toEqual({ renderedContext: "from the real helper" });
+        // Flat payload, per the current contract.
+        expect(good.context["renderedContext"]).toBe("from the real helper");
+        expect(good.context["bundle"]).toBeUndefined();
       }
     });
   });
