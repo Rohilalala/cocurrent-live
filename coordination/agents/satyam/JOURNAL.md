@@ -205,3 +205,41 @@ Native/Codex/SDK gates remain not_run; no authorized interactive host is availab
 that fact rather than assuming it.
 
 **Next.** Wait for Coordinator 2 review of CAP-01-06.
+
+## 2026-09-07 — CAP-01-DEMO runnable slice and three correction rounds
+
+**Source.** Same worktree and branch. Base `c525557a…`. Published `2105572` (client + stdio entry
+point), `527c855` and `1b31cda` (transport corrections), `7ac2350` (fixture corrections, the tested
+implementation for report CAP-01-DEMO-01). Report/memory HEAD is later and kept distinct.
+
+**Delivered.** `createDemoClient` + `unwrapDemoEnvelope` and a runnable stdio MCP entry point with
+`cocurrent_demo_context` / `cocurrent_demo_status`, configured from env only.
+
+**Reproduced before fixing, every round.** Deadline cleared after headers (stalled body pending at
+1503 ms, TypeError on destroy) → one deadline spanning body and decode, `DEMO_TIMEOUT` at 64 ms.
+`null\n` → exit 1 with stack → exit 0 with bounded `-32600`. 1048470-char id → 1048600 bytes over
+cap → 142 bytes, null correlation. Real EPIPE → exit 1 unhandled → exit 4 controlled. HTTP error
+body reflected the token → body never shown. Flat-body decoder vs C1's real `{ok:true,context}`
+envelope → outer unwrap added. `guardSecret` re-read the token file so rotation defeated it →
+credential read once per request and kept local. EOF ignored accepted async work (exit 0, zero
+replies) → in-flight handlers counted through a terminal `finally`.
+
+**Not fixed, and said so.** A permanently stalled reader blocks the pipe write thread on Windows;
+an instrumented heartbeat build showed timers stop firing and stdin `end` never arrives, so no
+in-process deadline can run. Documented with a test asserting only that the process never claims
+success and never emits an unhandled stack. C2 measured macOS exiting 3 in 2051 ms — different
+platform behaviour, neither result disproves the other.
+
+**Fixture corrections (`7ac2350`).** Synthetic token file now created `mode: 0o600`; a default macOS
+umask gave 0644 and stopped every transport case at `DEMO_TOKEN_PERMISSIONS`, which is what produced
+the 35-pass/15-fail report. One fixture defect, not fifteen implementation defects. The
+resumed-reader control now genuinely pauses, resumes after 250 ms and requires all 1000 ids exactly
+once.
+
+**Gates.** Full adapter suite 95 passed / 1 skipped; the two demo files 49 passed / 1 skipped (50,
+matching C2's count); fixture proof 42/42; build, typecheck, `oxlint --deny-warnings`, pack, graph,
+schema and whitespace all exit 0. The single skip is the POSIX-only chmod case — Windows cannot
+exercise chmod enforcement and I claim no such coverage.
+
+**Next.** C1 can integrate `7ac2350` now. Awaiting the real endpoint run on the service host and
+answers to the envelope questions. Live endpoint and native interactive proof remain NOT_RUN.

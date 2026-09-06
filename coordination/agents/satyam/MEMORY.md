@@ -1,7 +1,8 @@
 # Satyam durable memory
 
-Status: **portable define adapter delivered**, tested implementation `e55f179`, awaiting
-Coordinator 2 review (CAP-01-06). The earlier offline fixture correction scope was ACCEPTED at
+Status: **runnable demo slice delivered**, tested implementation `7ac2350` (report CAP-01-DEMO-01),
+building on the portable define adapter at `e55f179` (report CAP-01-06).
+The earlier offline fixture correction scope was ACCEPTED at
 `ee5c9d5` / report `3ffb4e0`; C1–C4 and C2b/C3b/C3c are closed **within the fixture scope**.
 **CAP-01 overall remains PARTIAL** — every host-bound gate is still open.
 The old "native host is the only next prerequisite" line is **superseded**: portable adapter work
@@ -140,6 +141,21 @@ commit; **never** commit root files to my branch.
 - Lint is `oxlint --deny-warnings`; it rejects placeholder no-op functions
   (`unicorn/consistent-function-scoping`). Use the `DeferredTransport` pattern in test/fixtures.ts.
 
+## Demo slice (CAP-01-DEMO, tested implementation 7ac235025f20f3daa0b7e2943e8c97033f69dec8)
+Published commits: `2105572` runnable slice, `527c855` + `1b31cda` transport corrections,
+`7ac2350` fixture corrections. Report CAP-01-DEMO-01 covers all four.
+- Exports `createDemoClient`, `unwrapDemoEnvelope`, `decodeDemoContext`, `decodeDemoStatus`,
+  `validateBaseUrl`. Runnable entry `dist/demo-mcp-server.js` with tools `cocurrent_demo_context`
+  and `cocurrent_demo_status`; config from env only, never tool args.
+- **C1's real envelope is `{ok:true, context:<inner>}` / `{ok:true, status:<inner>}`.** I unwrap the
+  OUTER envelope only; C1/A1 flatten the inner context and compute server `canStart`. Complementary,
+  not competing — do not ask for a server flattening fix.
+- Registration mechanism for Claude 2.1.241 is `claude mcp add <name> -e KEY=VALUE ... -- node <abs>`
+  with quoted absolute paths and a token **file path** only. Confirmed from `claude mcp add --help`.
+- Secret rule: the credential is read **once per request** and stays local through decode and the
+  final check. Never re-read the token file to decide whether a response is safe — a rotation
+  between request and reply would defeat it. Error bodies are never shown at all.
+
 ## Platform facts that keep recurring (do not forget)
 Windows Node writes large pipe payloads **synchronously**. Neither the C3 truncation nor the C3b
 timeout reproduces here with a real subprocess: `pendingWritesAtEof` is 0 even with stdout unread
@@ -150,6 +166,18 @@ a log assertion reproduces backpressure. The macOS pipe case is the real check.
 **But C3c DOES reproduce on Windows** — a closed reader (`stdout.destroy()`, or Python
 `p.stdout.close()`) gives real EPIPE plus the stream `error` event on this host. So keep the three
 evidence classes distinct and never conflate them: actual pipe evidence, callback seam, stall seam.
+
+**A permanently stalled reader BLOCKS THE THREAD on Windows.** Measured with an instrumented
+heartbeat build: from ~300 queued replies, heartbeat timers stop firing and stdin `end` is never
+delivered, so no in-process timer can run. Bounded only by a pre-write buffered-output cap and,
+failing that, by parent termination. C2 measured macOS exiting 3 in 2051 ms for the same scenario —
+different platform behaviour, neither disproves the other. Do **not** build a Windows worker or
+output framework for the demo, and never describe this case as fixed.
+
+**Test fixtures must create synthetic token files with `{ mode: 0o600 }`.** A default macOS umask
+gives 0644, and every transport case then stops at `DEMO_TOKEN_PERMISSIONS` before reaching the
+behaviour under test — that produced a spurious 15-failure report. One fixture defect, not fifteen
+implementation defects. Keep the separate permissive-file case; never weaken the production guard.
 
 ## Blockers / open questions
 1. **macOS/Linux host** needed for the real interactive gate and the Unix-socket boundary. Windows
