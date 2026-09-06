@@ -438,13 +438,32 @@ export async function runProcess(options: RunProcessOptions): Promise<ProcessRes
   if (pid !== null) {
     const confirmStart = process.hrtime.bigint();
     if (!groupIsGone(pid)) {
-      try {
-        process.kill(-pid, 'SIGKILL');
-        groupSignalled = true;
-        escalatedToKill = true;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code !== 'ESRCH') cleanupDetail = `final SIGKILL failed: ${code ?? String(error)}`;
+      // A leader can exit normally and still leave same-group descendants
+      // behind. They get the same courtesy as a shutdown path: SIGTERM first,
+      // a bounded grace, then SIGKILL. Going straight to SIGKILL would deny a
+      // descendant any chance to clean up after itself.
+      if (!groupSignalled) {
+        try {
+          process.kill(-pid, 'SIGTERM');
+          groupSignalled = true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'ESRCH') cleanupDetail = `leftover SIGTERM failed: ${code ?? String(error)}`;
+        }
+        // Bounded: at most graceMs, and it exits early once the group is gone.
+        await confirmGroupGone(pid, options.graceMs);
+      }
+      if (!groupIsGone(pid)) {
+        try {
+          process.kill(-pid, 'SIGKILL');
+          groupSignalled = true;
+          // Escalation means a SIGKILL that FOLLOWED a SIGTERM. It is not set
+          // when no polite signal was ever sent.
+          escalatedToKill = true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'ESRCH') cleanupDetail = `final SIGKILL failed: ${code ?? String(error)}`;
+        }
       }
       confirmedGone = await confirmGroupGone(pid, options.cleanupConfirmMs);
       if (!confirmedGone) {

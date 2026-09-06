@@ -6,7 +6,7 @@
 // script, no network, no process-name kills.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runProcess } from './process-supervisor.ts';
@@ -142,10 +142,13 @@ describe('defect 2: group disappearance is confirmed within a bounded budget', (
     try {
       const r = await runProcess({
         ...base(w.dir),
-        timeoutMs: 150,
-        graceMs: 60,
-        argv: [w.programs['term-resistant-descendant.mjs'], '1500'],
+        timeoutMs: 4000,
+        graceMs: 120,
+        cleanupConfirmMs: 800,
+        argv: [w.programs['term-resistant-descendant.mjs'], w.dir, '3000', w.programs['stubborn-descendant.mjs']],
       });
+      assert.equal(existsSync(path.join(w.dir, 'stubborn-ready')), true,
+        'fixture precondition: the descendant installed its SIGTERM handler before the leader exited');
       assert.equal(r.cleanup.groupSignalled, true);
       assert.equal(r.cleanup.escalatedToKill, true, 'a TERM-resistant group must be escalated');
       assert.equal(r.cleanup.confirmedGone, true);
@@ -161,10 +164,10 @@ describe('defect 2: group disappearance is confirmed within a bounded budget', (
       // the honest failure case: the retained cleanup.failed fact.
       const r = await runProcess({
         ...base(w.dir),
-        timeoutMs: 120,
-        graceMs: 50,
+        timeoutMs: 4000,
+        graceMs: 30,
         cleanupConfirmMs: 1,
-        argv: [w.programs['term-resistant-descendant.mjs'], '700'],
+        argv: [w.programs['term-resistant-descendant.mjs'], w.dir, '3000', w.programs['stubborn-descendant.mjs']],
       });
       if (r.cleanup.confirmedGone) {
         // The descendant can occasionally be reaped inside the 1ms window on a
@@ -176,6 +179,81 @@ describe('defect 2: group disappearance is confirmed within a bounded budget', (
       }
       // Either way the promise settled once and did not hang.
       assert.equal(r.started, true);
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('leftover cleanup after a NORMAL leader exit', () => {
+  test('a same-group descendant is asked politely before it is killed', async () => {
+    const w = workspace();
+    try {
+      // The leader exits 0 on its own: no timeout, no cancellation, so no
+      // shutdown signal was sent during the run. The descendant it left behind
+      // is still inside the owned group and must be cleaned up, but going
+      // straight to SIGKILL would deny it any chance to clean up after itself.
+      // The leader waits for the descendant to install its handler first, so
+      // this observes cleanup POLICY rather than a race against Node startup.
+      const r = await runProcess({
+        ...base(w.dir),
+        timeoutMs: 4000,
+        graceMs: 200,
+        cleanupConfirmMs: 800,
+        argv: [w.programs['normal-exit-leftover.mjs'], w.dir, '2000', w.programs['polite-descendant.mjs']],
+      });
+      assert.equal(r.terminationReason, 'exited', 'the leader exited on its own');
+      assert.equal(r.exitCode, 0);
+      assert.equal(existsSync(path.join(w.dir, 'descendant-ready')), true, 'fixture precondition');
+      assert.equal(existsSync(path.join(w.dir, 'descendant-saw-term')), true,
+        'a leftover same-group descendant must receive SIGTERM before SIGKILL');
+      assert.equal(r.cleanup.groupSignalled, true);
+      // Escalation means a SIGKILL that FOLLOWED a SIGTERM. Reporting it when
+      // the descendant died politely would misdescribe what happened.
+      assert.equal(r.cleanup.escalatedToKill, false);
+      assert.equal(r.cleanup.confirmedGone, true);
+      assert.equal(r.cleanup.failed, false);
+      assert.ok(r.pid !== null && pidGone(r.pid));
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+
+  test('a run that leaves nothing behind signals nothing at all', async () => {
+    const w = workspace();
+    try {
+      const r = await runProcess({ ...base(w.dir), argv: [w.programs['exit-with.mjs'], '0', 'clean', ''] });
+      assert.equal(r.cleanup.groupSignalled, false, 'no signal may be sent when the group is already gone');
+      assert.equal(r.cleanup.escalatedToKill, false);
+      assert.equal(r.cleanup.confirmedGone, true);
+      // confirmMs is a real hrtime measurement of the confirmation window, so
+      // it is small rather than exactly zero; the meaningful claim is that no
+      // signal was needed at all.
+      assert.ok(r.cleanup.confirmMs >= 0 && r.cleanup.confirmMs < 50);
+    } finally { rmSync(w.dir, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('output cap boundary', () => {
+  test('output exactly at the cap is a clean exit, one byte over is output_limit', async () => {
+    const w = workspace();
+    try {
+      const cap = 1000;
+      const exact = await runProcess({
+        ...base(w.dir), maxOutputBytes: cap, timeoutMs: 4000,
+        argv: [w.programs['exit-with.mjs'], '0', 'x'.repeat(cap), ''],
+      });
+      assert.equal(exact.terminationReason, 'exited', 'filling the cap exactly is not an overflow');
+      assert.equal(exact.output.retainedBytes, cap);
+      assert.equal(exact.output.truncated, false);
+      assert.equal(exact.exitCode, 0);
+
+      const over = await runProcess({
+        ...base(w.dir), maxOutputBytes: cap, timeoutMs: 4000,
+        argv: [w.programs['exit-with.mjs'], '0', 'x'.repeat(cap + 1), ''],
+      });
+      assert.equal(over.terminationReason, 'output_limit');
+      assert.equal(over.output.retainedBytes, cap);
+      assert.equal(over.output.truncated, true);
+      assert.ok(over.output.observedBytes > cap);
     } finally { rmSync(w.dir, { recursive: true, force: true }); }
   });
 });

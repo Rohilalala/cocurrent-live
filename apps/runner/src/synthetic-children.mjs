@@ -119,14 +119,60 @@ process.exit(0);
 
   // A same-group descendant that ignores SIGTERM but self-limits, so the owned
   // group survives the grace and must be confirmed gone after escalation.
+  // The leader waits for the descendant to declare readiness first: otherwise
+  // SIGTERM can arrive before the handler is installed, the default action
+  // kills it, and the test silently stops exercising escalation at all.
   'term-resistant-descendant.mjs': `
 import { spawn } from 'node:child_process';
-const liveMs = Number(process.argv[2]);
-const child = spawn(process.execPath,
-  ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), ' + liveMs + ')'],
-  { stdio: 'ignore' });
+import { existsSync } from 'node:fs';
+const [dir, liveMs, descendantPath] = process.argv.slice(2);
+const child = spawn(process.execPath, [descendantPath, dir, liveMs], { stdio: 'ignore' });
 child.unref();
-process.exit(0);
+const waitFor = (deadline) => {
+  if (existsSync(dir + '/stubborn-ready')) { process.exit(0); }
+  if (Date.now() > deadline) { process.exit(3); }
+  setTimeout(() => waitFor(deadline), 5);
+};
+waitFor(Date.now() + 4000);
+`,
+
+  // Genuinely ignores SIGTERM, and says so only once the handler is installed.
+  'stubborn-descendant.mjs': `
+import { writeFileSync } from 'node:fs';
+const [dir, liveMs] = process.argv.slice(2);
+process.on('SIGTERM', () => {});
+writeFileSync(dir + '/stubborn-ready', 'ready');
+setTimeout(() => process.exit(0), Number(liveMs));
+`,
+
+  // Leader exits NORMALLY (no timeout, no cancellation) while leaving a
+  // same-group descendant alive, so the leftover-cleanup path can be inspected.
+  'normal-exit-leftover.mjs': `
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+const [dir, liveMs, descendantPath] = process.argv.slice(2);
+const child = spawn(process.execPath, [descendantPath, dir, liveMs], { stdio: 'ignore' });
+child.unref();
+// Wait until the descendant has actually installed its SIGTERM handler, so the
+// test observes cleanup POLICY rather than a race against Node startup.
+const waitFor = (deadline) => {
+  if (existsSync(dir + '/descendant-ready')) { process.exit(0); }
+  if (Date.now() > deadline) { process.exit(3); }
+  setTimeout(() => waitFor(deadline), 5);
+};
+waitFor(Date.now() + 4000);
+`,
+
+  // Records whether it was asked to stop politely before it was killed.
+  'polite-descendant.mjs': `
+import { writeFileSync } from 'node:fs';
+const [dir, liveMs] = process.argv.slice(2);
+process.on('SIGTERM', () => {
+  writeFileSync(dir + '/descendant-saw-term', 'term');
+  process.exit(0);
+});
+writeFileSync(dir + '/descendant-ready', 'ready');
+setTimeout(() => process.exit(0), Number(liveMs));
 `,
 
   // Sleeps a chosen time, then exits cleanly. Used to prove a later invocation
