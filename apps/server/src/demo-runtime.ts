@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
+  canonicalHash,
   candidateDigest,
   manifestHash,
   validateSnapshot,
@@ -13,7 +14,6 @@ import {
   type RunnerJob,
   type RunnerJobParticipant,
 } from "@cocurrent/contracts";
-import { readAttemptOrdering } from "./attempts.js";
 import { prepareDispatch, readCurrentDispatch, readDispatch } from "./dispatch.js";
 
 /**
@@ -70,15 +70,40 @@ export type ResolveDemoContext = (input: {
   readonly taskId: string;
 }) => Promise<Record<string, unknown>>;
 
-/** Priyanshu projection. Pure; this module stores and gates the result. */
+/**
+ * Identity of the attempt that is CURRENT right now, with the latest admitted
+ * source. `null` when nothing is current or it cannot be resolved: a missing
+ * fact is never fabricated.
+ */
+export interface DemoCurrentIdentity {
+  readonly candidateDigest: string;
+  readonly attemptId: string;
+  readonly ordinal: number;
+  readonly sourcePosition: DemoSourcePosition;
+}
+
+/**
+ * Priyanshu projection. Pure; this module stores and gates the result.
+ *
+ * `sourcePosition` describes the RESULT: it comes from the dispatched job, not
+ * from whatever has been admitted since. `currentIdentity` describes the project
+ * NOW. Conflating the two made a finished old attempt look like the current one
+ * against newer source.
+ */
 export type ProjectDemoStatus = (input: {
   readonly job: RunnerJob;
   readonly attemptId: string;
   readonly ordinal: number;
+  /** The dispatched job's own position. */
   readonly sourcePosition: DemoSourcePosition;
   readonly result: DemoRunnerResult;
-  readonly currentIdentity: { readonly candidateDigest: string; readonly attemptId: string };
+  readonly currentIdentity: DemoCurrentIdentity | null;
   readonly previousStatus?: unknown;
+  /** Bound by C1's wrapper; passed through untouched when supplied. */
+  readonly approvedGraph?: unknown;
+  readonly profile?: unknown;
+  readonly snapshots?: readonly DemoSnapshotInput[];
+  readonly scopes?: unknown;
 }) => Record<string, unknown>;
 
 export interface DemoBinding {
@@ -102,9 +127,13 @@ export interface DemoRuntimeOptions {
   readonly epochId: string;
   readonly baseCommit: string;
   readonly specRevision: number;
+  /** When bound, a capture declaring a different intent revision is refused. */
+  readonly intentRevision?: number;
   /** Exactly the participants a candidate requires. Both must have captured. */
   readonly bindings: readonly DemoBinding[];
   readonly approved: DemoApproved;
+  /** Optional scope facts bound by C1's wrapper; passed through untouched. */
+  readonly scopes?: unknown;
   // Explicitly `| undefined`: the workspace uses exactOptionalPropertyTypes, and
   // a loader that resolved nothing passes undefined rather than omitting the key.
   readonly runDemoCandidate?: RunDemoCandidate | undefined;
@@ -127,6 +156,40 @@ const SESSION_ID = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 
 function problem(code: string, detail: string): BoundaryProblem {
   return { code, detail };
+}
+
+/**
+ * Requirement / contract / check IDs a projection says this result affects.
+ *
+ * Read only from the projection belonging to THIS result. Empty when the
+ * projector is not wired or said nothing — never invented.
+ */
+function affectedIdsOf(projection: Record<string, unknown> | null): readonly string[] {
+  if (projection === null) return [];
+  const direct = projection["affectedIds"];
+  if (Array.isArray(direct)) {
+    // Sorted like the collected branch, so the feed's ordering does not depend
+    // on which shape the projector happened to emit.
+    return direct.filter((v): v is string => typeof v === "string").toSorted();
+  }
+  const collected = new Set<string>();
+  for (const key of ["requirementIds", "contractIds", "checkIds", "acceptanceIds"]) {
+    const value = projection[key];
+    if (Array.isArray(value)) {
+      for (const v of value) if (typeof v === "string") collected.add(v);
+    }
+  }
+  const findings = projection["findings"];
+  if (Array.isArray(findings)) {
+    for (const f of findings) {
+      if (typeof f === "object" && f !== null) {
+        const record = f as Record<string, unknown>;
+        const id = record["stableKey"] ?? record["id"];
+        if (typeof id === "string") collected.add(id);
+      }
+    }
+  }
+  return [...collected].toSorted();
 }
 
 /** sha256 of a file, streamed so a large blob is not held in memory. */
@@ -201,8 +264,15 @@ async function verifyBlobs(
 export class DemoRuntime {
   readonly events = new EventEmitter();
   private readonly options: DemoRuntimeOptions;
-  /** One job at a time. */
-  private running: Promise<unknown> | null = null;
+  /**
+   * Single-worker serialization. Every runCurrent joins the SAME chain, so a
+   * burst of callers can never launch concurrent runners.
+   *
+   * The previous shape awaited `this.running` and then had each waiter start its
+   * own `runCurrentOnce`, so three concurrent callers plus one repeat produced
+   * four runner invocations for one attempt.
+   */
+  private chain: Promise<void> = Promise.resolve();
 
   constructor(options: DemoRuntimeOptions) {
     this.options = options;
@@ -298,6 +368,17 @@ export class DemoRuntime {
     }
     if (m.baseCommit !== this.options.baseCommit) {
       problems.push(problem("BASELINE_MISMATCH", "snapshot baseline is not the demo baseline B"));
+    }
+    if (
+      this.options.intentRevision !== undefined &&
+      m.intentRevision !== this.options.intentRevision
+    ) {
+      problems.push(
+        problem(
+          "INTENT_REVISION_MISMATCH",
+          `snapshot declares intent revision ${String(m.intentRevision)}, not the bound ${String(this.options.intentRevision)}`,
+        ),
+      );
     }
     if (m.specRevision !== this.options.specRevision) {
       problems.push(
@@ -516,15 +597,14 @@ export class DemoRuntime {
    * rather than starting a competing run.
    */
   async runCurrent(): Promise<DemoResult<{ readonly attemptId: string; readonly status: string }>> {
-    if (this.running !== null) {
-      await this.running.catch(() => undefined);
-    }
-    const run = this.runCurrentOnce();
-    this.running = run;
+    const previous = this.chain;
+    const gate = Promise.withResolvers<void>();
+    this.chain = previous.then(() => gate.promise);
+    await previous;
     try {
-      return await run;
+      return await this.runCurrentOnce();
     } finally {
-      this.running = null;
+      gate.resolve();
     }
   }
 
@@ -554,22 +634,117 @@ export class DemoRuntime {
       };
     }
 
-    const selection = await this.latestSelection();
-    if (!selection.ok) return { ok: false, problems: selection.problems };
-
     const { attempt, job } = current.dispatch;
+
+    // An attempt that already has a stored result is TERMINAL. Re-requesting it
+    // returns what was persisted rather than executing it a second time.
+    const existing = await this.storedResult(attempt.attemptId);
+    if (existing !== null) {
+      return { ok: true, attemptId: attempt.attemptId, status: String(existing["status"]) };
+    }
+
+    // The snapshots handed to the runner come from the DISPATCHED JOB, matched on
+    // (sessionId, sequence, manifestHash). Using the latest admitted selection
+    // paired sequence-2 bytes with a sequence-1 job: a newer save may supersede
+    // an old job, but must never substitute bytes under its old identity.
+    const inputs = await this.snapshotsForJob(job);
+    if (!inputs.ok) return { ok: false, problems: inputs.problems };
+
     this.events.emit("running", { attemptId: attempt.attemptId, ordinal: attempt.ordinal });
 
     const result = await runner({
       job,
       attemptId: attempt.attemptId,
-      snapshots: selection.rows.map((r) => ({ manifest: r.manifest, blobsDir: r.blobsDir })),
+      snapshots: inputs.snapshots,
       profile: this.options.approved.profile,
     });
 
     const stored = await this.recordResult(result);
     if (!stored.ok) return { ok: false, problems: stored.problems };
-    return { ok: true, attemptId: attempt.attemptId, status: result.status };
+    return { ok: true, attemptId: attempt.attemptId, status: stored.status };
+  }
+
+  /** The persisted result row for an attempt, or null. */
+  private async storedResult(attemptId: string): Promise<Record<string, unknown> | null> {
+    const res = await this.options.pool.query<Record<string, unknown>>(
+      `SELECT attempt_id, candidate_digest, ordinal, status, result, projection, recorded_at
+         FROM attempt_results WHERE attempt_id = $1`,
+      [attemptId],
+    );
+    return res.rows[0] ?? null;
+  }
+
+  /**
+   * The exact snapshots a job was dispatched against.
+   *
+   * Matched on (sessionId, sequence, manifestHash) from `job.participants`, so
+   * the bytes a runner sees are the bytes the candidate identity was computed
+   * from. An input that is missing, or whose stored manifest hash disagrees, is
+   * REFUSED — never silently replaced by whatever is newest.
+   */
+  async snapshotsForJob(
+    job: RunnerJob,
+  ): Promise<DemoResult<{ readonly snapshots: readonly DemoSnapshotInput[] }>> {
+    const problems: BoundaryProblem[] = [];
+    const snapshots: DemoSnapshotInput[] = [];
+
+    for (const p of job.participants) {
+      const res = await this.options.pool.query<Record<string, unknown>>(
+        `SELECT manifest_hash, manifest, blobs_dir
+           FROM session_snapshots
+          WHERE project_id = $1 AND session_id = $2 AND sequence = $3`,
+        [this.options.projectId, p.sessionId, String(p.sequence)],
+      );
+      const row = res.rows[0];
+      if (row === undefined) {
+        problems.push(
+          problem(
+            "DISPATCHED_SNAPSHOT_UNAVAILABLE",
+            `no admitted snapshot for ${p.sessionId} at sequence ${String(p.sequence)}`,
+          ),
+        );
+        continue;
+      }
+      if (String(row["manifest_hash"]) !== p.manifestHash) {
+        problems.push(
+          problem(
+            "DISPATCHED_SNAPSHOT_MISMATCH",
+            `${p.sessionId} sequence ${String(p.sequence)} is stored as ${String(row["manifest_hash"]).slice(0, 12)}, not the dispatched ${p.manifestHash.slice(0, 12)}`,
+          ),
+        );
+        continue;
+      }
+      snapshots.push({
+        manifest: row["manifest"] as Record<string, unknown>,
+        blobsDir: String(row["blobs_dir"]),
+      });
+    }
+
+    if (problems.length > 0) return { ok: false, problems };
+    return { ok: true, snapshots };
+  }
+
+  /** The source position a JOB describes, taken from the job itself. */
+  private jobSourcePosition(job: RunnerJob): DemoSourcePosition {
+    const sequences: Record<string, number> = {};
+    for (const p of job.participants) sequences[p.sessionId] = p.sequence;
+    return { specRevision: job.specRevision, sequences };
+  }
+
+  /**
+   * Identity of the attempt the project currently regards as current, paired
+   * with the LATEST admitted source. Null when nothing is current or it cannot
+   * be resolved — never fabricated.
+   */
+  private async currentIdentity(): Promise<DemoCurrentIdentity | null> {
+    const current = await readCurrentDispatch(this.options.pool, this.options.projectId);
+    if (!current.ok || current.dispatch === null) return null;
+    return {
+      candidateDigest: current.dispatch.attempt.candidateDigest,
+      attemptId: current.dispatch.attempt.attemptId,
+      ordinal: current.dispatch.attempt.ordinal,
+      sourcePosition: await this.sourcePosition(),
+    };
   }
 
   /**
@@ -580,9 +755,13 @@ export class DemoRuntime {
    * historically — because discarding it would lose real evidence, but it can
    * never become current status: `readStatus` reads the current attempt.
    */
-  async recordResult(
-    result: DemoRunnerResult,
-  ): Promise<DemoResult<{ readonly historical: boolean }>> {
+  async recordResult(result: DemoRunnerResult): Promise<
+    DemoResult<{
+      readonly historical: boolean;
+      readonly status: string;
+      readonly replayed: boolean;
+    }>
+  > {
     if (typeof result !== "object" || result === null) {
       return { ok: false, problems: [problem("NOT_A_RESULT", "runner result must be an object")] };
     }
@@ -612,37 +791,61 @@ export class DemoRuntime {
       };
     }
 
-    const ordering = await readAttemptOrdering(
-      this.options.pool,
-      this.options.projectId,
-      result.attemptId,
-    );
-    const historical =
-      ordering.ok && ordering.ordering !== null
-        ? ordering.ordering.ordinal !== ordering.ordering.currentOrdinal
-        : true;
+    // An attempt records ONE result. An exact replay is idempotent and silent; a
+    // CONTRADICTORY second payload is refused. The previous shape relied on
+    // ON CONFLICT DO NOTHING, which preserved the stored failure but still
+    // returned ok:true and emitted the unpersisted passing result.
+    const already = await this.storedResult(result.attemptId);
+    if (already !== null) {
+      const persisted = already["result"];
+      const same = canonicalHash(persisted as never) === canonicalHash(result as never);
+      if (same) {
+        return {
+          ok: true,
+          historical: await this.isHistorical(dispatch.dispatch.job, result.attemptId),
+          status: String(already["status"]),
+          replayed: true,
+        };
+      }
+      return {
+        ok: false,
+        problems: [
+          problem(
+            "RESULT_ALREADY_RECORDED",
+            `attempt ${result.attemptId} already recorded status ${String(already["status"])}; a contradictory second result is refused`,
+          ),
+        ],
+      };
+    }
+
+    // The RESULT's own source position, taken from the job it was dispatched
+    // against rather than from whatever has been admitted since.
+    const resultPosition = this.jobSourcePosition(dispatch.dispatch.job);
+    const currentIdentity = await this.currentIdentity();
+    const historical = await this.isHistorical(dispatch.dispatch.job, result.attemptId);
 
     let projection: Record<string, unknown> | null = null;
     const project = this.options.projectDemoStatus;
     if (project !== undefined) {
+      const inputs = await this.snapshotsForJob(dispatch.dispatch.job);
       projection = project({
         job: dispatch.dispatch.job,
         attemptId: result.attemptId,
         ordinal: dispatch.dispatch.attempt.ordinal,
-        sourcePosition: await this.sourcePosition(),
+        sourcePosition: resultPosition,
         result,
-        currentIdentity: {
-          candidateDigest: dispatch.dispatch.attempt.candidateDigest,
-          attemptId: result.attemptId,
-        },
+        currentIdentity,
+        approvedGraph: this.options.approved.graph,
+        profile: this.options.approved.profile,
+        ...(inputs.ok ? { snapshots: inputs.snapshots } : {}),
+        ...(this.options.scopes === undefined ? {} : { scopes: this.options.scopes }),
       });
     }
 
     await this.options.pool.query(
       `INSERT INTO attempt_results
          (attempt_id, project_id, candidate_digest, ordinal, status, result, projection)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)
-       ON CONFLICT (attempt_id) DO NOTHING`,
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)`,
       [
         result.attemptId,
         this.options.projectId,
@@ -654,12 +857,37 @@ export class DemoRuntime {
       ],
     );
 
+    // Emit ONLY what was persisted, carrying the RESULT's own identity. The feed
+    // never relabels a historical result with another attempt's identity.
+    const stored = await this.storedResult(result.attemptId);
+    const authoritative = (stored?.["result"] ?? result) as DemoRunnerResult;
+    const status = String(stored?.["status"] ?? result.status);
     this.events.emit("result", {
       attemptId: result.attemptId,
-      status: result.status,
+      candidateDigest: result.candidateDigest,
+      ordinal: dispatch.dispatch.attempt.ordinal,
+      status,
+      checks: authoritative.checks ?? [],
+      sourcePosition: resultPosition,
+      affectedIds: affectedIdsOf(projection),
       historical,
     });
-    return { ok: true, historical };
+    return { ok: true, historical, status, replayed: false };
+  }
+
+  /**
+   * A result is historical when it is not the current attempt, OR when its own
+   * dispatched source has already been superseded by a newer admitted sequence.
+   *
+   * The second half matters even before a replacement attempt is prepared: a
+   * save alone must make the old result noncurrent.
+   */
+  private async isHistorical(job: RunnerJob, attemptId: string): Promise<boolean> {
+    const current = await readCurrentDispatch(this.options.pool, this.options.projectId);
+    if (!current.ok) return true;
+    if (current.dispatch === null || current.dispatch.attempt.attemptId !== attemptId) return true;
+    const latest = await this.sourcePosition();
+    return job.participants.some((p) => (latest.sequences[p.sessionId] ?? 0) > p.sequence);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -732,7 +960,11 @@ export class DemoRuntime {
         stale,
         result: row === undefined ? null : row["result"],
         checks: row === undefined ? [] : ((row["result"] as { checks?: unknown }).checks ?? []),
-        projection: row === undefined ? null : (row["projection"] ?? null),
+        // A stored projection was computed when its attempt WAS current. Once a
+        // newer save arrives it is no longer a statement about now, so it is not
+        // presented as the current projection; it stays visible, labelled.
+        projection: row === undefined || stale ? null : (row["projection"] ?? null),
+        supersededProjection: row !== undefined && stale ? (row["projection"] ?? null) : null,
         historical: history.rows.map((h) => ({
           attemptId: String(h["attempt_id"]),
           ordinal: Number(String(h["ordinal"])),
@@ -778,12 +1010,63 @@ export class DemoRuntime {
         ],
       };
     }
-    const bundle = await resolve({
+    const envelope = await resolve({
       graph: this.options.approved.graph,
       approvedRef: this.options.approved.approvedRef,
       taskId,
     });
-    return { ok: true, context: { sessionId, taskId, ...bundle } };
+
+    // The bridge returns an ENVELOPE, not a bundle. Spreading it into the
+    // response would publish `ok`, `code` and `reasons` as if they were bundle
+    // fields, and would turn a refusal into a successful-looking context.
+    if (typeof envelope !== "object" || envelope === null) {
+      return {
+        ok: false,
+        problems: [problem("BAD_CONTEXT_ENVELOPE", "context bridge did not return an object")],
+      };
+    }
+    const e = envelope as Record<string, unknown>;
+    if (e["ok"] === false) {
+      const reasons = Array.isArray(e["reasons"]) ? (e["reasons"] as unknown[]) : [];
+      return {
+        ok: false,
+        problems: [
+          problem(
+            typeof e["code"] === "string" ? e["code"] : "CONTEXT_REFUSED",
+            reasons.length > 0
+              ? reasons.map((r) => String(r)).join("; ")
+              : "context bridge refused",
+          ),
+        ],
+      };
+    }
+    if (e["ok"] !== true) {
+      return {
+        ok: false,
+        problems: [problem("BAD_CONTEXT_ENVELOPE", "context envelope has no ok discriminator")],
+      };
+    }
+    const bundle = e["bundle"];
+    if (typeof bundle !== "object" || bundle === null || Array.isArray(bundle)) {
+      return {
+        ok: false,
+        problems: [
+          problem("BAD_CONTEXT_ENVELOPE", "successful context envelope carries no bundle"),
+        ],
+      };
+    }
+    if (typeof e["taskId"] === "string" && e["taskId"] !== taskId) {
+      return {
+        ok: false,
+        problems: [
+          problem("CONTEXT_TASK_MISMATCH", `bridge answered for task ${String(e["taskId"])}`),
+        ],
+      };
+    }
+
+    // Only the bundle is published, under the identity the SERVER resolved.
+    // canStart stays a server decision and is not taken from the bridge.
+    return { ok: true, context: { sessionId, taskId, bundle } };
   }
 }
 

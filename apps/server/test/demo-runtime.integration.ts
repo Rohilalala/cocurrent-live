@@ -387,7 +387,13 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
         specRevision: SPEC,
         bindings: BINDINGS,
         approved: APPROVED,
-        resolveDemoContext: async () => ({ renderedContext: "from the real helper" }),
+        // Envelope shape, per C1's integration alignment: the bridge returns
+        // { ok, taskId, bundle }, and only the bundle is published.
+        resolveDemoContext: async () => ({
+          ok: true,
+          taskId: "task.api",
+          bundle: { renderedContext: "from the real helper" },
+        }),
       });
       const wrongSession = await runtime.readContext("session.other", "task.api");
       expect(wrongSession.ok).toBe(false);
@@ -396,7 +402,9 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
 
       const good = await runtime.readContext("session.api", "task.api");
       expect(good.ok).toBe(true);
-      if (good.ok) expect(good.context["renderedContext"]).toBe("from the real helper");
+      if (good.ok) {
+        expect(good.context["bundle"]).toEqual({ renderedContext: "from the real helper" });
+      }
     });
   });
 });

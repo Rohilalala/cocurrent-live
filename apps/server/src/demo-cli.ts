@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { createPool } from "./pool.js";
 import { migrate } from "./migrate.js";
 import { createDemoRuntime, type DemoRuntimeOptions } from "./demo-runtime.js";
@@ -97,8 +98,11 @@ export async function main(): Promise<number> {
   return 0;
 }
 
+// `file://${path}` is wrong for any path containing a space or other character
+// that needs percent-encoding, and this project's own path has spaces, so the
+// entrypoint silently never ran itself. pathToFileURL encodes correctly.
 const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === `file://${process.argv[1]}`;
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
   main()
     .then((code) => {
