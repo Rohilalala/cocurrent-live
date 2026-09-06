@@ -1,0 +1,345 @@
+{
+  "assignment": "server-readiness",
+  "agent": "aditya-1",
+  "branch": "codex/aditya-1-server-check-20260907",
+  "baselineCommit": "b9fbde491f8927f135334353295c22719073d98d",
+  "testedCommit": "54479dee4a12b8a490180196f1616305a32532fd",
+  "finalCommit": "bf9ffd99e934ab37a9f96521715f04c8b24f4321",
+  "pushed": false,
+  "candidateLabel": "integration candidate; a suite pass is component evidence, not server acceptance",
+  "priorWorktreeRecordedUnmodified": {
+    "branch": "agent/aditya/w0",
+    "head": "0f55b3865c5642f92f444f3804869dafd9f3a899",
+    "status": "clean"
+  },
+  "verdict": {
+    "startupAndRecovery": "PASS",
+    "deploymentReadiness": "NOT_READY",
+    "deploymentBlocker": "node dist/index.js serves 501 on every /v1 route and 404 on /demo/*; the working context/status/event surface is a separate Fastify instance started only by demo-cli.ts",
+    "repositoryScale": "unproven; unbounded retention, single in-process job chain, no multi-process guard"
+  },
+  "resources": {
+    "container": "cc-sr-a1-postgres postgres:17.6-alpine --memory=512m 127.0.0.1:15441",
+    "databases": [
+      "cc_sr_a1_base",
+      "cc_sr_a1_integ_01",
+      "cc_sr_a1_start_01",
+      "cc_sr_a1_start_02",
+      "cc_sr_a1_start_03",
+      "cc_sr_a1_start_04",
+      "cc_sr_a1_recovery",
+      "cc_sr_a1_restore"
+    ],
+    "apiPort": 4411,
+    "dbPort": 15441,
+    "toolchain": {
+      "node": "24.20.0",
+      "pnpm": "10.11.0",
+      "docker": "29.5.2"
+    },
+    "dockerMemTotalGiB": 5.79,
+    "preExistingContainersUntouched": 8,
+    "secretStorage": "mode-0600 files under .cocurrent-local/server-readiness/ (git-ignored)"
+  },
+  "targetIdentityVerifiedBeforeDestructive": {
+    "database": "cc_sr_a1_integ_01",
+    "tablesAtVerification": 0,
+    "result": "safe"
+  },
+  "gates": [
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exit": 0,
+      "durationSec": 0.7,
+      "note": "local node_modules; no root file edited"
+    },
+    {
+      "command": "pnpm build",
+      "exit": 0,
+      "durationSec": 3.3
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exit": 0,
+      "tests": 106,
+      "files": 6
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test:integration (baseline)",
+      "exit": 1,
+      "tests": 127,
+      "failed": 2,
+      "note": "two stale context tests, fixed in owned path"
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test:integration (after)",
+      "exit": 0,
+      "tests": 129,
+      "failed": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server typecheck",
+      "exit": 0
+    },
+    {
+      "command": "oxlint --deny-warnings apps/server",
+      "exit": 0
+    },
+    {
+      "command": "prettier --check apps/server/**/*.ts",
+      "exit": 0
+    },
+    {
+      "command": "pnpm lint (root)",
+      "exit": 1,
+      "note": "PRE-EXISTING, not owned: 3 unicorn(no-array-sort) in packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs"
+    },
+    {
+      "command": "pnpm test (root)",
+      "exit": null,
+      "result": "not_run",
+      "note": "includes packages driving Docker; dispatch required inspection before invoking"
+    }
+  ],
+  "cases": {
+    "startup": [
+      {
+        "id": "2.1 unmigrated database",
+        "expected": "healthz 200 (liveness independent), readyz 503 not_ready, migrations ledger absent",
+        "observed": "healthz 200, readyz 503 not_ready, migrations=\"migration ledger absent; run the migration command\"",
+        "pass": true
+      },
+      {
+        "id": "2.2 migrate from empty, then start",
+        "expected": "all 4 migrations applied, readyz 200 ready",
+        "observed": "applied=[0001_projects.sql, 0002_attempts.sql, 0003_runner_jobs.sql, 0004_demo_runtime.sql] latest=0004; readyz 200 ready",
+        "pass": true
+      },
+      {
+        "id": "2.3 repeated startup is idempotent",
+        "expected": "second migrate applies nothing, still ready",
+        "observed": "applied=[]; readyz 200 ready",
+        "pass": true
+      },
+      {
+        "id": "2.4 missing COCURRENT_DATABASE_URL",
+        "expected": "healthz 200, readyz 503, config problem reported, no crash",
+        "observed": "healthz 200, readyz 503 not_ready, config=\"COCURRENT_DATABASE_URL: not set; the coordination store is required before the API is ready\"",
+        "pass": true
+      },
+      {
+        "id": "2.5 unreachable/incorrect database URL",
+        "expected": "readyz 503, database check fails, NO credential or host leak in the detail",
+        "observed": "readyz 503, database=\"error code 28P01\", leaks=false",
+        "pass": true
+      },
+      {
+        "id": "2.6 schema behind the migrations on disk",
+        "expected": "readyz 503, migrations check names the expected head",
+        "observed": "readyz 503 not_ready, migrations=\"3 migration(s) pending; schema at 0001, expected 0004\"",
+        "pass": true
+      },
+      {
+        "id": "2.7 drifted (edited) applied migration",
+        "expected": "readyz 503 with CHECKSUM_MISMATCH, and migrate refuses to run",
+        "observed": "readyz 503, migrations=\"migration history is inconsistent: CHECKSUM_MISMATCH\", migrate refused: migration history is not append-only: 0002_attempts.sql chan",
+        "pass": true
+      },
+      {
+        "id": "2.8 production entrypoint route capability",
+        "expected": "the ordinary server serves ONLY refusals; demo routes are NOT mounted on it",
+        "observed": "{\"POST /v1/snapshots\":\"501 CAPABILITY_MISSING\",\"POST /v1/sessions/heartbeat\":\"501 CAPABILITY_MISSING\",\"GET /v1/events\":\"501 CAPABILITY_MISSING\",\"POST /demo/context\":\"404 NOT_FOUND\",\"GET /demo/status\":\"404 NOT_FOUND\",\"GET /demo/events\":\"404 NOT_FOUND\"}",
+        "pass": true
+      }
+    ],
+    "recovery": [
+      {
+        "id": "3.1 preparation persists across process exit",
+        "expected": "attempt + job + pending row survive a clean child exit; no result yet",
+        "observed": "child exit=0; {\"attempts\":1,\"jobs\":1,\"pending\":1,\"results\":0}",
+        "pass": true
+      },
+      {
+        "id": "3.2 SIGKILL between preparation and execution",
+        "expected": "killed by SIGKILL; prepared work stays pending and is not lost or falsely completed",
+        "observed": "signal=SIGKILL; {\"attempts\":1,\"pending\":1,\"results\":0}",
+        "pass": true
+      },
+      {
+        "id": "3.3 a new process re-reads persisted state and completes the work",
+        "expected": "a fresh process finds the pending dispatch and stores exactly one result",
+        "observed": "child exit=0; results=[{\"attempt_id\":\"att.1444d02883727202e7feb43327d684d3\",\"status\":\"passed\",\"ordinal\":\"1\"}]",
+        "pass": true
+      },
+      {
+        "id": "3.4 SIGKILL between execution and persistence",
+        "expected": "the in-flight result is LOST (not half-written); its attempt stays pending and retryable",
+        "observed": "signal=SIGKILL; attempts without a result=1; still-pending=1",
+        "pass": true
+      },
+      {
+        "id": "3.5 recovery run completes the stranded attempt",
+        "expected": "the stranded attempt now has exactly one stored result; nothing duplicated",
+        "observed": "child exit=0; results=[\"1:passed\",\"2:passed\"]",
+        "pass": true
+      },
+      {
+        "id": "3.6 delayed result from the killed run cannot overwrite the stored one",
+        "expected": "a contradictory late result for that attempt is REFUSED; the stored status is unchanged",
+        "observed": "child says: REFUSED RESULT_ALREADY_RECORDED; stored=[\"1:passed\",\"2:passed\"]",
+        "pass": true
+      },
+      {
+        "id": "3.7 stale-source demotion survives a restart",
+        "expected": "after a newer capture, a fresh process reports the stored result as stale/not current",
+        "observed": "STALE_OK",
+        "pass": true
+      }
+    ],
+    "backupRestore": [
+      {
+        "id": "4.1 persistent data inventory",
+        "expected": "database tables PLUS at least one filesystem path referenced from the database",
+        "observed": "tables={\"attempt_results\":2,\"attempts\":2,\"cocurrent_migrations\":4,\"pending_dispatches\":2,\"project_attempt_cursor\":1,\"projects\":1,\"runner_jobs\":2,\"session_snapshots\":6}; external blob dirs referenced=1",
+        "pass": true
+      },
+      {
+        "id": "4.2 database restore into a SECOND fresh database",
+        "expected": "every table's row count matches the source; original left untouched",
+        "observed": "restored={\"attempt_results\":2,\"attempts\":2,\"cocurrent_migrations\":4,\"pending_dispatches\":2,\"project_attempt_cursor\":1,\"projects\":1,\"runner_jobs\":2,\"session_snapshots\":6} identical=true",
+        "pass": true
+      },
+      {
+        "id": "4.3 a database-only backup is NOT sufficient",
+        "expected": "restored rows reference an external blobs_dir; without those files the referenced bytes are unavailable",
+        "observed": "blobs_dir referenced by restored rows = 1; rows resolvable from DB alone = true; while the directory was moved aside the referenced path did not exist; original restored = true",
+        "pass": true
+      },
+      {
+        "id": "4.4 retention / garbage collection",
+        "expected": "some retention or GC mechanism for accumulating rows and blobs",
+        "observed": "no retention table or job found (0 matched); rows accumulate: {\"attempts\":2,\"results\":2,\"snapshots\":6}; no size cap on session_snapshots.manifest (JSONB) or on the blob directory",
+        "pass": false
+      }
+    ]
+  },
+  "caseCounts": {
+    "startup": {
+      "pass": 8,
+      "fail": 0
+    },
+    "recovery": {
+      "pass": 7,
+      "fail": 0
+    },
+    "backupRestore": {
+      "pass": 3,
+      "absentCapability": 1
+    }
+  },
+  "evidenceKind": {
+    "realHttpDbContainer": [
+      "startup 2.1-2.8",
+      "recovery 3.1-3.7",
+      "backup 4.1-4.3",
+      "live listener on 4411 incl. SIGTERM"
+    ],
+    "injectedSeams": [
+      "runDemoCandidate test doubles in recovery and package suites - labelled, NOT execution evidence"
+    ],
+    "notRun": [
+      "native invocation",
+      "container runner execution",
+      "capture watcher",
+      "Windows/WSL2 portability",
+      "root pnpm test"
+    ]
+  },
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "blocker",
+      "title": "production entrypoint cannot serve product capability",
+      "detail": "/v1/* -> 501 CAPABILITY_MISSING, /demo/* -> 404 on node dist/index.js; working routes live in demo-server.ts started only by demo-cli.ts",
+      "proposedFix": "infra/server-readiness.md section 2: optional demoRuntime input on buildServer, conditional registration behind the existing bearer check; proposed NOT applied (product decision)"
+    },
+    {
+      "id": "F2",
+      "severity": "high",
+      "title": "database-only backup is insufficient",
+      "detail": "session_snapshots.blobs_dir references an external directory pg_dump does not carry; restored rows resolve while their bytes are absent",
+      "proposedFix": "capture database and blob directory together, at the same instant"
+    },
+    {
+      "id": "F3",
+      "severity": "high",
+      "title": "no retention, GC or size caps",
+      "detail": "attempts, attempt_results, session_snapshots and the blob directory grow without bound; JSONB columns uncapped"
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "title": "integration suite leaves its database permanently not-ready",
+      "detail": "migrate.integration.ts's synthetic 0005_appended.sql stays in cocurrent_migrations; a server started against that database reports APPLIED_MISSING_FROM_SOURCE",
+      "proposedFix": "require a fresh database per full integration run, or clean up the fixture"
+    },
+    {
+      "id": "F5",
+      "severity": "medium",
+      "title": "no retry, lease or worker",
+      "detail": "a stranded pending dispatch is only retried because a later call reads it; nothing makes that call unattended"
+    },
+    {
+      "id": "F6",
+      "severity": "medium",
+      "title": "single-process job serialization only",
+      "detail": "runCurrent serializes on an in-process chain; two server processes could execute the same pending dispatch concurrently. NOT TESTED"
+    },
+    {
+      "id": "F7",
+      "severity": "low",
+      "title": "migrations are not applied on boot",
+      "detail": "index.ts never migrates; supervision must order migrate-then-start and nothing enforces it"
+    },
+    {
+      "id": "F8",
+      "severity": "low",
+      "title": "pre-existing root lint failure outside my ownership",
+      "detail": "3 unicorn(no-array-sort) warnings in packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "proposedFix": ".sort( -> .toSorted( at lines 169, 372, 549, or scope root lint to exclude proof/"
+    }
+  ],
+  "fixesApplied": [
+    {
+      "path": "apps/server/test/demo-repairs.integration.ts",
+      "what": "stale context test updated to the current contract (eligibility supplied, flat payload asserted); added two restart-recovery cases"
+    },
+    {
+      "path": "apps/server/test/demo-runtime.integration.ts",
+      "what": "stale context test updated to the current contract"
+    },
+    {
+      "path": "infra/server-readiness.md",
+      "what": "new deployment plan"
+    }
+  ],
+  "selfCorrection": "The two baseline test failures were a consequence of my own earlier decision not to re-run the database suites after the context change. The code path genuinely does no database work; the tests exercise it anyway. 'This path does no I/O' does not imply 'no I/O test covers it.'",
+  "reproducers": {
+    "location": ".cocurrent-local/server-readiness/ (git-ignored, local-only per dispatch)",
+    "files": [
+      "probe-startup.mjs",
+      "probe-recovery.mjs",
+      "recovery-child.mjs",
+      "probe-backup.mjs",
+      "startup-results.json",
+      "recovery-results.json",
+      "backup-results.json"
+    ]
+  },
+  "nextIntegrationAction": [
+    "Decide the deployment unit: apply the wiring patch so index.js serves /demo/* behind its existing bearer check, or declare the launcher the deployment unit and stop calling index.js the server.",
+    "Fix or scope the root lint failure in packages/adapters/proof/cap-01/.",
+    "Make a fresh database per integration run mandatory, or clean up the synthetic 0005 fixture.",
+    "Then retention/GC and a multi-process execution guard before a second server process exists."
+  ]
+}
