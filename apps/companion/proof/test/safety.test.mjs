@@ -123,14 +123,18 @@ describe('R1: a symlinked ancestor is refused, not followed', () => {
     });
   });
 
-  test('a leaf symlink is still only a policy limitation, not a refusal', () => {
+  test('a leaf symlink is a known omission, not an undetermined state', () => {
     withFixture((fixture) => {
       const root = fixture.worktrees.a;
       symlinkSync('alpha.ts', path.join(root, 'src/leaf-link.ts'));
       const overlay = captureOverlay({ root, baseCommit: fixture.baseCommit });
-      assert.equal(overlay.limitations.find((l) => l.path === 'src/leaf-link.ts')?.reason, 'symlink');
+      assert.equal(overlay.unsupported.find((l) => l.path === 'src/leaf-link.ts')?.reason, 'symlink');
+      // Its state IS determined, so the capture is complete...
       assert.deepEqual(overlay.refusals, []);
-      assert.equal(overlay.eligible, true);
+      assert.equal(overlay.complete, true);
+      // ...but it is relevant source the wire object cannot represent, so it is
+      // not eligible. complete and eligible are not synonyms (R4).
+      assert.equal(overlay.eligible, false);
     });
   });
 

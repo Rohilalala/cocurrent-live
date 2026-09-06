@@ -87,8 +87,14 @@ export function createFixture() {
  * Apply the CMP-01 case matrix to worktree A.
  * Each mutation is a deliberate fixture edit made BEFORE the preservation
  * baseline is taken, never during capture.
+ *
+ * @param {{unsupported?: boolean}} [options] Set `unsupported: false` to leave
+ *   out the symlink, oversize and binary cases. Those are relevant source the
+ *   pilot cannot represent, so they make a capture ineligible for wire emission
+ *   by design; a test that needs an emitted Snapshot must use the clean variant
+ *   rather than weakening the eligibility rule.
  */
-export function applyWorktreeACases(root) {
+export function applyWorktreeACases(root, { unsupported = true } = {}) {
   // 1. Committed descendant change: must appear in the overlay even though
   //    `git diff HEAD` would be silent about it.
   write(root, 'src/alpha.ts', 'export const alpha = "committed-descendant";\n');
@@ -111,12 +117,14 @@ export function applyWorktreeACases(root) {
   rmSync(path.join(root, 'docs/note.md'));
   // 7. Executable-mode-only change; bytes identical to B.
   chmodSync(path.join(root, 'scripts/run.sh'), 0o755);
-  // 8. Unsupported: symlink.
-  symlinkSync('src/alpha.ts', path.join(root, 'src/link.ts'));
-  // 9. Unsupported: oversized file (2MB of text).
-  write(root, 'src/big.txt', 'x'.repeat(2 * 1024 * 1024));
-  // 10. Unsupported: binary content.
-  writeFileSync(path.join(root, 'src/blob.bin'), Buffer.from([0x41, 0x00, 0x42, 0x00]));
+  if (unsupported) {
+    // 8. Unsupported: symlink.
+    symlinkSync('src/alpha.ts', path.join(root, 'src/link.ts'));
+    // 9. Unsupported: oversized file (2MB of text).
+    write(root, 'src/big.txt', 'x'.repeat(2 * 1024 * 1024));
+    // 10. Unsupported: binary content.
+    writeFileSync(path.join(root, 'src/blob.bin'), Buffer.from([0x41, 0x00, 0x42, 0x00]));
+  }
   // 11. Ignored paths must never be captured.
   write(root, 'node_modules/pkg/index.mjs', 'module.exports = 1;\n');
   write(root, '.env', 'SECRET_LOOKING_VALUE=must-not-be-captured\n');
@@ -137,6 +145,21 @@ export function applyWorktreeBCases(root) {
   git(root, ['add', 'src/gamma.ts', 'src/only-in-b.ts']);
   git(root, ['commit', '-q', '-m', 'Descendant commit on session/b']);
   return git(root, ['rev-parse', 'HEAD']);
+}
+
+/**
+ * Write two new source files whose names differ only by a BMP versus a non-BMP
+ * character, per snapshot-contract-clarification-01. Code-point order puts
+ * U+FFFD (65533) before U+1F600 (128512); JavaScript's default UTF-16 ordering
+ * compares the leading surrogate 0xD83D (55357) and reverses them.
+ */
+export const UNICODE_BMP_PATH = 'src/order-\uFFFD.ts';
+export const UNICODE_ASTRAL_PATH = 'src/order-\u{1F600}.ts';
+
+export function applyUnicodeOrderingCase(root) {
+  write(root, UNICODE_BMP_PATH, 'export const bmp = true;\n');
+  write(root, UNICODE_ASTRAL_PATH, 'export const astral = true;\n');
+  return [UNICODE_BMP_PATH, UNICODE_ASTRAL_PATH];
 }
 
 export function destroyFixture(fixture) {

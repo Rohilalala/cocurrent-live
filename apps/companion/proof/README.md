@@ -24,18 +24,31 @@ network, no native client. It is not product end-to-end evidence.
 | Only `ENOENT` is a deletion; `EIO`/`EACCES` refuse and mark the capture ineligible | `lib/capture.mjs` |
 | The overlay budget charges only included changed bytes, so an unchanged file costs nothing | `lib/capture.mjs` |
 | An ineligible overlay cannot be turned into a wire snapshot at all | `lib/capture.mjs` |
+| Tracked source turned binary, oversized or a symlink blocks emission instead of vanishing from an eligible manifest | `lib/capture.mjs` |
+| A policy-excluded build artifact still leaves the capture eligible | `lib/capture.mjs` |
+| Paths and canonical keys sort by Unicode code point, not UTF-16 code unit | `lib/capture.mjs` |
 | Output validates against `specs/protocol.schema.json#/$defs/Snapshot`, with a negative control | `validate_snapshot.py` |
 
-## Two skip classes, deliberately not interchangeable
+## Three skip classes, deliberately not interchangeable
 
-`limitations` are deterministic policy refusals — binary, oversize, leaf symlink, submodule, excluded
-build artefacts. We know exactly what was skipped and why, so the capture stays complete and eligible;
-an excluded `dist/` must not condemn an otherwise usable project.
+`excluded` — policy-excluded artifacts outside captured scope: `.env*`, `node_modules/`, `dist/`,
+`coverage/`. Their omission carries no source meaning, so the capture stays complete and eligible. An
+excluded `dist/` must not condemn an otherwise usable project.
 
-`refusals` mean the saved state could not be determined at all — a symlinked or unreadable ancestor, an
-I/O or permission error, a file that changed under us. They make the capture incomplete and ineligible,
-and `buildSnapshot` throws rather than emitting a wire snapshot. Refused required source must never
-become an unqualified green result.
+`unsupported` — relevant source inside captured scope that the pilot cannot represent: binary, oversize,
+symlink, submodule. Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
+to record the omission, and an omitted path is indistinguishable from an unchanged one, so the capture is
+**not eligible** for wire emission. A tracked source file turned binary must not silently keep its old
+baseline meaning.
+
+`refusals` — the saved state could not be determined at all: a symlinked or unreadable ancestor, an I/O or
+permission error, a file that changed under us. Neither complete nor eligible.
+
+`complete` and `eligible` are **not synonyms**. `complete` means the state was determined everywhere we
+looked; `eligible` means a wire Snapshot can carry this capture's full meaning. Never read `complete` as
+verification coverage. `buildSnapshot` throws `overlay_ineligible` for the latter two classes rather than
+emitting a snapshot, and adds no unapproved wire field, encodes no omission as a deletion and never
+touches the sequence.
 
 ## Known remaining race
 

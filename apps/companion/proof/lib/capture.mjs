@@ -6,15 +6,27 @@
 // and a committed change that was later undone in the saved file must NOT
 // appear, because the saved bytes equal B again.
 //
-// Two classes of skipped path are reported separately, because they mean very
-// different things:
-//   limitations - deterministic policy refusals (binary, oversize, symlink,
-//                 submodule, excluded). We know exactly what was skipped and
-//                 why, so the capture is still complete and eligible.
+// Skipped paths fall into THREE classes, because "deterministic" does not mean
+// "irrelevant". Collapsing them is how a changed source file silently keeps its
+// old baseline meaning:
+//   excluded    - policy-excluded artifacts outside captured scope (.env*,
+//                 node_modules/, dist/, coverage/). Their omission carries no
+//                 source meaning, so the capture stays complete and eligible.
+//   unsupported - relevant source inside captured scope that this pilot cannot
+//                 represent (binary, oversize, symlink, submodule). We know it
+//                 was omitted, but the v0.2.0 wire Snapshot has no field to say
+//                 so, and an omitted entry is indistinguishable from unchanged.
+//                 The capture is still COMPLETE (we determined the state) but
+//                 NOT ELIGIBLE for wire emission.
 //   refusals    - we could NOT determine the saved state (a symlinked or
 //                 unreadable ancestor, an I/O or permission error, a file that
-//                 changed under us). The capture is incomplete and ineligible;
-//                 buildSnapshot refuses to turn it into a wire snapshot.
+//                 changed under us). Neither complete nor eligible.
+//
+// `complete` and `eligible` are deliberately separate and are NOT synonyms:
+//   complete = the saved state was determined for every candidate examined.
+//   eligible = a wire Snapshot can carry this capture's full meaning.
+// A binary source file is complete-but-ineligible. Never read `complete` as
+// evidence of verification coverage.
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
@@ -27,10 +39,20 @@ export const DEFAULT_LIMITS = Object.freeze({
   readRetries: 3,
 });
 
-// Deterministic policy refusals: reported, but the capture stays usable.
-export const LIMITATION_REASONS = Object.freeze([
-  'baseline_symlink', 'binary', 'excluded_path', 'file_too_large', 'submodule', 'symlink',
+// Policy-excluded artifacts. Omitting these carries no source meaning.
+export const EXCLUDED_REASONS = Object.freeze(['excluded_path']);
+
+// Relevant source this pilot cannot represent on the wire. Known omission, but
+// an omitted path is indistinguishable from an unchanged one, so these block
+// wire emission until an approved schema can carry them.
+export const UNSUPPORTED_REASONS = Object.freeze([
+  'baseline_symlink', 'binary', 'file_too_large', 'submodule', 'symlink',
 ]);
+
+// Every known omission, excluded plus unsupported. Reported for diagnostics.
+export const LIMITATION_REASONS = Object.freeze(
+  [...EXCLUDED_REASONS, ...UNSUPPORTED_REASONS].sort(),
+);
 
 // Safety refusals: the saved state could not be determined at all.
 export const REFUSAL_REASONS = Object.freeze([
@@ -59,12 +81,37 @@ export class OverlayCapError extends Error {
 }
 
 export class IneligibleOverlayError extends Error {
-  constructor(refusals) {
-    super(`overlay is ineligible for a wire snapshot: ${refusals.map((r) => `${r.path} (${r.reason})`).join(', ')}`);
+  constructor({ unsupported = [], refusals = [] }) {
+    const describe = (list) => list.map((entry) => `${entry.path} (${entry.reason})`).join(', ');
+    const parts = [];
+    if (unsupported.length) parts.push(`unsupported source: ${describe(unsupported)}`);
+    if (refusals.length) parts.push(`refusals: ${describe(refusals)}`);
+    super(`overlay is ineligible for a wire snapshot; ${parts.join('; ')}`);
     this.name = 'IneligibleOverlayError';
     this.code = 'overlay_ineligible';
+    this.unsupported = unsupported;
     this.refusals = refusals;
   }
+}
+
+/**
+ * Unicode code-point ordering, matching Python's string comparison and the
+ * shared canonicalizer. JavaScript's default string comparison uses UTF-16 code
+ * units, so a non-BMP character (a leading surrogate, 0xD800-0xDBFF) sorts
+ * BEFORE U+E000..U+FFFF, which is the opposite of code-point order. Using the
+ * default here would make the companion and the server disagree about manifest
+ * identity for a path containing an astral character.
+ */
+export function compareCodePoints(a, b) {
+  const left = [...a];
+  const right = [...b];
+  const shared = Math.min(left.length, right.length);
+  for (let i = 0; i < shared; i += 1) {
+    const delta = left[i].codePointAt(0) - right[i].codePointAt(0);
+    if (delta !== 0) return delta < 0 ? -1 : 1;
+  }
+  if (left.length === right.length) return 0;
+  return left.length < right.length ? -1 : 1;
 }
 
 export function sha256Hex(buffer) {
@@ -89,7 +136,7 @@ export function canonicalJson(value) {
     return `[${value.map(canonicalJson).join(',')}]`;
   }
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort();
+    const keys = Object.keys(value).sort(compareCodePoints);
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported canonical type: ${typeof value}`);
@@ -282,15 +329,21 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
   const candidates = new Set([...baseline.keys(), ...tracked, ...others]);
 
   const files = [];
-  const limitations = [];
+  const excluded = [];
+  const unsupported = [];
   const refusals = [];
   const ancestorCache = new Map();
   let overlayBytes = 0;
 
-  const limit = (p, reason) => limitations.push({ path: p, reason });
+  // A known omission is only harmless when the path was outside captured scope
+  // by explicit policy. Anything else is relevant source we cannot represent.
+  const limit = (p, reason) => {
+    if (EXCLUDED_REASONS.includes(reason)) excluded.push({ path: p, reason });
+    else unsupported.push({ path: p, reason });
+  };
   const refuse = (p, reason) => refusals.push({ path: p, reason });
 
-  for (const relPath of [...candidates].sort()) {
+  for (const relPath of [...candidates].sort(compareCodePoints)) {
     if (!isSafeRepoPath(relPath)) {
       refuse(relPath, 'unsafe_path');
       continue;
@@ -402,9 +455,13 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     files.push({ path: relPath, operation: 'upsert', sha256: digest, size: read.bytes.length, mode });
   }
 
-  const bySortedPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : (a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0));
+  const bySortedPath = (a, b) => {
+    const byPath = compareCodePoints(a.path, b.path);
+    return byPath !== 0 ? byPath : compareCodePoints(a.reason, b.reason);
+  };
   files.sort(bySortedPath);
-  limitations.sort(bySortedPath);
+  excluded.sort(bySortedPath);
+  unsupported.sort(bySortedPath);
   refusals.sort(bySortedPath);
 
   // Check the ACTUAL included total, not just the running counter.
@@ -416,15 +473,25 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     throw new OverlayCapError(`included changed bytes ${includedBytes} exceed ${limits.maxOverlayBytes}`);
   }
 
+  // complete: the saved state was determined everywhere we looked.
+  // eligible: a v0.2.0 wire Snapshot can carry this capture's full meaning.
+  // Unsupported relevant source is complete-but-ineligible: we know exactly what
+  // was omitted, but the wire object cannot say so, and an omitted path reads as
+  // unchanged to any consumer.
   const complete = refusals.length === 0;
+  const eligible = complete && unsupported.length === 0;
   return {
     baseCommit: resolvedBase,
     files,
-    limitations,
+    excluded,
+    unsupported,
     refusals,
+    // Combined view of every known omission, for diagnostics only. Eligibility
+    // is decided by `unsupported`/`refusals`, never by this list.
+    limitations: [...excluded, ...unsupported].sort(bySortedPath),
     overlayBytes: includedBytes,
     complete,
-    eligible: complete,
+    eligible,
   };
 }
 
@@ -432,10 +499,15 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
  * Build the wire Snapshot for specs/protocol.schema.json#/$defs/Snapshot.
  * manifestHash is the SHA-256 of the canonical snapshot with manifestHash removed.
  *
- * Refuses an ineligible overlay outright, so a capture that could not determine
- * the saved state can never be presented as a complete wire snapshot. The
- * snapshot carries no limitations field: there is no approved schema for one
- * (see the CMP-01 contract request), so nothing is invented here.
+ * Refuses an ineligible overlay outright. That covers two cases: a capture that
+ * could not determine the saved state, AND a capture that omitted relevant
+ * source it cannot represent. The second matters because the v0.2.0 Snapshot has
+ * no field for omissions, so a tracked file turned binary would otherwise vanish
+ * from an apparently complete manifest and leave the runner using stale baseline
+ * text. Refusing to emit is the conservative option until a schema can carry the
+ * omission; see the CMP-01 contract request. Nothing is invented here: no
+ * unapproved wire property is added, no omission is encoded as a deletion, and
+ * the sequence is untouched.
  */
 export function buildSnapshot({
   projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay,
@@ -444,7 +516,10 @@ export function buildSnapshot({
     throw new TypeError('buildSnapshot requires an overlay from captureOverlay');
   }
   if (!overlay.eligible) {
-    throw new IneligibleOverlayError(overlay.refusals ?? []);
+    throw new IneligibleOverlayError({
+      unsupported: overlay.unsupported ?? [],
+      refusals: overlay.refusals ?? [],
+    });
   }
   const body = {
     protocolVersion: '0.2.0',

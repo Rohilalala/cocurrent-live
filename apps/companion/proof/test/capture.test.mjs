@@ -21,6 +21,8 @@ const PROJECT_ID = 'cmp01.fixture';
 const OUT_DIR = path.join(tmpdir(), 'cocurrent-cmp01-out');
 
 let fixture;
+let cleanFixture;
+let cleanOverlay;
 let bindingA;
 let bindingB;
 let overlayA;
@@ -50,11 +52,24 @@ before(() => {
   overlayB = captureOverlay({ root: bindingB.root, baseCommit: fixture.baseCommit });
   stateAfterB = observeParticipantState(bindingB);
 
+  // Wire-emission tests need source the pilot can fully represent. Worktree A
+  // deliberately contains a symlink, an oversize file and a binary file, which
+  // are relevant-but-unsupported source and therefore ineligible for emission by
+  // design. Splitting the fixture keeps the safety rule intact instead of
+  // loosening it to let the emission tests pass.
+  cleanFixture = createFixture();
+  applyWorktreeACases(cleanFixture.worktrees.a, { unsupported: false });
+  cleanOverlay = captureOverlay({
+    root: cleanFixture.worktrees.a,
+    baseCommit: cleanFixture.baseCommit,
+  });
+
   mkdirSync(OUT_DIR, { recursive: true });
 });
 
 after(() => {
   if (fixture) destroyFixture(fixture);
+  if (cleanFixture) destroyFixture(cleanFixture);
 });
 
 describe('worktree identity (gate G09, milestone scope)', () => {
@@ -146,7 +161,7 @@ describe('baseline-relative overlay (gate G08, milestone scope)', () => {
   });
 
   test('policy-refused inputs are reported explicitly, never silently omitted', () => {
-    const reasons = new Map(overlayA.limitations.map((u) => [u.path, u.reason]));
+    const reasons = new Map(overlayA.unsupported.map((u) => [u.path, u.reason]));
     assert.equal(reasons.get('src/link.ts'), 'symlink');
     assert.equal(reasons.get('src/big.txt'), 'file_too_large');
     assert.equal(reasons.get('src/blob.bin'), 'binary');
@@ -155,14 +170,24 @@ describe('baseline-relative overlay (gate G08, milestone scope)', () => {
     }
   });
 
-  test('a policy-limited overlay stays complete and eligible', () => {
+  test('unsupported relevant source is complete but NOT eligible', () => {
     // Worktree A contains a leaf symlink, an oversize file and a binary file.
-    // Those are deterministic policy refusals, not unknowns, so the capture is
-    // still usable: excluded build artefacts must not condemn a whole project.
-    assert.ok(overlayA.limitations.length > 0);
+    // Their state is known, so the capture is complete; but the v0.2.0 Snapshot
+    // has no field to say they were omitted, so it cannot carry this capture's
+    // meaning and must not be emitted.
+    assert.ok(overlayA.unsupported.length > 0);
     assert.deepEqual(overlayA.refusals, []);
-    assert.equal(overlayA.complete, true);
-    assert.equal(overlayA.eligible, true);
+    assert.equal(overlayA.complete, true, 'state was determined for every candidate');
+    assert.equal(overlayA.eligible, false, 'omitted source cannot be represented on the wire');
+  });
+
+  test('policy-excluded artifacts alone leave a capture eligible', () => {
+    // The clean variant still excludes .env.local and dist/, and stays usable:
+    // an excluded build artefact must not condemn an otherwise useful capture.
+    assert.ok(cleanOverlay.excluded.length > 0);
+    assert.deepEqual(cleanOverlay.unsupported, []);
+    assert.deepEqual(cleanOverlay.refusals, []);
+    assert.equal(cleanOverlay.eligible, true);
   });
 
   test('gitignored paths never become capture candidates', () => {
@@ -175,9 +200,7 @@ describe('baseline-relative overlay (gate G08, milestone scope)', () => {
   test('baseline-TRACKED excluded paths are refused by the hard filter', () => {
     // .gitignore cannot protect a path that is already tracked in B, so the
     // capture filter must refuse it. Both a modification and a deletion.
-    const excluded = new Set(
-      overlayA.limitations.filter((l) => l.reason === 'excluded_path').map((l) => l.path),
-    );
+    const excluded = new Set(overlayA.excluded.map((l) => l.path));
     assert.ok(excluded.has('.env.local'), '.env.local must be reported as excluded');
     assert.ok(excluded.has('dist/generated.js'), 'dist/ must be reported as excluded');
     assert.equal(byPath(overlayA).has('.env.local'), false);
@@ -270,8 +293,8 @@ describe('manifest identity and canonical hashing', () => {
   });
 
   test('manifestHash is stable, excludes itself, and changes with content', () => {
-    const snapshot = buildSnapshot({ ...ids, overlay: overlayA });
-    const again = buildSnapshot({ ...ids, overlay: overlayA });
+    const snapshot = buildSnapshot({ ...ids, overlay: cleanOverlay });
+    const again = buildSnapshot({ ...ids, overlay: cleanOverlay });
     assert.equal(snapshot.manifestHash, again.manifestHash);
     assert.match(snapshot.manifestHash, /^[a-f0-9]{64}$/);
 
@@ -281,21 +304,24 @@ describe('manifest identity and canonical hashing', () => {
     const mutated = buildSnapshot({
       ...ids,
       overlay: {
-        ...overlayA,
-        files: [...overlayA.files.slice(1), { ...overlayA.files[0], size: overlayA.files[0].size + 1 }],
+        ...cleanOverlay,
+        files: [
+          ...cleanOverlay.files.slice(1),
+          { ...cleanOverlay.files[0], size: cleanOverlay.files[0].size + 1 },
+        ],
       },
     });
     assert.notEqual(mutated.manifestHash, snapshot.manifestHash);
   });
 
   test('the two worktrees produce different manifest hashes', () => {
-    const a = buildSnapshot({ ...ids, sessionId: 'session.a', overlay: overlayA });
+    const a = buildSnapshot({ ...ids, sessionId: 'session.a', overlay: cleanOverlay });
     const b = buildSnapshot({ ...ids, sessionId: 'session.b', overlay: overlayB });
     assert.notEqual(a.manifestHash, b.manifestHash);
   });
 
   test('emits both snapshots for external schema validation', () => {
-    for (const [sessionId, overlay] of [['session.a', overlayA], ['session.b', overlayB]]) {
+    for (const [sessionId, overlay] of [['session.a', cleanOverlay], ['session.b', overlayB]]) {
       const snapshot = buildSnapshot({ ...ids, sessionId, overlay });
       writeFileSync(path.join(OUT_DIR, `${sessionId}.snapshot.json`), `${JSON.stringify(snapshot, null, 2)}\n`);
     }
