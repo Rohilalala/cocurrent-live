@@ -1,5 +1,8 @@
 # Aayush durable memory
 
+## Current assignment (2026-09-06)
+Reporting to **Coordinator 3** for bounded demo-diagnostic work; C1 keeps shared contracts, root integration and the demo launcher, C2 keeps companion/runner/adapters. Branch stays `agent/aayush/w0`. Latest tested commit `87127e9a8de6429dd7ef9cdc96ba19e9d6e5d37c` (unknown-field refusals report no location). Next action: stop and await review; do not start another workstream.
+
 Status: shared-baseline ADOPTION done at ef3e086 (composite-verified against shared 8a2565a). Earlier: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
@@ -94,6 +97,29 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - CLI `packages/context/src/cli.ts` (only filesystem module): `node packages/context/dist/cli.js <graph.json> <approved-ref.json> <taskId>`; stdout JSON, stderr diagnostics, exit 0/1/2.
 - Bootstrap pair: `fixtures/graphs/impact-base.json` + `fixtures/graphs/demo-approved-ref.json` (specRevision 1, graphHash ad12f39c…, deliberately != baseRevision 0).
 - Suite is 99 tests. C1 owns HTTP/native glue and root tsconfig/lockfile integration; branch stays `agent/aayush/w0`.
+
+## Demo bridge boundary fix (2026-09-06), tested at `b805e26d088458aa841cd9bb4f23b82c0c5bdf12`
+- Defect at `0154a1d`: `resolveDemoContext` read `graph.nodes` (via `taskProblem`) BEFORE any validation, so null/{}/nodes-null/nodes-non-array/null-entry/string threw TypeError. All six reproduced.
+- Fix: `parseProposal` (existing structural validator, no new one) runs first → typed `INVALID_GRAPH` with diagnostics capped at 10. Precedence: bad graph beats bad ref; well-shaped graph keeps NOT_A_DEMO_TASK / UNKNOWN_TASK_ID / NOT_A_TASK. Malformed-document text never enters reasons (injection test).
+- CLI wraps the call: unexpected throw → bounded JSON + stderr line + exit 1. Bad invocation / unreadable file = exit 2.
+- Export shapes unchanged: `{ok:true,taskId,bundle}` / `{ok:false,code,reasons,bundle?}`. No canStart in this package.
+- Coordinator demo graph committed as `fixtures/graphs/demo-pilot.json` + `demo-pilot-approved-ref.json` (TEST-ONLY authority, hash `af5c0639…` reproduced independently). Both tasks: mandatory = ac.email, ac.manual, check.email, con.lead, ctr.email, req.email + own task/component; no counterpart; prerequisites and deferred empty; ac.manual manual with `verified by: NONE`; paths src/producer.ts and src/consumer.ts.
+- Suite is 101 tests.
+
+## Bounded demo diagnostics (2026-09-06), tested at `fca076713a0ba88a2e820f4109de0b37bf57da2b`
+- Defect at `b805e26`: refusals were count-bounded but not byte-bounded, and `parseProposal` diagnostics reflected document text (unknown key name in message+path; rejected `schemaVersion` value). Reproduced on Node 24.20.0: 189 / 197 bytes with marker present, 100161 / 200141 bytes for 100k inputs, CLI stdout 200192 bytes.
+- Fix (demo/CLI boundary only, no new validator): local renderer keeps the real code, uses FIXED message text per code, and renders only schema field names / indices in the location — an unknown key becomes `<parent>/<unknown-field>`; path capped 120 chars; reasons capped 10; serialized refusal trimmed to <= `MAX_REFUSAL_BYTES` (8192).
+- After: 146 / 147 / 146 / 147 bytes, marker absent, no long-value echo; ten-diagnostic case 1127 bytes; CLI stdout 198 / 197 bytes, stderr 45 / 46 bytes, exit 1.
+- CLI: unreadable/unparseable file → ONE fixed line, exit 2, no stdout, no parser message, no stack; missing args exit 2; unexpected throw uses fixed text (never `error.message`); every stderr line <= 1024 bytes.
+- Successful bundles are NEVER truncated by the ceiling (asserted equal to `buildContext`).
+- Suite 104 tests, including offline CLI subprocess tests in a private temp dir (skipped if `dist` is absent — build before test).
+
+## Unknown-field location omitted (2026-09-07), tested at `87127e9a8de6429dd7ef9cdc96ba19e9d6e5d37c`
+- Residual leak at `fca0767`: `shape.ts` appends the document's own key to the diagnostic path, so a key with '/' split into segments that looked like schema fields. `IGNORE/PREVIOUS/INSTRUCTIONS` → 163 bytes / `/IGNORE/PREVIOUS/<unknown-field>`; on `nodes[0]` → 171 bytes; CLI stdout 214 bytes. `nodes/0/schemaVersion/Injected` produced a parent path that never existed.
+- LESSON: identifier syntax does NOT make a path segment a trusted location. A field-name allowlist alone can mislabel a fake parent as trusted.
+- Fix: `SHAPE_UNKNOWN_FIELD` → fixed `an unknown field is present at <location omitted>`; no path parsing. Other structural codes keep their trusted schema location (asserted, e.g. `a field has the wrong type at /nodes`).
+- After: all three shapes 149 compact bytes, no leaked fragment; CLI 200 stdout / 45 stderr bytes, exit 1.
+- Suite 106 tests, none skipped (build runs before test so the CLI subprocess tests execute).
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

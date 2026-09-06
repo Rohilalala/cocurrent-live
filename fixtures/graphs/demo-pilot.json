@@ -1,0 +1,161 @@
+{
+  "schemaVersion": "0.2.0",
+  "projectId": "proj.pilot",
+  "baseRevision": 0,
+  "sources": [
+    {
+      "id": "src-account",
+      "path": "demo/account-demo.md",
+      "sha256": "2154a9fb2b3798189dbe9a294101e9ebd574a771f3f49ef54d3749accfb85d4a"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "req.email",
+      "kind": "requirement",
+      "title": "Update email",
+      "description": "Build the producer/consumer email fixture against one shared response contract; no deployed account application is claimed.",
+      "sourceRefs": ["src-account#REQ-EMAIL"],
+      "paths": [],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "cmp.ui",
+      "kind": "component",
+      "title": "Account UI",
+      "description": "Render the agreed response into the trusted scenario vocabulary.",
+      "sourceRefs": ["src-account#ARCH-ACCOUNT", "src-account#FIXTURE-DETAILS"],
+      "paths": ["src/consumer.ts"],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "cmp.api",
+      "kind": "component",
+      "title": "Account API",
+      "description": "Validate an email input and return the agreed response in the fixture.",
+      "sourceRefs": ["src-account#ARCH-ACCOUNT", "src-account#FIXTURE-DETAILS"],
+      "paths": ["src/producer.ts"],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "ctr.email",
+      "kind": "contract",
+      "title": "Email update contract",
+      "description": "PATCH /account/email",
+      "sourceRefs": ["src-account#ARCH-ACCOUNT", "src-account#FIXTURE-DETAILS"],
+      "paths": ["src/consumer.ts", "src/producer.ts"],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "Logical PATCH /account/email; request {email:string}; 200 {userId:string,email:string}; 422 {code:\"INVALID_EMAIL\",field:\"email\"}. This fixture does not implement HTTP, authentication or persistence.",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "con.lead",
+      "kind": "constraint",
+      "title": "Contract approval",
+      "description": "Only the designated lead approves shared contract changes.",
+      "sourceRefs": ["src-account#ARCH-ACCOUNT"],
+      "paths": [],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "task.ui",
+      "kind": "task",
+      "title": "Build account UI",
+      "description": "Implement renderAccountEmail in src/consumer.ts against ctr.email.",
+      "sourceRefs": ["src-account#REQ-EMAIL"],
+      "paths": ["src/consumer.ts"],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "task.api",
+      "kind": "task",
+      "title": "Build account endpoint",
+      "description": "Implement updateEmail in src/producer.ts against ctr.email.",
+      "sourceRefs": ["src-account#REQ-EMAIL"],
+      "paths": ["src/producer.ts"],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "ac.email",
+      "kind": "acceptance",
+      "title": "Valid email flow",
+      "description": "Test client and server together.",
+      "sourceRefs": ["src-account#AC-EMAIL"],
+      "paths": [],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "automated",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": "Valid user@example.com: status 200, required response fields, exact output Email updated to user@example.com. Invalid email: status 422 and exact output Invalid email; the field stays editable. No browser behavior is tested."
+      }
+    },
+    {
+      "id": "check.email",
+      "kind": "check",
+      "title": "Email integration check",
+      "description": "Execute trusted fixture profile.",
+      "sourceRefs": ["src-account#REQ-EMAIL", "src-account#FIXTURE-DETAILS"],
+      "paths": [],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "automated",
+      "details": { "contractText": "", "checkProfileId": "profile.demo.email", "acceptanceText": "" }
+    },
+    {
+      "id": "ac.manual",
+      "kind": "acceptance",
+      "title": "Unverified application behavior",
+      "description": "Authentication, persistence, audit, HTTP and browser interaction remain unverified and outside the demo.",
+      "sourceRefs": ["src-account#MANUAL-LIMITS"],
+      "paths": [],
+      "tags": ["account"],
+      "priority": "must",
+      "verification": "manual",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": "No claim about authentication, durable storage, audit, focus or interactive browser behavior may follow from check.email."
+      }
+    }
+  ],
+  "edges": [
+    { "from": "task.ui", "type": "implements", "to": "req.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "task.api", "type": "implements", "to": "req.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "task.ui", "type": "affects", "to": "cmp.ui", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "task.api", "type": "affects", "to": "cmp.api", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "cmp.ui", "type": "consumes", "to": "ctr.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "cmp.api", "type": "provides", "to": "ctr.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "ctr.email", "type": "governed_by", "to": "con.lead", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "req.email", "type": "accepted_by", "to": "ac.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "ac.email", "type": "verified_by", "to": "check.email", "rationale": "Explicit mapping from the account PRD and architecture.", "sourceRefs": ["src-account#ARCH-ACCOUNT"] },
+    { "from": "req.email", "type": "accepted_by", "to": "ac.manual", "rationale": "Keep untested application behavior visible alongside the executable fixture.", "sourceRefs": ["src-account#MANUAL-LIMITS"] }
+  ],
+  "retiredIds": [],
+  "openQuestions": [],
+  "assumptions": []
+}
