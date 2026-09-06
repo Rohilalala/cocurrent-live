@@ -8,7 +8,7 @@ Owner: Aditya 2 (RUN-01..03). See docs/VERIFICATION.md and docs/SECURITY.md.
 | Stage | State |
 |---|---|
 | Private assembly of participant snapshots (RUN-01, first milestone) | Proved in `proof/`, see below |
-| identical-change / delete-modify / three-participant ancestry (RUN-01) | Not started |
+| identical-change / delete-modify / three-participant ancestry (RUN-01) | Proved in `proof/` |
 | Constrained Docker job execution, trusted harness entrypoint (RUN-02) | Not started |
 | Cancellation, supersede, network isolation, resource measurement (RUN-03) | Not started |
 

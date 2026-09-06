@@ -11,6 +11,7 @@ import {
   assemble, createPrivateStore, importBaseline, listTree, readAssembled,
   validatePath, validateSnapshot, writeSnapshotCommit,
 } from './assembly.mjs';
+import { gitText } from './git.mjs';
 import { candidateIdentity, manifestHash } from './candidate.mjs';
 import {
   applyWorking, captureOverlay, commitOnBranch, createParticipantRepo, participantState,
@@ -140,8 +141,10 @@ test('assembly never touches participant HEAD, refs, reflog, index bytes or file
 });
 
 test('unsafe overlay input is rejected before any Git write', () => {
-  for (const bad of ['/etc/passwd', '../escape.ts', 'a/../../b.ts', 'a\\b.ts', 'a\0b', '.git/config', '']) {
-    assert.throws(() => validatePath(bad), /path|rejected|segment/i, `should reject ${JSON.stringify(bad)}`);
+  const unsafePaths = ['/etc/passwd', '../escape.ts', 'a/../../b.ts', 'a\\b.ts', 'a\0b', '.git/config', '',
+    'a\tb.ts', 'a\nb.ts', '-oProxyCommand', 'a//b.ts', './a.ts'];
+  for (const bad of unsafePaths) {
+    assert.throws(() => validatePath(bad), /path|rejected|segment|character/i, `should reject ${JSON.stringify(bad)}`);
   }
   const snapshot = {
     protocolVersion: '0.2.0', projectId: 'p', sessionId: 'session.ui', epochId: 'epoch.1',
@@ -172,4 +175,136 @@ test('candidate identity binds every declared input', () => {
     assert.notEqual(candidateIdentity(changed).digest, id.digest, `${key} must change candidate identity`);
   }
   assert.throws(() => candidateIdentity({ ...base, epochId: undefined }), /missing: epochId/);
+});
+
+// --- Extended RUN-01 assembly cases -----------------------------------------
+
+/** Same as scenario(), with a third participant clone. */
+function scenario3() {
+  const s = scenario();
+  const res = spawnSync('git', ['clone', '-q', path.join(s.scratch, 'origin'), path.join(s.scratch, 'ws-docs')],
+    { timeout: 20_000 });
+  if (res.status !== 0) throw new Error(`clone failed: ${res.stderr}`);
+  return { ...s, docs: path.join(s.scratch, 'ws-docs') };
+}
+
+test('identical changes from two participants deduplicate into one clean tree', () => {
+  const s = scenario();
+  try {
+    const identical = 'export const accountEmail = "agreed";\n';
+    commitOnBranch(s.ui, 'agent/ui', { 'apps/frontend/account.ts': identical }, 'ui');
+    commitOnBranch(s.api, 'agent/api', { 'apps/frontend/account.ts': identical }, 'api');
+
+    const overlays = [
+      capture(s.ui, 'session.ui', s.baseCommit, 1),
+      capture(s.api, 'session.api', s.baseCommit, 1),
+    ];
+    // Same content on both sides means the same sha256 and the same blob.
+    assert.equal(overlays[0].snapshot.files[0].sha256, overlays[1].snapshot.files[0].sha256);
+
+    const { store, result } = runAssembly(s.scratch, s.baseCommit, s.ui, overlays);
+    assert.equal(result.status, 'assembled');
+    assert.equal(readAssembled(store, result.tree, 'apps/frontend/account.ts').toString(), identical);
+    assert.equal(listTree(store, result.tree).length, 3);
+  } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+});
+
+test('delete against modify of the same file is a real conflict', () => {
+  const s = scenario();
+  try {
+    applyWorking(s.ui, { 'apps/backend/account.ts': null });
+    commitOnBranch(s.api, 'agent/api', {
+      'apps/backend/account.ts': 'export function account() {\n  return { id: 2 };\n}\n',
+    }, 'api keeps and edits the file');
+
+    const overlays = [
+      capture(s.ui, 'session.ui', s.baseCommit, 1),
+      capture(s.api, 'session.api', s.baseCommit, 1),
+    ];
+    assert.deepEqual(overlays[0].snapshot.files,
+      [{ path: 'apps/backend/account.ts', operation: 'delete', sha256: null, size: 0, mode: '100644' }]);
+
+    const { result } = runAssembly(s.scratch, s.baseCommit, s.ui, overlays);
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.tree, undefined);
+    assert.deepEqual(result.conflicts, ['apps/backend/account.ts']);
+    assert.ok(result.messages.some((m) => /CONFLICT \(modify\/delete\)/.test(m.message)),
+      `expected a modify/delete conflict, got ${JSON.stringify(result.messages)}`);
+  } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+});
+
+test('a deletion on one side survives assembly with a disjoint change on the other', () => {
+  const s = scenario();
+  try {
+    applyWorking(s.ui, { 'README.md': null });
+    commitOnBranch(s.api, 'agent/api', {
+      'apps/backend/account.ts': 'export function account() {\n  return { id: 2 };\n}\n',
+    }, 'api');
+
+    const overlays = [
+      capture(s.ui, 'session.ui', s.baseCommit, 1),
+      capture(s.api, 'session.api', s.baseCommit, 1),
+    ];
+    const { store, result } = runAssembly(s.scratch, s.baseCommit, s.ui, overlays);
+    assert.equal(result.status, 'assembled');
+    assert.deepEqual(listTree(store, result.tree).map((l) => l.split('\t')[1]),
+      ['apps/backend/account.ts', 'apps/frontend/account.ts']);
+    assert.throws(() => readAssembled(store, result.tree, 'README.md'), /exited/);
+  } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+});
+
+test('three disjoint participants all survive the aggregate ancestry', () => {
+  const s = scenario3();
+  try {
+    commitOnBranch(s.ui, 'agent/ui', { 'apps/frontend/account.ts': 'export const accountEmail = "ui";\n' }, 'ui');
+    commitOnBranch(s.api, 'agent/api', {
+      'apps/backend/account.ts': 'export function account() {\n  return { id: 2 };\n}\n',
+    }, 'api');
+    applyWorking(s.docs, { 'README.md': '# fixture\ndocs change\n' });
+
+    const overlays = [
+      capture(s.docs, 'session.docs', s.baseCommit, 1),
+      capture(s.ui, 'session.ui', s.baseCommit, 1),
+      capture(s.api, 'session.api', s.baseCommit, 1),
+    ];
+    const { store, commits, result } = runAssembly(s.scratch, s.baseCommit, s.ui, overlays);
+    assert.equal(result.status, 'assembled');
+    assert.deepEqual(result.order, ['session.api', 'session.docs', 'session.ui']);
+    assert.equal(readAssembled(store, result.tree, 'apps/frontend/account.ts').toString(),
+      'export const accountEmail = "ui";\n');
+    assert.equal(readAssembled(store, result.tree, 'apps/backend/account.ts').toString(),
+      'export function account() {\n  return { id: 2 };\n}\n');
+    assert.equal(readAssembled(store, result.tree, 'README.md').toString(), '# fixture\ndocs change\n');
+    // The aggregate keeps every synthetic commit, and the baseline, as ancestors.
+    const ancestry = gitText(store, ['rev-list', result.commit]).split('\n');
+    for (const c of commits) {
+      assert.ok(ancestry.includes(c.commit), `${c.sessionId} commit must remain an ancestor`);
+    }
+    assert.ok(ancestry.includes(s.baseCommit), 'baseline must remain an ancestor');
+  } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+});
+
+test('a conflict between the first and last participant is not masked by ordering', () => {
+  const s = scenario3();
+  try {
+    // session.a and session.c touch the same line; session.b in the middle is disjoint.
+    commitOnBranch(s.ui, 'agent/a', {
+      'apps/backend/account.ts': 'export function account() {\n  return { id: 10 };\n}\n',
+    }, 'a');
+    commitOnBranch(s.api, 'agent/c', {
+      'apps/backend/account.ts': 'export function account() {\n  return { id: 30 };\n}\n',
+    }, 'c');
+    applyWorking(s.docs, { 'README.md': '# fixture\nb\n' });
+
+    const overlays = [
+      capture(s.ui, 'session.a', s.baseCommit, 1),
+      capture(s.docs, 'session.b', s.baseCommit, 1),
+      capture(s.api, 'session.c', s.baseCommit, 1),
+    ];
+    const { result } = runAssembly(s.scratch, s.baseCommit, s.ui, overlays);
+    assert.equal(result.status, 'conflict');
+    assert.equal(result.failedAt, 'session.c');
+    assert.deepEqual(result.mergedSoFar, ['session.a', 'session.b']);
+    assert.deepEqual(result.conflicts, ['apps/backend/account.ts']);
+  } finally { rmSync(s.scratch, { recursive: true, force: true }); }
 });

@@ -21,7 +21,9 @@ const MAX_BLOB_BYTES = 1 << 20; // pilot cap, docs/SNAPSHOTS.md
 /** Reject anything that is not a safe, relative, POSIX project path. */
 export function validatePath(p) {
   if (typeof p !== 'string' || p.length === 0) throw new TypeError('path must be a non-empty string');
-  if (p.includes('\0')) throw new TypeError(`path contains NUL: ${JSON.stringify(p)}`);
+  // Control characters are rejected outright: they break the `update-index
+  // --index-info` record format and have no place in a project source path.
+  if (/[\u0000-\u001f\u007f]/.test(p)) throw new TypeError(`path contains a control character: ${JSON.stringify(p)}`);
   if (p.includes('\\')) throw new TypeError(`path contains backslash: ${p}`);
   if (p.startsWith('/')) throw new TypeError(`absolute path rejected: ${p}`);
   if (p.startsWith('-')) throw new TypeError(`option-like path rejected: ${p}`);
@@ -110,14 +112,16 @@ export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
   }
   const opts = { indexFile };
   git(store, ['read-tree', base], opts);
-  for (const file of snapshot.files) {
-    if (file.operation === 'delete') {
-      git(store, ['update-index', '--force-remove', '--', file.path], opts);
-      continue;
-    }
+  // One batched `--index-info` write. `--force-remove` and `--cacheinfo` both
+  // demand a work tree, which a private bare object store deliberately has not.
+  const records = snapshot.files.map((file) => {
+    if (file.operation === 'delete') return `0 ${'0'.repeat(40)}\t${file.path}`;
     const oid = gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'],
       { ...opts, input: blobs.get(file.sha256) });
-    git(store, ['update-index', '--add', '--cacheinfo', `${file.mode},${oid},${file.path}`], opts);
+    return `${file.mode} ${oid} 0\t${file.path}`;
+  });
+  if (records.length > 0) {
+    git(store, ['update-index', '--index-info'], { ...opts, input: `${records.join('\n')}\n` });
   }
   const tree = gitText(store, ['write-tree'], opts);
   const commit = gitText(store, ['commit-tree', tree, '-p', base], {
