@@ -44,7 +44,20 @@ export function main(argv: readonly string[]): number {
   // own baseRevision. This CLI only forwards it; buildContext validates it.
   const approvedRef = readJson(refPath, 'approved reference') as ApprovedSpecRef;
 
-  const resolution = resolveDemoContext({ graph, approvedRef, taskId });
+  let resolution;
+  try {
+    resolution = resolveDemoContext({ graph, approvedRef, taskId });
+  } catch (error) {
+    // Defence in depth: the helper refuses malformed input rather than
+    // throwing, so reaching here is a defect. Report it bounded, never as an
+    // uncaught stack dump.
+    const message = (error as Error).message.slice(0, 200);
+    process.stdout.write(
+      `${JSON.stringify({ ok: false, code: 'UNEXPECTED_ERROR', reasons: [{ code: 'UNEXPECTED_ERROR', message, ids: [] }] }, null, 2)}\n`,
+    );
+    process.stderr.write(`refused (UNEXPECTED_ERROR): ${message}\n`);
+    return 1;
+  }
   process.stdout.write(`${JSON.stringify(resolution, null, 2)}\n`);
   if (resolution.ok) {
     process.stderr.write(

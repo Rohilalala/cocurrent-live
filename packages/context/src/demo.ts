@@ -11,6 +11,7 @@
  * succeeded against a server-supplied approved reference — nothing more.
  */
 import { buildContext, ContextInputError } from './approved.js';
+import { parseProposal } from './shape.js';
 import type {
   ApprovedSpecRef,
   BlockedReason,
@@ -20,6 +21,9 @@ import type {
   Intent,
   RequirementsGraph,
 } from './types.js';
+
+/** Refusal payloads stay bounded; a malformed document can carry many defects. */
+const MAX_REPORTED_DIAGNOSTICS = 10;
 
 /** The two tasks the demo drives. Fixed on purpose; nothing here discovers tasks. */
 export const DEMO_TASK_IDS = ['task.api', 'task.ui'] as const;
@@ -89,6 +93,25 @@ function taskProblem(graph: RequirementsGraph, taskId: string): BlockedReason | 
  *   bundle, whose `renderedContext` is empty, so no graph text escapes.
  */
 export function resolveDemoContext(input: ResolveDemoContextInput): DemoResolution {
+  // The CLI and the server parse arbitrary JSON, so the graph is untrusted here
+  // even though the type says otherwise. Structure is checked FIRST, with the
+  // package's existing structural validator rather than a second one, because
+  // the task lookup below reads graph.nodes and would otherwise throw a
+  // TypeError instead of returning the promised INVALID_GRAPH refusal.
+  // Diagnostics are field-level and bounded; graph prose never enters them.
+  const shape = parseProposal(input.graph);
+  if (!shape.graph) {
+    return {
+      ok: false,
+      code: 'INVALID_GRAPH',
+      reasons: shape.diagnostics.slice(0, MAX_REPORTED_DIAGNOSTICS).map((diagnostic) => ({
+        code: diagnostic.code,
+        message: `${diagnostic.message} (${diagnostic.path || '(root)'})`,
+        ids: diagnostic.ids,
+      })),
+    };
+  }
+
   const problem = taskProblem(input.graph, input.taskId);
   if (problem) return { ok: false, code: 'INVALID_TASK', reasons: [problem] };
 
