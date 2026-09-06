@@ -21,6 +21,7 @@ import {
   orderParticipants,
   runnerJobProblems,
   snapshotAgreesWithJob,
+  snapshotSelectionProblems,
 } from "../src/runnerjob.js";
 import type { ResolvedSnapshotIdentity, RunnerJob } from "../src/runnerjob.js";
 import { checkProfileSchema } from "../src/schemas.js";
@@ -88,13 +89,15 @@ describe("candidate identity golden vector", () => {
     }
   });
 
-  it("distinguishes a re-verified sequence even when the manifest hash repeats", () => {
-    // A revert can reproduce an earlier manifest hash; the candidate is still new.
-    const reverted: RunnerJob = {
+  it("distinguishes candidates that differ only by sequence", () => {
+    // Note: a revert does NOT reproduce an earlier manifest hash, because the
+    // manifest pre-image already contains sessionId and sequence. Carrying
+    // sequence here keeps the candidate identity self-describing.
+    const laterSequence: RunnerJob = {
       ...job,
       participants: [{ ...job.participants[0]!, sequence: 9 }, job.participants[1]!],
     };
-    expect(candidateDigest(reverted)).not.toBe(candidateDigest(job));
+    expect(candidateDigest(laterSequence)).not.toBe(candidateDigest(job));
   });
 });
 
@@ -129,14 +132,6 @@ describe("runner job producer obligations", () => {
     }
   });
 
-  it("rejects a multi-platform index digest as an execution identity", () => {
-    // An index selects a different per-platform manifest per architecture, so it
-    // does not pin the bytes that run.
-    expect(
-      runnerJobProblems({ ...job, imageIdentityKind: "registry-index" }).map((p) => p.code),
-    ).toContain("AMBIGUOUS_IMAGE_IDENTITY");
-  });
-
   it("rejects inconsistent identity fields", () => {
     expect(runnerJobProblems({ ...job, baseCommit: "not-a-commit" }).map((p) => p.code)).toContain(
       "BAD_BASE_COMMIT",
@@ -150,6 +145,63 @@ describe("runner job producer obligations", () => {
     expect(runnerJobProblems({ ...job, policyVersion: "0.1.0" }).map((p) => p.code)).toContain(
       "BAD_POLICY_VERSION",
     );
+  });
+
+  it("F8: rejects an unknown or unresolved image identity kind at runtime", () => {
+    // A TypeScript annotation is not a runtime check.
+    expect(
+      runnerJobProblems({ ...job, imageIdentityKind: "invented" }).map((p) => p.code),
+    ).toContain("UNKNOWN_IMAGE_IDENTITY_KIND");
+    // An index digest is immutable but still needs platform resolution.
+    expect(
+      runnerJobProblems({ ...job, imageIdentityKind: "registry-index" }).map((p) => p.code),
+    ).toContain("UNRESOLVED_IMAGE_IDENTITY");
+    expect(
+      runnerJobProblems({ ...job, imageIdentityKind: "local-config" }).map((p) => p.code),
+    ).toContain("UNRESOLVED_IMAGE_IDENTITY");
+  });
+
+  it("F8: rejects sequences and revisions canonical hashing would refuse", () => {
+    const unsafe = {
+      ...job,
+      participants: [
+        { ...job.participants[0]!, sequence: Number.MAX_SAFE_INTEGER + 1 },
+        job.participants[1]!,
+      ],
+    };
+    expect(runnerJobProblems(unsafe).map((p) => p.code)).toContain("BAD_SEQUENCE");
+    expect(
+      runnerJobProblems({ ...job, specRevision: Number.MAX_SAFE_INTEGER + 1 }).map((p) => p.code),
+    ).toContain("BAD_SPEC_REVISION");
+    // Anything accepted here must also be hashable, or identity fails later.
+    expect(() => candidateDigest(unsafe)).toThrow();
+  });
+
+  it("F8: rejects one manifest hash shared by two sessions", () => {
+    // Candidate.snapshotHashes declares uniqueItems, so this would emit a list
+    // the wire schema rejects.
+    const shared = {
+      ...job,
+      participants: [
+        job.participants[0]!,
+        { ...job.participants[1]!, manifestHash: job.participants[0]!.manifestHash },
+      ],
+    };
+    expect(runnerJobProblems(shared).map((p) => p.code)).toContain("DUPLICATE_MANIFEST_HASH");
+    expect(new Set(candidateSnapshotHashes(shared)).size).toBe(1);
+  });
+
+  it("F8: validates unknown input shape rather than trusting the annotation", () => {
+    for (const bad of [null, 42, "job", []]) {
+      expect(
+        runnerJobProblems(bad).map((p) => p.code),
+        JSON.stringify(bad),
+      ).toContain("NOT_AN_OBJECT");
+    }
+    expect(runnerJobProblems({ ...job, participants: "nope" }).map((p) => p.code)).toContain(
+      "BAD_PARTICIPANTS",
+    );
+    expect(runnerJobProblems({}).length).toBeGreaterThan(0);
   });
 
   it("rejects a participant sequence below one", () => {
@@ -169,6 +221,15 @@ describe("runner consumer obligations", () => {
     baseCommit: "460da9252808ad564384b509b48eef2218b08c5c",
     manifestHash: `f${"0".repeat(63)}`,
     sequence: 7,
+    specRevision: 3,
+    intentRevision: 1,
+  };
+
+  const otherResolved: ResolvedSnapshotIdentity = {
+    ...resolved,
+    sessionId: "session.ui",
+    manifestHash: "0".repeat(64),
+    sequence: 4,
   };
 
   it("accepts a snapshot that agrees with the job", () => {
@@ -195,6 +256,33 @@ describe("runner consumer obligations", () => {
     expect(
       snapshotAgreesWithJob(job, { ...resolved, sessionId: "session.other" }).map((p) => p.code),
     ).toContain("session_not_selected");
+  });
+
+  it("F8: refuses a snapshot captured against a different spec revision", () => {
+    expect(
+      snapshotAgreesWithJob(job, { ...resolved, specRevision: job.specRevision - 1 }).map(
+        (p) => p.code,
+      ),
+    ).toContain("spec_revision_mismatch");
+  });
+
+  it("F8: proves the whole selection, which a per-snapshot check cannot", () => {
+    expect(snapshotSelectionProblems(job, [resolved, otherResolved])).toEqual([]);
+
+    // Every individual snapshot is fine; one is simply missing.
+    expect(snapshotAgreesWithJob(job, resolved)).toEqual([]);
+    expect(snapshotSelectionProblems(job, [resolved]).map((p) => p.code)).toContain(
+      "missing_snapshot",
+    );
+
+    const extra: ResolvedSnapshotIdentity = { ...resolved, sessionId: "session.extra" };
+    expect(
+      snapshotSelectionProblems(job, [resolved, otherResolved, extra]).map((p) => p.code),
+    ).toContain("extra_snapshot");
+
+    expect(
+      snapshotSelectionProblems(job, [resolved, resolved, otherResolved]).map((p) => p.code),
+    ).toContain("duplicate_resolved_session");
   });
 
   it("refuses a resolved manifest or sequence that differs from the selection", () => {

@@ -25,7 +25,20 @@ const bundle: DomainContextBundle = {
   mandatoryIds: ["TASK-1", "REQ-1"],
   includedIds: ["TASK-1", "REQ-1", "API-1"],
   deferredIds: [],
+  // Domain results kept from Aayush's accepted CTX bundle (6c4e17d).
+  prerequisiteTaskIds: [],
+  contractBoundaries: [
+    {
+      contractId: "API-1",
+      providerComponentIds: ["CMP-api"],
+      providerTaskIds: ["TASK-2"],
+      consumerComponentIds: ["CMP-ui"],
+      consumerTaskIds: ["TASK-1"],
+    },
+  ],
   renderedContext: "# TASK-1\nAcceptance: invoice total matches the approved API.",
+  renderedBytes: 58,
+  budgetBytes: 24576,
   bundleHash: "c".repeat(64),
   blocked: false,
   blockedReasons: [],
@@ -44,9 +57,18 @@ const canStartInputs: CanStartInputs = {
   expectedSpecRevision: 4,
   expectedIntentRevision: 2,
   currentIntentRevision: 2,
+  satisfiedPrerequisiteTaskIds: [],
+  ambiguousTaskIds: [],
+  scopeEligibility: "granted",
   scopeConflicts: [],
   verificationSetupComplete: true,
 };
+
+/** Unwrap a projection that is expected to succeed. */
+function wireOf(p: ReturnType<typeof toWireContextBundle>): Record<string, unknown> {
+  if (!p.ok) throw new Error(`unexpected refusal: ${p.problems.map((x) => x.code).join(",")}`);
+  return p.bundle;
+}
 
 describe("an approved revision is not a proposal baseRevision", () => {
   it("accepts a server-assigned approved reference", () => {
@@ -93,37 +115,93 @@ describe("an approved revision is not a proposal baseRevision", () => {
   });
 });
 
-describe("domain bundle to wire bundle", () => {
+describe("wire projection refuses rather than relabels", () => {
   it("produces an envelope that satisfies the approved wire schema", () => {
-    const wire = toWireContextBundle(bundle, approved, session);
+    const wire = wireOf(toWireContextBundle(bundle, approved, session));
     expect(validateContextBundle(wire), JSON.stringify(wire)).toEqual({ ok: true });
   });
 
+  it("REFUSES a bundle built from an older revision instead of restamping it", () => {
+    // Emitting specRevision 4 over revision-2 text and hash would produce a
+    // current-looking object carrying stale content.
+    const stale = { ...bundle, revision: 2, renderedContext: "text from revision 2" };
+    const projection = toWireContextBundle(stale, approved, session);
+    expect(projection.ok).toBe(false);
+    if (!projection.ok) {
+      expect(projection.problems.map((p) => p.code)).toContain("BUNDLE_REVISION_MISMATCH");
+    }
+  });
+
+  it("REFUSES a session in a different project from the approved specification", () => {
+    const projection = toWireContextBundle(bundle, approved, {
+      ...session,
+      projectId: "proj.other",
+    });
+    expect(projection.ok).toBe(false);
+    if (!projection.ok)
+      expect(projection.problems.map((p) => p.code)).toContain("PROJECT_MISMATCH");
+  });
+
   it("takes session identity and cursor from the server, never from the graph", () => {
-    const wire = toWireContextBundle(bundle, approved, session) as Record<string, unknown>;
+    const wire = wireOf(toWireContextBundle(bundle, approved, session));
     expect(wire.projectId).toBe("proj.pilot");
     expect(wire.sessionId).toBe("session.api");
     expect(wire.intentRevision).toBe(2);
     expect(wire.eventCursor).toBe(12);
-    // The domain bundle carries none of these, by design.
     expect(Object.keys(bundle)).not.toContain("sessionId");
     expect(Object.keys(bundle)).not.toContain("eventCursor");
   });
 
-  it("takes specRevision from the approved reference, not the bundle", () => {
-    const wire = toWireContextBundle({ ...bundle, revision: 99 }, approved, session);
-    expect((wire as { specRevision: number }).specRevision).toBe(4);
+  it("emits the approved specRevision only when the bundle already agrees", () => {
+    const wire = wireOf(toWireContextBundle(bundle, approved, session));
+    expect(wire.specRevision).toBe(4);
+    expect(bundle.revision).toBe(4);
   });
 
-  it("renders structured blocked reasons as bounded strings", () => {
+  it("enforces mandatory/included/deferred invariants at this boundary", () => {
+    const orphanMandatory = { ...bundle, mandatoryIds: ["TASK-1", "MISSING"] };
+    expect(toWireContextBundle(orphanMandatory, approved, session).ok).toBe(false);
+
+    const overlapping = { ...bundle, deferredIds: ["TASK-1"] };
+    const projection = toWireContextBundle(overlapping, approved, session);
+    expect(projection.ok).toBe(false);
+    if (!projection.ok) {
+      expect(projection.problems.map((p) => p.code)).toContain("DEFERRED_OVERLAPS_INCLUDED");
+    }
+  });
+
+  it("rejects a blocked/reasons contradiction in either direction", () => {
+    const unblockedWithReasons = {
+      ...bundle,
+      blockedReasons: [{ code: "X", message: "m", ids: [] }],
+    };
+    expect(toWireContextBundle(unblockedWithReasons, approved, session).ok).toBe(false);
+
+    const blockedNoReason = { ...bundle, blocked: true, blockedReasons: [] };
+    expect(toWireContextBundle(blockedNoReason, approved, session).ok).toBe(false);
+  });
+
+  it("renders structured blocked reasons, keeping their record IDs", () => {
     const blocked: DomainContextBundle = {
       ...bundle,
       blocked: true,
-      blockedReasons: [{ code: "CONTEXT_TOO_LARGE", message: "mandatory content exceeds budget" }],
+      blockedReasons: [
+        { code: "CONTEXT_TOO_LARGE", message: "mandatory content exceeds budget", ids: ["REQ-1"] },
+      ],
     };
-    const wire = toWireContextBundle(blocked, approved, session) as { reasons: string[] };
-    expect(wire.reasons).toEqual(["CONTEXT_TOO_LARGE: mandatory content exceeds budget"]);
+    const wire = wireOf(toWireContextBundle(blocked, approved, session)) as { reasons: string[] };
+    expect(wire.reasons).toEqual(["CONTEXT_TOO_LARGE: mandatory content exceeds budget (REQ-1)"]);
     expect(validateContextBundle(wire)).toEqual({ ok: true });
+  });
+
+  it("retains domain results the wire object has no field for", () => {
+    // Prerequisites and contract boundaries are genuine traversal results the
+    // server needs; dropping them because the wire omits them would lose the
+    // facts canStart depends on.
+    expect(bundle.prerequisiteTaskIds).toBeDefined();
+    expect(bundle.contractBoundaries[0]?.contractId).toBe("API-1");
+    expect(bundle.renderedBytes).toBeGreaterThan(0);
+    expect(bundle.budgetBytes).toBeGreaterThan(0);
   });
 });
 
@@ -204,6 +282,35 @@ describe("blocked:false is not canStart", () => {
       "SCOPE_CONFLICT",
       "STALE_CONTEXT",
     ]);
+  });
+
+  it("refuses while a prerequisite task is incomplete", () => {
+    const withPrereq = { ...bundle, prerequisiteTaskIds: ["TASK-0"] };
+    const decision = decideCanStart({ ...canStartInputs, bundle: withPrereq });
+    expect(decision.canStart).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("PREREQUISITES_INCOMPLETE");
+
+    const satisfied = decideCanStart({
+      ...canStartInputs,
+      bundle: withPrereq,
+      satisfiedPrerequisiteTaskIds: ["TASK-0"],
+    });
+    expect(satisfied.canStart).toBe(true);
+  });
+
+  it("refuses an ambiguous intent rather than auto-resolving it", () => {
+    const decision = decideCanStart({ ...canStartInputs, ambiguousTaskIds: ["TASK-1", "TASK-9"] });
+    expect(decision.canStart).toBe(false);
+    expect(decision.reasons.map((r) => r.code)).toContain("AMBIGUOUS_INTENT");
+  });
+
+  it("distinguishes an ungranted scope lease from a scope conflict", () => {
+    const noLease = decideCanStart({ ...canStartInputs, scopeEligibility: "no_lease" });
+    expect(noLease.canStart).toBe(false);
+    expect(noLease.reasons.map((r) => r.code)).toContain("SCOPE_NOT_LEASED");
+
+    const conflict = decideCanStart({ ...canStartInputs, scopeEligibility: "conflict" });
+    expect(conflict.reasons.map((r) => r.code)).toContain("SCOPE_CONFLICT");
   });
 
   it("reports setup_required without preventing a start (R13)", () => {

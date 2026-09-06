@@ -27,27 +27,40 @@ const COMMIT = /^[a-f0-9]{40,64}$/;
 /**
  * Which kind of container identity `runnerImageDigest` denotes.
  *
- * These are NOT interchangeable, and conflating them means the runner can
- * execute something other than the approved image while every string still
- * "looks like" a digest:
+ * All three are immutable content digests; none is a mutable tag. They are still
+ * NOT interchangeable, and equating similarly shaped strings is how a runner
+ * ends up executing something other than the approved image:
  *
- *  - `registry-manifest`: digest of a single-platform manifest. What
- *    `docker pull image@sha256:...` resolves and what a registry serves.
- *  - `registry-index`: digest of a multi-platform index/manifest list. Selects a
- *    DIFFERENT per-platform manifest on each architecture, so it does not pin
- *    the bytes that actually run.
- *  - `local-config`: the local image config ID reported by `docker images
- *    --digests`/`Image` in an inspect. Local-only; it does not round-trip to a
- *    registry.
+ *  - `registry-index`: digest of a multi-platform index (manifest list). It is
+ *    immutable, but it still requires PLATFORM RESOLUTION: the bytes that run
+ *    depend on which per-platform manifest the runtime selects.
+ *  - `registry-manifest`: digest of one platform's manifest. This pins the bytes
+ *    for that platform, which is why the pilot uses it.
+ *  - `local-config`: the local image config ID. `docker image ls --digests`
+ *    shows the repository digest in its own DIGEST column, SEPARATELY from the
+ *    IMAGE ID column, and the two are different values; the config ID does not
+ *    round-trip to a registry.
  *
- * PROPOSED for the pilot: the approved profile pins `registry-manifest` for the
- * single supported platform, and the runner must compare the identity it
- * actually resolved against that value before executing. Recorded here as a
- * proposal for Coordinator 1; see the report's open questions.
+ * Pilot decision (coordinator, this correction): resolve and pin a per-platform
+ * registry manifest, with the target platform explicit in the approved execution
+ * configuration. Establishing that a given index, manifest and local config
+ * actually correspond is the RUNNER's runtime evidence to produce; this module
+ * only compares declared identities and never proves what executed.
+ *
+ * https://docs.docker.com/reference/cli/docker/image/pull/
+ * https://docs.docker.com/reference/cli/docker/manifest/
+ * https://docs.docker.com/reference/cli/docker/image/ls/
  */
 export type ImageIdentityKind = "registry-manifest" | "registry-index" | "local-config";
 
-export const PROPOSED_IMAGE_IDENTITY_KIND: ImageIdentityKind = "registry-manifest";
+export const IMAGE_IDENTITY_KINDS: readonly ImageIdentityKind[] = Object.freeze([
+  "registry-manifest",
+  "registry-index",
+  "local-config",
+]);
+
+/** Pilot policy: the approved job pins one platform's resolved manifest digest. */
+export const PILOT_IMAGE_IDENTITY_KIND: ImageIdentityKind = "registry-manifest";
 
 /** Exactly one selected snapshot per participating session. */
 export interface RunnerJobParticipant {
@@ -103,8 +116,12 @@ export function candidateSnapshotHashes(job: RunnerJob): string[] {
  * Set-like arrays are ORDERED EXPLICITLY rather than left in submission order:
  * `participants` by sessionId. Ordering is part of the identity contract, so two
  * servers that discovered the same participants in a different order agree.
- * `sequence` is included because the same session at a different sequence is a
- * different candidate even when its manifest hash repeats after a revert.
+ * `sequence` is included explicitly. Note it is NOT needed to disambiguate a
+ * revert: the snapshot manifest pre-image already contains `sessionId` and
+ * `sequence`, so re-saving reverted files under a new sequence produces a
+ * DIFFERENT manifest hash, and two sessions with identical files likewise do
+ * not collide. Carrying `sequence` here keeps the candidate identity readable
+ * and self-describing without depending on that property of the manifest hash.
  */
 export function candidatePreImage(job: RunnerJob): string {
   return canonicalJson({
@@ -130,58 +147,163 @@ export function candidateDigest(job: RunnerJob): string {
 }
 
 /**
- * Producer obligations, checked before a job is handed to the runner. Returns
- * every problem so a caller sees the whole picture rather than the first failure.
+ * Producer obligations, checked before a job is handed to the runner.
+ *
+ * Accepts `unknown`: a TypeScript annotation is not a runtime check, and this
+ * boundary is crossed by serialized data whenever the runner runs out of
+ * process. Every field is re-validated here rather than assumed. Returns every
+ * problem so a caller sees the whole picture rather than the first failure.
  */
-export function runnerJobProblems(job: RunnerJob): BoundaryProblem[] {
+export function runnerJobProblems(value: unknown): BoundaryProblem[] {
   const problems: BoundaryProblem[] = [];
   const bad = (code: string, detail: string): void => void problems.push({ code, detail });
 
-  if (!ID.test(job.projectId)) bad("BAD_PROJECT_ID", "projectId is not a bounded identifier");
-  if (!ID.test(job.epochId)) bad("BAD_EPOCH_ID", "epochId is not a bounded identifier");
-  if (!COMMIT.test(job.baseCommit)) bad("BAD_BASE_COMMIT", "baseCommit is not a hex commit id");
-  if (!Number.isInteger(job.specRevision) || job.specRevision < 0) {
-    bad("BAD_SPEC_REVISION", "specRevision must be an integer >= 0");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return [{ code: "NOT_AN_OBJECT", detail: "runner job must be an object" }];
   }
-  if (!SHA256_HEX.test(job.checkProfileDigest)) {
+  const job = value as Record<string, unknown>;
+
+  const str = (k: string): string | null =>
+    typeof job[k] === "string" ? (job[k] as string) : null;
+  const projectId = str("projectId");
+  const epochId = str("epochId");
+  const baseCommit = str("baseCommit");
+  const profileDigest = str("checkProfileDigest");
+  const runnerImageDigest = str("runnerImageDigest");
+  const imageIdentityKind = str("imageIdentityKind");
+  const policyVersion = str("policyVersion");
+
+  if (projectId === null || !ID.test(projectId)) {
+    bad("BAD_PROJECT_ID", "projectId is not a bounded identifier");
+  }
+  if (epochId === null || !ID.test(epochId))
+    bad("BAD_EPOCH_ID", "epochId is not a bounded identifier");
+  if (baseCommit === null || !COMMIT.test(baseCommit)) {
+    bad("BAD_BASE_COMMIT", "baseCommit is not a hex commit id");
+  }
+  // Canonical hashing refuses non-integer and unsafe numbers, so a value this
+  // check accepts must also be hashable; otherwise identity fails later.
+  if (!Number.isSafeInteger(job.specRevision) || (job.specRevision as number) < 0) {
+    bad("BAD_SPEC_REVISION", "specRevision must be a safe integer >= 0");
+  }
+  if (profileDigest === null || !SHA256_HEX.test(profileDigest)) {
     bad("BAD_PROFILE_DIGEST", "checkProfileDigest must be lowercase sha-256 hex");
   }
-  if (!IMAGE_DIGEST_PATTERN.test(job.runnerImageDigest)) {
+  if (runnerImageDigest === null || !IMAGE_DIGEST_PATTERN.test(runnerImageDigest)) {
     // A mutable tag would let a different image masquerade as the approved one.
     bad(
       "MUTABLE_IMAGE_REFERENCE",
       "runnerImageDigest must match ^sha256:[a-f0-9]{64}$; a tag is not an immutable identity",
     );
   }
-  if (job.imageIdentityKind === "registry-index") {
+  if (imageIdentityKind === null || !IMAGE_IDENTITY_KINDS.includes(imageIdentityKind as never)) {
     bad(
-      "AMBIGUOUS_IMAGE_IDENTITY",
-      "a multi-platform index digest selects a different per-platform manifest on each architecture and does not pin the executed bytes",
+      "UNKNOWN_IMAGE_IDENTITY_KIND",
+      `imageIdentityKind must be one of ${IMAGE_IDENTITY_KINDS.join(", ")}`,
+    );
+  } else if (imageIdentityKind !== PILOT_IMAGE_IDENTITY_KIND) {
+    // An index digest is immutable but still needs platform resolution, and a
+    // local config ID does not round-trip to a registry.
+    bad(
+      "UNRESOLVED_IMAGE_IDENTITY",
+      `pilot policy pins ${PILOT_IMAGE_IDENTITY_KIND}; ${imageIdentityKind} does not identify the bytes that will run on the approved platform`,
     );
   }
 
-  if (job.participants.length === 0) {
+  const participants = job.participants;
+  if (!Array.isArray(participants)) {
+    bad("BAD_PARTICIPANTS", "participants must be an array");
+    return problems;
+  }
+  if (participants.length === 0) {
     bad("NO_PARTICIPANTS", "a candidate must select at least one participant snapshot");
   }
-  const seen = new Set<string>();
-  for (const p of job.participants) {
-    if (seen.has(p.sessionId)) {
+  const seenSession = new Set<string>();
+  const seenHash = new Set<string>();
+  for (const raw of participants) {
+    if (typeof raw !== "object" || raw === null) {
+      bad("BAD_PARTICIPANT", "each participant must be an object");
+      continue;
+    }
+    const p = raw as Record<string, unknown>;
+    const sessionId = typeof p.sessionId === "string" ? p.sessionId : null;
+    const manifestHash = typeof p.manifestHash === "string" ? p.manifestHash : null;
+
+    if (sessionId === null || !ID.test(sessionId)) {
+      bad("BAD_SESSION_ID", `session id ${String(p.sessionId)} is not a bounded identifier`);
+    } else {
+      if (seenSession.has(sessionId)) {
+        bad(
+          "DUPLICATE_SESSION",
+          `session ${sessionId} is selected more than once; exactly one snapshot per session`,
+        );
+      }
+      seenSession.add(sessionId);
+    }
+    if (manifestHash === null || !SHA256_HEX.test(manifestHash)) {
       bad(
-        "DUPLICATE_SESSION",
-        `session ${p.sessionId} is selected more than once; exactly one snapshot per session`,
+        "BAD_MANIFEST_HASH",
+        `manifest hash for ${String(p.sessionId)} is not lowercase sha-256 hex`,
       );
+    } else {
+      // Candidate.snapshotHashes declares uniqueItems, so a repeated hash would
+      // make candidateSnapshotHashes emit a list the wire schema rejects. Two
+      // sessions cannot legitimately share one manifest hash anyway: the
+      // manifest pre-image includes sessionId and sequence.
+      if (seenHash.has(manifestHash)) {
+        bad(
+          "DUPLICATE_MANIFEST_HASH",
+          `manifest hash ${manifestHash.slice(0, 12)} is selected for more than one session; Candidate.snapshotHashes requires unique items`,
+        );
+      }
+      seenHash.add(manifestHash);
     }
-    seen.add(p.sessionId);
-    if (!ID.test(p.sessionId)) bad("BAD_SESSION_ID", `session id ${p.sessionId} is not bounded`);
-    if (!SHA256_HEX.test(p.manifestHash)) {
-      bad("BAD_MANIFEST_HASH", `manifest hash for ${p.sessionId} is not lowercase sha-256 hex`);
-    }
-    if (!Number.isInteger(p.sequence) || p.sequence < 1) {
-      bad("BAD_SEQUENCE", `sequence for ${p.sessionId} must be an integer >= 1`);
+    if (!Number.isSafeInteger(p.sequence) || (p.sequence as number) < 1) {
+      bad("BAD_SEQUENCE", `sequence for ${String(p.sessionId)} must be a safe integer >= 1`);
     }
   }
-  if (job.policyVersion !== "0.2.0") {
+  if (policyVersion !== "0.2.0") {
     bad("BAD_POLICY_VERSION", "policyVersion must be 0.2.0 for this protocol revision");
+  }
+  return problems;
+}
+
+/**
+ * Completeness of the resolved selection, which a per-snapshot predicate cannot
+ * establish on its own: checking each snapshot individually never notices that
+ * one is MISSING. Call this before the runner writes anything.
+ */
+export function snapshotSelectionProblems(
+  job: RunnerJob,
+  resolved: readonly ResolvedSnapshotIdentity[],
+): BoundaryProblem[] {
+  const problems: BoundaryProblem[] = [];
+  const expected = new Map(job.participants.map((p) => [p.sessionId, p]));
+  const seen = new Set<string>();
+
+  for (const snapshot of resolved) {
+    if (seen.has(snapshot.sessionId)) {
+      problems.push({
+        code: "duplicate_resolved_session",
+        detail: `session ${snapshot.sessionId} was resolved more than once`,
+      });
+    }
+    seen.add(snapshot.sessionId);
+    if (!expected.has(snapshot.sessionId)) {
+      problems.push({
+        code: "extra_snapshot",
+        detail: `session ${snapshot.sessionId} is not part of this candidate`,
+      });
+    }
+    problems.push(...snapshotAgreesWithJob(job, snapshot));
+  }
+  for (const sessionId of expected.keys()) {
+    if (!seen.has(sessionId)) {
+      problems.push({
+        code: "missing_snapshot",
+        detail: `session ${sessionId} is selected by the candidate but no snapshot was resolved`,
+      });
+    }
   }
   return problems;
 }
@@ -197,6 +319,21 @@ export interface ResolvedSnapshotIdentity {
   readonly baseCommit: string;
   readonly manifestHash: string;
   readonly sequence: number;
+  /** The approved spec revision this overlay was captured against. */
+  readonly specRevision: number;
+  /**
+   * The session's own intent revision at capture time. The job carries ONE
+   * specRevision because every participant works against one approved
+   * specification, but intent is per session: there is deliberately no
+   * job-level intentRevision to compare against.
+   *
+   * Ownership: the SERVER compares this against that session's authoritative
+   * current intent when it selects participants, and excludes or reports a
+   * session whose intent moved. Neither this helper nor the runner can do it,
+   * because neither holds the session's current intent. Recorded here so the
+   * value travels with the snapshot and the check is not silently skipped.
+   */
+  readonly intentRevision: number;
 }
 
 export function snapshotAgreesWithJob(
@@ -214,6 +351,14 @@ export function snapshotAgreesWithJob(
     problems.push({
       code: "baseline_mismatch",
       detail: "snapshot declares a different baseline than the job's authoritative B",
+    });
+  }
+  if (snapshot.specRevision !== job.specRevision) {
+    // An overlay captured against a different approved specification is not
+    // interchangeable with one captured against this job's revision.
+    problems.push({
+      code: "spec_revision_mismatch",
+      detail: `snapshot was captured against spec revision ${String(snapshot.specRevision)}, the job verifies ${String(job.specRevision)}`,
     });
   }
   const selected = job.participants.find((p) => p.sessionId === snapshot.sessionId);

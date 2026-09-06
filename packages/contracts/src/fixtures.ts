@@ -15,6 +15,10 @@
  */
 import type { CheckProfile, RunnerJob } from "./runnerjob.js";
 
+/** Literal SHA-256 of GOLDEN_PROFILE_TEXT. Independently computed. */
+export const GOLDEN_PROFILE_DIGEST =
+  "7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49";
+
 /* -------------------------------------------------------------------------- */
 /* Candidate identity                                                          */
 /* -------------------------------------------------------------------------- */
@@ -39,7 +43,9 @@ export const GOLDEN_RUNNER_JOB: RunnerJob = Object.freeze({
     Object.freeze({ sessionId: "session.api", manifestHash: `f${"0".repeat(63)}`, sequence: 7 }),
     Object.freeze({ sessionId: "session.ui", manifestHash: "0".repeat(64), sequence: 4 }),
   ]),
-  checkProfileDigest: "a".repeat(64),
+  // The job references the REAL digest of GOLDEN_CHECK_PROFILE, so the approved
+  // check-to-acceptance mapping derived from that profile binds to this job.
+  checkProfileDigest: GOLDEN_PROFILE_DIGEST,
   runnerImageDigest: `sha256:${"b".repeat(64)}`,
   imageIdentityKind: "registry-manifest",
   policyVersion: "0.2.0",
@@ -48,7 +54,7 @@ export const GOLDEN_RUNNER_JOB: RunnerJob = Object.freeze({
 /** Literal canonical pre-image of GOLDEN_RUNNER_JOB. Independently computed. */
 export const GOLDEN_CANDIDATE_TEXT =
   '{"baseCommit":"460da9252808ad564384b509b48eef2218b08c5c",' +
-  '"checkProfileDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",' +
+  '"checkProfileDigest":"7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49",' +
   '"epochId":"epoch.1","imageIdentityKind":"registry-manifest","participants":[' +
   '{"manifestHash":"f000000000000000000000000000000000000000000000000000000000000000",' +
   '"sequence":7,"sessionId":"session.api"},' +
@@ -60,7 +66,7 @@ export const GOLDEN_CANDIDATE_TEXT =
 
 /** Literal SHA-256 of GOLDEN_CANDIDATE_TEXT. Independently computed. */
 export const GOLDEN_CANDIDATE_DIGEST =
-  "3fdc3774fb647eb0ecbfff056b5c65e6353f74861258c6e74860cebcdd2ab51a";
+  "6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9";
 
 /** Snapshot hashes in the session-ID order the candidate identity requires. */
 export const GOLDEN_SESSION_ORDERED_HASHES: readonly string[] = Object.freeze([
@@ -129,15 +135,21 @@ export const GOLDEN_PROFILE_TEXT =
   '"runnerImageDigest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",' +
   '"schemaVersion":"0.2.0"}';
 
-/** Literal SHA-256 of GOLDEN_PROFILE_TEXT. Independently computed. */
-export const GOLDEN_PROFILE_DIGEST =
-  "7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49";
-
 /** Check IDs the golden profile approves, in authored order. */
 export const GOLDEN_APPROVED_CHECK_IDS: readonly string[] = Object.freeze([
   "check.typecheck",
   "check.contracts",
 ]);
+
+/**
+ * The synthetic f000.../0000... manifest hashes exist ONLY to make session-ID
+ * ordering and bare-hash ordering disagree. They are ordering probes: they prove
+ * nothing about real manifest admission, blob provenance, or that any snapshot
+ * with those hashes could ever be captured. Admission requires the full Snapshot
+ * schema, path and eligibility checks, which live elsewhere and are mandatory.
+ */
+export const GOLDEN_VECTOR_SCOPE =
+  "ordering and identity probe only; not evidence of manifest admission or blob provenance";
 
 /**
  * The accepted snapshot manifest digest, pinned as a literal.

@@ -114,20 +114,49 @@ export function isApprovedSpecRef(value: unknown): value is ApprovedSpecRef {
 /**
  * What a pure context engine can compute from an approved graph and an intent.
  *
+ * Reconciled against Aayush's accepted CTX bundle (6c4e17d). `prerequisiteTaskIds`,
+ * `contractBoundaries`, `renderedBytes`, `budgetBytes` and the structured
+ * `blockedReasons` with IDs are genuine DOMAIN RESULTS of the traversal, so they
+ * are kept here even though the wire ContextBundle has no field for them. The
+ * server needs them: prerequisites feed canStart, contract boundaries and byte
+ * accounting feed findings and budget diagnostics, and reason IDs say which
+ * records caused a block.
+ *
  * It deliberately does NOT carry `projectId`, `sessionId`, `intentRevision` or
  * `eventCursor`: those are server-resolved facts about an authenticated session,
  * not properties of a graph traversal. packages/context must not invent them.
  */
+export interface ContractBoundarySummary {
+  readonly contractId: string;
+  readonly providerComponentIds: readonly string[];
+  readonly providerTaskIds: readonly string[];
+  readonly consumerComponentIds: readonly string[];
+  readonly consumerTaskIds: readonly string[];
+}
+
+export interface DomainBlockedReason {
+  readonly code: string;
+  readonly message: string;
+  /** Records that caused the block. Empty when the reason is not record-specific. */
+  readonly ids: readonly string[];
+}
+
 export interface DomainContextBundle {
+  /** The approved revision the traversal ran over. Compared, never overwritten. */
   readonly revision: number;
   readonly renderingVersion: string;
   readonly mandatoryIds: readonly string[];
   readonly includedIds: readonly string[];
   readonly deferredIds: readonly string[];
+  /** Tasks that must be complete before this one starts. Feeds canStart. */
+  readonly prerequisiteTaskIds: readonly string[];
+  readonly contractBoundaries: readonly ContractBoundarySummary[];
   readonly renderedContext: string;
+  readonly renderedBytes: number;
+  readonly budgetBytes: number;
   readonly bundleHash: string;
   readonly blocked: boolean;
-  readonly blockedReasons: readonly { code: string; message: string }[];
+  readonly blockedReasons: readonly DomainBlockedReason[];
 }
 
 /** The session facts only the server can supply, after authenticating it. */
@@ -139,33 +168,112 @@ export interface ServerResolvedSession {
   readonly eventCursor: number;
 }
 
+export type WireProjection =
+  | { readonly ok: false; readonly problems: readonly BoundaryProblem[] }
+  | { readonly ok: true; readonly bundle: Record<string, unknown> };
+
 /**
  * Project a domain bundle onto protocol.schema.json#/$defs/ContextBundle.
  *
+ * REFUSES rather than relabels. Stamping the current `specRevision` onto a
+ * bundle built from an older revision would emit a current-looking object whose
+ * text and hash are stale — the precise shape of an agent editing against
+ * superseded context while everything reports healthy. Likewise a session in
+ * one project must not receive a bundle approved in another.
+ *
+ * A server revision-equivalence refresh (docs/CONTEXT-ENGINE.md) is a separate,
+ * approved operation that requires actual equivalence evidence. This mapper has
+ * none, so it cannot perform one.
+ *
  * Assumes the caller already authenticated the device, resolved session
  * ownership and confirmed `approved.specRevision` is an approved revision.
- * The mapping is mechanical on purpose: it adds no relevance decision.
  */
 export function toWireContextBundle(
   domain: DomainContextBundle,
   approved: ApprovedSpecRef,
   session: ServerResolvedSession,
-): Record<string, unknown> {
+): WireProjection {
+  const problems: BoundaryProblem[] = [];
+
+  if (domain.revision !== approved.specRevision) {
+    problems.push({
+      code: "BUNDLE_REVISION_MISMATCH",
+      detail: `bundle was built from revision ${String(domain.revision)} but the approved revision is ${String(approved.specRevision)}; rebuild it rather than relabelling stale content`,
+    });
+  }
+  if (approved.projectId !== session.projectId) {
+    problems.push({
+      code: "PROJECT_MISMATCH",
+      detail: "the approved specification and the session belong to different projects",
+    });
+  }
+  if (!/^[a-f0-9]{64}$/.test(domain.bundleHash)) {
+    problems.push({ code: "BAD_BUNDLE_HASH", detail: "bundleHash must be lowercase sha-256 hex" });
+  }
+  if (!Number.isSafeInteger(session.intentRevision) || session.intentRevision < 0) {
+    problems.push({
+      code: "BAD_INTENT_REVISION",
+      detail: "intentRevision must be an integer >= 0",
+    });
+  }
+  if (!Number.isSafeInteger(session.eventCursor) || session.eventCursor < 0) {
+    problems.push({ code: "BAD_EVENT_CURSOR", detail: "eventCursor must be an integer >= 0" });
+  }
+
+  // Structural invariants enforced HERE, at the declared validation boundary,
+  // because a typed object alone establishes nothing about completeness.
+  const included = new Set(domain.includedIds);
+  const missingMandatory = domain.mandatoryIds.filter((id) => !included.has(id));
+  if (!domain.blocked && missingMandatory.length > 0) {
+    problems.push({
+      code: "MANDATORY_NOT_INCLUDED",
+      detail: `mandatory records absent from includedIds: ${missingMandatory.join(", ")}`,
+    });
+  }
+  const bothIncludedAndDeferred = domain.deferredIds.filter((id) => included.has(id));
+  if (bothIncludedAndDeferred.length > 0) {
+    problems.push({
+      code: "DEFERRED_OVERLAPS_INCLUDED",
+      detail: `records are both included and deferred: ${bothIncludedAndDeferred.join(", ")}`,
+    });
+  }
+  if (!domain.blocked && domain.blockedReasons.length > 0) {
+    problems.push({
+      code: "UNBLOCKED_WITH_REASONS",
+      detail: "bundle reports blocked=false while carrying blocked reasons",
+    });
+  }
+  if (domain.blocked && domain.blockedReasons.length === 0) {
+    problems.push({
+      code: "BLOCKED_WITHOUT_REASON",
+      detail: "a blocked bundle must say why",
+    });
+  }
+
+  if (problems.length > 0) return { ok: false, problems };
+
   return {
-    projectId: session.projectId,
-    sessionId: session.sessionId,
-    specRevision: approved.specRevision,
-    intentRevision: session.intentRevision,
-    bundleHash: domain.bundleHash,
-    mandatoryIds: [...domain.mandatoryIds],
-    includedIds: [...domain.includedIds],
-    deferredIds: [...domain.deferredIds],
-    blocked: domain.blocked,
-    // The wire object carries reasons as bounded strings; the structured codes
-    // stay in the domain object for findings and logs.
-    reasons: domain.blockedReasons.map((r) => `${r.code}: ${r.message}`),
-    renderedContext: domain.renderedContext,
-    eventCursor: session.eventCursor,
+    ok: true,
+    bundle: {
+      projectId: session.projectId,
+      sessionId: session.sessionId,
+      specRevision: approved.specRevision,
+      intentRevision: session.intentRevision,
+      bundleHash: domain.bundleHash,
+      mandatoryIds: [...domain.mandatoryIds],
+      includedIds: [...domain.includedIds],
+      deferredIds: [...domain.deferredIds],
+      blocked: domain.blocked,
+      // The wire object carries reasons as bounded strings; the structured codes
+      // and IDs stay in the domain object for findings and logs.
+      reasons: domain.blockedReasons.map((r) =>
+        r.ids.length > 0
+          ? `${r.code}: ${r.message} (${r.ids.join(", ")})`
+          : `${r.code}: ${r.message}`,
+      ),
+      renderedContext: domain.renderedContext,
+      eventCursor: session.eventCursor,
+    },
   };
 }
 
@@ -183,6 +291,23 @@ export interface CanStartInputs {
   readonly expectedIntentRevision: number;
   /** Server-assigned current intent revision for this session. */
   readonly currentIntentRevision: number;
+  /**
+   * Prerequisite tasks the server has confirmed complete. The bundle lists
+   * `prerequisiteTaskIds`; only the server knows which are actually done, so
+   * this fact must be supplied rather than inferred from the traversal.
+   */
+  readonly satisfiedPrerequisiteTaskIds: readonly string[];
+  /**
+   * Task IDs the native agent's resolution left ambiguous. Non-empty means the
+   * human must choose; AMBIGUOUS_INTENT is never auto-resolved (R01).
+   */
+  readonly ambiguousTaskIds: readonly string[];
+  /**
+   * Whether the server granted this session a scope lease covering its declared
+   * paths. `no_lease` is not the same as an overlap: it means eligibility was
+   * never established.
+   */
+  readonly scopeEligibility: "granted" | "no_lease" | "conflict";
   /** Unresolved scope overlaps. Any blocking entry prevents starting. */
   readonly scopeConflicts: readonly { readonly severity: "info" | "warning" | "blocking" }[];
   /**
@@ -206,10 +331,11 @@ export interface CanStartDecision {
  *
  * `bundle.blocked === false` is NECESSARY BUT NOT SUFFICIENT. A pure graph
  * traversal cannot know whether the caller resolved against a stale revision,
- * whether another session holds an overlapping scope, or whether the intent it
- * declared is still current. Those are server facts, and every one of them can
- * be false while the traversal itself succeeded — which is exactly how an agent
- * would start editing against superseded context.
+ * whether its prerequisites are complete, whether its intent was ambiguous,
+ * whether a scope lease was granted, or whether the declared intent is still
+ * current. Every one of those can be false while the traversal itself
+ * succeeded — which is exactly how an agent starts editing against superseded
+ * or contested context.
  *
  * Assumes the caller is authenticated and a member of the project; this function
  * performs no authorization and must never be the only gate.
@@ -246,6 +372,26 @@ export function decideCanStart(inputs: CanStartInputs): CanStartDecision {
     reasons.push({
       code: "REVISION_CONFLICT",
       detail: `caller expected intent revision ${String(inputs.expectedIntentRevision)}, current is ${String(inputs.currentIntentRevision)}`,
+    });
+  }
+  if (inputs.ambiguousTaskIds.length > 0) {
+    reasons.push({
+      code: "AMBIGUOUS_INTENT",
+      detail: `intent did not resolve to a single task: ${[...inputs.ambiguousTaskIds].join(", ")}`,
+    });
+  }
+  const satisfied = new Set(inputs.satisfiedPrerequisiteTaskIds);
+  const outstanding = inputs.bundle.prerequisiteTaskIds.filter((id) => !satisfied.has(id));
+  if (outstanding.length > 0) {
+    reasons.push({
+      code: "PREREQUISITES_INCOMPLETE",
+      detail: `prerequisite tasks are not complete: ${outstanding.join(", ")}`,
+    });
+  }
+  if (inputs.scopeEligibility !== "granted") {
+    reasons.push({
+      code: inputs.scopeEligibility === "conflict" ? "SCOPE_CONFLICT" : "SCOPE_NOT_LEASED",
+      detail: `scope eligibility is ${inputs.scopeEligibility}`,
     });
   }
   const blockingConflicts = inputs.scopeConflicts.filter((c) => c.severity === "blocking").length;
