@@ -55,7 +55,11 @@ function goodInner(): Record<string, unknown> {
 beforeEach(async () => {
   workdir = mkdtempSync(join(tmpdir(), "demo-transport-"));
   tokenFile = join(workdir, "token");
-  writeFileSync(tokenFile, TOKEN);
+  // 0600 explicitly. A default umask yields 0644 on macOS, which makes every transport case in
+  // this file stop at DEMO_TOKEN_PERMISSIONS before reaching the behaviour under test. The
+  // production permission guard is unchanged; the permissive-file refusal keeps its own case in
+  // demo-client.test.ts.
+  writeFileSync(tokenFile, TOKEN, { mode: 0o600 });
   mode = "ok";
 
   server = createServer((req, res) => {
@@ -246,7 +250,7 @@ describe("correction 5 - the secret check is bound to this request's credential"
     server.on("request", (req, res) => {
       const presented = (req.headers.authorization ?? "").replace(/^Bearer\s+/, "");
       // Rotate the file the moment the request is received; the reply echoes the ORIGINAL token.
-      writeFileSync(tokenFile, "rotated-synthetic-token-value");
+      writeFileSync(tokenFile, "rotated-synthetic-token-value", { mode: 0o600 });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(wrapContext({ ...goodInner(), echoed: presented }));
     });
@@ -464,7 +468,10 @@ describe("correction 2 - stdio framing safeguards (built entry point)", () => {
     expect(err).not.toMatch(/replies settled, exiting/);
   }, 30_000);
 
-  it("resumed-reader control: the same load drains and exits 0", async () => {
+  it("resumed-reader control: consumption paused, then resumed, drains every reply", async () => {
+    // A genuinely delayed reader, not an ordinary one: stdout is paused up front and only resumed
+    // after a bounded delay, so backpressure really builds before draining. Contrast with the
+    // permanent-stall case above, which never resumes.
     const child = spawn(process.execPath, [ENTRY], {
       stdio: ["pipe", "pipe", "pipe"],
       env: {
@@ -475,20 +482,36 @@ describe("correction 2 - stdio framing safeguards (built entry point)", () => {
         COCURRENT_DEMO_TASK_ID: BINDING.taskId,
       },
     });
-    let bytes = 0;
-    child.stdout.on("data", (d: Buffer) => { bytes += d.length; });
+    let out = Buffer.alloc(0);
+    let bytesBeforeResume = 0;
+    child.stdout.pause();
     child.stderr.resume();
     child.stdin.on("error", () => undefined);
-    for (let i = 0; i < 1_000; i += 1) {
+
+    const COUNT = 1_000;
+    for (let i = 0; i < COUNT; i += 1) {
       child.stdin.write(frame({ jsonrpc: "2.0", id: i, method: "tools/list" }));
     }
     child.stdin.end();
 
+    setTimeout(() => {
+      bytesBeforeResume = out.length; // still zero: nothing was consumed while paused
+      child.stdout.on("data", (d: Buffer) => { out = Buffer.concat([out, d]); });
+      child.stdout.resume();
+    }, 250);
+
     const code = await new Promise<number | null>((resolve) => {
-      const guard = setTimeout(() => { child.kill(); resolve(-1); }, 15_000);
-      child.on("close", (c) => { clearTimeout(guard); resolve(c); });
+      const guard = setTimeout(() => { child.kill(); resolve(-1); }, 20_000);
+      child.on("close", (c) => { clearTimeout(guard); setTimeout(() => resolve(c), 150); });
     });
+
     expect(code).toBe(0);
-    expect(bytes).toBeGreaterThan(0);
-  }, 30_000);
+    expect(bytesBeforeResume).toBe(0);
+
+    const ids = out.toString("utf8").split("\n").filter((l) => l.trim())
+      .map((l) => (JSON.parse(l) as { id: unknown }).id);
+    expect(ids).toHaveLength(COUNT);
+    expect(new Set(ids).size).toBe(COUNT); // each id exactly once
+    expect(out.length).toBeGreaterThan(0);
+  }, 40_000);
 });
