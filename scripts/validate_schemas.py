@@ -39,6 +39,10 @@ def main():
     bad=copy.deepcopy(g);bad['edges'][0]['type']='connected_to';reject('unsupported relation',bad,resources['requirements.schema.json'])
     event=json.loads((ROOT/'specs/examples/event.json').read_text());event['createdAt']='yesterday';reject('invalid datetime',event,definition('Event'))
     report=json.loads((ROOT/'specs/examples/agent-report.json').read_text());report['status']='READY_FOR_REVIEW';reject('review-ready report without source/evidence',report,resources['agent-report.schema.json'])
+    report_fixture=json.loads((ROOT/'specs/examples/agent-report.json').read_text())
+    for agent in protocol['$defs']['AgentReport']['properties']['agent']['enum']:
+        candidate=copy.deepcopy(report_fixture);candidate['agent']=agent
+        validate(candidate,resources['agent-report.schema.json'])
     commands=json.loads((ROOT/'specs/commands.json').read_text())['commands']
     def sample(s):
         if '$ref' in s:return sample(protocol['$defs'][s['$ref'].split('/')[-1]])
@@ -66,6 +70,6 @@ def main():
         validate(sample(protocol['$defs']['Input_'+name]),definition('Input_'+name))
         invalid=copy.deepcopy(fail);invalid['ok']=True;invalid['error']=None;reject('success without typed data: '+cmd['name'],invalid,definition('Result_'+name))
         invalid=copy.deepcopy(success);invalid['data']['unexpected']=True;reject('unknown result field: '+cmd['name'],invalid,definition('Result_'+name))
-    print(json.dumps({'scope':'PLANNING_SCHEMA_ONLY','schemas':len(resources),'validFixtures':len(fixtures),'typedRequests':len(commands),'typedSuccessResults':len(commands),'typedErrorResults':len(commands),'negativeControls':len(errors),'allPassed':True},indent=2))
+    print(json.dumps({'scope':'PLANNING_SCHEMA_ONLY','schemas':len(resources),'agentReportIdentities':len(protocol['$defs']['AgentReport']['properties']['agent']['enum']),'validFixtures':len(fixtures),'typedRequests':len(commands),'typedSuccessResults':len(commands),'typedErrorResults':len(commands),'negativeControls':len(errors),'allPassed':True},indent=2))
 
 if __name__=='__main__':main()

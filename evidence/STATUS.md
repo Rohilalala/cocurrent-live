@@ -7,3 +7,5 @@ Generated planning reports identify their scope explicitly. validate_pack checks
 NOT_PROVEN: real Claude/Codex installation and hook/approval behavior; runtime response/schema parity; distributed source capture; production schema migrations/auth; Docker execution isolation; Windows host performance; two-client/five-session live loop; token savings. Each is assigned to an implementation gate in TEST-PLAN and BACKLOG.
 
 Sample commits, hashes and events under specs/examples are illustrative. Performance numbers in PRD/OPERATIONS are targets. Actual results must carry exact source/version/command/exit and cannot be inferred from these documents.
+
+Publication documentation revision: all five W0 prompts are now consolidated and subscription-aware. Runtime source baseline remains planning-v0.2.0. Publication is not a runtime capability test; the original scope limitations remain in force.

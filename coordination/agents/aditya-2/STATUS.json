@@ -1,0 +1,12 @@
+{
+  "agent": "aditya-2",
+  "status": "NOT_STARTED",
+  "ticket": "RUN-01",
+  "baseCommit": null,
+  "headCommit": null,
+  "branch": null,
+  "lastCheckpoint": null,
+  "nextAction": "Read complete first prompt and verify dispatched baseline.",
+  "uncommittedPaths": [],
+  "blockers": []
+}

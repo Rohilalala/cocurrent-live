@@ -2,7 +2,7 @@
 Owns apps/runner responsibilities defined in docs/REPOSITORY-MAP.md.
 
 # Ownership
-Priyanshu. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
+Aditya 2. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
 
 # Run / test
 From repository root: `python3 scripts/validate_pack.py` and `git diff --check`.

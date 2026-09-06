@@ -9,7 +9,8 @@
 | apps/server/, infra/ | API/DB/migrations/outbox/jobs/deployment | Aditya |
 | apps/companion/ | Per-worktree watcher/capture/cache/IPC | Aditya Jee |
 | packages/adapters/ | Native plugin/skills/hooks/MCP bridge | Satyam |
-| apps/runner/, packages/analysis/ | Private assembly/check execution/findings | Priyanshu |
+| apps/runner/ | Private Git assembly and constrained check execution | Aditya 2 |
+| packages/analysis/ | Deterministic findings and verification test cases | Priyanshu |
 | packages/context/, fixtures/ | Graph/context/import logic and approved demo fixtures | Aayush |
 | apps/web/ | Deferred placeholder; no v1 implementation ticket | None |
 | prompts/, skills/ | Build prompts, PM conversion and reusable workflows | Coordinator |

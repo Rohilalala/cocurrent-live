@@ -1,36 +1,53 @@
 {
   "schemaVersion": "0.2.0",
-  "phase": "FOUNDATION_READY_NOT_DISPATCHED",
-  "T0": null,
-  "baseline": "planning-v0.2.0; exact commit supplied at launch",
+  "phase": "FIRST_PROMPTS_PREPARED",
+  "T0": "2026-09-06T08:53:56.202176+00:00",
+  "targetDeadline": "2026-09-08T08:53:56.202176+00:00",
+  "baseline": "460da9252808ad564384b509b48eef2218b08c5c",
+  "publication": {
+    "repositoryUrl": "https://github.com/Rohilalala/cocurrent-live",
+    "visibility": "public",
+    "state": "AUTHORIZED_FOUNDATION_PREPARED"
+  },
+  "pushAllowed": false,
+  "pushPolicy": "Coordinator foundation publication authorized; implementation agent branches need their own dispatch permission.",
   "agents": {
     "aditya": {
-      "status": "NOT_STARTED",
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
       "ticket": "FND-01",
       "machineGroup": "shared-aditya-laptop"
     },
     "aditya-jee": {
-      "status": "NOT_STARTED",
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
       "ticket": "CMP-01",
       "machineGroup": "shared-aditya-laptop"
     },
     "satyam": {
-      "status": "NOT_STARTED",
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
       "ticket": "CAP-01",
       "machineGroup": "laptop-satyam"
     },
     "priyanshu": {
-      "status": "NOT_STARTED",
-      "ticket": "RUN-01",
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
+      "ticket": "ANA-01",
       "machineGroup": "laptop-priyanshu"
     },
     "aayush": {
-      "status": "NOT_STARTED",
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
       "ticket": "CTX-01",
       "machineGroup": "laptop-aayush"
+    },
+    "aditya-2": {
+      "status": "AWAITING_HUMAN_LAUNCH_OR_REPORT",
+      "ticket": "RUN-01",
+      "machineGroup": "shared-aditya-laptop"
     }
   },
-  "remotePublished": false,
-  "pushAllowed": false,
-  "limits": "Human-reported only; no quota polling or automatic scheduler."
+  "executionEvidence": "No completed implementation reports received; prepared prompts are not evidence of execution.",
+  "limits": "User-reported only; exact allowances and reset times unknown.",
+  "baselinePolicy": {
+    "existingAdityaAndJee": "460da9252808ad564384b509b48eef2218b08c5c",
+    "newSessions": "launch-v0.2.1",
+    "reason": "New launch revision adds the sixth report identity and non-overlapping ownership; preserve existing worktree state."
+  }
 }

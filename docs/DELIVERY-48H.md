@@ -1,6 +1,6 @@
 # 48-hour execution plan
 
-T0 starts only when the human kicks off implementation; no timer is running from the planning file date. Five external native agents work in parallel within explicit ownership. The schedule is a target for a narrow pilot, not a guarantee of production readiness. Native limits, unavailable clients and host setup can move gates; preserve correctness instead of hiding omissions.
+T0 starts only when the human kicks off implementation; no timer is running from the planning file date. Six external native agents work in parallel within explicit ownership. The schedule is a target for a narrow pilot, not a guarantee of production readiness. Native limits, unavailable clients and host setup can move gates; preserve correctness instead of hiding omissions.
 
 | Window | Gate / work | Exit |
 |---|---|---|

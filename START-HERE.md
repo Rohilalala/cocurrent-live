@@ -1,28 +1,35 @@
-# Start here: clone-ready foundation v0.2
+# Start here: current six-session launch
 
-## What the team is building
+Repository: https://github.com/Rohilalala/cocurrent-live
 
-Read [docs/PRD.md](docs/PRD.md), [docs/PRODUCT-RULES.md](docs/PRODUCT-RULES.md), [docs/SYSTEM-DESIGN.md](docs/SYSTEM-DESIGN.md), and [docs/COMMANDS.md](docs/COMMANDS.md), in that order. Then read your initial prompt from [prompts/INDEX.md](prompts/INDEX.md). These files are the shared foundation; no agent needs this chat history.
+This is a serious implementation foundation for two required outcomes: correct approved context before an agent edits code, and live checks of combined saved source before PR submission. Read [docs/PRD.md](docs/PRD.md), [docs/PRODUCT-RULES.md](docs/PRODUCT-RULES.md), [docs/SYSTEM-DESIGN.md](docs/SYSTEM-DESIGN.md) and [docs/COMMANDS.md](docs/COMMANDS.md). No runtime implementation is claimed by this handoff.
 
-The two required demonstrations are: an agent receives the right approved task context before editing; and two active sessions receive useful results about their combined saved code before opening a PR. A watcher alone or a post-PR review bot does not meet this definition.
+## Choose the right complete prompt
 
-## First launch
+Use [prompts/INDEX.md](prompts/INDEX.md) for the six current W0 prompts. Each includes the role, source setup, reading, first milestone, tests, memory and return format. Paste only the correct complete first prompt; do not combine obsolete budget updates or start W1/W2 without review.
 
-1. The human publishes this local foundation to a repository they choose and supplies its URL and exact foundation commit to all participants. Nothing in this package creates that remote.
-2. Aditya and Aditya Jee share one laptop. Create one primary clone there, then TWO separate worktrees/branches as documented in [coordination/WORKTREES.md](coordination/WORKTREES.md). Each has its own agent session, dependencies, environment, logs, ports and local state. Do not launch either agent in the shared primary checkout.
-3. Satyam, Priyanshu and Aayush use separate laptop clones and their own implementation worktree. All five start from the same exact commit, not whatever happens to be the latest branch tip.
-4. Paste only that agent's W0 prompt. The prompt can perform orientation and its bounded W0 ticket once the clone/base are verified. It cannot start W1 by assumption. Fill a dispatch for later tickets using [coordination/templates/DISPATCH.md](coordination/templates/DISPATCH.md).
-5. Each agent returns a report and exact source commit. The human pastes the report here with the agent name and transports source through the authorized branch or Git bundle. Text reports alone cannot transfer code across laptops.
-6. The coordinator reviews evidence and integrates accepted commits into a new shared baseline. Every dependent dispatch names that baseline. No agent autonomously merges another agent's work or invents missing APIs.
+Aditya owns server/shared contracts/infra. Aditya Jee owns the companion. Aditya 2 owns apps/runner and RUN-01..03. Satyam owns native adapters. Priyanshu now owns packages/analysis and ANA-01..03, including findings and verification cases; older instructions giving him apps/runner are superseded. Aayush owns graph/context and acceptance fixtures. [docs/REPOSITORY-MAP.md](docs/REPOSITORY-MAP.md) governs exact paths.
 
-## Reading and memory
+## Source baselines and machines
 
-Root AGENTS.md is the shared behavioral contract; CLAUDE.md points Claude to it. Your own `coordination/agents/<id>/MEMORY.md` and STATUS.json preserve decisions and next steps. They are not a substitute for inspecting source and current dispatch. On a new session read them, verify their HEAD/base claims, and resolve discrepancies before editing.
+Aditya and Aditya Jee's already-prepared worktrees retain `460da9252808ad564384b509b48eef2218b08c5c` (planning-v0.2.0) unless a later reviewed integration advances them. They may have started work; never reset or rebase them silently. Their current supplied prompt overrides stale launch scheduling at that source baseline.
 
-Start with [docs/REPOSITORY-MAP.md](docs/REPOSITORY-MAP.md) for file ownership. Read directory AGENTS.md before code. Use [skills/build-workflow/SKILL.md](skills/build-workflow/SKILL.md) for execution, [skills/contract-change/SKILL.md](skills/contract-change/SKILL.md) for interfaces, and [skills/handoff/SKILL.md](skills/handoff/SKILL.md) when pausing.
+New sessions use immutable tag `launch-v0.2.1` and record the SHA from `git rev-parse launch-v0.2.1^{commit}` before editing. The tag includes six-session coordination/report identity and ownership updates and descends from the same runtime foundation. Its newer documentation does not change existing source behind an agent's back.
 
-## Scope and truth
+Aditya, Aditya Jee and Aditya 2 share one laptop through separate worktrees, branches, private indexes and ignored local state. The coordinator prepares Aditya 2's local worktree and supplies its exact path. Satyam, Priyanshu and Aayush each clone on their own laptop and follow the worktree commands in their prompt. Never copy another person's native credentials or share writable node_modules, .env, SQLite/cache/socket state. Setup details are in [coordination/WORKTREES.md](coordination/WORKTREES.md).
 
-Five agent labels are aditya, aditya-jee, satyam, priyanshu and aayush; the repeated Satyam mention is one person. T0 is unset until the human starts the 48-hour clock. Existing native AI limits are consumed by context and reasoning; Cocurrent adds no separate model API bill. Product-lead authority is an authenticated role, unrelated to an implementation agent's name.
+## Working and reporting
 
-Current planning checks are documented in [docs/ENGINEERING.md](docs/ENGINEERING.md). Runtime commands and native adapter support remain implementation acceptance gates. Do not present sample hashes, simulated events, target timings or planning validation as production evidence.
+Read root AGENTS.md and the directory AGENTS.md before code. Only Aditya owns shared schemas, root manifests/lockfile and migrations. Other owners send exact contract/dependency requests, then continue independent proofs within their paths. No automatic ownership takeover when another session is unavailable.
+
+Maintain your own coordination/agents/<id>/MEMORY.md, STATUS.json and JOURNAL.md. At a useful milestone and before interruption, record actual branch/head/base, commands/exits, decisions, uncommitted state and next action. Re-read and verify these facts after a session restart. Memory is not proof if actual Git state differs.
+
+Return the standard readable report and JSON conforming to specs/agent-report.schema.json. A partial milestone can be ready for review while the complete ticket still has remaining gates; say so explicitly. The human pastes each named report into the coordinator chat. Work from other laptops needs Git bundle/source transport as described in [docs/GITHUB-HANDOFF.md](docs/GITHUB-HANDOFF.md). A pasted success summary or SHA alone does not transfer source objects.
+
+The coordinator reviews exact source/evidence and issues the next accepted baseline and bounded dispatch. No external agents are automatically launched by this repository, and no implementation result has been inferred merely from prepared prompts. The 48-hour target follows the existing kickoff; it is not restarted by this documentation revision.
+
+## Checks and truth
+
+Run `python3 scripts/validate_pack.py`, `python3 scripts/simulate_graph.py` and `git diff --check` from repository root. Full schema validation uses a worktree-local Python environment with requirements-planning.txt. Native client tests and Docker tests require explicit real prerequisites and must be marked not_run if unavailable. Product scripts are created by FND-01; an absent command is not a pass.
+
+Read [evidence/STATUS.md](evidence/STATUS.md). Planning validation, graph reference tests and synthetic Git proofs do not establish a working native integration or production service. Performance figures are targets. A clean Git merge is not semantic correctness; stale or missing candidate evidence never becomes current green.

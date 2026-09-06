@@ -1,21 +1,12 @@
-# Priyanshu durable memory
+# priyanshu durable memory
 
-Status: NOT_STARTED. This is a template, not evidence of a running agent.
+Status: NOT_STARTED. Current initial ticket: ANA-01. Read prompts/priyanshu-W0.md and the latest coordinator dispatch.
 
-## Authority
-Agent ID: priyanshu. Initial ticket: RUN-01. Read prompts/priyanshu-W0.md. Owned implementation: apps/runner/**, packages/analysis/**. See coordinator dispatch for exact baseline and any changed ownership.
+## Ownership
+Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shared schemas/root dependencies; Aditya 2 owns runner execution; Priyanshu owns analysis/test cases. No overlapping write ownership.
 
-## Verified repository state
-Base/head/branch: unassigned until launch. Machine topology: separate laptop clone/worktree.
-
-## Product facts to retain
-Approved graph context before execution; saved-source integration during execution; native user-owned reasoning only; command-driven pilot; one lead approves revisions; current evidence requires exact candidate inputs.
-
-## Decisions and evidence
-Record only verified facts with paths, source commits and command exits. Keep proposals separate.
-
-## Current work / blockers
-No implementation started. Await human-supplied exact foundation SHA.
+## Verified state
+No implementation or test evidence yet. Resolve the dispatched launch tag and record actual branch/base/head before edits.
 
 ## Next action
-Verify clone/base and follow first-session procedure. Do not assume W1 is dispatched.
+Read the complete first prompt, inspect source state and execute the bounded first milestone. Do not self-dispatch W1.

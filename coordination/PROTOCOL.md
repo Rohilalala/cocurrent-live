@@ -1,6 +1,6 @@
 # Human-mediated implementation coordination
 
-This protocol coordinates the five AIs BUILDING Cocurrent. It is separate from the product's runtime team sessions. The coordinator in the user's chat receives named pasted reports, validates source/evidence and issues the next bounded prompt. No background agent scheduling, quota discovery or external messaging is implemented by these documents.
+This protocol coordinates the six sessions BUILDING Cocurrent. It is separate from the product's runtime team sessions. The coordinator in the user's chat receives named pasted reports, validates source/evidence and issues the next bounded prompt. No background agent scheduling, quota discovery or external messaging is implemented by these documents.
 
 ## Dispatch and response
 W0 initial prompts contain bounded task authority once the human supplies/verifies the foundation commit. W1/W2 require a dispatch naming exact base SHA, ticket, editable paths, accepted dependencies, required tests and pushAllowed. Agents can read any project-owned documentation but edit only assigned paths and their own memory/reports. Shared schema/root dependency edits always go to Aditya through a concrete contract request.

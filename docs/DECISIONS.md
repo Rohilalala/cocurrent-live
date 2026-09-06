@@ -20,3 +20,7 @@ This v0.2 foundation supersedes earlier planning wherever it differs. It preserv
 Engineering gates before W1: exact dependency versions and typed response/interface freeze (FND-01); actual native command/hook/approval capabilities (CAP-01); synthetic source capture and private assembly proofs (CMP-01/RUN-01); graph closure/validation proof (CTX-01). These are assigned work, not unresolved questions the user must answer before receiving the foundation.
 
 Any unsupported native human-approval path requires a specific user scope decision; no silent model approval or web fallback. No open-source license is chosen by this planning package. Before public publication, the owner decides licensing; public visibility alone does not grant an open-source license.
+
+2026-09-06 publication update — D10 is superseded for the user-authorized coordinator publication of the reviewed foundation. No open-source license is invented, no existing private repository changes visibility, and no implementation agents are automatically launched. The latest prompt index includes all five complete W0 prompts and the reported Max/Pro allocation.
+
+2026-09-06 — User adds Aditya 2 on the shared laptop. RUN-01..03/apps/runner ownership transfers to Aditya 2; Priyanshu owns ANA-01..03/packages/analysis. Six unique session IDs and 18 tickets are now enforced. Agent prompts omit subscription details. Existing worktree source is preserved; new sessions resolve launch-v0.2.1.

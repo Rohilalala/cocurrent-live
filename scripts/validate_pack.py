@@ -6,7 +6,7 @@ import re
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
-AGENTS=['aditya','aditya-jee','satyam','priyanshu','aayush']
+AGENTS=['aditya','aditya-jee','aditya-2','satyam','priyanshu','aayush']
 
 def main():
     errors=[]
@@ -24,7 +24,7 @@ def main():
     for path in required:
         if not (ROOT/path).is_file():errors.append('Missing '+path)
     tickets=json.loads((ROOT/'coordination/BACKLOG.json').read_text())['tickets']
-    if len(tickets)!=15 or len({x['id'] for x in tickets})!=15:errors.append('Expected 15 unique tickets')
+    if len(tickets)!=18 or len({x['id'] for x in tickets})!=18:errors.append('Expected 18 unique tickets')
     for aid in AGENTS:
         for wave in range(3):
             path=ROOT/f'prompts/{aid}-W{wave}.md'
@@ -46,7 +46,7 @@ def main():
             if prefix+name not in defs:errors.append('Missing schema '+prefix+name)
     if len({c['mcpTool'] for c in commands})!=len(commands):errors.append('Duplicate MCP tool')
     state=json.loads((ROOT/'coordination/STATE.json').read_text())
-    if state['agents']['aditya']['machineGroup']!=state['agents']['aditya-jee']['machineGroup']:errors.append('Shared laptop topology mismatch')
+    if len({state['agents'][a]['machineGroup'] for a in ['aditya','aditya-jee','aditya-2']})!=1:errors.append('Shared laptop topology mismatch')
     for directory in [p for p in ROOT.iterdir() if p.is_dir() and not p.name.startswith('.')]:
         if not (directory/'AGENTS.md').is_file():errors.append('Missing top-level guide '+directory.name)
     result={'scope':'PLANNING_STRUCTURE_ONLY','files':len(files),'agents':len(AGENTS),'tickets':len(tickets),'commands':len(commands),'errors':errors,'allPassed':not errors}
