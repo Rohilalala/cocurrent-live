@@ -139,6 +139,20 @@ attempt, and its resolved selection. `ResolvedFailureSelection` now also binds `
 because a retry of the same candidate produces the same `candidateDigest`. A record whose
 persisted version moved is refused with `FAILURE_VERSION_CHANGED`.
 
+`matchFailureClearances` validates its **whole** input before dereferencing anything: every case
+row, the job (`runnerJobProblems`), the approved profile (`approvedProfileProblems`), the
+evidence, the ordering and both source positions. It returns `ok: false` with typed problems —
+`NOT_A_CLEARANCE_MATCH`, `BAD_CLEARANCE_CASES`, `NOT_A_CLEARANCE_CASE`, `DUPLICATE_FAILURE_CASE`,
+`BAD_EVIDENCE`, `MISSING_ORDERING`, `BAD_SOURCE_POSITION` and the job/profile codes — and computes
+no candidate digest and no decision until the boundary passes. A refused result carries **no**
+`records` and no `approved` array at all. Case rows are walked by index, so a sparse array is
+refused rather than silently skipped. The parameter stays typed as `ClearanceMatchInputs` for
+caller ergonomics; the body trusts nothing about that annotation.
+
+**The complete-failed policy is decided, not open.** A current complete `failed` candidate MAY
+clear a specific fully re-proven old failure while an unrelated failure remains, per the
+coordinator. Do not relitigate it; the stronger acceptance, participant and attempt gates stay.
+
 **Local versus server authority, stated plainly.** Everything in this package is a local pure
 computation over facts the server has already resolved. The server owns: resolving the approved
 profile and graph from approval storage, resolving each failure's persisted row and version,

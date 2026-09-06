@@ -36,6 +36,12 @@ error envelope's `details` array.
   changes the file bytes the provenance table pins, though not the graph content digest.
   test/graph_hash.py is an independent Python expression of the same normalization rules and
   must not be "simplified" to call the TypeScript helper.
+- Array.prototype.forEach, map, every and filter all SKIP holes. Validating a caller-supplied
+  array with any of them lets a sparse array validate clean and then produce a result array
+  with a hole in it. Walk by index with Object.hasOwn, as canonicalJson and
+  matchFailureClearances both do.
+- Optional chaining guards the property it is written on, not the ones before it:
+  `c.identity?.findingId` still throws when `c` is null. Validate, RETURN, then dereference.
 - graphContentPreImage refuses malformed strings BEFORE sorting. Ajv sees minLength and
   pattern but not well-formedness, and a lone surrogate has no place in a code-point ordering.
 
