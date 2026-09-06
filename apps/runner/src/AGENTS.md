@@ -1,7 +1,8 @@
 # Purpose
-Runner-owned executable primitives in strict TypeScript ESM. Two modules:
-`process-supervisor.ts`, a bounded host-subprocess supervisor, and `trusted-inventory.ts`, a
-byte-exact trusted-file inventory verifier. Both are PREPARATORY work for later runner integration,
+Runner-owned executable primitives in strict TypeScript ESM. Three modules:
+`process-supervisor.ts`, a bounded host-subprocess supervisor; `trusted-inventory.ts`, a byte-exact
+trusted-file inventory verifier; and `materialize-tree.ts`, which writes an assembled tree from the
+private bare store into a new private directory. Both are PREPARATORY work for later runner integration,
 separate from the private-assembly proof in `apps/runner/proof/`.
 
 # Ownership
@@ -11,7 +12,8 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 From repository root, on Node 24.20.0:
 ```sh
 node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
-  apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs
+  apps/runner/src/trusted-inventory.test.mjs apps/runner/src/inventory-race.test.mjs \
+  apps/runner/src/materialize-tree.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
@@ -97,6 +99,38 @@ these raw-byte SHA-256 digests?
 - `fixtures/trusted-inventory-source.json` is a copied TEST expectation recording its source commit
   and paths. The source of truth is Priyanshu's `packages/analysis` index at that commit. A copy is
   not a production approval.
+
+## materialize-tree.ts
+
+`materializeTree({ store, tree, destinationParent, destinationName, limits })` copies one assembled
+tree's raw blob bytes and modes into a NEW private directory.
+
+- NOT a participant checkout, NOT a process executor, NOT isolation, NOT a read-only mount and NOT
+  approval. A directory suitable for mounting is still just a directory, and a clean materialization
+  is not semantic verification.
+- Requires a FULL hex object id of a tree. Symbolic names — a branch, a tag, `HEAD^{tree}`, an
+  abbreviated id — are refused, because they can move underneath a job between selection and
+  materialization. The object type is verified before anything is written, and the input tree identity
+  is returned verbatim.
+- The destination is created EXCLUSIVELY under a caller-supplied parent. An existing directory is
+  never overwritten, reused or removed, and no participant worktree, index or ref is touched.
+- The COMPLETE entry inventory is validated before the destination exists, so a refusal cannot leave a
+  half-written directory: safe relative POSIX paths, no control-directory segment anywhere, duplicates,
+  path-prefix conflicts, unsupported modes and types, and caller-supplied positive safe limits on file
+  count, per-file bytes and total bytes. Those limits are explicit and LOCAL; they are not the 20MB
+  overlay cap and not a wire-policy change.
+- Only `100644` and `100755`. A symlink lists as type `blob` with mode `120000`, so the MODE check
+  refuses it; a gitlink lists as type `commit`, so the TYPE check does. Do not conflate the two.
+- Raw blob bytes only: no filter, hook, checkout script, shell archive extraction or candidate
+  program. Git runs through the existing bounded argv/env helper.
+- A mid-write failure THROWS with `partialDirectory` naming the half-written directory for operator
+  cleanup. It is never reported as materialized and never silently deleted, and nothing outside it is
+  removed.
+- Measured, not assumed: `git update-index` prints "Ignoring path .git/..." and silently drops such an
+  entry, so a tree cannot carry a control-directory path by that route. The `unsafe_path` guard is
+  defence in depth and is covered directly by the predicate test.
+- Caller-owned private storage must not be mutated by a participant during materialization. There is
+  no portable atomic openat sandbox here and none is claimed.
 
 # Last updated
 2026-09-06
