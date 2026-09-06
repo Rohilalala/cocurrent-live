@@ -32,6 +32,17 @@ export type {
 } from './types.js';
 
 export { ANALYSIS_NOT_PROVEN, classify } from './classify.js';
+export { projectDemoStatus } from './projection.js';
+export type {
+  DemoCheckResult,
+  DemoCurrentIdentity,
+  DemoNonCurrentReason,
+  DemoProjection,
+  DemoRunnerResult,
+  DemoSourcePosition,
+  DemoState,
+  ProjectDemoStatusInput,
+} from './projection.js';
 export {
   MAX_PATHS_PER_FINDING,
   bindFinding,
@@ -62,6 +73,7 @@ export type {
   VerificationEligibility,
 } from './consistency.js';
 export {
+  approvedRecordsBearingOnCheck,
   contractsMatchingFile,
   indexGraph,
   mappedConsumerIds,

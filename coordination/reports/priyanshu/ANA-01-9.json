@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Exports projectDemoStatus from @cocurrent/analysis, implemented in packages/analysis/src/projection.ts, as a small executable projection over the shared adoption already shipped at d5043e2b. It takes the facts a server has persisted or resolved (the dispatched RunnerJob, the approved CheckProfile, the selected SnapshotSummary list, the declared scopes, the approved graph, the server-assigned attempt id and ordinal, the result's own source position, and the runner's reported outcome), assembles the minimum shared ExecutionEvidence those facts support, and runs the existing classify, consistency, identity and mapping helpers over it. The input shape is an integration contract, not a public wire schema: nothing was added to specs/protocol.schema.json and the only wire objects emitted are Findings in their existing approved shape, still written through candidateRef so the leading-letter fix holds. Identity is supplied and never invented: currency is refused with a stated reason for an unresolved current attempt, a candidate or attempt that is not the current one, a stale ordinal, a profile that does not recompute to the job digest, a missing or unselected or wrong-manifest participant, a moved source position, or evidence the existing gates refuse, and nothing is filled from a clock, an array position, graph.baseRevision or an arbitrary hash. The case the dispatch names explicitly is covered and asserted: a save admitted before a replacement attempt is prepared leaves attemptId and ordinal matching while the sequences differ, which raises SOURCE_MOVED and deliberately does not raise NOT_THE_CURRENT_ATTEMPT, and the result is historical rather than current. A failed check produces a visible blocking finding naming check.email, ac.email, ctr.email and req.email, reached by walking explicit approved edges only through the new reverse maps and approvedRecordsBearingOnCheck in graph.ts; mappings come from the approved graph and profile and there are no hardcoded fallback IDs anywhere in the package. ac.manual carries no verified_by edge, is reported in unverifiedAcceptanceIds, and is asserted never to become covered or observed under any of the six runner statuses. The dispatched profile digest b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89 is RECOMPUTED from the profile content and asserted equal, never trusted as a label. A literal complete input/output example for both a failed and a passed case is committed at fixtures/demo/example.json and is asserted to reproduce byte for byte, so C1 can wire immediately. One design decision is flagged for reversal on request: the shared validator requires a completed check row to carry a non-empty evidenceRef, so when the caller supplies no logs pointer the projection composes a locator from identity the caller already supplied and from nothing else. Real trusted child-process runs supply the result vocabulary for the two headline cases; every test using synthetic identity fixtures is labelled SYNTHETIC. 152 tests pass on Node 24.20.0 with the previous 132 unchanged and none weakened; build, typecheck and lint all exit 0 under the same controlled composite method over the pinned shared checkpoint 8a2565aa. The function persists nothing, never marks a persisted finding resolved, and observes no container, so execution provenance stays caller-owned and unproven and a current_passed state means mapped check coverage only, never overall application correctness or human acceptance.",
+  "changedPaths": [
+    "packages/analysis/src/projection.ts",
+    "packages/analysis/src/graph.ts",
+    "packages/analysis/src/index.ts",
+    "packages/analysis/fixtures/demo/graph.json",
+    "packages/analysis/fixtures/demo/profile.json",
+    "packages/analysis/fixtures/demo/example.json",
+    "packages/analysis/test/projection.test.ts",
+    "packages/analysis/test/projection-example.test.ts",
+    "coordination/reports/priyanshu/ANA-01-9.md",
+    "coordination/reports/priyanshu/ANA-01-9.json",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/analysis test   (vitest run, Node 24.20.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "16 files, 152 passed / 0 failed. The 132 assertions accepted in ANA-01-8 are unchanged and none was weakened; 20 were added (15 projection, 5 published-example)."
+    },
+    {
+      "command": "trusted check in a real child process: process.execPath + [harness, --candidate, candidates/compatible]",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "ACTUAL exit 0 and result passed. Fed into projectDemoStatus as the runner result vocabulary; the projection reports current_passed, verifiedCheckIds [check.email], coveredAcceptanceIds [ac.email], unverifiedAcceptanceIds [ac.manual]. Not mocked."
+    },
+    {
+      "command": "trusted check in a real child process: process.execPath + [harness, --candidate, candidates/missing-email]",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "ACTUAL exit 1 and result failed. The projection reports current_failed with a blocking finding whose affectedIds are [ac.email, check.email, cmp.api, cmp.ui, ctr.email, req.email, task.api, task.ui], so check.email, ac.email, ctr.email and req.email are all named through approved relationships. coveredAcceptanceIds is empty and uncoveredAcceptanceIds is [ac.email]."
+    },
+    {
+      "command": "SYNTHETIC identity scenarios (labelled in the test names)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pass claimed with exit 1 -> EVIDENCE_REFUSED with PASSED_WITHOUT_ZERO_EXIT. Wrong candidate digest -> IDENTITY_INCONSISTENT. Missing, unselected and wrong-manifest participants -> PARTICIPANTS_NOT_SELECTED. Reversed snapshot and scope arrays -> byte-identical projection. New source before a new attempt -> SOURCE_MOVED and NOT NOT_THE_CURRENT_ATTEMPT, state historical. Delayed old pass after a newer failure -> historical, clears nothing, emits no resolved finding. Newer valid pass with the old failure retained -> new pass current_passed while the older projection stays historical with its finding intact. setup_required, conflict, incomplete and cancelled keep their own state and verify nothing. currentIdentity null -> NO_CURRENT_IDENTITY. Foreign profile -> PROFILE_NOT_FOR_THIS_JOB. Ordinal 0 -> IDENTITY_INCONSISTENT. ac.manual never covered under any of the six statuses."
+    },
+    {
+      "command": "checkProfileDigest(fixtures/demo/profile.json) recomputation",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Recomputes to b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89, EQUAL to the dispatched value. The supplied digest is treated as data and re-derived from profile content, never substituted as a label; a profile that does not recompute to the job digest is refused as PROFILE_NOT_FOR_THIS_JOB."
+    },
+    {
+      "command": "published example reproduction (test/projection-example.test.ts)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "fixtures/demo/example.json carries the complete input and output for a failed and a passed case; the test re-runs projectDemoStatus on the committed input and requires the committed output byte for byte, so the published example cannot drift into documentation. Example candidate digest b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8."
+    },
+    {
+      "command": "pnpm -r --sequential build   (tsc -b)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "contracts, server and analysis build under the pinned TypeScript 5.9.3 with strict, noUncheckedIndexedAccess and exactOptionalPropertyTypes."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Workspace typecheck clean."
+    },
+    {
+      "command": "oxlint --deny-warnings packages/analysis",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean, warnings denied."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean. Only packages/analysis, coordination/agents/priyanshu and coordination/reports/priyanshu are touched; no root, schema or peer file was edited."
+    },
+    {
+      "command": "container execution, runner authentication and the database apply transaction",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite and out of scope for a pure function. This projection observes no container: matching an approved image digest proves the runner was CONFIGURED with the approved identity, never that the image with that digest ran. Final container proof is C2/C1."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "evidenceRef for a completed check, decision requested (to C1 and Aditya). The shared checkOutcomeProblems requires a completed row to carry a non-empty evidenceRef. When the caller supplies logs it is used verbatim; otherwise the projection composes runner://<candidateDigest>/<attemptId>/<checkId> from identity the caller already supplied and from nothing else. No clock, array position, baseRevision or arbitrary hash is involved, and the shared contract defines this field as a pointer and never provenance. If you prefer logs to be MANDATORY for completed checks, say so and its absence becomes a refusal instead.",
+    "apps/server migrate test is Windows-hostile (to Aditya, unchanged peer finding from ANA-01-8). It asserts a forward-slash migrations path while fileURLToPath yields a backslash on Windows, so 1 of 37 server tests fails at the pinned checkpoint independently of my package."
+  ],
+  "remaining": [
+    "Execution provenance and runner authentication: this projection observes no container and cannot establish either. Runner and server owned, unimplemented.",
+    "The database apply transaction that re-reads source, attempt and failure version: server owned and deliberately deferred. projectDemoStatus persists nothing and never marks a persisted Finding resolved; immutable result history plus a current pointer is the demo design.",
+    "ac.manual (authentication, persistence, audit, HTTP and browser interaction) has no approved check and needs real human and browser acceptance. No fixture substitutes for it, and no executed check can cover it.",
+    "fixtures/demo/graph.json is MY fixture expressing the bindings this dispatch specified. The projection reads whatever approved graph it is given and has no fallback IDs, but if C1's real approved graph differs the published example digests change.",
+    "A current_passed state means the mapped approved checks passed for exactly this candidate. It is not overall application correctness, not human approval and not a server authority or canStart decision."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Implementation 5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0 was pushed to agent/priyanshu/w0 on the authorized remote https://github.com/Rohilalala/cocurrent-live as soon as it was coherent and green, so C1 can wire immediately; git ls-remote returned exactly that SHA. The report and memory commit follows it and its SHA is stated in the chat return. The prior adoption checkpoint d5043e2b (implementation) and bc4eac94 (report) is preserved and untouched. Only this branch was pushed: no main push, no force push, no new branch, no peer merge, no history rewrite and no AI commit trailers. Verification used the same controlled composite method: a detached worktree at the pinned shared checkpoint 8a2565aa with only packages/analysis overlaid; its root pnpm-lock.yaml change stays local and is never committed.",
+  "nextAction": "C1 can call projectDemoStatus now: import { projectDemoStatus } from '@cocurrent/analysis', with the literal input and expected output in packages/analysis/fixtures/demo/example.json. Await the evidenceRef decision in the contract requests and any correction to the demo graph bindings."
+}

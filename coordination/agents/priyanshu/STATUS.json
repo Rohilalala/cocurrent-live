@@ -3,14 +3,14 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
+  "headCommit": "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 controlled shared-contract integration (ANA-01-8)",
-  "nextAction": "Await coordinator review of the controlled integration checkpoint. Do not write packages/context without an explicit coordinator ownership decision.",
+  "lastCheckpoint": "2026-09-06 demo status projection (ANA-01-9)",
+  "nextAction": "Await review of ANA-01-9 and the evidenceRef decision. C1 can call projectDemoStatus now. Do not write packages/context without an explicit coordinator ownership decision.",
   "uncommittedPaths": [],
   "blockers": [],
-  "milestone": "Adopted the pinned shared checkpoint 8a2565aa: server-resolved RunnerJob and approved CheckProfile identity with element-wise ordering and image enforcement, per-persisted-failure clearance through the shared matchFailureClearances, authoritative coverage separated from observations, golden finding-id vectors pinned before the encoder swap, and the Node 24 / pnpm / Vitest toolchain. 132 tests pass; build, typecheck and lint exit 0.",
-  "pushedBranchSha": "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
+  "milestone": "projectDemoStatus exported from @cocurrent/analysis: an integration projection over one runner result that reuses the shipped adoption, refuses currency independently on missing or inconsistent identity, names the full approved-relationship closure on a failure, and keeps ac.manual permanently unverified. 152 tests pass; build, typecheck and lint exit 0.",
+  "pushedBranchSha": "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
     "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
@@ -19,7 +19,8 @@
     "d23fc9cf2ebff9afddbb776a84da81a61e467aee",
     "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
     "b151386125eb5c4b2a99a0dd05b659d653040fcd",
-    "d5043e2b191fb4478a55c25a8cea60eeb6848bb9"
+    "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
+    "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0"
   ],
   "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json",
   "withdrawnContractRequests": [
@@ -45,11 +46,19 @@
     "preserved": "C:/Program Files/nodejs still v25.5.0, untouched"
   },
   "findingIdentityVector": "packages/analysis/fixtures/finding-identity/vector.json",
-  "latestReport": "coordination/reports/priyanshu/ANA-01-8.md",
+  "latestReport": "coordination/reports/priyanshu/ANA-01-9.md",
   "peerSourceReviewed": {
     "pinnedCheckpointConsumed": "8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
     "movingTipNotConsumed": "357ec20",
     "accessMode": "read-only fetch into refs/peer/aditya/w0; never merged, never pushed"
   },
-  "misroutedDispatch": "A demo context-bridge dispatch for packages/context on branch agent/aayush/w0 arrived 2026-09-06 and was NOT acted on: that is Aayush ownership and no coordinator ownership decision named priyanshu."
+  "misroutedDispatch": "A demo context-bridge dispatch for packages/context on branch agent/aayush/w0 arrived 2026-09-06 and was NOT acted on. The coordinator subsequently confirmed in writing that it was misrouted and instructed that it not be implemented.",
+  "demoProjection": {
+    "export": "import { projectDemoStatus } from '@cocurrent/analysis'",
+    "source": "packages/analysis/src/projection.ts",
+    "literalExample": "packages/analysis/fixtures/demo/example.json",
+    "demoProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89 (recomputed and asserted)",
+    "exampleCandidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+    "openDecision": "evidenceRef when the caller supplies no logs pointer"
+  }
 }
