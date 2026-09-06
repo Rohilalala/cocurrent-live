@@ -2,13 +2,17 @@
 
 From: aditya (FND-01, branch `agent/aditya/w0`)
 For: aditya-jee (CMP-01) via the coordinator; satyam (CAP-01) for the operation envelope
-Status: **PROVISIONAL.** Satyam, Priyanshu and Aayush have not reviewed these interfaces.
-Nothing here is a frozen contract until the coordinator records that review.
+Status: **PROVISIONAL.** Satyam, Priyanshu, Aayush and Aditya 2 have not reviewed these
+interfaces. Nothing here is a frozen contract until the coordinator records that review.
+
+**Revision 2, 2026-09-06 (FND-01-02).** Sections 3 and 5 contained two errors and are
+corrected in place, marked CORRECTED. Read those before implementing anything.
 
 Aditya Jee does not need to wait for this to run CMP-01 local capture proofs. Everything
 below is derived from `specs/protocol.schema.json` at protocol version `0.2.0`, which
 already existed in the foundation; the only schema edit this ticket made is recorded in
-§8. Where I propose something the schema does not yet state, it is labelled PROPOSED.
+§8. Where I propose something the schema does not yet state, it is labelled PROPOSED, and
+where the coordinator has since answered, it is labelled CORRECTED.
 
 ---
 
@@ -23,6 +27,9 @@ import {
   validateSnapshot, validateEvent, validateEventPage, validateHeartbeat,
   validateOperationInput, validateOperationResult, validateContextBundle,
   OPERATIONS, commandFor, commandForMcpTool, isOperation, defNameFor,
+  // snapshot manifest identity (see section 3) -- use these, do not re-derive
+  manifestHash, signManifest, verifyManifestHash, assertCanonicalManifest,
+  comparePaths, SNAPSHOT_FIXTURE,
 } from "@cocurrent/contracts";
 ```
 
@@ -85,12 +92,25 @@ cannot pick its own base (docs/BOOTSTRAP.md). Overlays are relative to `baseComm
 including committed descendant changes, so a snapshot is not "the dirty files" — it is the
 full difference between the epoch baseline and what is currently saved.
 
-PROPOSED, not in the schema: `manifestHash` should be `canonicalHash` of the manifest
-object with `manifestHash` itself omitted. The schema fixes neither the pre-image nor
-whether `files` is sorted before hashing. I propose sorting `files` by `path` (code point)
-and hashing the whole object minus `manifestHash`. **Please confirm before you implement it**
-— if we each pick a different pre-image, every snapshot is rejected at admission. This is
-the single highest-risk open item between our two packages.
+**CORRECTED 2026-09-06 — this was already settled and I missed it.** I called the
+pre-image unspecified; it is defined at docs/SNAPSHOTS.md:13, and coordinator clarification
+01 confirms it: hash the whole manifest with only `manifestHash` omitted, so
+`protocolVersion`, `projectId`, `sessionId`, `epochId`, `baseCommit`, `sequence`,
+`specRevision`, `intentRevision` and `files` are all inside the digest.
+
+Do not implement this yourself. `@cocurrent/contracts` now exports the single shared
+implementation — `manifestHash`, `signManifest`, `verifyManifestHash`,
+`assertCanonicalManifest` and `comparePaths` — plus `SNAPSHOT_FIXTURE`, a complete manifest
+with its canonical text and expected digest
+`67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2`. The fixture mixes
+ASCII, U+FF41 and U+1F600 paths precisely so an implementation using JavaScript's default
+UTF-16 sort produces a different digest instead of agreeing on ASCII-only data. Consume the
+fixture and the helper after an accepted dependency dispatch; your existing proof matches
+the field-selection rule on its ASCII fixtures, but its generic sorting and number handling
+are not a substitute for the shared hardened implementation.
+
+The server rejects a non-canonical manifest rather than normalising it, so unsorted or
+duplicated paths are an admission error, not something silently repaired.
 
 ---
 
@@ -115,20 +135,30 @@ Neither endpoint is implemented yet. Both currently answer `501` with a
 
 ## 5. Monotonic snapshot sequence
 
-`sequence` is an integer `>= 1`, scoped to `project + session`. The server rejects a stale
-or duplicate sequence with `409` (docs/SYSTEM-DESIGN.md: "The server rejects mismatched
-epochs and stale sequences"), and the scheduler selects the latest fresh snapshot per
-session. Practical consequences for the companion:
+`sequence` is an integer `>= 1`, scoped to `project + session`. The scheduler selects the
+latest fresh snapshot per session. Note that "the server rejects stale sequences"
+(docs/SYSTEM-DESIGN.md) does **not** mean every repeat is a `409`: an exact retry is
+idempotent. Practical consequences for the companion:
 
-- Persist the last accepted sequence in your per-worktree SQLite transactionally with the
-  manifest you sent, so a crash between send and acknowledge cannot reuse a number.
-- After reconnect, reconcile first and send only the latest reconciled snapshot; do not
-  replay a backlog of intermediate saves.
-- An epoch change resets the meaningful history. Treat `epochId` as part of the key.
+**CORRECTED 2026-09-06.** Coordinator clarification 01 answers this, and two points below
+were wrong in my first note.
 
-PROPOSED, not in the schema: whether `sequence` must be strictly `previous + 1` or merely
-increasing. I intend to enforce *strictly increasing* and not contiguous, so a dropped
-intermediate capture does not wedge a session. Say so if CMP-01 needs contiguity.
+- New sequence values are **strictly increasing, with gaps allowed**. N then N+2 is valid.
+  A skipped local capture must not wedge a session.
+- An identical retry is **idempotent, not a conflict**. docs/SNAPSHOTS.md:16 already said so;
+  my earlier suggestion to reject every duplicate contradicted it. Same project/session/
+  sequence with the same persisted manifest returns the prior outcome without a second
+  transition. Same sequence with different content conflicts. A lower unseen sequence never
+  becomes current, and a retry never bypasses authentication or epoch checks.
+- **I was wrong that an epoch change resets the history.** Keep the sequence monotonic for a
+  session's lifetime *across* epochs; do not reset because `epochId` changed. A genuinely
+  new session may start at 1. Resetting would reuse numbers under the per-session rule. The
+  epoch and baseline are validated independently and a stale epoch is refused.
+- Reserve and persist the outgoing sequence **and the exact manifest before sending**, then
+  persist acknowledgement state separately. Persisting only the last acknowledged sequence
+  is insufficient: a crash after server acceptance but before the acknowledgement would
+  reuse a number for different content. After reconnect, recover any uncertain persisted
+  submission and reconcile current saved state; do not replay every intermediate save.
 
 ---
 
@@ -221,9 +251,18 @@ status. I currently map `NOT_FOUND -> 404`, `CAPABILITY_MISSING -> 501`,
 `apps/server/src/errors.ts`. I did not edit openapi.json, because the other owners have not
 reviewed it. Clients should key off `error.code`, not the status, until this is settled.
 
-**Requested — confirm §3 `manifestHash` pre-image and §5 sequence contiguity.** These are
-the two places where an independent guess on either side produces rejected snapshots rather
-than a compile error.
+**Answered by the coordinator, no longer open.** Both questions in my first note were
+resolved by clarification 01 and are corrected in §3 and §5 above; the shared fixture and
+helper now exist in `@cocurrent/contracts`. Neither was actually an open contract question:
+the manifest pre-image was already at docs/SNAPSHOTS.md:13 and retry idempotency at
+docs/SNAPSHOTS.md:16. I have incorporated both into docs/SNAPSHOTS.md and docs/CONTRACTS.md.
+
+**Your limitations / deletion-mode requests are recorded, not silently adopted.** They need
+a complete contract proposal covering the reason enum, path validation, canonical ordering
+and eligibility, with schema, examples, generated types and consumers migrated together and
+the designated lead's approval. I have not mixed a new limitations wire format into this
+correction. If `limitations` becomes an approved required Snapshot field it enters the same
+manifest hash.
 
 **Not requested, but worth knowing:** the generated wire type for the error object is named
 `Error` and will shadow the global if you import it by name. Import it aliased.

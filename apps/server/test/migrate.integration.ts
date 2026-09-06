@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Pool } from "pg";
 import { loadConfig } from "../src/config.js";
-import { migrate, readAppliedMigrations, readMigrations } from "../src/migrate.js";
+import {
+  migrate,
+  migrationLedgerExists,
+  readAppliedMigrations,
+  readMigrations,
+} from "../src/migrate.js";
 import { createPool } from "../src/pool.js";
 import { checkReadiness } from "../src/readiness.js";
 import { buildServer } from "../src/server.js";
@@ -25,6 +30,63 @@ describe("integration prerequisites", () => {
       DATABASE_URL,
       "COCURRENT_TEST_DATABASE_URL is not set; this gate did not run against a database",
     ).not.toBe("");
+  });
+});
+
+describe.runIf(DATABASE_URL !== "")("readiness probes without mutating", () => {
+  let pool: Pool;
+
+  beforeAll(async () => {
+    pool = createPool(DATABASE_URL)!;
+    await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
+    await pool.query("CREATE SCHEMA public");
+  });
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  async function tableNames(): Promise<string[]> {
+    const res = await pool.query<{ tablename: string }>(
+      "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+    );
+    return res.rows.map((r) => r.tablename);
+  }
+
+  it("reports not-ready on an unmigrated database", async () => {
+    const report = await checkReadiness({ problems: [], pool });
+    expect(report.ready).toBe(false);
+    expect(report.checks.find((c) => c.name === "migrations")?.detail).toContain("ledger absent");
+  });
+
+  it("creates no database objects while probing", async () => {
+    // A readiness probe that quietly ran CREATE TABLE would mutate the very
+    // database it claims to be inspecting.
+    expect(await tableNames()).toEqual([]);
+    await checkReadiness({ problems: [], pool });
+    await checkReadiness({ problems: [], pool });
+    expect(await tableNames()).toEqual([]);
+
+    const client = await pool.connect();
+    try {
+      expect(await migrationLedgerExists(client)).toBe(false);
+    } finally {
+      client.release();
+    }
+  });
+
+  it("serves /readyz as 503 before any migration has been applied", async () => {
+    const { config } = loadConfig({ COCURRENT_DATABASE_URL: DATABASE_URL });
+    const app = buildServer({ config, problems: [], pool });
+    await app.ready();
+    try {
+      const res = await app.inject({ method: "GET", url: "/readyz" });
+      expect(res.statusCode).toBe(503);
+      expect((res.json() as { status: string }).status).toBe("not_ready");
+    } finally {
+      await app.close();
+    }
+    expect(await tableNames()).toEqual([]);
   });
 });
 
@@ -154,5 +216,117 @@ describe.runIf(DATABASE_URL !== "")("migrations against an empty database", () =
     } finally {
       await dead.end();
     }
+  });
+});
+
+/** The real shipped migrations, as plain fixture inputs. */
+function shipped(): Array<{ filename: string; sql: string }> {
+  return readMigrations().map((m) => ({ filename: m.filename, sql: m.sql }));
+}
+
+/** A temp directory holding the given migration files. */
+function fixture(files: Array<{ filename: string; sql: string }>): string {
+  const dir = mkdtempSync(join(tmpdir(), "cocurrent-hist-"));
+  for (const f of files) writeFileSync(join(dir, f.filename), f.sql);
+  return dir;
+}
+
+describe.runIf(DATABASE_URL !== "")("append-only history enforcement", () => {
+  let pool: Pool;
+
+  beforeAll(async () => {
+    pool = createPool(DATABASE_URL)!;
+    await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
+    await pool.query("CREATE SCHEMA public");
+    await migrate(pool);
+  });
+
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it("fails readiness when an applied migration's contents drifted", async () => {
+    const dir = fixture(shipped().map((f) => ({ ...f, sql: `${f.sql}\n-- edited after apply\n` })));
+    const report = await checkReadiness({ problems: [], pool, migrationsDir: dir });
+    expect(report.ready).toBe(false);
+    const detail = report.checks.find((c) => c.name === "migrations")?.detail ?? "";
+    expect(detail).toContain("CHECKSUM_MISMATCH");
+  });
+
+  it("fails readiness when applied history is missing even though the latest version matches", async () => {
+    // 0000 is absent from the ledger, so position 0 disagrees while the highest
+    // version on both sides is still 0001. A max-version check would pass here.
+    const dir = fixture([{ filename: "0000_earlier.sql", sql: "SELECT 1;" }, ...shipped()]);
+    const report = await checkReadiness({ problems: [], pool, migrationsDir: dir });
+    expect(report.ready).toBe(false);
+    expect(report.checks.find((c) => c.name === "migrations")?.detail).toContain(
+      "VERSION_MISMATCH",
+    );
+  });
+
+  it("fails readiness when an applied migration was renamed", async () => {
+    const first = readMigrations()[0]!;
+    const dir = fixture([{ filename: "0001_projects_renamed.sql", sql: first.sql }]);
+    const report = await checkReadiness({ problems: [], pool, migrationsDir: dir });
+    expect(report.ready).toBe(false);
+    expect(report.checks.find((c) => c.name === "migrations")?.detail).toContain(
+      "FILENAME_MISMATCH",
+    );
+  });
+
+  it("refuses to migrate when an applied migration is absent from the source", async () => {
+    const empty = mkdtempSync(join(tmpdir(), "cocurrent-empty-src-"));
+    await expect(migrate(pool, empty)).rejects.toThrow(/append-only/);
+    const report = await checkReadiness({ problems: [], pool, migrationsDir: empty });
+    expect(report.ready).toBe(false);
+  });
+
+  it("refuses to apply a new migration below the applied head", async () => {
+    const dir = fixture([{ filename: "0000_backfill.sql", sql: "SELECT 1;" }, ...shipped()]);
+    await expect(migrate(pool, dir)).rejects.toThrow(/append-only/);
+    const client = await pool.connect();
+    try {
+      const applied = await readAppliedMigrations(client);
+      expect(applied.map((a) => a.version)).toEqual(["0001"]);
+    } finally {
+      client.release();
+    }
+  });
+
+  it("refuses a source tree with duplicate version identities", async () => {
+    const dir = fixture([...shipped(), { filename: "0001_duplicate.sql", sql: "SELECT 1;" }]);
+    await expect(migrate(pool, dir)).rejects.toThrow(/DUPLICATE|more than one file/i);
+  });
+
+  it("rolls back a failed append and leaves the ledger untouched", async () => {
+    const dir = fixture([...shipped(), { filename: "0002_broken.sql", sql: "CREATE TABLE ;" }]);
+    await expect(migrate(pool, dir)).rejects.toThrow();
+    const client = await pool.connect();
+    try {
+      const applied = await readAppliedMigrations(client);
+      expect(applied.map((a) => a.version)).toEqual(["0001"]);
+    } finally {
+      client.release();
+    }
+    const res = await pool.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM pg_tables WHERE schemaname='public' AND tablename='appended'",
+    );
+    expect(res.rows[0]?.n).toBe("0");
+  });
+
+  it("still accepts a genuine later append", async () => {
+    const dir = fixture([
+      ...shipped(),
+      { filename: "0002_appended.sql", sql: "CREATE TABLE appended (id TEXT PRIMARY KEY);" },
+    ]);
+    const result = await migrate(pool, dir);
+    expect(result.applied).toEqual(["0002_appended.sql"]);
+    expect(result.alreadyApplied).toEqual(["0001_projects.sql"]);
+
+    const rerun = await migrate(pool, dir);
+    expect(rerun.applied).toEqual([]);
+
+    const report = await checkReadiness({ problems: [], pool, migrationsDir: dir });
+    expect(report.ready).toBe(true);
   });
 });

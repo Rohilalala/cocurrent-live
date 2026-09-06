@@ -76,7 +76,16 @@ function encode(value: unknown, path: string, seen: Set<object>): string {
   seen.add(obj);
   try {
     if (Array.isArray(obj)) {
-      const parts = obj.map((item, i) => encode(item, `${path}[${i}]`, seen));
+      const parts: string[] = [];
+      for (let i = 0; i < obj.length; i += 1) {
+        // Array.prototype.map skips holes, which would silently shorten a
+        // sparse array: Array(1) would encode as [] and collide with the empty
+        // array's digest. A hole has no JSON form, so reject it by index.
+        if (!Object.hasOwn(obj, i)) {
+          throw new CanonicalJsonError("array hole", `${path}[${i}]`);
+        }
+        parts.push(encode(obj[i], `${path}[${i}]`, seen));
+      }
       return `[${parts.join(",")}]`;
     }
     if (Object.getPrototypeOf(obj) !== Object.prototype && Object.getPrototypeOf(obj) !== null) {

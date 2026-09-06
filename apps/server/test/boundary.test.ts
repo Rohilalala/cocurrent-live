@@ -201,6 +201,81 @@ describe("operation boundary", () => {
     expect((res.json() as { error: { code: string } }).error.code).toBe("INVALID_INPUT");
   });
 
+  it("keeps the route's operation discriminator when the body cannot be parsed", async () => {
+    // The operation is known from trusted route context even though nothing in
+    // the body could be read, so the caller still gets a typed define failure.
+    for (const operation of ["define", "spec.approve", "project.configure"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: `/v1/operations/${operation}`,
+        headers: { ...BEARER, "content-type": "application/json" },
+        payload: "{not json",
+      });
+      const body = res.json() as { operation: string; requestId: string };
+      expect(body.operation, `${operation} parser failure`).toBe(operation);
+      expect(body.requestId).toBe("unknown");
+      expect(validateOperationResult(operation, body), JSON.stringify(body)).toEqual({ ok: true });
+    }
+  });
+
+  it("keeps the operation discriminator when the body is too large", async () => {
+    const { config, problems } = loadConfig({ COCURRENT_MAX_BODY_BYTES: "256" });
+    const small = buildServer({ config, problems, pool: null });
+    await small.ready();
+    try {
+      const res = await small.inject({
+        method: "POST",
+        url: "/v1/operations/define",
+        headers: BEARER,
+        payload: { ...defineBody, pad: "x".repeat(4096) },
+      });
+      expect(res.statusCode).toBe(413);
+      const body = res.json() as { operation: string; error: { code: string } };
+      expect(body.operation).toBe("define");
+      expect(body.error.code).toBe("INVALID_INPUT");
+      expect(validateOperationResult("define", body), JSON.stringify(body)).toEqual({ ok: true });
+    } finally {
+      await small.close();
+    }
+  });
+
+  it("keeps the operation discriminator for an unsupported content type", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/operations/define",
+      headers: { ...BEARER, "content-type": "text/plain" },
+      payload: "define please",
+    });
+    const body = res.json() as { operation: string; error: { code: string } };
+    expect(body.operation).toBe("define");
+    expect(body.error.code).toBe("INVALID_INPUT");
+    expect(validateOperationResult("define", body), JSON.stringify(body)).toEqual({ ok: true });
+  });
+
+  it("falls back to a generic envelope only for a genuinely unknown route", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/operations/define.please",
+      headers: { ...BEARER, "content-type": "application/json" },
+      payload: "{not json",
+    });
+    expect(res.json()).toMatchObject({ ok: false });
+    expect((res.json() as { error: { code: string } }).error.code).toMatch(
+      /NOT_FOUND|INVALID_INPUT/,
+    );
+  });
+
+  it("never leaks parser internals or payload content in the error detail", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/operations/define",
+      headers: { ...BEARER, "content-type": "application/json" },
+      payload: '{"secretToken":"hunter2",',
+    });
+    expect(JSON.stringify(res.json())).not.toContain("hunter2");
+    expect(JSON.stringify(res.json())).not.toContain("secretToken");
+  });
+
   it("bounds the request body", async () => {
     const { config, problems } = loadConfig({ COCURRENT_MAX_BODY_BYTES: "256" });
     const small = buildServer({ config, problems, pool: null });

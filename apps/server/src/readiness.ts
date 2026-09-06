@@ -1,6 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import type { ConfigProblem } from "./config.js";
-import { latestAvailableVersion, readAppliedMigrations } from "./migrate.js";
+import {
+  migrationLedgerExists,
+  readAppliedMigrations,
+  readMigrations,
+  validateHistory,
+} from "./migrate.js";
 
 export interface ReadinessCheck {
   readonly name: string;
@@ -64,17 +69,45 @@ export async function checkReadiness(deps: ReadinessDeps): Promise<ReadinessRepo
   }
 
   try {
-    const expected = latestAvailableVersion(deps.migrationsDir);
+    // A probe must not mutate what it inspects, so the ledger is never created
+    // here: an unmigrated database is reported not-ready instead.
+    if (!(await migrationLedgerExists(client))) {
+      checks.push({
+        name: "migrations",
+        ok: false,
+        detail: "migration ledger absent; run the migration command",
+      });
+      return { ready: false, checks };
+    }
+
+    const available = readMigrations(deps.migrationsDir);
     const applied = await readAppliedMigrations(client);
-    const current = applied.at(-1)?.version ?? null;
-    const ok = expected === current;
-    checks.push({
-      name: "migrations",
-      ok,
-      detail: ok
-        ? `schema at ${current ?? "none"}`
-        : `schema at ${current ?? "none"}, expected ${expected ?? "none"}`,
-    });
+    // Compare the whole ordered history, not just the highest version: an
+    // edited or renamed already-applied file leaves the maximum version
+    // unchanged while making the schema untrustworthy, and the migration
+    // command would refuse it. Both entry points must agree.
+    const problems = validateHistory(available, applied);
+    const pending = available.slice(applied.length);
+
+    if (problems.length > 0) {
+      checks.push({
+        name: "migrations",
+        ok: false,
+        detail: `migration history is inconsistent: ${problems.map((p) => p.code).join(", ")}`,
+      });
+    } else if (pending.length > 0) {
+      checks.push({
+        name: "migrations",
+        ok: false,
+        detail: `${String(pending.length)} migration(s) pending; schema at ${applied.at(-1)?.version ?? "none"}, expected ${available.at(-1)?.version ?? "none"}`,
+      });
+    } else {
+      checks.push({
+        name: "migrations",
+        ok: true,
+        detail: `schema at ${applied.at(-1)?.version ?? "none"}`,
+      });
+    }
   } catch (err) {
     checks.push({ name: "migrations", ok: false, detail: categorise(err) });
   } finally {

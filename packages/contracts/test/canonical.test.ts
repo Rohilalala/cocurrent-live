@@ -8,6 +8,17 @@ import {
   sortById,
 } from "../src/canonical.js";
 
+/**
+ * Build a sparse array by extending length rather than with literal elisions,
+ * so the intent survives linters that ban sparse-array syntax.
+ */
+function holed(length: number, filled: Record<number, unknown>): unknown[] {
+  const a: unknown[] = [];
+  a.length = length;
+  for (const [i, v] of Object.entries(filled)) a[Number(i)] = v;
+  return a;
+}
+
 describe("canonicalJson", () => {
   it("sorts object keys recursively and preserves array order", () => {
     expect(canonicalJson({ b: 1, a: { d: 2, c: [3, 1, 2] } })).toBe(
@@ -46,6 +57,35 @@ describe("canonicalJson", () => {
 
   it("normalises negative zero", () => {
     expect(canonicalJson({ n: -0 })).toBe('{"n":0}');
+  });
+
+  it("rejects array holes rather than silently dropping them", () => {
+    // Array.prototype.map skips holes, so a sparse array would encode as a
+    // shorter dense array. Array(1) must not hash equal to [].
+    expect(() => canonicalJson(Array(1))).toThrow(CanonicalJsonError);
+    expect(() => canonicalJson(Array(1))).toThrow(/hole/);
+  });
+
+  it("rejects leading, interior and trailing holes", () => {
+    // Holes are created by extending length rather than with literal elisions,
+    // so the intent survives linters that ban sparse-array syntax.
+    const leading = holed(3, { 1: 1, 2: 2 });
+    const interior = holed(3, { 0: 1, 2: 2 });
+    const trailing = holed(4, { 0: 1, 1: 2 });
+
+    expect(Object.hasOwn(leading, 0)).toBe(false);
+    expect(() => canonicalJson({ a: leading })).toThrow(/at \.a\[0\]/);
+    expect(() => canonicalJson({ a: interior })).toThrow(/at \.a\[1\]/);
+    expect(() => canonicalJson({ a: trailing })).toThrow(/at \.a\[2\]/);
+  });
+
+  it("still encodes dense arrays in order, including explicit nulls", () => {
+    expect(canonicalJson({ a: [1, null, 2] })).toBe('{"a":[1,null,2]}');
+    expect(canonicalJson({ a: [] })).toBe('{"a":[]}');
+  });
+
+  it("rejects an explicit undefined element, as it has no JSON form", () => {
+    expect(() => canonicalJson({ a: [1, undefined] })).toThrow(CanonicalJsonError);
   });
 
   it("rejects unpaired surrogates, which have no UTF-8 encoding", () => {

@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import type { FastifyError, FastifyInstance } from "fastify";
+import type { FastifyError, FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { PROTOCOL_VERSION, isOperation, validateOperationInput } from "@cocurrent/contracts";
 import type { ServerConfig, ConfigProblem } from "./config.js";
@@ -20,6 +20,31 @@ export interface BuildServerOptions {
  * refused with CAPABILITY_MISSING. No operation returns business data yet, so
  * nothing here can be mistaken for an implemented coordination transaction.
  */
+/**
+ * Recover the operation from TRUSTED route context so a framework-level failure
+ * (unparseable body, oversized payload, unsupported media type) still answers
+ * with the discriminator the caller's Result schema expects. The request body is
+ * never consulted here: it is exactly what could not be read.
+ *
+ * Returns null for a genuinely unknown route, where a generic envelope is right.
+ */
+function routeOperation(req: FastifyRequest): string | null {
+  const params = req.params as { operation?: unknown } | undefined;
+  if (typeof params?.operation === "string" && isOperation(params.operation)) {
+    return params.operation;
+  }
+  // params can be unpopulated when the failure happened before handler dispatch.
+  const [, v1, operations, candidate] = (req.url.split("?")[0] ?? "").split("/");
+  if (v1 !== "v1" || operations !== "operations" || candidate === undefined) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(candidate);
+  } catch {
+    return null;
+  }
+  return isOperation(decoded) ? decoded : null;
+}
+
 export function buildServer(options: BuildServerOptions): FastifyInstance {
   const app = Fastify({
     logger: options.logger ?? false,
@@ -140,21 +165,20 @@ export function buildServer(options: BuildServerOptions): FastifyInstance {
       .send(errorEnvelope("doctor", "unknown", "NOT_FOUND", "no such route")),
   );
 
-  app.setErrorHandler(async (err: FastifyError, _req, reply) => {
-    // Fastify raises FST_ERR_CTP_* and body-limit errors before the handler runs.
+  app.setErrorHandler(async (err: FastifyError, req, reply) => {
+    // Fastify raises FST_ERR_CTP_* and body-limit errors before the handler runs,
+    // so the body is unavailable and requestId stays "unknown". The operation is
+    // still known from the route; "doctor" is only the unknown-route fallback.
+    const operation = routeOperation(req) ?? "doctor";
     const status = typeof err.statusCode === "number" ? err.statusCode : 500;
-    if (status === 413) {
-      return reply
-        .code(413)
-        .send(errorEnvelope("doctor", "unknown", "INVALID_INPUT", "request body too large"));
-    }
     if (status >= 400 && status < 500) {
-      return reply
-        .code(400)
-        .send(errorEnvelope("doctor", "unknown", "INVALID_INPUT", "malformed request"));
+      // Preserve the framework's own 4xx (413 too large, 415 unsupported media
+      // type, 400 unparseable). The message never echoes payload content.
+      const message = status === 413 ? "request body too large" : "malformed request";
+      return reply.code(status).send(errorEnvelope(operation, "unknown", "INVALID_INPUT", message));
     }
     app.log.error({ err: err.name }, "unhandled error");
-    return reply.code(500).send(errorEnvelope("doctor", "unknown", "INTERNAL", "internal error"));
+    return reply.code(500).send(errorEnvelope(operation, "unknown", "INTERNAL", "internal error"));
   });
 
   return app;

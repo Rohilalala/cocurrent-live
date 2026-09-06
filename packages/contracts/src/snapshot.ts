@@ -1,0 +1,196 @@
+import { canonicalHash, canonicalJson } from "./canonical.js";
+
+/**
+ * Snapshot manifest identity, per docs/SNAPSHOTS.md:13 and the coordinator's
+ * snapshot contract clarification 01.
+ *
+ * The pre-image is the WHOLE manifest with only `manifestHash` removed, so
+ * `sequence`, `epochId`, `baseCommit` and both revisions are part of the digest.
+ * Two captures of identical file contents under different sequences therefore
+ * have different manifest hashes. It is not a hash of `files` alone, of a Git
+ * tree, or of blob contents, and no credential or transport metadata enters it.
+ *
+ * Producer and consumer must share this one helper; see
+ * SNAPSHOT_FIXTURE for the reviewable cross-implementation vector.
+ */
+
+/** A manifest file entry, matching protocol.schema.json#/$defs/Snapshot. */
+export interface SnapshotFile {
+  readonly path: string;
+  readonly operation: "upsert" | "delete";
+  readonly sha256: string | null;
+  readonly size: number;
+  readonly mode: "100644" | "100755";
+}
+
+export interface SnapshotManifest {
+  readonly protocolVersion: string;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly epochId: string;
+  readonly baseCommit: string;
+  readonly sequence: number;
+  readonly specRevision: number;
+  readonly intentRevision: number;
+  readonly files: readonly SnapshotFile[];
+}
+
+export interface SignedSnapshotManifest extends SnapshotManifest {
+  readonly manifestHash: string;
+}
+
+export class SnapshotManifestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SnapshotManifestError";
+  }
+}
+
+/**
+ * Compare repository-relative POSIX paths by Unicode code point, the same order
+ * canonicalJson uses for object keys. JavaScript's default sort compares UTF-16
+ * code units and would place a non-BMP path before U+E000..U+FFFF, disagreeing
+ * with Python and with any consumer that sorted correctly.
+ */
+export function comparePaths(a: string, b: string): number {
+  const ai = a[Symbol.iterator]();
+  const bi = b[Symbol.iterator]();
+  for (;;) {
+    const an = ai.next();
+    const bn = bi.next();
+    if (an.done === true) return bn.done === true ? 0 : -1;
+    if (bn.done === true) return 1;
+    const ac = an.value.codePointAt(0) ?? 0;
+    const bc = bn.value.codePointAt(0) ?? 0;
+    if (ac !== bc) return ac < bc ? -1 : 1;
+  }
+}
+
+/**
+ * Reject a manifest the server must not normalise on the submitter's behalf.
+ * Silently reordering or de-duplicating would make the two sides disagree about
+ * the identity of the very object being admitted.
+ */
+export function assertCanonicalManifest(manifest: SnapshotManifest): void {
+  const paths = manifest.files.map((f) => f.path);
+
+  for (const p of paths) {
+    if (p.length === 0) throw new SnapshotManifestError("empty file path");
+    if (p.startsWith("/")) throw new SnapshotManifestError(`absolute path: ${p}`);
+    if (p.includes("\0")) throw new SnapshotManifestError("path contains NUL");
+    if (p.split("/").some((seg) => seg === "." || seg === "..")) {
+      throw new SnapshotManifestError(`path escapes the worktree: ${p}`);
+    }
+    if (p.includes("\\")) throw new SnapshotManifestError(`path is not POSIX: ${p}`);
+  }
+
+  const seen = new Set<string>();
+  for (const p of paths) {
+    if (seen.has(p)) throw new SnapshotManifestError(`duplicate path: ${p}`);
+    seen.add(p);
+  }
+
+  const sorted = paths.toSorted(comparePaths);
+  for (const [i, p] of paths.entries()) {
+    if (sorted[i] !== p) {
+      throw new SnapshotManifestError(
+        `files must be ordered by path in code-point order; ${p} is out of place at index ${String(i)}`,
+      );
+    }
+  }
+
+  for (const f of manifest.files) {
+    if (f.operation === "delete" && (f.sha256 !== null || f.size !== 0)) {
+      throw new SnapshotManifestError(`deletion of ${f.path} must carry sha256 null and size 0`);
+    }
+    if (f.operation === "upsert" && f.sha256 === null) {
+      throw new SnapshotManifestError(`upsert of ${f.path} must carry a digest`);
+    }
+  }
+}
+
+/** The exact text that is hashed: the whole manifest minus `manifestHash`. */
+export function manifestPreImage(manifest: SnapshotManifest | SignedSnapshotManifest): string {
+  const { manifestHash: _omitted, ...rest } = manifest as SignedSnapshotManifest;
+  return canonicalJson(rest);
+}
+
+/** Lowercase hex SHA-256 of the canonical manifest excluding `manifestHash`. */
+export function manifestHash(manifest: SnapshotManifest | SignedSnapshotManifest): string {
+  const { manifestHash: _omitted, ...rest } = manifest as SignedSnapshotManifest;
+  return canonicalHash(rest);
+}
+
+/** Validate ordering/paths, then attach the digest. */
+export function signManifest(manifest: SnapshotManifest): SignedSnapshotManifest {
+  assertCanonicalManifest(manifest);
+  return { ...manifest, manifestHash: manifestHash(manifest) };
+}
+
+/** True when a submitted manifest's declared digest matches its own contents. */
+export function verifyManifestHash(manifest: SignedSnapshotManifest): boolean {
+  return manifestHash(manifest) === manifest.manifestHash;
+}
+
+/**
+ * Shared cross-implementation vector. The companion, the server and the Python
+ * planning scripts must all reproduce `canonicalText` and `manifestHash`
+ * byte-for-byte from `manifest`.
+ *
+ * The file list deliberately mixes ASCII, a BMP full-width character and a
+ * non-BMP character so an implementation that sorted with JavaScript's default
+ * UTF-16 comparison produces a different order, and therefore a different
+ * digest, instead of silently agreeing on ASCII-only fixtures.
+ */
+const FIXTURE_MANIFEST: SnapshotManifest = {
+  protocolVersion: "0.2.0",
+  projectId: "proj.pilot",
+  sessionId: "sess.aditya.w0",
+  epochId: "epoch.1",
+  baseCommit: "460da9252808ad564384b509b48eef2218b08c5c",
+  sequence: 7,
+  specRevision: 3,
+  intentRevision: 2,
+  files: [
+    {
+      path: "apps/server/src/server.ts",
+      operation: "upsert",
+      sha256: "1".repeat(64),
+      size: 4096,
+      mode: "100644",
+    },
+    {
+      path: "scripts/run.sh",
+      operation: "upsert",
+      sha256: "2".repeat(64),
+      size: 120,
+      mode: "100755",
+    },
+    { path: "src/removed.ts", operation: "delete", sha256: null, size: 0, mode: "100644" },
+    // U+FF41 FULLWIDTH LATIN SMALL LETTER A (BMP, code point 0xFF41).
+    {
+      path: "docs/ａ-fullwidth.md",
+      operation: "upsert",
+      sha256: "3".repeat(64),
+      size: 10,
+      mode: "100644",
+    },
+    // U+1F600 (non-BMP, code point 0x1F600) sorts AFTER U+FF41 by code point,
+    // but its leading surrogate 0xD83D sorts BEFORE it in UTF-16 order.
+    {
+      path: "docs/\u{1F600}-emoji.md",
+      operation: "upsert",
+      sha256: "4".repeat(64),
+      size: 11,
+      mode: "100644",
+    },
+  ].toSorted((a, b) => comparePaths(a.path, b.path)) as SnapshotFile[],
+};
+
+export const SNAPSHOT_FIXTURE = Object.freeze({
+  description:
+    "Shared snapshot manifest identity vector. Hash the whole manifest with only manifestHash omitted.",
+  manifest: FIXTURE_MANIFEST,
+  canonicalText: manifestPreImage(FIXTURE_MANIFEST),
+  manifestHash: manifestHash(FIXTURE_MANIFEST),
+});
