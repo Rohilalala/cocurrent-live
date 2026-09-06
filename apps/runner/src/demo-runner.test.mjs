@@ -14,7 +14,9 @@ import path from 'node:path';
 import { createParticipantRepo, participantState } from '../proof/fixtures.mjs';
 import { comparePathsByCodePoint } from '../proof/assembly.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
-import { demoCandidateDigest, demoFixtureDigest, runDemoCandidate } from './demo-runner.ts';
+import {
+  demoCandidateDigest, demoCheckProfileDigest, demoFixtureDigest, runDemoCandidate,
+} from './demo-runner.ts';
 
 const DEMO = '/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/conductor-2-demo-container';
 const TRUSTED_ROOT = path.join(DEMO, 'trusted');
@@ -262,9 +264,15 @@ describe('demo runner: refusals happen before any container is created', () => {
     const s = scenario();
     try {
       const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
-      const result = await run(s, [snap], {
-        profile: { ...PROFILE, fixtureDigest: 'f'.repeat(64) },
-        containerRunner: forbidden,
+      // Recompute the job digest too, so the pair is self-consistent and the
+      // profile-digest gate passes. What must refuse here is the fixture
+      // digest failing to bind the trusted tree actually presented.
+      const profile = { ...PROFILE, fixtureDigest: 'f'.repeat(64) };
+      const result = await runDemoCandidate({
+        job: { ...jobFor(s, [snap]), checkProfileDigest: demoCheckProfileDigest(profile) },
+        attemptId: 'attempt-fixture', snapshots: [snap], baselineRepository: s.src.repoPath,
+        privateRoot: path.join(s.scratch, 'priv-fixture'), trustedRoot: TRUSTED_ROOT,
+        profile, imageRef: IMAGE, trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
       });
       assert.equal(result.status, 'setup_required');
       assert.match(result.setupReason, /fixtureDigest mismatch/);
@@ -325,5 +333,247 @@ describe('demo runner: refusals happen before any container is created', () => {
       { path: 'account/scenario.ts', sha256: 'e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c' },
       { path: 'trusted-check/harness/run-check.mjs', sha256: '2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1' },
     ]), 'd97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43');
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('exact selected inputs: a bijection, not a membership test', () => {
+  const forbidden = () => { throw new Error('no container may be created for a refused candidate'); };
+
+  /** A job selecting BOTH sessions, as the demo does. */
+  function bothSelected(s) {
+    const api = submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER });
+    const ui = submitSnapshot(s, 'session.ui', { 'src/consumer.ts': CONSUMER });
+    return { api, ui, job: jobFor(s, [api, ui]) };
+  }
+
+  const runWith = (s, job, snapshots, over = {}) => runDemoCandidate({
+    job, attemptId: `attempt-${counter += 1}`, snapshots,
+    baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-${counter}`),
+    trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+    trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden, ...over,
+  });
+
+  test('omitting a selected participant is refused, not silently executed', async () => {
+    const s = scenario();
+    try {
+      const { ui, job } = bothSelected(s);
+      // The defect: submitting UI only executed the UI-only tree and reported a
+      // pass under the same job-derived candidate identity as the broken pair.
+      const result = await runWith(s, job, [ui]);
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /selects participants with no submitted snapshot: session\.api/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('an extra or duplicated submission is refused', async () => {
+    const s = scenario();
+    try {
+      const { api, ui, job } = bothSelected(s);
+      const duplicated = await runWith(s, job, [api, ui, ui]);
+      assert.equal(duplicated.status, 'setup_required');
+      assert.match(duplicated.setupReason, /is not one the job selected/);
+
+      const extra = submitSnapshot(s, 'session.docs', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const withExtra = await runWith(s, job, [api, ui, extra]);
+      assert.equal(withExtra.status, 'setup_required');
+      assert.match(withExtra.setupReason, /is not one the job selected/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a wrong session or sequence in the selection is refused', async () => {
+    const s = scenario();
+    try {
+      const { api, ui, job } = bothSelected(s);
+      // Same manifest hash, but the job claims a different sequence.
+      const wrongSequence = {
+        ...job,
+        participants: job.participants.map((p) =>
+          p.sessionId === 'session.api' ? { ...p, sequence: p.sequence + 1 } : p),
+      };
+      const bySequence = await runWith(s, wrongSequence, [api, ui]);
+      assert.equal(bySequence.status, 'setup_required');
+      assert.match(bySequence.setupReason, /is not one the job selected/);
+
+      const wrongSession = {
+        ...job,
+        participants: job.participants.map((p) =>
+          p.sessionId === 'session.api' ? { ...p, sessionId: 'session.other' } : p),
+      };
+      const bySession = await runWith(s, wrongSession, [api, ui]);
+      assert.equal(bySession.status, 'setup_required');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a manifest whose spec revision contradicts the job is refused', async () => {
+    const s = scenario();
+    try {
+      const api = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const job = { ...jobFor(s, [api]), specRevision: 2 };
+      const result = await runWith(s, job, [api]);
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /specRevision .* contradicts the job/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a reordered but complete selection is accepted', async () => {
+    const s = scenario();
+    try {
+      const { api, ui, job } = bothSelected(s);
+      let planned = null;
+      const spy = (plan) => {
+        planned = plan;
+        return { started: true, exitCode: 1, stdout: '{}', stderr: '', termination: null,
+          truncated: false, containerId: 'spy', cleanupFailed: false };
+      };
+      const result = await runWith(s, job, [ui, api], { containerRunner: spy });
+      assert.notEqual(result.status, 'setup_required', `unexpected refusal: ${result.setupReason}`);
+      assert.ok(planned, 'submission order must not block a complete selection');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('actual profile binding', () => {
+  const forbidden = () => { throw new Error('no container may be created for a refused profile'); };
+  const runWith = (s, over) => run(s,
+    [submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER })],
+    { containerRunner: forbidden, ...over });
+
+  test('the supplied profile must hash to the digest the job pins', async () => {
+    const s = scenario();
+    try {
+      // The defect: the job digest stayed fixed while argv was swapped for a
+      // harmless command, and broken source reported a pass.
+      const substituted = {
+        ...PROFILE,
+        commands: [{ ...PROFILE.commands[0], argv: ['-e', 'process.exit(0)'] }],
+      };
+      const result = await runWith(s, { profile: substituted });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /checkProfileDigest mismatch/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('an all-zero job digest is refused rather than ignored', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER });
+      const result = await runDemoCandidate({
+        job: { ...jobFor(s, [snap]), checkProfileDigest: '0'.repeat(64) },
+        attemptId: 'attempt-zero', snapshots: [snap], baselineRepository: s.src.repoPath,
+        privateRoot: path.join(s.scratch, 'priv-zero'), trustedRoot: TRUSTED_ROOT,
+        profile: PROFILE, imageRef: IMAGE, trustedInventory: TRUSTED_INVENTORY,
+        containerRunner: forbidden,
+      });
+      assert.equal(result.status, 'setup_required');
+      assert.match(result.setupReason, /checkProfileDigest mismatch/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a self-consistent but weakened profile is still refused', async () => {
+    const s = scenario();
+    try {
+      // Both the profile AND the job digest are recomputed, so the pair agrees.
+      // The CLOSED demo shape is what refuses it. A network-enabled control is
+      // never executed: this is a pre-execution refusal.
+      for (const weakened of [
+        { limits: { ...PROFILE.limits, network: 'bridge' } },
+        { limits: { ...PROFILE.limits, readOnlyRootfs: 'false' } },
+        { limits: { ...PROFILE.limits, capDrop: 'NONE' } },
+        { limits: { ...PROFILE.limits, user: '0:0' } },
+        { limits: { ...PROFILE.limits, memoryBytes: 4294967296 } },
+        { commands: [{ ...PROFILE.commands[0], executable: '/bin/sh' }] },
+      ]) {
+        const profile = { ...PROFILE, ...weakened };
+        const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER });
+        const result = await runDemoCandidate({
+          job: { ...jobFor(s, [snap]), checkProfileDigest: demoCheckProfileDigest(profile) },
+          attemptId: `attempt-weak-${counter += 1}`, snapshots: [snap],
+          baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-weak-${counter}`),
+          trustedRoot: TRUSTED_ROOT, profile, imageRef: IMAGE,
+          trustedInventory: TRUSTED_INVENTORY, containerRunner: forbidden,
+        });
+        assert.equal(result.status, 'setup_required', JSON.stringify(weakened));
+        assert.match(result.setupReason, /demo profile/);
+      }
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('the demo profile digest matches the published value', () => {
+    assert.equal(demoCheckProfileDigest(PROFILE),
+      'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89');
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe('nonblocking execution and real mid-run cancellation',
+  { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+  test('a timer fires DURING execution and a mid-run abort stops the owned container', async () => {
+    const s = scenario();
+    try {
+      // A candidate that would otherwise run to the container deadline.
+      const spinner = submitSnapshot(s, 'session.api', {
+        'src/producer.ts': 'export function updateEmail() { while (true) {} }\n',
+      });
+      const controller = new AbortController();
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 20);
+      setTimeout(() => controller.abort(), 300);
+
+      // A unique attempt id so the survivor check below cannot be confused by a
+      // container belonging to another test running in parallel.
+      const attemptId = `cancel-${process.pid}-${counter += 1}`;
+      const startedAt = Date.now();
+      const result = await runDemoCandidate({
+        job: jobFor(s, [spinner]), attemptId, snapshots: [spinner],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-${attemptId}`),
+        trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, signal: controller.signal,
+      });
+      const elapsed = Date.now() - startedAt;
+      clearInterval(beat);
+
+      // The defect: spawnSync held the loop, so the timer never fired and the
+      // run took the full container deadline.
+      assert.ok(heartbeats > 3, `the event loop must stay responsive; only ${heartbeats} heartbeats`);
+      assert.ok(elapsed < 9000, `cancellation must not wait for the deadline, took ${elapsed}ms`);
+      assert.ok(['cancelled', 'incomplete'].includes(result.status), `unexpected status ${result.status}`);
+      assert.equal(result.checks[0].result === 'passed', false, 'a cancelled run is never a pass');
+
+      // No owned container survives.
+      const survivors = spawnSync('docker', ['ps', '-aq', '--filter', `name=cc-demo-${attemptId}`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(survivors, '', `this invocation's containers survived: ${survivors}`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a container deadline terminates the owned container and reports incomplete', async () => {
+    const s = scenario();
+    try {
+      const spinner = submitSnapshot(s, 'session.api', {
+        'src/producer.ts': 'export function updateEmail() { while (true) {} }\n',
+      });
+      // A short deadline, with the job digest recomputed so the pair stays
+      // consistent and the deadline is what actually terminates the run.
+      const profile = { ...PROFILE, limits: { ...PROFILE.limits, timeoutMs: 2000 } };
+      const startedAt = Date.now();
+      const result = await runDemoCandidate({
+        job: { ...jobFor(s, [spinner]), checkProfileDigest: demoCheckProfileDigest(profile) },
+        attemptId: `attempt-deadline-${counter += 1}`, snapshots: [spinner],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-deadline-${counter}`),
+        trustedRoot: TRUSTED_ROOT, profile, imageRef: IMAGE, trustedInventory: TRUSTED_INVENTORY,
+      });
+      const elapsed = Date.now() - startedAt;
+
+      assert.equal(result.status, 'incomplete', `expected incomplete, got ${result.status}: ${result.logs}`);
+      assert.equal(result.checks[0].termination, 'timeout');
+      assert.notEqual(result.checks[0].result, 'passed');
+      assert.ok(elapsed < 9000, `the deadline must bound the run, took ${elapsed}ms`);
+
+      const survivors = spawnSync('docker', ['ps', '-aq', '--filter',
+        `name=cc-demo-attempt-deadline-`], { encoding: 'utf8' }).stdout.trim();
+      assert.equal(survivors, '', `this invocation's containers survived: ${survivors}`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
