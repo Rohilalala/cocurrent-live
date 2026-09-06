@@ -48,3 +48,44 @@ directly, which is fine for a fixture but is not a shipping design and is flagge
 **Next action.** Await coordinator review and R1-R4. Independent follow-on work needing no shared
 dependency: linked-worktree baseline source, rename/rename and directory-vs-file cases,
 `baseline_mismatch` test coverage. Do not start RUN-02 Docker execution before the interface review.
+
+## 2026-09-06 — RUN-01 milestone 1 correction FIX-01 — READY_FOR_REVIEW (milestone only)
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Continued from
+reviewed implementation `bc65377` and report HEAD `69f8de4`, both verified with
+`git --no-optional-locks status` before editing: clean tree, expected HEAD. Correction implementation
+commit `5fb5a7ecb7f8598f450dd302c09fda3cf79a6194`; a report-only commit follows.
+
+Ran the coordinator diagnostic unmodified against the reviewed source FIRST and reproduced all six
+failures, then corrected, then reran the same unedited script: 6/6, exit 0.
+
+- A1: pinned the verified baseline (and optional project/epoch) into a runner-owned context file in the
+  private store, and admitted every snapshot against that pin before any write. The old check only asked
+  whether the commit existed, and fetching B brings every ancestor with it.
+- A2: NUL-terminated Buffer records through `update-index -z --index-info`, verified empirically in a
+  bare store before relying on it, plus exact `ls-tree -r -z` lookups instead of `<tree>:<path>`.
+- A3: enforced the authoritative `specs/protocol.schema.json` before any Git write, via a proof-only
+  interpreter that throws on unimplemented keywords, with a 39-fixture Python parity gate.
+
+Judgement worth keeping: I kept `writeSnapshotCommit`'s four-argument signature deliberately, putting the
+pinned baseline in store state rather than the call. That is the honest fix (import verification and
+admission were disconnected, not under-parameterised) and it also means the coordinator's diagnostic still
+links without being edited to manufacture a pass.
+
+Also corrected my own overreach from revision 1: `candidateIdentity` sorts bare hashes while
+docs/VERIFICATION.md says session-ID order. Marked PROVISIONAL in source with a test proving the two
+orderings genuinely disagree, and withdrew the Candidate-widening requests in favour of a resolved
+RunnerJob. Narrowed the earlier "Snapshot needed no change" claim, since Aditya Jee's limitations and
+deletion-mode requests are still open.
+
+Found and recorded a real cross-language hazard: Python `re` lets `$` match before a trailing newline and
+JavaScript does not, so the two validators disagree on trailing-newline input to anchored patterns. The
+proof is the stricter side; the shared validator must pin this explicitly.
+
+Evidence: 71/71 Node tests; parity 39 compared / 38 agree / 1 declared divergence; `run-proof.sh` exit 0;
+diagnostic exit 1 before and 0 after; validate_pack, simulate_graph, validate_schemas and
+`git diff --check c525557..5fb5a7e` all exit 0; RUN-01-02.json valid against the real AgentReport schema.
+`pnpm typecheck`/`pnpm test` and all Docker work stay `not_run`.
+
+Next: wait for coordinator acceptance and a new dispatch. Do not start RUN-02 or W1, do not import
+Aditya's FND-01 bootstrap, do not advance the shared baseline.
