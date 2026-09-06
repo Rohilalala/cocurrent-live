@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { matchesPattern, parseFilePath, parsePathPattern, patternsOverlap } from '../src/paths.ts';
+import { matchesPattern, parseFilePath, parsePathPattern, patternsOverlap } from '../src/paths.js';
 
 function pattern(raw: string) {
   const parsed = parsePathPattern(raw);

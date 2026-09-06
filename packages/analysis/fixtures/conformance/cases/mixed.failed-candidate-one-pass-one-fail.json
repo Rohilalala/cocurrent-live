@@ -10,8 +10,64 @@
   "candidateInputs": {
     "projectId": "example-account",
     "epochId": "epoch.1",
-    "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-    "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+    "job": {
+      "projectId": "example-account",
+      "epochId": "epoch.1",
+      "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+      "specRevision": 3,
+      "participants": [
+        {
+          "sessionId": "session.ui",
+          "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sequence": 1
+        },
+        {
+          "sessionId": "session.api",
+          "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "sequence": 1
+        }
+      ],
+      "checkProfileDigest": "d8a455e362734763912706a5b4ecab1bac54013da4b0aa39b3911cff4a447fb9",
+      "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "imageIdentityKind": "registry-manifest",
+      "policyVersion": "0.2.0"
+    },
+    "approvedProfile": {
+      "schemaVersion": "0.2.0",
+      "profileId": "profile.account.two",
+      "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "fixtureDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "commands": [
+        {
+          "checkId": "check.email",
+          "executable": "pnpm",
+          "argv": [
+            "test:integration"
+          ],
+          "cwd": ".",
+          "acceptanceIds": [
+            "ac.email"
+          ]
+        },
+        {
+          "checkId": "check.typecheck",
+          "executable": "pnpm",
+          "argv": [
+            "typecheck"
+          ],
+          "cwd": ".",
+          "acceptanceIds": []
+        }
+      ],
+      "limits": {
+        "timeoutSeconds": 120,
+        "memoryMiB": 2048,
+        "cpus": 2,
+        "pids": 256,
+        "maxLogBytes": 2097152,
+        "network": "none"
+      }
+    },
     "scopes": [
       {
         "sessionId": "session.ui",
@@ -76,15 +132,16 @@
     ],
     "evidence": [
       {
-        "candidateId": "c.mixed",
+        "candidateDigest": "a8452e2819e5b9e77f322a312cefaa336be5a3198fd492d5146339e04343be1a",
+        "attemptId": "attempt.mixed",
         "epochId": "epoch.1",
         "specRevision": 3,
         "snapshotHashes": [
           "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ],
-        "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "checkProfileDigest": "d8a455e362734763912706a5b4ecab1bac54013da4b0aa39b3911cff4a447fb9",
+        "executedImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
         "status": "failed",
         "excludedSessions": [],
         "checks": [

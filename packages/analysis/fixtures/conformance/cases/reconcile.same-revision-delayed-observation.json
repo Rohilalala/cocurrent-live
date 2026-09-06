@@ -11,8 +11,55 @@
     "candidateInputs": {
       "projectId": "example-account",
       "epochId": "epoch.1",
-      "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-      "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "job": {
+        "projectId": "example-account",
+        "epochId": "epoch.1",
+        "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+        "specRevision": 3,
+        "participants": [
+          {
+            "sessionId": "session.ui",
+            "manifestHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "sequence": 1
+          },
+          {
+            "sessionId": "session.api",
+            "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "sequence": 1
+          }
+        ],
+        "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "imageIdentityKind": "registry-manifest",
+        "policyVersion": "0.2.0"
+      },
+      "approvedProfile": {
+        "schemaVersion": "0.2.0",
+        "profileId": "profile.account.pilot",
+        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "fixtureDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "commands": [
+          {
+            "checkId": "check.email",
+            "executable": "pnpm",
+            "argv": [
+              "test:integration"
+            ],
+            "cwd": ".",
+            "acceptanceIds": [
+              "ac.email"
+            ]
+          }
+        ],
+        "limits": {
+          "timeoutSeconds": 120,
+          "memoryMiB": 2048,
+          "cpus": 2,
+          "pids": 256,
+          "maxLogBytes": 2097152,
+          "network": "none"
+        }
+      },
       "scopes": [
         {
           "sessionId": "session.ui",
@@ -77,15 +124,16 @@
       ],
       "evidence": [
         {
-          "candidateId": "c.newer",
+          "candidateDigest": "60902b6616a23452c7eb950e2dce340f368ded8292ce57d7235ca2da0b9985df",
+          "attemptId": "attempt.newer",
           "epochId": "epoch.1",
           "specRevision": 3,
           "snapshotHashes": [
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
           ],
-          "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-          "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+          "executedImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
           "status": "failed",
           "excludedSessions": [],
           "checks": [
@@ -111,8 +159,55 @@
     "candidateInputs": {
       "projectId": "example-account",
       "epochId": "epoch.1",
-      "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-      "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "job": {
+        "projectId": "example-account",
+        "epochId": "epoch.1",
+        "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+        "specRevision": 3,
+        "participants": [
+          {
+            "sessionId": "session.ui",
+            "manifestHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "sequence": 1
+          },
+          {
+            "sessionId": "session.api",
+            "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "sequence": 1
+          }
+        ],
+        "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "imageIdentityKind": "registry-manifest",
+        "policyVersion": "0.2.0"
+      },
+      "approvedProfile": {
+        "schemaVersion": "0.2.0",
+        "profileId": "profile.account.pilot",
+        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "fixtureDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "commands": [
+          {
+            "checkId": "check.email",
+            "executable": "pnpm",
+            "argv": [
+              "test:integration"
+            ],
+            "cwd": ".",
+            "acceptanceIds": [
+              "ac.email"
+            ]
+          }
+        ],
+        "limits": {
+          "timeoutSeconds": 120,
+          "memoryMiB": 2048,
+          "cpus": 2,
+          "pids": 256,
+          "maxLogBytes": 2097152,
+          "network": "none"
+        }
+      },
       "scopes": [
         {
           "sessionId": "session.ui",
@@ -177,15 +272,16 @@
       ],
       "evidence": [
         {
-          "candidateId": "c.older",
+          "candidateDigest": "f14c918e43b0f7b86aabe39cc1f794528b5bf0f4babf926215b71f6e5cd96a5d",
+          "attemptId": "attempt.older",
           "epochId": "epoch.1",
           "specRevision": 3,
           "snapshotHashes": [
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
           ],
-          "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-          "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+          "executedImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
           "status": "passed",
           "excludedSessions": [],
           "checks": [
@@ -206,5 +302,33 @@
   "reconcileContext": {
     "atRevision": 3,
     "verifiedCheckIdsFrom": "currentObservation"
+  },
+  "clearanceRequest": {
+    "note": "Two observations inside ONE approved revision. atRevision cannot order them and no wall-clock timestamp is invented; the server-assigned attempt ordinal does. This delayed pass carries ordinal 1 while the server's current ordinal is 2, so the shared decision refuses it as STALE_ATTEMPT and the newer failure is preserved.",
+    "failureFindingIdPrefix": "test.failed",
+    "failure": {
+      "candidateDigest": "60902b6616a23452c7eb950e2dce340f368ded8292ce57d7235ca2da0b9985df",
+      "attemptId": "attempt.newer",
+      "failedCheckIds": [
+        "check.email"
+      ],
+      "uncoveredAcceptanceIds": [
+        "ac.email"
+      ],
+      "excludedSessions": []
+    },
+    "selection": {
+      "candidateDigest": "60902b6616a23452c7eb950e2dce340f368ded8292ce57d7235ca2da0b9985df",
+      "attemptId": "attempt.newer",
+      "includedSessionIds": [
+        "session.api",
+        "session.ui"
+      ],
+      "excludedSessionIds": []
+    },
+    "failureVersion": 1,
+    "persistedVersion": 1,
+    "ordinal": 1,
+    "currentOrdinal": 2
   }
 }

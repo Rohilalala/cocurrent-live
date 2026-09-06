@@ -1,10 +1,10 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { classify } from '../src/classify.ts';
-import { AnalysisInputError, parseApprovedGraph, parseCandidateInputs } from '../src/input.ts';
-import { mappedConsumerIds, mappedProviderIds, indexGraph } from '../src/graph.ts';
-import type { Finding } from '../src/types.ts';
-import { approvedGraph, inputs, readRequirementsDocument, reversed, scope, snapshot, REVISION } from './helpers.ts';
+import { classify } from '../src/classify.js';
+import { AnalysisInputError, parseApprovedGraph, parseCandidateInputs } from '../src/input.js';
+import { mappedConsumerIds, mappedProviderIds, indexGraph } from '../src/graph.js';
+import type { Finding } from '../src/types.js';
+import { approvedGraph, inputs, readRequirementsDocument, reversed, scope, snapshot, REVISION } from './helpers.js';
 
 function ids(findings: Finding[]): string[] {
   return findings.map((finding) => finding.id.split('.').slice(0, 2).join('.'));
@@ -123,25 +123,27 @@ test('findings are ordered blocking, warning, info and never depend on discovery
   const severities = result.findings.map((finding) => finding.severity);
   const rank = { blocking: 0, warning: 1, info: 2 };
   const ranks = severities.map((severity) => rank[severity]);
-  assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b));
+  assert.deepEqual(ranks, [...ranks].toSorted((a, b) => a - b));
   assert.equal(severities[0], 'blocking');
   assert.match(only(result.findings, 'context.unknownid').summary, /task\.missing/);
 });
 
+/** The same overlapping declaration, observed at an arbitrary approved revision. */
+const buildOverlapAt = (revision: number) =>
+  classify(
+    inputs(
+      [
+        scope('s1', ['task.ui'], ['apps/frontend/**'], { expectedSpecRevision: revision }),
+        scope('s2', ['task.api'], ['apps/frontend/**'], { expectedSpecRevision: revision }),
+      ],
+      [],
+    ),
+    approvedGraph(revision),
+  );
+
 test('the same risk keeps one identifier across approved revisions', () => {
-  const build = (revision: number) =>
-    classify(
-      inputs(
-        [
-          scope('s1', ['task.ui'], ['apps/frontend/**'], { expectedSpecRevision: revision }),
-          scope('s2', ['task.api'], ['apps/frontend/**'], { expectedSpecRevision: revision }),
-        ],
-        [],
-      ),
-      approvedGraph(revision),
-    );
-  const before = only(build(REVISION).findings, 'scope.overlap');
-  const after = only(build(REVISION + 1).findings, 'scope.overlap');
+  const before = only(buildOverlapAt(REVISION).findings, 'scope.overlap');
+  const after = only(buildOverlapAt(REVISION + 1).findings, 'scope.overlap');
   assert.equal(before.id, after.id);
   assert.equal(before.revision, REVISION);
   assert.equal(after.revision, REVISION + 1);

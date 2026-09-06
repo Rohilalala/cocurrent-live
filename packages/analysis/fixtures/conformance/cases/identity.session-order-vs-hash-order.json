@@ -1,8 +1,8 @@
 {
   "caseId": "identity.session-order-vs-hash-order",
-  "title": "Session-ID ordering is not bare-hash ordering; the local comparison is a multiset",
+  "title": "Snapshot hashes in bare-hash order are refused, not silently reordered",
   "kind": "classify",
-  "why": "session.api holds f000...0 and session.ui holds 0000...0, so canonical session order and lexicographic hash order disagree.",
+  "why": "Records the closure of a gate that was pending. docs/VERIFICATION.md orders snapshot hashes by SESSION ID; the manifest hashes here (session.api -> f000..., session.ui -> 0000...) are chosen so session order and bare-hash order disagree, and the record presents them in bare-hash order. The comparison was a MULTISET, so this passed locally and the ordering was disclosed as an identity gap. It is now compared element-wise against the shared candidateSnapshotHashes(job) and refused. The record is refused, never reordered and re-admitted under its old candidate identity: an authoritative producer must rebuild it as a new candidate. The schema uniqueItems constraint and the documented ordering rule remain compatible; no schema change is requested.",
   "approvedGraph": {
     "document": "specs/examples/requirements.json",
     "specRevision": 3
@@ -10,8 +10,55 @@
   "candidateInputs": {
     "projectId": "example-account",
     "epochId": "epoch.1",
-    "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-    "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+    "job": {
+      "projectId": "example-account",
+      "epochId": "epoch.1",
+      "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+      "specRevision": 3,
+      "participants": [
+        {
+          "sessionId": "session.api",
+          "manifestHash": "f000000000000000000000000000000000000000000000000000000000000000",
+          "sequence": 1
+        },
+        {
+          "sessionId": "session.ui",
+          "manifestHash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sequence": 1
+        }
+      ],
+      "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+      "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "imageIdentityKind": "registry-manifest",
+      "policyVersion": "0.2.0"
+    },
+    "approvedProfile": {
+      "schemaVersion": "0.2.0",
+      "profileId": "profile.account.pilot",
+      "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "fixtureDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "commands": [
+        {
+          "checkId": "check.email",
+          "executable": "pnpm",
+          "argv": [
+            "test:integration"
+          ],
+          "cwd": ".",
+          "acceptanceIds": [
+            "ac.email"
+          ]
+        }
+      ],
+      "limits": {
+        "timeoutSeconds": 120,
+        "memoryMiB": 2048,
+        "cpus": 2,
+        "pids": 256,
+        "maxLogBytes": 2097152,
+        "network": "none"
+      }
+    },
     "scopes": [
       {
         "sessionId": "session.ui",
@@ -76,15 +123,16 @@
     ],
     "evidence": [
       {
-        "candidateId": "c.hashorder",
+        "candidateDigest": "341f33154dfbd24ccb6d49db978276dfb6a38e2a551974ebfa38688c460c6cee",
+        "attemptId": "attempt.hashorder",
         "epochId": "epoch.1",
         "specRevision": 3,
         "snapshotHashes": [
           "0000000000000000000000000000000000000000000000000000000000000000",
           "f000000000000000000000000000000000000000000000000000000000000000"
         ],
-        "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
-        "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "checkProfileDigest": "9e417ae256c1a7dcab93036583fb22a1dcb959489070cad7aab33253cfc429ac",
+        "executedImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
         "status": "passed",
         "excludedSessions": [],
         "checks": [

@@ -9,16 +9,19 @@ import type {
   ApprovedGraph,
   CandidateInputs,
   CandidateStatus,
-  CheckExecutionEvidence,
   CheckOutcome,
+  CheckProfile,
   DeclaredScope,
   EdgeType,
+  ExecutionEvidence,
   GraphEdge,
   GraphNode,
   NodeKind,
+  RunnerJob,
   SnapshotSummary,
-} from './types.ts';
-import { parseFilePath, parsePathPattern } from './paths.ts';
+} from './types.js';
+import { IMAGE_DIGEST_PATTERN, approvedProfileProblems, runnerJobProblems } from '@cocurrent/contracts';
+import { parseFilePath, parsePathPattern } from './paths.js';
 
 export class AnalysisInputError extends Error {
   readonly code: string;
@@ -111,7 +114,7 @@ function hex64(value: unknown, path: string): string {
   return raw;
 }
 
-function member<T extends string>(value: unknown, path: string, allowed: T[]): T {
+function member<T extends string>(value: unknown, path: string, allowed: readonly T[]): T {
   const raw = text(value, path);
   const found = allowed.find((candidate) => candidate === raw);
   if (found === undefined) {
@@ -227,32 +230,75 @@ export function parseSnapshotSummary(value: unknown, path: string): SnapshotSumm
   };
 }
 
+/**
+ * One executed check row.
+ *
+ * Field shape is established here; the SEMANTIC rules (a pass needs an actual exit 0, a
+ * failed row with a null exit needs a bounded termination record, a not_run row has
+ * neither) belong to the shared `checkOutcomeProblems` and are applied by
+ * `evidenceProblems`. Duplicating them here would create a second opinion about what a
+ * legal outcome is.
+ */
 function parseCheckOutcome(value: unknown, path: string): CheckOutcome {
   const outcome = record(value, path);
   const exitCode = outcome.exitCode;
   if (exitCode !== null && (typeof exitCode !== 'number' || !Number.isSafeInteger(exitCode))) {
     throw new AnalysisInputError('INVALID_INPUT', path + '/exitCode', 'Expected an integer exit code or null.');
   }
-  return {
+  const base = {
     checkId: identifier(outcome.checkId, path + '/checkId'),
     acceptanceIds: identifiers(outcome.acceptanceIds, path + '/acceptanceIds'),
     exitCode,
-    result: member(outcome.result, path + '/result', ['passed', 'failed', 'not_run']),
+    result: member(outcome.result, path + '/result', ['passed', 'failed', 'not_run'] as const),
     evidenceRef: text(outcome.evidenceRef, path + '/evidenceRef'),
+  };
+  // `exactOptionalPropertyTypes` distinguishes an absent property from one set to
+  // undefined, and the shared validator reads `Object.hasOwn`. Build the property only
+  // when it is genuinely present, so a round trip does not invent a termination field.
+  if (!Object.hasOwn(outcome, 'termination') || outcome.termination === undefined) return base;
+  const at = path + '/termination';
+  const termination = record(outcome.termination, at);
+  return {
+    ...base,
+    termination: {
+      kind: member(termination.kind, at + '/kind', ['timeout', 'killed', 'interrupted'] as const),
+      detail: text(termination.detail, at + '/detail'),
+    },
   };
 }
 
-export function parseCheckExecutionEvidence(value: unknown, path: string): CheckExecutionEvidence {
+/** Digest of the resolved runner image, e.g. `sha256:<64 lowercase hex>`. */
+function imageDigest(value: unknown, path: string): string {
+  const raw = text(value, path);
+  if (!IMAGE_DIGEST_PATTERN.test(raw)) {
+    throw new AnalysisInputError(
+      'MUTABLE_IMAGE_REFERENCE',
+      path,
+      'Expected an immutable resolved image digest of the form sha256:<64 lowercase hex>; a tag is not an identity.',
+    );
+  }
+  return raw;
+}
+
+/**
+ * What apps/runner reports back about one attempt.
+ *
+ * `candidateDigest` (what was verified) and `attemptId` (which execution) are separate
+ * fields and are never collapsed: a retry of the same candidate produces the same digest
+ * and a different attempt.
+ */
+export function parseExecutionEvidence(value: unknown, path: string): ExecutionEvidence {
   const evidence = record(value, path);
   return {
-    candidateId: identifier(evidence.candidateId, path + '/candidateId'),
+    candidateDigest: hex64(evidence.candidateDigest, path + '/candidateDigest'),
+    attemptId: identifier(evidence.attemptId, path + '/attemptId'),
     epochId: identifier(evidence.epochId, path + '/epochId'),
     specRevision: integer(evidence.specRevision, path + '/specRevision', 0),
     snapshotHashes: list(evidence.snapshotHashes, path + '/snapshotHashes').map((hash, index) =>
       hex64(hash, path + '/snapshotHashes/' + String(index)),
     ),
     checkProfileDigest: hex64(evidence.checkProfileDigest, path + '/checkProfileDigest'),
-    runnerImageDigest: text(evidence.runnerImageDigest, path + '/runnerImageDigest'),
+    executedImageDigest: imageDigest(evidence.executedImageDigest, path + '/executedImageDigest'),
     status: member(evidence.status, path + '/status', CANDIDATE_STATUSES),
     excludedSessions: identifiers(evidence.excludedSessions, path + '/excludedSessions'),
     checks: list(evidence.checks, path + '/checks').map((check, index) =>
@@ -261,10 +307,36 @@ export function parseCheckExecutionEvidence(value: unknown, path: string): Check
   };
 }
 
+/**
+ * Adopt the server-resolved job and approved profile.
+ *
+ * Their shape is established by the SHARED validators, which own those types; this file
+ * only translates their typed problems into the local `AnalysisInputError` so a caller
+ * sees one error vocabulary. Writing a second parser for them here would be exactly the
+ * duplicated authority the adoption is meant to remove.
+ */
+function adoptRunnerJob(value: unknown, path: string): RunnerJob | null {
+  if (value === null || value === undefined) return null;
+  const problems = runnerJobProblems(value);
+  const first = problems[0];
+  if (first !== undefined) {
+    throw new AnalysisInputError(first.code, path, first.detail);
+  }
+  return value as RunnerJob;
+}
+
+function adoptCheckProfile(value: unknown, path: string): CheckProfile | null {
+  if (value === null || value === undefined) return null;
+  const problems = approvedProfileProblems(value);
+  const first = problems[0];
+  if (first !== undefined) {
+    throw new AnalysisInputError(first.code, path, first.detail);
+  }
+  return value as CheckProfile;
+}
+
 export function parseCandidateInputs(value: unknown): CandidateInputs {
   const inputs = record(value, '');
-  const digest = inputs.activeCheckProfileDigest;
-  const image = inputs.activeRunnerImageDigest;
   const snapshots = list(inputs.snapshots, '/snapshots').map((snapshot, index) =>
     parseSnapshotSummary(snapshot, '/snapshots/' + String(index)),
   );
@@ -282,13 +354,12 @@ export function parseCandidateInputs(value: unknown): CandidateInputs {
   return {
     projectId: identifier(inputs.projectId, '/projectId'),
     epochId: identifier(inputs.epochId, '/epochId'),
-    activeCheckProfileDigest: digest === null ? null : hex64(digest, '/activeCheckProfileDigest'),
-    activeRunnerImageDigest:
-      image === null || image === undefined ? null : text(image, '/activeRunnerImageDigest'),
+    job: adoptRunnerJob(inputs.job, '/job'),
+    approvedProfile: adoptCheckProfile(inputs.approvedProfile, '/approvedProfile'),
     scopes: list(inputs.scopes, '/scopes').map((scope, index) => parseDeclaredScope(scope, '/scopes/' + String(index))),
     snapshots,
     evidence: list(inputs.evidence, '/evidence').map((item, index) =>
-      parseCheckExecutionEvidence(item, '/evidence/' + String(index)),
+      parseExecutionEvidence(item, '/evidence/' + String(index)),
     ),
   };
 }

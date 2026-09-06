@@ -5,6 +5,6 @@
  */
 export type HttpResponse = { status: number; body: unknown };
 
-export function renderAccountEmail(response: HttpResponse): string {
+export function renderAccountEmail(_response: HttpResponse): string {
   return 'Done.';
 }

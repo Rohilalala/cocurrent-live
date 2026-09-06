@@ -1,6 +1,6 @@
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { CanonicalError, canonicalJson, findingId, sha256Hex } from '../src/canonical.ts';
+import { CanonicalError, canonicalJson, findingId, sha256Hex } from '../src/canonical.js';
 
 const FINDING_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 
@@ -21,8 +21,11 @@ test('canonical text is whitespace free and encodes unicode as UTF-8, not escape
 });
 
 test('non-integer numbers are refused instead of hashed unreproducibly', () => {
-  assert.throws(() => canonicalJson({ ratio: 0.1 }), CanonicalError);
-  assert.throws(() => canonicalJson({ big: Number.MAX_VALUE }), CanonicalError);
+  // The encoder is now the shared one, so an unhashable value raises the shared
+  // CanonicalJsonError. `CanonicalError` remains this package's own error for an
+  // unsupported finding prefix, which the next case still asserts.
+  assert.throws(() => canonicalJson({ ratio: 0.1 }), /only integer numbers may be hashed/);
+  assert.throws(() => canonicalJson({ big: Number.MAX_VALUE }), /integer outside the safe range/);
   assert.equal(canonicalJson({ count: 7 }), '{"count":7}');
 });
 

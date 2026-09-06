@@ -108,5 +108,5 @@ export function patternsOverlap(left: PathPattern, right: PathPattern): boolean 
 }
 
 export function sortUnique(values: string[]): string[] {
-  return [...new Set(values)].sort();
+  return [...new Set(values)].toSorted();
 }

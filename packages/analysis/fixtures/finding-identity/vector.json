@@ -1,0 +1,190 @@
+{
+  "schemaVersion": "0.2.0",
+  "fixtureId": "finding-identity",
+  "ticket": "ANA-01",
+  "owner": "priyanshu",
+  "purpose": "Literal finding-id vectors computed by the PRE-MIGRATION local canonicaliser (UTF-16 code-unit key order) before packages/analysis adopted @cocurrent/contracts canonicalJson (code-point key order). The test asserts the post-migration encoder reproduces every one of these ids byte for byte, so an identity change cannot pass unnoticed.",
+  "pinnedBeforeCommit": "0a37da7b075918b2b03274197e8082ebdc4cef3b",
+  "encoder": "src/canonical.ts at 0a37da7b (Object.keys(value).sort(), UTF-16 code-unit order)",
+  "hashLength": 32,
+  "cases": [
+    {
+      "prefix": "context.unknownid",
+      "subject": {
+        "sessionId": "session.api",
+        "ids": [
+          "req.missing",
+          "task.gone"
+        ]
+      },
+      "preImage": "{\"ids\":[\"req.missing\",\"task.gone\"],\"sessionId\":\"session.api\"}",
+      "sha256": "42bc409879d3bc522e4b39570ddcf2d418f93aa3e272090cc5771b086d732e08",
+      "findingId": "context.unknownid.42bc409879d3bc522e4b39570ddcf2d4"
+    },
+    {
+      "prefix": "context.declaredrevision",
+      "subject": {
+        "sessionId": "session.api"
+      },
+      "preImage": "{\"sessionId\":\"session.api\"}",
+      "sha256": "b7e5f53b7658faaa4a908f7f932a492c7a8eea0e060d323585d54b936a38e4ba",
+      "findingId": "context.declaredrevision.b7e5f53b7658faaa4a908f7f932a492c"
+    },
+    {
+      "prefix": "context.epoch",
+      "subject": {
+        "sessionId": "session.api"
+      },
+      "preImage": "{\"sessionId\":\"session.api\"}",
+      "sha256": "b7e5f53b7658faaa4a908f7f932a492c7a8eea0e060d323585d54b936a38e4ba",
+      "findingId": "context.epoch.b7e5f53b7658faaa4a908f7f932a492c"
+    },
+    {
+      "prefix": "context.snapshotrevision",
+      "subject": {
+        "sessionId": "session.api"
+      },
+      "preImage": "{\"sessionId\":\"session.api\"}",
+      "sha256": "b7e5f53b7658faaa4a908f7f932a492c7a8eea0e060d323585d54b936a38e4ba",
+      "findingId": "context.snapshotrevision.b7e5f53b7658faaa4a908f7f932a492c"
+    },
+    {
+      "prefix": "scope.undeclared",
+      "subject": {
+        "sessionId": "session.ui"
+      },
+      "preImage": "{\"sessionId\":\"session.ui\"}",
+      "sha256": "fe4c3039d8713e41f4af03cb1078dec01b4e6735ec07e3e2a48cb1af4befa9b0",
+      "findingId": "scope.undeclared.fe4c3039d8713e41f4af03cb1078dec0"
+    },
+    {
+      "prefix": "context.intentrevision",
+      "subject": {
+        "sessionId": "session.ui"
+      },
+      "preImage": "{\"sessionId\":\"session.ui\"}",
+      "sha256": "fe4c3039d8713e41f4af03cb1078dec01b4e6735ec07e3e2a48cb1af4befa9b0",
+      "findingId": "context.intentrevision.fe4c3039d8713e41f4af03cb1078dec0"
+    },
+    {
+      "prefix": "scope.overlap",
+      "subject": {
+        "sessions": [
+          "session.api",
+          "session.ui"
+        ],
+        "pairs": [
+          "src/a.ts vs src/a.ts"
+        ]
+      },
+      "preImage": "{\"pairs\":[\"src/a.ts vs src/a.ts\"],\"sessions\":[\"session.api\",\"session.ui\"]}",
+      "sha256": "9bb332b205b75c52feff9383ca43c81102504fdb5382635b9e1bfbfca9cb8183",
+      "findingId": "scope.overlap.9bb332b205b75c52feff9383ca43c811"
+    },
+    {
+      "prefix": "scope.outofscope",
+      "subject": {
+        "sessionId": "session.api",
+        "paths": [
+          "src/other.ts"
+        ]
+      },
+      "preImage": "{\"paths\":[\"src/other.ts\"],\"sessionId\":\"session.api\"}",
+      "sha256": "1c5e02b36490d9ab7259f03229f6314e77f3f0e320c014df78bd6f714a6108da",
+      "findingId": "scope.outofscope.1c5e02b36490d9ab7259f03229f6314e"
+    },
+    {
+      "prefix": "contract.touched",
+      "subject": {
+        "sessionId": "session.api",
+        "contractId": "ctr.email",
+        "paths": [
+          "src/account.ts"
+        ]
+      },
+      "preImage": "{\"contractId\":\"ctr.email\",\"paths\":[\"src/account.ts\"],\"sessionId\":\"session.api\"}",
+      "sha256": "0bf2482e3c8bae00abb9debe0fcb24d0d6b0778cae4acd96d2a1ff6e705bbf9f",
+      "findingId": "contract.touched.0bf2482e3c8bae00abb9debe0fcb24d0"
+    },
+    {
+      "prefix": "scope.unmapped",
+      "subject": {
+        "sessionId": "session.api",
+        "paths": [
+          "docs/notes.md"
+        ]
+      },
+      "preImage": "{\"paths\":[\"docs/notes.md\"],\"sessionId\":\"session.api\"}",
+      "sha256": "9d1faf4f717f3ef1cd6afa57a9cb702668a44975ffb11e8a6db3e65ac5f537cb",
+      "findingId": "scope.unmapped.9d1faf4f717f3ef1cd6afa57a9cb7026"
+    },
+    {
+      "prefix": "assembly.conflict",
+      "subject": {
+        "snapshotHashes": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ]
+      },
+      "preImage": "{\"snapshotHashes\":[\"0000000000000000000000000000000000000000000000000000000000000000\",\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"]}",
+      "sha256": "db180bdca17193272106cbb59f97eda27c5f0781336a55139b4a59039ff3da9f",
+      "findingId": "assembly.conflict.db180bdca17193272106cbb59f97eda2"
+    },
+    {
+      "prefix": "coverage.setup",
+      "subject": {
+        "profile": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "preImage": "{\"profile\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "sha256": "fe266d774e578a29d38ce3b2b327ab81956446f2e18cb691317904de6ae449bc",
+      "findingId": "coverage.setup.fe266d774e578a29d38ce3b2b327ab81"
+    },
+    {
+      "prefix": "coverage.excluded",
+      "subject": {
+        "sessions": [
+          "session.ui"
+        ]
+      },
+      "preImage": "{\"sessions\":[\"session.ui\"]}",
+      "sha256": "30e94b7d1b2d57228dfcc4d5dc6f157d98420f68366fd838afd625c56020ddb6",
+      "findingId": "coverage.excluded.30e94b7d1b2d57228dfcc4d5dc6f157d"
+    },
+    {
+      "prefix": "test.failed",
+      "subject": {
+        "checkId": "check.email",
+        "acceptanceIds": [
+          "ac.email"
+        ]
+      },
+      "preImage": "{\"acceptanceIds\":[\"ac.email\"],\"checkId\":\"check.email\"}",
+      "sha256": "7bcd297744686ab7ccbed2bdc27ce50397aebc8f06e78094f0d3e3e4f05d22a7",
+      "findingId": "test.failed.7bcd297744686ab7ccbed2bdc27ce503"
+    },
+    {
+      "prefix": "coverage.notrun",
+      "subject": {
+        "checkId": "check.email",
+        "acceptanceIds": [
+          "ac.email"
+        ]
+      },
+      "preImage": "{\"acceptanceIds\":[\"ac.email\"],\"checkId\":\"check.email\"}",
+      "sha256": "7bcd297744686ab7ccbed2bdc27ce50397aebc8f06e78094f0d3e3e4f05d22a7",
+      "findingId": "coverage.notrun.7bcd297744686ab7ccbed2bdc27ce503"
+    },
+    {
+      "prefix": "coverage.inconsistent",
+      "subject": {
+        "candidateId": "cand.001",
+        "codes": [
+          "CHECK_PASSED_WITH_NONZERO_EXIT"
+        ]
+      },
+      "preImage": "{\"candidateId\":\"cand.001\",\"codes\":[\"CHECK_PASSED_WITH_NONZERO_EXIT\"]}",
+      "sha256": "31f38a2e1bc1cc61a6cbc4621fef351c8fddf0d4290c836db88161da31f89607",
+      "findingId": "coverage.inconsistent.31f38a2e1bc1cc61a6cbc4621fef351c"
+    }
+  ]
+}

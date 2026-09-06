@@ -16,13 +16,13 @@
  * security sandbox. Those stay owner integration gates, listed as pendingUpstream in the
  * fixture index.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseApprovedGraph } from '../src/input.ts';
+import { parseApprovedGraph } from '../src/input.js';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const REPOSITORY_ROOT = fileURLToPath(new URL('../../../', import.meta.url));

@@ -7,18 +7,19 @@
  * the product pipeline. The same check shape has to be executed by apps/runner inside the
  * approved profile before any product claim can be made.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { classify } from '../src/classify.ts';
-import type { CheckOutcome, GraphNode } from '../src/types.ts';
+import { classify } from '../src/classify.js';
+import { candidateRef } from '../src/findings.js';
+import type { CheckOutcome, GraphNode } from '../src/types.js';
 import { CONTRACT_ID, CONTRACT_TEXT, assertEmailUpdateResponseShape } from '../fixtures/account/contract.ts';
 import { ACCOUNT_EMAIL_SCENARIO, runAccountEmailScenario } from '../fixtures/account/scenario.ts';
 import { runAccountEmailCheck } from '../fixtures/account/check.ts';
 import { updateEmail as compatibleProducer, SOURCE_PATH as PRODUCER_PATH } from '../fixtures/account/producer-compatible.ts';
 import { updateEmail as incompatibleProducer } from '../fixtures/account/producer-missing-email.ts';
 import { SOURCE_PATH as CONSUMER_PATH } from '../fixtures/account/consumer.ts';
-import { approvedGraph, evidenceFor, inputs, scope, snapshot } from './helpers.ts';
+import { approvedGraph, evidenceFor, inputs, jobFor, scope, snapshot } from './helpers.js';
 
 const EXPECTATIONS = JSON.parse(
   readFileSync(new URL('../fixtures/account/expectations.json', import.meta.url), 'utf8'),
@@ -77,8 +78,13 @@ test('the in-process check and the child-process harness share one acceptance sc
   assert.equal(harness.includes('../../account/consumer'), false, 'it never imports a trusted consumer implementation');
 });
 
+/** Synthetic producers and consumers used by the acceptance controls below. */
+const alwaysInvalid = () => ({ status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } });
+const alwaysAccepts = (request: { email: string }) => ({ status: 200, body: { userId: 'user-1', email: request.email } });
+const honestConsumer = (response: { status: number; body: unknown }) =>
+  'Email updated to ' + String((response.body as { email: string }).email);
+
 test('the shared scenario refuses a candidate that satisfies every field rule but breaks the acceptance', () => {
-  const alwaysInvalid = () => ({ status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } });
   const rejected = runAccountEmailScenario(alwaysInvalid, (response) =>
     response.status === 422 ? 'Invalid email; the field stays editable.' : 'unreachable',
   );
@@ -86,9 +92,6 @@ test('the shared scenario refuses a candidate that satisfies every field rule bu
   assert.equal(rejected.failures.length, 1);
   assert.equal(rejected.failures[0].reason, 'UNEXPECTED_STATUS:success:422');
 
-  const alwaysAccepts = (request: { email: string }) => ({ status: 200, body: { userId: 'user-1', email: request.email } });
-  const honestConsumer = (response: { status: number; body: unknown }) =>
-    'Email updated to ' + String((response.body as { email: string }).email);
   const accepted = runAccountEmailScenario(alwaysAccepts, honestConsumer);
   assert.equal(accepted.failures[0].reason, 'UNEXPECTED_STATUS:invalid_email:200', 'the valid step still succeeds');
 
@@ -137,7 +140,7 @@ test('the failed fixture outcome becomes a blocking finding for the mapped accep
   const outcomes: CheckOutcome[] = [run.outcome];
   const scopes = [scope('s1', ['task.ui'], ['apps/frontend/**']), scope('s2', ['task.api'], ['apps/backend/**'])];
   const snapshots = [snapshot('s1', [CONSUMER_PATH]), snapshot('s2', [PRODUCER_PATH])];
-  const result = classify(inputs(scopes, snapshots, [evidenceFor('c-fixture', snapshots, outcomes)]), approvedGraph());
+  const result = classify(inputs(scopes, snapshots, [evidenceFor(jobFor(snapshots), outcomes)]), approvedGraph());
 
   assert.deepEqual(
     result.findings.filter((finding) => finding.id.startsWith('scope.overlap.')),
@@ -149,7 +152,7 @@ test('the failed fixture outcome becomes a blocking finding for the mapped accep
   assert.equal(failure.severity, 'blocking');
   assert.deepEqual(failure.affectedIds, ['ac.email', 'check.email']);
   assert.deepEqual(failure.evidenceRefs, ['fixture://packages/analysis/fixtures/account/missing-email#check.email']);
-  assert.equal(failure.candidateId, 'c-fixture');
+  assert.equal(failure.candidateId, candidateRef(evidenceFor(jobFor(snapshots), outcomes).candidateDigest));
   assert.deepEqual(result.verifiedCheckIds, []);
 });
 
@@ -158,7 +161,7 @@ test('the same sources with the compatible producer report no failure', () => {
   const scopes = [scope('s1', ['task.ui'], ['apps/frontend/**']), scope('s2', ['task.api'], ['apps/backend/**'])];
   const snapshots = [snapshot('s1', [CONSUMER_PATH]), snapshot('s2', [PRODUCER_PATH])];
   const result = classify(
-    inputs(scopes, snapshots, [evidenceFor('c-fixture-ok', snapshots, [run.outcome])]),
+    inputs(scopes, snapshots, [evidenceFor(jobFor(snapshots), [run.outcome])]),
     approvedGraph(),
   );
   assert.deepEqual(result.findings, []);

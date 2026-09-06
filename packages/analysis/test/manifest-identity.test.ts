@@ -11,12 +11,12 @@
  * no ingress manifest verification and no upstream rejection; those belong to apps/companion
  * and apps/server.
  */
-import { test } from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { canonicalJson, sha256Hex } from '../src/canonical.ts';
-import type { CanonicalValue } from '../src/canonical.ts';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import type { CanonicalValue } from '../src/canonical.js';
 
 type Manifest = {
   label: string;
@@ -38,27 +38,35 @@ const [A, B] = vector.manifests;
  * Test-only reference calculation, independent of src/canonical.ts: sorted keys, no
  * whitespace, UTF-8. It exists so the vector is not proved only by the code it checks.
  */
+const canonical = (input: unknown): string => {
+  if (input === null) return 'null';
+  if (typeof input === 'boolean') return input ? 'true' : 'false';
+  if (typeof input === 'number') {
+    assert.ok(Number.isSafeInteger(input), 'the vector contains only safe integers');
+    return String(input);
+  }
+  if (typeof input === 'string') return JSON.stringify(input);
+  if (Array.isArray(input)) return '[' + input.map(canonical).join(',') + ']';
+  const record = input as Record<string, unknown>;
+  return (
+    '{' +
+    Object.keys(record)
+      .toSorted()
+      .map((key) => JSON.stringify(key) + ':' + canonical(record[key]))
+      .join(',') +
+    '}'
+  );
+};
+
 function referenceHash(value: unknown): string {
-  const canonical = (input: unknown): string => {
-    if (input === null) return 'null';
-    if (typeof input === 'boolean') return input ? 'true' : 'false';
-    if (typeof input === 'number') {
-      assert.ok(Number.isSafeInteger(input), 'the vector contains only safe integers');
-      return String(input);
-    }
-    if (typeof input === 'string') return JSON.stringify(input);
-    if (Array.isArray(input)) return '[' + input.map(canonical).join(',') + ']';
-    const record = input as Record<string, unknown>;
-    return (
-      '{' +
-      Object.keys(record)
-        .sort()
-        .map((key) => JSON.stringify(key) + ':' + canonical(record[key]))
-        .join(',') +
-      '}'
-    );
-  };
   return createHash('sha256').update(canonical(value), 'utf8').digest('hex');
+}
+
+/** The manifest pre-image with sessionId removed, to isolate what actually differs. */
+function withoutSession(manifest: Manifest): Record<string, unknown> {
+  const copy = { ...(manifest.preImage as unknown as Record<string, unknown>) };
+  delete copy.sessionId;
+  return copy;
 }
 
 test('the two manifests differ only in sessionId and carry identical files', () => {
@@ -66,11 +74,6 @@ test('the two manifests differ only in sessionId and carry identical files', () 
   assert.notEqual(A.sessionId, B.sessionId);
   assert.equal(A.preImage.sessionId, 'session.api');
   assert.equal(B.preImage.sessionId, 'session.ui');
-  const withoutSession = (manifest: Manifest): Record<string, unknown> => {
-    const copy = { ...(manifest.preImage as unknown as Record<string, unknown>) };
-    delete copy.sessionId;
-    return copy;
-  };
   assert.deepEqual(withoutSession(A), withoutSession(B), 'nothing but sessionId differs');
 });
 

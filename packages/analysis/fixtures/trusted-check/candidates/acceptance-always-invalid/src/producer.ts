@@ -5,6 +5,6 @@
  */
 export type HttpResponse = { status: number; body: unknown };
 
-export function updateEmail(request: { email: string }): HttpResponse {
+export function updateEmail(_request: { email: string }): HttpResponse {
   return { status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } };
 }

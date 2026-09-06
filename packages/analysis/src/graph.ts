@@ -5,9 +5,9 @@
  * file contents, and every returned collection is sorted so that repeated calls with
  * reordered input produce byte-identical output.
  */
-import type { ApprovedGraph, GraphNode } from './types.ts';
-import type { PathPattern } from './paths.ts';
-import { matchesPattern, parsePathPattern, sortUnique } from './paths.ts';
+import type { ApprovedGraph, GraphNode } from './types.js';
+import type { PathPattern } from './paths.js';
+import { matchesPattern, parsePathPattern, sortUnique } from './paths.js';
 
 export type GraphPathProblem = { nodeId: string; raw: string; code: string; message: string };
 
@@ -42,14 +42,14 @@ function sortValues(map: Map<string, string[]>): void {
 
 export function indexGraph(graph: ApprovedGraph): GraphIndex {
   const nodesById = new Map<string, GraphNode>();
-  for (const node of [...graph.nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+  for (const node of [...graph.nodes].toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     nodesById.set(node.id, node);
   }
   const patternsByNode = new Map<string, PathPattern[]>();
   const pathProblems: GraphPathProblem[] = [];
   for (const [id, node] of nodesById) {
     const patterns: PathPattern[] = [];
-    for (const raw of [...node.paths].sort()) {
+    for (const raw of [...node.paths].toSorted()) {
       const parsed = parsePathPattern(raw);
       if (parsed.ok) patterns.push(parsed.value);
       else pathProblems.push({ nodeId: id, raw, code: parsed.code, message: parsed.message });

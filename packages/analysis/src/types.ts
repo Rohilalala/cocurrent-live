@@ -5,7 +5,22 @@
  * specs/protocol.schema.json (Snapshot, Candidate, Intent, Finding) or of the approved
  * requirements graph in specs/requirements.schema.json. No new wire payload is invented;
  * fields that analysis does not read are simply omitted from the local view.
+ *
+ * Execution evidence, candidate identity and approved-profile identity are NOT redefined
+ * here. They come from `@cocurrent/contracts`, which is the authority for them: the local
+ * `CheckExecutionEvidence` type is gone, and with it the local `candidateId` field that
+ * conflated "which candidate was verified" with "which execution attempt reported".
  */
+import type {
+  CandidateStatus,
+  CheckOutcome,
+  CheckProfile,
+  ExecutionEvidence,
+  RunnerJob,
+  RunnerJobParticipant,
+} from '@cocurrent/contracts';
+
+export type { CandidateStatus, CheckOutcome, CheckProfile, ExecutionEvidence, RunnerJob, RunnerJobParticipant };
 
 /** Node kinds of specs/requirements.schema.json. */
 export type NodeKind =
@@ -84,61 +99,33 @@ export type SnapshotSummary = {
   files: { path: string; operation: 'upsert' | 'delete' }[];
 };
 
-/** Protocol Candidate.status. */
-export type CandidateStatus =
-  | 'queued'
-  | 'assembling'
-  | 'conflict'
-  | 'checking'
-  | 'passed'
-  | 'failed'
-  | 'cancelled'
-  | 'superseded'
-  | 'incomplete'
-  | 'setup_required';
-
-/** One executed check inside a runner attempt. */
-export type CheckOutcome = {
-  checkId: string;
-  acceptanceIds: string[];
-  exitCode: number | null;
-  result: 'passed' | 'failed' | 'not_run';
-  evidenceRef: string;
-};
-
 /**
- * What apps/runner returns to analysis after an attempt. The identity fields are exactly
- * the protocol Candidate identity fields; analysis never re-derives them.
+ * Observed coordination state for one classification call.
+ *
+ * `job` and `approvedProfile` replace the previous `activeCheckProfileDigest` and
+ * `activeRunnerImageDigest` strings. A digest string could only be compared to another
+ * string; the resolved job carries the whole candidate identity, including the
+ * session-to-snapshot association and its required order, and the profile carries the
+ * approved check-to-acceptance mapping whose digest is RECOMPUTED from its content rather
+ * than trusted as a label.
+ *
+ * Both are nullable, and null is a GAP, never a permission: evidence that cannot be
+ * bound to a resolved job and an approved profile is ignored with a stated reason. The
+ * server resolves both from its own storage; analysis never derives them from a payload.
  */
-export type CheckExecutionEvidence = {
-  candidateId: string;
-  epochId: string;
-  specRevision: number;
-  snapshotHashes: string[];
-  checkProfileDigest: string;
-  runnerImageDigest: string;
-  status: CandidateStatus;
-  excludedSessions: string[];
-  checks: CheckOutcome[];
-};
-
-/** Observed coordination state for one classification call. */
 export type CandidateInputs = {
   projectId: string;
   epochId: string;
-  activeCheckProfileDigest: string | null;
-  /**
-   * Runner image digest of the approved check profile. Optional in the provisional input:
-   * when absent, analysis cannot compare candidate image identity and says so through
-   * AnalysisResult.identityGaps instead of assuming it matches.
-   */
-  activeRunnerImageDigest?: string | null;
+  /** The server-resolved current job, or null when the server could not resolve one. */
+  job: RunnerJob | null;
+  /** The approved check profile from server approval storage, or null when unresolved. */
+  approvedProfile: CheckProfile | null;
   scopes: DeclaredScope[];
   snapshots: SnapshotSummary[];
-  evidence: CheckExecutionEvidence[];
+  evidence: ExecutionEvidence[];
 };
 
-/** protocol.schema.json#/$defs/Finding, reproduced exactly. */
+/** protocol.schema.json#/$defs/Finding, reproduced exactly. No field is added. */
 export type Finding = {
   id: string;
   category: 'scope' | 'context' | 'assembly' | 'contract' | 'test' | 'coverage';
@@ -153,22 +140,32 @@ export type Finding = {
 };
 
 export type IgnoredEvidenceReason =
+  | 'IDENTITY_UNRESOLVED'
   | 'EPOCH_MISMATCH'
   | 'SPEC_REVISION_MISMATCH'
   | 'PROFILE_DIGEST_MISMATCH'
   | 'RUNNER_IMAGE_MISMATCH'
-  | 'SNAPSHOT_SET_MISMATCH';
+  | 'CANDIDATE_MISMATCH'
+  | 'SNAPSHOT_SET_MISMATCH'
+  | 'SNAPSHOT_ORDER_MISMATCH'
+  | 'PARTICIPANT_SNAPSHOT_MISMATCH';
 
-/** Evidence that exists but cannot describe the current source; kept visible, never applied. */
+/**
+ * Evidence that exists but cannot describe the current source; kept visible, never
+ * applied. Identified by the candidate it claims plus the attempt that reported it, so
+ * two attempts of one candidate are two rows rather than one.
+ */
 export type IgnoredEvidence = {
-  candidateId: string;
+  candidateDigest: string;
+  attemptId: string;
   reason: IgnoredEvidenceReason;
   detail: string;
 };
 
 /** Evidence whose identity is current but which cannot act as an authoritative result. */
 export type RejectedEvidence = {
-  candidateId: string;
+  candidateDigest: string;
+  attemptId: string;
   code: 'INCONSISTENT_EVIDENCE' | 'NON_FINAL_STATUS' | 'COVERAGE_LIMITED';
   detail: string;
 };
@@ -179,8 +176,24 @@ export type AnalysisResult = {
   /**
    * Check ids proven by a self-consistent, completed candidate that matches the current
    * source and excluded no expected participant. Nothing else may enter this list.
+   *
+   * This is a REPORTING field. It no longer authorizes clearing an execution failure:
+   * that requires a per-persisted-failure clearance record (see `reconcileFindings`).
    */
   verifiedCheckIds: string[];
+  /**
+   * Acceptance criteria covered AUTHORITATIVELY, from the approved profile mapping of a
+   * current, complete candidate. Empty for a coverage-limited or non-authoritative record.
+   */
+  coveredAcceptanceIds: string[];
+  /**
+   * Acceptance criteria whose approved check passed with exit 0, REGARDLESS of authority.
+   *
+   * Observations, not verification. For an `incomplete`, superseded or participant-
+   * excluding record these are real but non-authoritative and must never be presented as
+   * coverage; they are kept distinct from `coveredAcceptanceIds` for exactly that reason.
+   */
+  observedPassedAcceptanceIds: string[];
   unmappedPaths: string[];
   /** Evidence whose candidate identity does not describe the current source. */
   ignoredEvidence: IgnoredEvidence[];
