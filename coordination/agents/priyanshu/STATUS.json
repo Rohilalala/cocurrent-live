@@ -3,20 +3,22 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "9542388eae45906a64b15673ec832dfda1c24dd2",
+  "headCommit": "2371c6c7d940faeb0ec644108df70468c9c533fe",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 FIX-01",
-  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-2; do not start ANA-02 without a dispatch.",
+  "lastCheckpoint": "2026-09-06 interface conformance",
+  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-3; adopt no shared interface and do not start ANA-02 without a dispatch.",
   "uncommittedPaths": [],
   "blockers": [
-    "No TypeScript compiler gate until FND-01 lands the workspace toolchain.",
-    "Complete candidate identity and trusted execution provenance cannot be validated locally; reported through identityGaps.",
+    "No Node 24 runtime and no workspace toolchain on this laptop; Node 24.20.0, pnpm typecheck, lint and build stay not_run.",
+    "Complete candidate identity and trusted execution provenance are upstream; four corpus cases carry pending gates.",
     "No same-revision observation ordering token; the server must serialise reconciliation per project until one is approved."
   ],
-  "milestone": "First milestone plus FIX-01 correction: P1 evidence consistency and P2 revision-fresh reconciliation. TypeScript compiler analysis, trusted-harness tampering cases and integrated runner/server evidence remain open.",
+  "milestone": "First milestone ACCEPTED (P1/P2 closed). This checkpoint adds the portable interface conformance corpus and fixes a diagnostic-ordering defect. TypeScript compilation, trusted-harness tampering and runner/server integration remain open.",
   "pushedBranchSha": "7060a5f0d2fa20d8570be6c77cbb43a3a66696d6",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
-    "9b40d1edcdcab47bed8206ea4a58de62274e9b76"
-  ]
+    "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
+    "9542388eae45906a64b15673ec832dfda1c24dd2"
+  ],
+  "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json"
 }

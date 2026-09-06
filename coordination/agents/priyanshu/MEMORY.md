@@ -1,6 +1,6 @@
 # priyanshu durable memory
 
-Status: ANA-01 first milestone plus coordinator correction FIX-01 implemented, pushed and awaiting review. Do not start ANA-02 without a dispatch.
+Status: ANA-01 first milestone ACCEPTED by Coordinator 1 (P1 and P2 closed; 71 tests and the coordinator diagnostic 6/6 passed on Node 24.20.0). Interface conformance checkpoint implemented and pushed, awaiting review. Do not adopt a shared interface or start ANA-02 without a dispatch.
 
 ## Ownership
 Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shared schemas/root dependencies; Aditya 2 owns runner execution; Priyanshu owns analysis/test cases. No overlapping write ownership.
@@ -8,7 +8,7 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 ## Verified source state (2026-09-06)
 - Laptop: own Windows machine. Primary clone `cocurrent-live`, assigned worktree `cocurrent-priyanshu` beside it. Do not use another agent's absolute paths.
 - baseCommit `c525557a59b91c36652052776110afe033afdf37` = `git rev-parse launch-v0.2.1^{commit}` (matches the published main head at clone time).
-- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`.
+- Branch `agent/priyanshu/w0` (continued; never branch per correction). Implementation commits: `9b40d1edcdcab47bed8206ea4a58de62274e9b76` (first milestone), `9542388eae45906a64b15673ec832dfda1c24dd2` (FIX-01 correction). Reports `7060a5f`, checkpoint `fc73672`, FIX-01 report `c4da1f6`. Conformance checkpoint implementation `2371c6c7d940faeb0ec644108df70468c9c533fe`.
 - Toolchain actually present: Node v25.5.0 (runs .ts directly, `node --test`), python3 3.10.11, git. pnpm and tsc are NOT installed; `pnpm typecheck` cannot run until FND-01.
 
 ## Verified decisions and facts
@@ -21,10 +21,16 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 - Real defect found and fixed while testing: the first path-safety regex never matched a backslash. Keep the explicit character-code scan in `src/paths.ts`.
 - FIX-01 P1: shape validation is not result validation. `src/consistency.ts` holds the candidate-status / check-result / exit-code matrix; classify applies it before trusting any outcome. A pass needs exit 0; pre-execution statuses cannot carry completed checks; checking/cancelled/superseded are not results; contradictory records go to `rejectedEvidence` with a blocking coverage finding and verify nothing. An `incomplete` or session-excluding candidate no longer verifies: a subset pass cannot clear a wider failure, and the missing attempt/coverage identity is a contract request, not an assumption.
 - FIX-01 P2: `reconcileFindings` applies revision freshness BEFORE same-id replacement and before state transitions. An older observation can neither replace, resolve nor downgrade a newer record. `atRevision` does not order two observations inside one revision; the server must serialise reconciliation until an ordering token is approved. No wall-clock timestamp was invented.
+- Accepted scope of that acceptance: the pure classifier, mapped fixture and corrected evidence/reconciliation behaviour only. NOT a production trust boundary, NOT full identity validation, NOT real TypeScript compilation, NOT runner/server integration. Keep the disclosed identity gaps.
+- Building the expected hash list in session order does NOT mean the comparison enforces order; it is a multiset comparison plus a disclosed gap. Never describe it as order-enforcing.
+- Conformance corpus lives at `packages/analysis/fixtures/conformance/` (index.json + 16 cases) and is executed by `test/conformance.test.ts`. `upstreamGate.status: "pending"` means no implementation and no test anywhere; never satisfy one with a mock.
+- Four pending gates: unchecked runner image, session-order vs hash-order, excluded-participant coverage proof, same-revision observation ordering.
+- Concrete schema conflict found for Aditya: `Candidate.snapshotHashes` is `uniqueItems: true` while docs/VERIFICATION.md orders by session ID and two participants may hold identical overlays.
+- Defect found and fixed this iteration: `evidenceProblems` listed contradictions in input order, so reordering checks changed the diagnostic summary while the id stayed stable. Problems are now sorted by code then detail.
 - Currency compares manifest hashes as a multiset in session-ID order (duplicates preserved) and compares the runner image only when the approved digest is supplied; everything unchecked is listed in `AnalysisResult.identityGaps`. Complete identity validation and execution provenance belong upstream.
 
 ## Commands and exits actually run (worktree root unless noted)
-- `node --test "test/*.test.ts"` in packages/analysis -> 0, 71 pass / 0 fail (47 retained, 24 added, 1 strengthened). Local Node v25.5.0; target runtime Node 24.20.0.
+- `node --test "test/*.test.ts"` in packages/analysis -> 0, 91 pass / 0 fail (71 retained, 20 added by the conformance corpus). Local Node v25.5.0 is the ONLY runtime installed here; Node 24.20.0 runs are the coordinator's evidence, never a local claim.
 - `python3 scripts/validate_pack.py` -> 0; `python3 scripts/simulate_graph.py` -> 0; `git diff --check` -> 0.
 - `.venv-planning/Scripts/python.exe scripts/validate_schemas.py` -> 0 (Windows path; ENGINEERING.md documents the POSIX `bin/python` form).
 - `pnpm typecheck` -> not run, pnpm is not installed and FND-01 has not created the workspace.
@@ -37,4 +43,4 @@ Owns packages/analysis/** and this agent's memory/reports only. Aditya owns shar
 Push of this agent's own branch is authorized after every iteration and was performed again for FIX-01: `git push -u origin HEAD:refs/heads/agent/priyanshu/w0`, remote `https://github.com/Rohilalala/cocurrent-live.git`, remote SHA verified equal to local HEAD each time (iteration 1: `7060a5f`/`fc73672`). `refs/heads/main` was untouched at `c525557a59b91c36652052776110afe033afdf37`. The Git bundle `cocurrent-priyanshu-ANA-01.bundle` beside the clones remains a valid offline copy. Push only this branch; never main, never force, never a merge of another agent's branch.
 
 ## Next action
-Wait for coordinator review of `coordination/reports/priyanshu/ANA-01-2.md`. On resume, verify branch/HEAD/status against this file before editing.
+Wait for coordinator review of `coordination/reports/priyanshu/ANA-01-3.md`. Adopt a shared interface only after that review; do not start ANA-02. On resume, verify branch/HEAD/status against this file before editing.
