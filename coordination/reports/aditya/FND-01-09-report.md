@@ -23,7 +23,7 @@ either. Neither appears in my remaining gaps.
 ## C1 — before
 
 Reproduced against the built export at `ef1952d` **before changing anything**, exactly as
-reported, plus four adjacent inputs to the same entry point:
+reported, plus six adjacent inputs to the same entry point:
 
 ```
 matchFailureClearances({ cases: [null] })
@@ -52,8 +52,10 @@ function was false.
 `{ cases: [7] }` and `{ cases: ["x"] }` already refused correctly, which is what made the defect
 easy to miss: the shape validator worked, and only the code that ran *after* it was wrong.
 
-Three of the seven are not the reported bug but the same class, so I fixed them in the same
-boundary as you authorised. The sparse case is the one worth calling out: `forEach`, `map`,
+Six of the seven are not the reported call, but every one is the same class — a raw `TypeError`
+from a public entry point where this package's convention is a typed problem — so I fixed them in
+the same boundary as you authorised. Two are the identical dereference (`undefined` row, sparse
+array), three come from reaching `input.cases` unguarded, and one from `candidateDigest`. The sparse case is the one worth calling out: `forEach`, `map`,
 `every` and `filter` all **skip** holes, so a sparse array validated clean and then produced a
 `records` array containing a hole, with `approved` quietly empty — an `ok: true` result that was
 not a result. That is the "silently become ok:true" failure you named.
