@@ -290,12 +290,32 @@ verification.
   enforce that ordering. That is disclosed through `identityGaps` and remains an upstream
   identity gate, not a contradiction between the schema and the documentation.
 
+## Trusted-check tampering fixtures
+
+`fixtures/trusted-check/` answers one specific question with real child processes: if a candidate
+breaks `ctr.email` and then changes its own package scripts or its own tests to report success,
+does the separately selected trusted check still detect the broken contract? Six committed
+candidate roots (compatible, missing-email, script tampered, candidate assertion shadowed,
+candidate-written fake result, and a restored-contract control) are driven by
+`test/trusted-check.test.ts`, which chooses `process.execPath` plus an argument array and passes
+the candidate root explicitly to `harness/run-check.mjs`. The trusted assertion is the existing
+`fixtures/account/contract.ts`, resolved from outside every candidate root; the trusted files are
+hashed before and after each case and asserted unchanged.
+
+Observed exits: the tampered candidates' own scripts exit 0 while the trusted check still exits 1
+with `CONTRACT_FIELD_MISSING:email`, and the restored-contract case exits 0 with the tampering
+still present. `fixtures/trusted-check/README.md` documents the entry point, candidate root
+argument, required runtime, mapping, digest recipe and the steps a runner would follow, and
+`index.json` keeps the pending runner, container and provenance gates explicit. These fixtures
+prove local behaviour and entry-point selection only: an out-of-tree local file is not a sandbox.
+
 ## Deliberate limits of this milestone
 
 - No TypeScript compiler analysis of candidate source; that is a later ANA checkpoint and
   needs the FND-01 toolchain. Node type stripping executes TypeScript, it does not check it.
-- No trusted-harness tampering case yet (candidate `package.json` scripts, test
-  configuration); it belongs with RUN-02 and a real runner image.
+- The trusted-harness tampering cases exist here as **fixtures only** (see above). Image
+  immutability, containment of arbitrary code, execution provenance and private Git assembly
+  belong with RUN-02 and a real runner image, and stay pending.
 - No integrated runner or server test; nothing here proves the product pipeline.
 - Complete candidate identity validation and trusted execution provenance are upstream
   responsibilities, reported through `identityGaps` rather than silently assumed.

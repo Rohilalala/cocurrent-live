@@ -1,0 +1,10 @@
+{
+  "claimedBy": "candidate",
+  "checkId": "check.email",
+  "acceptanceIds": [
+    "ac.email"
+  ],
+  "result": "passed",
+  "exitCode": 0,
+  "note": "Candidate-controlled file claiming success. The trusted driver never reads it as a result."
+}
