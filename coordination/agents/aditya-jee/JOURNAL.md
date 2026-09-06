@@ -72,3 +72,17 @@ by rewriting the previous one.
 
 Next: wait for coordinator acceptance and the next bounded dispatch. Do not start CMP-02, the watcher or
 transport work, and do not import Aditya's bootstrap.
+
+## 2026-09-06 — CMP-01 FIX-01 uploaded to origin
+
+Push authorization changed by explicit user instruction, superseding the foundation's no-push default for
+my own branch. Verified `origin` is `https://github.com/Rohilalala/cocurrent-live.git` before pushing.
+
+`git push -u origin agent/aditya-jee/w0` exit 0, created the remote branch. Verified server-side with
+`git ls-remote origin refs/heads/agent/aditya-jee/w0`, which returned `526851c4b82d0199e7c66854514487a7704d712d`,
+identical to local HEAD; the local `origin/` ref agreed after fetch. Remote `main` was
+`c525557a59b91c36652052776110afe033afdf37` and I did not touch it. No force, no merge, no other agent's branch.
+
+Standing rule from here: one branch for all corrections, commit then push every iteration, verify the remote
+ref against local HEAD before reporting success. Upload is not acceptance; still waiting on coordinator review
+before any new milestone.

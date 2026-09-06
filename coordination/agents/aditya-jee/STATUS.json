@@ -6,7 +6,7 @@
   "headCommit": "611a850efbf759292bd2ca63ec61ab674d2bf001",
   "branch": "agent/aditya-jee/w0",
   "lastCheckpoint": "2026-09-06 CMP-01 milestone 1 correction FIX-01 complete: R1 ancestor-symlink refusal, R2 error-vs-deletion classification, R3 changed-bytes budget. 47/47 tests, coordinator diagnostic exit 0.",
-  "nextAction": "Wait for coordinator acceptance and the next bounded dispatch. Do not start CMP-02, the watcher or transport work, and do not import Aditya's bootstrap.",
+  "nextAction": "Wait for coordinator acceptance and the next bounded dispatch. Do not start CMP-02, the watcher or transport work, and do not import Aditya's bootstrap. Branch agent/aditya-jee/w0 is pushed to origin https://github.com/Rohilalala/cocurrent-live.git; push again after every future iteration and verify with git ls-remote before claiming upload.",
   "uncommittedPaths": [],
   "blockers": []
 }

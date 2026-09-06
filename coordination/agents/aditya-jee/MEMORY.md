@@ -86,5 +86,16 @@ Verified commands and exits:
 ## Open contract requests (pending Aditya)
 CMP-01-02-CONTRACT-REQUEST.md (revision 2, supersedes request 1): two arrays `limitations` + `refusals` on Snapshot, in manifest identity, with the five review points reconciled (baseline_symlink included; path validation; path-then-reason ordering; per-(path,reason) duplicates; explicit eligibility). Request 2 (deletion `mode` = baseline B mode) unchanged in CMP-01-01-CONTRACT-REQUEST.md. Nothing in `specs/**` edited.
 
+## Source transport (CHANGED 2026-09-06 by explicit user instruction)
+Push is now AUTHORIZED for my own branch. Remote `origin` verified as `https://github.com/Rohilalala/cocurrent-live.git`.
+Standing rule for every future iteration: commit assigned changes + tests + reports + memory, then
+`git push -u origin agent/aditya-jee/w0`. Keep using this ONE branch for corrections; do NOT create a branch
+per iteration, do NOT push main, force-push, or merge another agent's work.
+Always verify the pushed branch with `git ls-remote origin refs/heads/agent/aditya-jee/w0` against local HEAD
+before reporting upload success. Uploading is NOT acceptance; still wait for coordinator review.
+FIX-01 iteration uploaded: implementation `611a850efbf759292bd2ca63ec61ab674d2bf001`, report commit
+`526851c4b82d0199e7c66854514487a7704d712d`, both verified present on the remote branch. `main` on the remote
+was at `c525557a59b91c36652052776110afe033afdf37` and was not touched by me.
+
 ## Next action
 Wait for coordinator acceptance and the next bounded dispatch. Do NOT start CMP-02, the Chokidar watcher or transport work, and do not import Aditya's bootstrap.
