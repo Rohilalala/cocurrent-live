@@ -422,8 +422,10 @@ It FOUND A REAL DEFECT type stripping cannot: `probe()` return widened to `strin
 `unavailableContainerDriver` silently failed to satisfy `ExecutionDriver`. Annotate literal returns.
 NEVER borrow writable node_modules; composite root/lock changes are PROPOSALS, never agent commits.
 LINT: 44 findings, all in apps/runner. Fixed the 4 substantive (2 unused imports, `path` shadowing the
-node:path module, deliberate control-char regex now disabled with a reason). 40 stylistic remain
-(`unicorn/no-array-sort` x34, `consistent-function-scoping` x6) so root `lint --deny-warnings` exits 1.
+node:path module, deliberate control-char regex now disabled with a reason). 40 stylistic remained
+(`unicorn/no-array-sort` x34, `consistent-function-scoping` x6). SUPERSEDED at db102d2: all cleared, root
+`lint --deny-warnings` now exits 0 — see the lint section below. Composite counts here are from c2f3730
+(210 tests); at db102d2 it is 234 tests with typecheck, lint and build all 0.
 
 ## Hard-won facts from this round
 - Git tree records can be crafted directly: `mode SP name NUL 20-byte-binary-sha1` -> `hash-object -w
@@ -435,7 +437,50 @@ node:path module, deliberate control-char regex now disabled with a reason). 40 
 - Changing the writer from `writeFileSync` to `openSync`+`writeSync` BREAKS any test patching
   `writeFileSync`. That is a SEAM failure, not behaviour — classify it as such.
 
+## DEMO RUNNER (db102d2) — what is actually enforced
+`runDemoCandidate(options)` in `src/demo-runner.ts`. `trustedInventory` is an EXPLICIT caller input, never
+discovered from a sidecar path. Import and options unchanged since C1 last integrated.
+SELECTION IS A BIJECTION, not membership: outstanding `(sessionId, manifestHash, sequence)` tuples,
+NUL-joined, consumed as matched, so a repeat is an EXTRA not a re-match and any leftover is a refusal.
+Manifests must also agree with the job on projectId/epochId/baseCommit/specRevision. Reordering is
+ACCEPTED — order is not identity.
+PROFILE IS BOUND TWICE and neither check subsumes the other: `demoCheckProfileDigest()` must equal
+`job.checkProfileDigest` (catches an unpublished profile), AND `demoProfileViolation()` enforces the closed
+shape (catches a self-consistent but WEAKENED profile, which hashes to its own digest perfectly well).
+Published values reproduced here independently: profile `b46b196a0ef9...`, fixture `d97dc1f5124c...`.
+CANCELLATION HAS THREE WINDOWS. Window 2 was a REAL LEAK: the abort listener was registered AFTER
+`await docker(create)`, so an abort during creation was never delivered and the container ran the full
+10s deadline. Arm the flag BEFORE create. It surfaced as a full-suite failure that PASSED IN ISOLATION —
+do not write that shape off as flaky, it is timing-dependent evidence.
+Termination always targets the container ID (stop with grace spent once -> inspect Running -> kill only if
+true -> rm). Signalling the docker CLI alone LEAVES THE CONTAINER UP.
+
+## TESTING TRAPS HIT THIS ROUND
+- A cancelled-before-execution result correctly has `checks: []`. Asserting `checks[0].result` throws
+  TypeError. Use `!checks.some(c => c.result === 'passed')` — holds in BOTH branches.
+- Aborting on a FIXED TIMER races assembly: under load the abort lands pre-creation and the test proves
+  nothing while still green. Abort on the container ACTUALLY EXISTING (async probe, so it cannot corrupt
+  the responsiveness it measures) and assert `sawContainer`. Add a backstop so a no-show fails, not hangs.
+- Survivor checks must filter on THIS invocation's attempt id. `--filter name=cc-demo-` lets parallel test
+  files mask each other.
+
+## TS NARROWING IS WRONG ABOUT AbortSignal
+An early `signal?.aborted === true` guard narrows the flag to `false` for the REST of the function, so tsc
+reports later re-checks as `'false | undefined' and 'true' have no overlap`. The compiler is wrong: the
+signal is mutated externally. "Fixing" it by deleting the checks REMOVES mid-run cancellation. Read through
+a helper (`isAborted(signal)`) to keep each narrowing local.
+
+## LINT (oxlint --deny-warnings) NOW EXITS 0
+`unicorn/no-array-sort` -> `toSorted` was safe at every site ONLY because each sorted a fresh array
+(`[...x]`, map, filter, split, readdirSync, Object.keys) and used the return value. Check per-site; do not
+assume. Code-point comparators must survive byte-identical. Hoisted helpers include admission.test.mjs's
+independent `codePointOrder`, copied verbatim so it stays an INDEPENDENT check of the production comparator.
+
 ## Next action
+Await Coordinator 2 review of db102d2. C1 needs no call-site change. Do NOT start scheduling, retries,
+persistence or shared adoption.
+
+## Superseded — previous next action
 Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No
 extra metadata-only acknowledgment round. Do NOT start container execution, image acquisition,
 trusted-harness invocation, scheduling/retries/persistence, adaptation of the assembly callers (that
