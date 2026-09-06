@@ -61,13 +61,23 @@ export const REASONS = Object.freeze([
 // keeps a stuck consumer from growing memory without bound.
 const MAX_DIRTY_HINTS = 1000;
 
+/** Render a non-Error rejection value for a message, without throwing on it. */
+function describeThrown(thrown) {
+  if (typeof thrown === 'string') return JSON.stringify(thrown);
+  if (typeof thrown === 'symbol') return thrown.toString();
+  if (typeof thrown === 'bigint') return `${thrown}n`;
+  return String(thrown);
+}
+
 /**
  * @param {object} options
  * @param {*} options.binding Opaque binding identity. Compared by reference.
  * @param {(request: {binding:*, reason:string, dirtyHints:string[], dirtyOverflow:boolean, requestedAt:number}) => Promise<*>|*} options.capture
  *   The capture callback. Must compute a FULL overlay. May throw or reject.
  * @param {(result: {binding:*, reason:string, dirtyHints:string[], dirtyOverflow:boolean, value:*, startedAt:number, finishedAt:number}) => void} [options.onResult]
- * @param {(failure: {binding:*, reason:string, error:*, startedAt:number, finishedAt:number}) => void} [options.onError]
+ * @param {(failure: {binding:*, reason:string, error:Error, thrown:*, startedAt:number, finishedAt:number}) => void} [options.onError]
+ *   `error` is ALWAYS an Error, even when the callback rejected with a falsey
+ *   value; `thrown` carries the raw rejection value.
  * @param {object} [options.timers] Timer boundary: {now, set, clear}.
  * @param {object} [options.timings] Overrides for DEFAULT_TIMINGS.
  */
@@ -102,7 +112,10 @@ export function createCaptureScheduler({
   let dirty = new Set();
   let dirtyOverflow = false;
 
-  const counters = { requested: 0, started: 0, delivered: 0, failed: 0, suppressed: 0, coalesced: 0 };
+  const counters = {
+    requested: 0, started: 0, delivered: 0, failed: 0, suppressed: 0, coalesced: 0,
+    consumerErrors: 0,
+  };
 
   const clearTimer = (handle) => {
     if (handle !== null) timers.clear(handle);
@@ -120,7 +133,7 @@ export function createCaptureScheduler({
   }
 
   function takeDirty() {
-    const hints = [...dirty].sort();
+    const hints = [...dirty].toSorted();
     const overflow = dirtyOverflow;
     dirty = new Set();
     dirtyOverflow = false;
@@ -160,6 +173,38 @@ export function createCaptureScheduler({
     void run(reason);
   }
 
+  /**
+   * SCH1. A rejection must be recognised by the FACT that the callback threw,
+   * never by the truthiness of what it threw. `Promise.reject(false)`,
+   * `reject(0)` and `reject('')` are real failures, and a callback that
+   * genuinely RETURNS `false`, `0`, `''` or `null` succeeded. `onError` always
+   * receives a real Error so a consumer's own `if (failure.error)` cannot
+   * repeat this mistake; the raw value stays available as `thrown`.
+   */
+  function asError(thrown) {
+    if (thrown instanceof Error) return thrown;
+    const error = new Error(
+      `capture callback rejected with a non-Error value: ${describeThrown(thrown)}`,
+    );
+    error.cause = thrown;
+    error.thrown = thrown;
+    return error;
+  }
+
+  /**
+   * Invoke a consumer callback. A consumer that throws must not wedge the
+   * scheduler or turn into an unhandled rejection, so the throw is counted and
+   * scheduling continues. It is counted rather than swallowed silently because
+   * the scheduler has nowhere else to report it.
+   */
+  function notifyConsumer(deliver, payload) {
+    try {
+      deliver(payload);
+    } catch {
+      counters.consumerErrors += 1;
+    }
+  }
+
   async function run(reason) {
     busy = true;
     counters.started += 1;
@@ -169,38 +214,48 @@ export function createCaptureScheduler({
     const context = { binding: currentBinding, reason, dirtyHints: hints, dirtyOverflow: overflow };
 
     let value;
-    let error = null;
+    let failed = false;   // SCH1: the FACT of rejection, not its value
+    let thrown = null;
     try {
       value = await capture({ ...context, requestedAt: startedAt });
-    } catch (thrown) {
-      error = thrown ?? new Error('capture callback rejected with no error');
+    } catch (caught) {
+      failed = true;
+      thrown = caught;
     }
     const finishedAt = timers.now();
-    busy = false;
 
-    // Obsolete: the binding changed, or the scheduler stopped, while this
-    // capture was in flight. The operation is not cancellable, so it was
-    // awaited and its result is dropped explicitly rather than delivered to a
-    // consumer that has moved on.
-    if (startedGeneration !== generation) {
-      counters.suppressed += 1;
-      // The new binding still wants a capture, so let the pending one through.
-      drainPending();
-      return;
+    // SCH2. `busy` stays TRUE across the consumer callbacks below. A consumer
+    // that synchronously calls notifySaved/notifyReconnect/notifyTransition/
+    // rebind therefore coalesces into the single pending slot instead of
+    // starting a second capture underneath this one. Exactly ONE place releases
+    // `busy` and starts the next run, so every entry path — including a
+    // reentrant one — is serialized. Explicit requests are never dropped: they
+    // become the pending reconciliation, which is the documented contract.
+    const obsolete = startedGeneration !== generation;
+    try {
+      if (obsolete) {
+        // Not cancellable: the capture was awaited and its result is dropped
+        // rather than delivered to a consumer that has moved on.
+        counters.suppressed += 1;
+      } else if (failed) {
+        counters.failed += 1;
+        notifyConsumer(onError, { ...context, error: asError(thrown), thrown, startedAt, finishedAt });
+      } else {
+        counters.delivered += 1;
+        notifyConsumer(onResult, { ...context, value, startedAt, finishedAt });
+      }
+    } finally {
+      busy = false;
     }
 
-    if (error) {
-      counters.failed += 1;
-      onError({ ...context, error, startedAt, finishedAt });
+    if (failed && !obsolete) {
       // Deliberately NOT draining pending here. A failing callback plus a
       // retained pending flag would otherwise spin. The dirty state is kept and
       // the next explicit event, reconnect, transition or the 30s periodic
-      // reconciliation retries it.
+      // reconciliation retries it. A capture a consumer started reentrantly is
+      // already running and will drain on its own completion.
       return;
     }
-
-    counters.delivered += 1;
-    onResult({ ...context, value, startedAt, finishedAt });
     // A save that landed after a captured path was already read arrived during
     // this capture. It must not be lost, so run once more immediately.
     drainPending();
@@ -209,6 +264,10 @@ export function createCaptureScheduler({
   function drainPending() {
     if (!pending) return;
     if (status !== 'bound') { pending = false; pendingReason = null; return; }
+    // SCH2 belt-and-braces: a consumer callback may already have started a
+    // capture through `request`. Never launch a second one on top of it; that
+    // capture drains the pending slot when it finishes.
+    if (busy) return;
     pending = false;
     const reason = pendingReason ?? 'pending';
     pendingReason = null;

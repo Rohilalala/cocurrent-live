@@ -67,7 +67,7 @@ export const UNSUPPORTED_REASONS = Object.freeze([
 
 // Every known omission, excluded plus unsupported. Reported for diagnostics.
 export const LIMITATION_REASONS = Object.freeze(
-  [...EXCLUDED_REASONS, ...UNSUPPORTED_REASONS].sort(),
+  [...EXCLUDED_REASONS, ...UNSUPPORTED_REASONS].toSorted(),
 );
 
 // Safety refusals: the saved state could not be determined at all.
@@ -96,9 +96,11 @@ export class OverlayCapError extends Error {
   }
 }
 
+const describeOmissions = (list) => list.map((entry) => `${entry.path} (${entry.reason})`).join(', ');
+
 export class IneligibleOverlayError extends Error {
   constructor({ unsupported = [], refusals = [] }) {
-    const describe = (list) => list.map((entry) => `${entry.path} (${entry.reason})`).join(', ');
+    const describe = describeOmissions;
     const parts = [];
     if (unsupported.length) parts.push(`unsupported source: ${describe(unsupported)}`);
     if (refusals.length) parts.push(`refusals: ${describe(refusals)}`);
@@ -152,7 +154,7 @@ export function canonicalJson(value) {
     return `[${value.map(canonicalJson).join(',')}]`;
   }
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort(compareCodePoints);
+    const keys = Object.keys(value).toSorted(compareCodePoints);
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported canonical type: ${typeof value}`);
@@ -168,12 +170,23 @@ export function isSafeRepoPath(p) {
   return true;
 }
 
-function isExcluded(p) {
+/**
+ * Policy-excluded artifacts, by repository-relative POSIX path.
+ *
+ * Exported so an event source can use the SAME policy to decide what is not
+ * worth a dirty hint. That is an event/resource filter only: capture always
+ * computes a FULL baseline-relative overlay and decides omission itself. Two
+ * copies of this list would drift, and a drifted watcher filter that is mistaken
+ * for capture scope is exactly how source silently stops being captured.
+ */
+export function isExcludedPath(p) {
   const segments = p.split('/');
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s))) return true;
   const base = segments[segments.length - 1];
   return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
 }
+
+const isExcluded = isExcludedPath;
 
 /**
  * Classify a filesystem error. Only ENOENT is verified absence; everything else
@@ -325,8 +338,15 @@ function readRegularFile(root, relPath, limits, ancestorChain) {
  * Capture the complete saved overlay of `root` relative to `baseCommit`.
  * Performs read-only Git plumbing and read-only filesystem access: never
  * touches HEAD, refs, the index or files.
+ *
+ * @param {(entry:{path:string, sha256:string, size:number, mode:string, bytes:Buffer}) => void} [options.onBytes]
+ *   Optional sink invoked once per INCLUDED upsert, with the exact bytes the
+ *   entry's digest was computed from. This exists so a publisher can persist a
+ *   blob that provably matches the manifest without re-reading the path, which
+ *   is the only way to guarantee the pair is coherent. Omitting it changes
+ *   nothing: the bytes are simply discarded as before.
  */
-export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
+export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBytes }) {
   const resolvedBase = gitText(root, ['rev-parse', `${baseCommit}^{commit}`]);
 
   // The current branch must descend from B, else the overlay is meaningless.
@@ -359,7 +379,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
   };
   const refuse = (p, reason) => refusals.push({ path: p, reason });
 
-  for (const relPath of [...candidates].sort(compareCodePoints)) {
+  for (const relPath of [...candidates].toSorted(compareCodePoints)) {
     if (!isSafeRepoPath(relPath)) {
       refuse(relPath, 'unsafe_path');
       continue;
@@ -469,6 +489,11 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     }
     overlayBytes += read.bytes.length;
     files.push({ path: relPath, operation: 'upsert', sha256: digest, size: read.bytes.length, mode });
+    // Hand out the EXACT bytes this entry's digest was computed from, straight
+    // from the descriptor that fstat validated. A consumer that needs blob
+    // content must never re-read the path: a second read can observe different
+    // bytes and publish a blob that does not match the manifest it accompanies.
+    if (onBytes) onBytes({ path: relPath, sha256: digest, size: read.bytes.length, mode, bytes: read.bytes });
   }
 
   const bySortedPath = (a, b) => {
@@ -504,7 +529,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     refusals,
     // Combined view of every known omission, for diagnostics only. Eligibility
     // is decided by `unsupported`/`refusals`, never by this list.
-    limitations: [...excluded, ...unsupported].sort(bySortedPath),
+    limitations: [...excluded, ...unsupported].toSorted(bySortedPath),
     overlayBytes: includedBytes,
     complete,
     eligible,

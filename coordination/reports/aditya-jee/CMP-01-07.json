@@ -1,0 +1,201 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "a0a319d92f2b5b2b598cee8eda122589baef4427",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Aditya 3 - scheduler corrections SCH1/SCH2 plus a real Chokidar 5.0.0 event source - READY_FOR_REVIEW. Executor is Aditya 3 continuing the owned aditya-jee assignment; the machine-readable ID stays aditya-jee because the approved AgentReport schema enumerates it. PHASE 1, both reported defects reproduced verbatim and fixed. SCH1: the catch stored `thrown ?? new Error(...)`, so a rejection carrying a falsey value left `error` falsey and the following `if (error)` treated the failure as a success; reject(false), reject(0) and reject('') each invoked onResult once and onError zero times. Rejection is now tracked by a separate `failed` flag independent of the thrown value, onError always receives a real Error so a consumer's own `if (failure.error)` cannot repeat the mistake, and the raw value stays available as `thrown`. A callback that genuinely RETURNS false, 0, '', null, undefined or NaN still succeeds. Synchronous throw and asynchronous rejection are both covered for every value, with no immediate retry loop. SCH2: consumer callbacks ran after `busy` was released, so notifyReconnect() called from inside onResult started capture 2 and the outer drainPending then started capture 3 without re-checking busy - two captures active at once, exactly as the coordinator observed. `busy` now stays true across the consumer callbacks, so a reentrant notifySaved/notifyReconnect/notifyTransition/rebind coalesces into the single pending slot instead of starting a capture underneath the current one; exactly one place releases busy and starts the next run, and drainPending re-checks busy as well. No explicit request is dropped and ordinary callback use is not forbidden: reentrant triggers become the pending reconciliation, which is the documented contract. A throwing consumer callback is now counted instead of wedging the scheduler or becoming an unhandled rejection. Single capture, one pending reconciliation, no local sequence allocation, full overlays and the existing failure retry policy are all preserved. PHASE 2, a real event source: apps/companion/watcher/ is a Chokidar 5.0.0 adapter bound to ONE explicit worktree root, never process.cwd(). It owns the watcher, its readiness, its errors and its teardown. Readiness reconciles on the 'ready' event so a save racing initialization is recovered without a start-up blind interval; close() is awaited on stop and rebind; late events and results from an old binding are dropped by a generation counter; captures never overlap. The ignore predicate is an EVENT/RESOURCE filter, never capture scope, and it reuses isExcludedPath now exported from lib/capture.mjs so the two policies cannot drift; no lead-allowlist parameter was invented because captureOverlay exposes no such contract. .git is ignored outright, so no index, ref or object byte becomes a source hint, and consequently branch/HEAD discovery is documented as recovered by the 30s periodic full reconciliation with notifyTransition kept as a separate explicit signal; no baseline is ever advanced. PHASE 3: all 131 dependency-free tests pass plus 17 REAL watcher tests against actual chokidar in a composite worktree detached at candidate 8a2565aa, including one deliberately slow case that proves the DEFAULT 30s sweep against real elapsed time. Adding the package manifest brought apps/companion into the root oxlint scope for the first time and it was the only package producing findings; one genuine error (a dead `allowed` parameter on gitBuffer) and sixteen mechanical warnings were fixed, and oxlint --deny-warnings apps packages now exits 0.",
+  "changedPaths": [
+    "apps/companion/package.json",
+    "apps/companion/watcher/adapter.mjs",
+    "apps/companion/watcher/index.mjs",
+    "apps/companion/watcher/test/watcher.test.mjs",
+    "apps/companion/watcher/DEPENDENCY-PROPOSAL.md",
+    "apps/companion/watcher/AGENTS.md",
+    "apps/companion/AGENTS.md",
+    "apps/companion/proof/AGENTS.md",
+    "apps/companion/proof/lib/scheduler.mjs",
+    "apps/companion/proof/lib/capture.mjs",
+    "apps/companion/proof/lib/git.mjs",
+    "apps/companion/proof/lib/preserve.mjs",
+    "apps/companion/proof/test/scheduler.test.mjs",
+    "apps/companion/proof/test/capture.test.mjs",
+    "apps/companion/proof/test/consistency.test.mjs",
+    "apps/companion/proof/test/eligibility.test.mjs",
+    "apps/companion/proof/test/recapture.test.mjs",
+    "coordination/agents/aditya-jee/MEMORY.md",
+    "coordination/agents/aditya-jee/JOURNAL.md",
+    "coordination/agents/aditya-jee/STATUS.json",
+    "coordination/reports/aditya-jee/CMP-01-07.md",
+    "coordination/reports/aditya-jee/CMP-01-07.json"
+  ],
+  "tests": [
+    {
+      "command": "SCH1/SCH2 BEFORE: node scratch reproduction against scheduler at e832f507d5dcc3d6637f4135b8b330865258acc4",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both defects reproduced verbatim before any fix. SCH1: reject(false) -> onResult=1 onError=0; reject(0) -> onResult=1 onError=0; reject('') -> onResult=1 onError=0; reject(null)/reject(undefined)/reject(Error) correctly -> onError=1. SCH2: notifyReconnect() then notifyTransition() inside the first onResult produced captures started=3 with MAX CONCURRENT=2. The reproduction script is scratch-only and is not committed."
+    },
+    {
+      "command": "SCH1/SCH2 AFTER: the same reproduction against the corrected scheduler",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "SCH1: every one of reject(false), reject(0), reject(''), reject(null), reject(undefined) and reject(Error) now yields onResult=0 onError=1. SCH2: the identical reentrant sequence yields captures started=2 with MAX CONCURRENT=1 - the two reentrant triggers coalesce into ONE follow-up, which is the documented contract, rather than being dropped."
+    },
+    {
+      "command": "REGRESSION REPLAY: the 43 scheduler tests, including the new SCH1/SCH2 cases, run against the PRE-FIX scheduler source from e832f50 in a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: 43 tests, 32 pass, 11 fail. The failures are exactly the SCH1 falsey-value cases (async and sync, for false/0/''/null/NaN), 'the exact reproduced case: notifyReconnect then notifyTransition inside onResult', and the throwing-consumer case. Against the corrected source all 43 pass. This is old-source evidence produced by me, not an independent coordinator run."
+    },
+    {
+      "command": "TMPDIR=\"$(mktemp -d)\" apps/companion/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Dependency-free suite at implementation HEAD a0a319d: tests 131, pass 131, fail 0. Validator allPassed true, negativeControlRejected true. session.a manifestHash 014bd3b79b412be9f469bd27a215cefff2eb56b2f285fb4067f552d510e450e1, session.b daac3e32b6c32946c78205a3366113cd5bf0325e253053348f514a9ddfdf24dd - byte-identical to every accepted run, so the capture core still behaves identically. All 110 previously accepted tests are preserved; the 21 added are the SCH1/SCH2 regressions."
+    },
+    {
+      "command": "REAL WATCHER, documented package command: cd apps/companion && pnpm test   (node --test watcher/test/*.test.mjs)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Run in the composite worktree with actual chokidar 5.0.0 installed, at implementation commit a0a319d: tests 17, suites 5, pass 17, fail 0, duration ~55s. Five suites: real saves reaching a full capture (6), exclusions as an event filter (3), timing/coalescing/held capture (2), missed-event recovery, watcher error and lifecycle (5), and the default 30s cadence (1). Every case awaits an OBSERVED capture outcome with a bounded timeout rather than assuming one event per write."
+    },
+    {
+      "command": "REAL WATCHER, default cadence: node --test --test-name-pattern=\"default 30s\" watcher/test/watcher.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The one deliberately slow case, measured at 30378ms and 30446ms of REAL elapsed time across two runs. A change is written with no watcher event possible for it (the adapter is bound to an empty subdirectory), and the DEFAULT 30s periodic reconciliation recovers it with reason 'periodic' and the literal expected bytes. This is actual default elapsed-time coverage, not an accelerated clock."
+    },
+    {
+      "command": "REAL WATCHER, dropped-event seam: 'a suppressed forwarding still converges by reconciliation'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "One add/change/unlink notification for src/alpha.ts is swallowed at THE ADAPTER'S OWN FORWARDING SEAM - the listener this module registers with chokidar - not inside chokidar and not in the filesystem. The saved change is then found by reconciliation with the literal expected hash. Labelled separately because it proves convergence when a notification never reaches the scheduler; it does NOT model a chokidar defect."
+    },
+    {
+      "command": "SYNTHETIC CONTROLS, for contrast: node --test apps/companion/proof/test/scheduler.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "43 tests on an injected timer boundary with explicit notifySaved calls. These prove the scheduler's state machine and are explicitly NOT watcher coverage; they are kept because they are deterministic and cost no wall-clock time, and the real-event matrix above is what covers actual delivery."
+    },
+    {
+      "command": "oxlint --deny-warnings apps packages   (composite, with @cocurrent/companion overlaid)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "BEFORE: exit 1 with 17 findings, ALL in apps/companion and none anywhere else in the candidate - adding the package manifest brought this tree into the lint scope for the first time. One was a genuine error, eslint(no-unused-vars) on gitBuffer's dead `allowed` parameter, which no caller passed and which gitBuffer never honoured; tolerating exit codes is gitTry's job. Sixteen were mechanical unicorn warnings (Array#sort on already-fresh arrays, and four helpers that captured nothing from their enclosing scope). AFTER: exit 0."
+    },
+    {
+      "command": "prettier --check \"apps/companion/*.json\"   (composite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All matched files use Prettier code style."
+    },
+    {
+      "command": "pnpm typecheck   (@cocurrent/companion, composite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Runs and prints that there are no TypeScript sources in this package yet, so the typecheck is a declared no-op until the port is dispatched. This is NOT a TypeScript check of anything, and running .mjs under node --test does not establish one either. The package is JavaScript; a real tsc gate arrives with the port."
+    },
+    {
+      "command": "pnpm install --filter @cocurrent/companion... --ignore-scripts   (composite, pnpm 10.11.0, private store and cache)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Installed chokidar 5.0.0 and its single transitive dependency readdirp 5.1.1 into an isolated composite worktree, using a private store at .pnpm-private/ so nothing writable is shared with any sibling worktree. First install 2m3.7s from the registry; subsequent installs offline from the warm store in 262ms. Verified installed version: chokidar 5.0.0. Installation used the network; the tests themselves are offline."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning pack structure check at implementation HEAD a0a319d, exit 0."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Graph simulation at implementation HEAD a0a319d, exit 0."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Full schema validation at implementation HEAD a0a319d, exit 0. Python 3.14.7 with jsonschema 4.26.0."
+    },
+    {
+      "command": "git diff --check  AND  git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both exit 0 at implementation HEAD a0a319d. The foundation-to-final-report-HEAD recheck runs after this report is committed and is recorded in coordination/agents/aditya-jee/MEMORY.md and in the handoff."
+    },
+    {
+      "command": "AgentReport validation: Draft202012Validator({**schema, '$ref': '#/$defs/AgentReport'}, format_checker=FormatChecker()).validate(CMP-01-07.json)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Validates against the real specs/protocol.schema.json#/$defs/AgentReport with a FormatChecker attached."
+    },
+    {
+      "command": "Version record",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "node v24.20.0 at /Users/adityarohilla/.nvm/versions/node/v24.20.0/bin/node, pnpm 10.11.0, chokidar 5.0.0 (readdirp 5.1.1), git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0. Composite worktree detached at candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4; apps/companion overlaid from a0a319d. Host is macOS (darwin)."
+    },
+    {
+      "command": "TypeScript compilation of companion sources / Vitest",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The companion package has no TypeScript sources, so there is nothing for tsc to check, and Vitest is not adopted by this package - its tests are node --test. JavaScript execution does NOT establish a TypeScript check, and none is claimed. The root `pnpm build` has no target here either: this package declares no build script."
+    },
+    {
+      "command": "Chokidar behaviour on Linux and Windows/WSL2",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The real-event matrix ran on this macOS host only. Chokidar's backend differs by platform (fsevents here), so event coalescing and latency will differ elsewhere. Pilot clients are macOS and Linux; Linux coverage is outstanding."
+    },
+    {
+      "command": "Automatic HEAD/branch transition detection from Git metadata",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately not implemented, and documented instead, as the dispatch permits. .git is ignored outright so no metadata byte can become a source hint. A linked worktree's .git is a FILE, HEAD lives in the worktree-private git dir and refs live in the shared common dir, so a narrowly correct metadata watcher is its own piece of work. A transition is recovered by the 30s periodic full reconciliation, and notifyTransition() remains a separate explicit signal. Neither path advances the baseline."
+    },
+    {
+      "command": "Transport, server admission, blob upload, sequence persistence, local cache, IPC, native client launch, UI",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None exists and none was added, by dispatch scope. The adapter delivers LOCAL capture outcomes only and claims nothing about server acceptance or native delivery. No sequence is allocated anywhere: that would create a second session authority."
+    },
+    {
+      "command": "Root lockfile adoption of chokidar",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Coordinator 1's decision, not mine. The composite install produced a 20-line pnpm-lock.yaml addition (chokidar 5.0.0 plus readdirp 5.1.1) which is recorded in apps/companion/watcher/DEPENDENCY-PROPOSAL.md and left as an UNCOMMITTED patch in the composite worktree at PROPOSED-lockfile-delta-for-aditya-1.patch. No root manifest, workspace file or lockfile is committed on this branch, and neither the candidate nor any moving tip was merged into it."
+    },
+    {
+      "command": "Coordinator R1-R3 and R4 diagnostic scripts",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Still absent from this worktree and still never run by me. Their latest execution remains coordinator evidence from the CMP-01-04 review."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "CMP-01-03-CONTRACT-REQUEST.md (revision 3): split Snapshot omissions by scope into excluded / unsupported / refusals. PENDING and unapproved; unchanged.",
+    "CMP-01-01-CONTRACT-REQUEST.md request 2: deletion `mode` should be the baseline B mode. PENDING and unapproved; unchanged.",
+    "Package-local dependency proposal, NEW: apps/companion/watcher/DEPENDENCY-PROPOSAL.md asks for chokidar pinned at exactly 5.0.0 in apps/companion/package.json, with the rationale, the compatibility check against the tagged manifest (ESM, node >= 20.19.0, satisfied by the pinned 24.20.0) and the observed 20-line root lockfile delta. Root lockfile adoption is Coordinator 1's decision and is NOT taken here.",
+    "Reported separately, not implemented: a full lead-controlled CAPTURE-SCOPE policy. captureOverlay exposes no general allowlist parameter, so the watcher's ignore predicate is deliberately labelled an event/resource filter only. If a lead is to control what a snapshot may contain, that is a capture-scope and eligibility contract for Coordinator 1, not something a watcher filter should be allowed to imply."
+  ],
+  "remaining": [
+    "Full CMP-01 is NOT complete. There is still no production companion: no transport, no upload, no cache, no sequence persistence, no IPC, no native client, no UI.",
+    "Real-event coverage is macOS-only. Linux, and the planned Windows/WSL2 host, are unproven; chokidar's backend and coalescing differ by platform.",
+    "Automatic branch/HEAD detection is not implemented; it is recovered by the 30s sweep with notifyTransition as a separate explicit signal.",
+    "A manifest is still NOT an atomic filesystem snapshot: per entry exact, across entries an interval. A real watcher does not change that.",
+    "Three latencies stack and none is hidden: the OS notification, chokidar's awaitWriteFinish settling (120ms default here), and the scheduler's 300ms quiet debounce bounded by its 2s request deadline. A slow capture delays the START of the next one on top of all three.",
+    "The ancestor directory-replacement race remains narrowed, not eliminated.",
+    "Baseline-unrepresentable source still permanently blocks eligibility under fixed B.",
+    "No accepted consumer-baseline dispatch exists; nothing was adopted, imported or merged. The composite worktree is a test bed, not an integration.",
+    "All mutation and old-source replay evidence in this and prior reports is agent-reported and has not been independently rerun by the coordinator."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya-jee/w0 in the worktree /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/cocurrent-aditya-jee, pushed to the verified remote origin https://github.com/Rohilalala/cocurrent-live.git. Implementation and tests were committed first, ending at a0a319d92f2b5b2b598cee8eda122589baef4427; reports and memory follow in a separate metadata commit containing no companion source. Only assigned paths under apps/companion/**, coordination/agents/aditya-jee/** and coordination/reports/aditya-jee/** were staged: no root manifest, workspace file, lockfile, shared schema, peer file or coordinator state. A separate detached composite worktree at candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 was used only as a test bed, with a private pnpm store; its modified pnpm-lock.yaml is left UNCOMMITTED as a proposal and neither the candidate nor any moving tip was merged into this branch. The push is force-free, targets refs/heads/agent/aditya-jee/w0 only, and touches no other branch. Remote equality is verified with git ls-remote against the final local HEAD before upload is reported. Upload is source transport, NOT acceptance.",
+  "nextAction": "Wait for review of the SCH1/SCH2 corrections and the Chokidar adapter. Three things need someone else's decision before more code: root adoption of the chokidar 5.0.0 lockfile delta (Coordinator 1), whether a lead-controlled capture-scope policy is wanted at all (Coordinator 1, reported not implemented), and an exact accepted-dependency adoption dispatch for the shared toolchain, which still does not exist. Linux real-event coverage is the natural next verification step and needs a Linux host. Do not start CMP-02, transport, upload, cache, sequence persistence, IPC, native integration or the TypeScript port before a dispatch. The revision-3 omission/coverage and deletion-mode requests remain pending, so the conservative unsupported-source wire refusal stays exactly as it is. Aditya Jee may not resume writes without a new dispatch; ownership is sequential, not concurrent."
+}

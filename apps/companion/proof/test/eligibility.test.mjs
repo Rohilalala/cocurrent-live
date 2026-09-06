@@ -185,7 +185,7 @@ describe('code-point path ordering (snapshot-contract-clarification-01)', () => 
       assert.ok(paths.indexOf(bmp) < paths.indexOf(astral),
         'code-point order must place the BMP path first');
       // And the whole manifest is in code-point order.
-      assert.deepEqual(paths, [...paths].sort(compareCodePoints));
+      assert.deepEqual(paths, paths.toSorted(compareCodePoints));
     });
   });
 

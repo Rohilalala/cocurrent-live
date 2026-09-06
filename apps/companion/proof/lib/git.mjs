@@ -30,8 +30,11 @@ export class GitError extends Error {
   }
 }
 
-/** Run git and return stdout as a Buffer. Throws GitError on an unexpected exit. */
-export function gitBuffer(cwd, args, { allowed = [0], env } = {}) {
+/**
+ * Run git and return stdout as a Buffer. Throws on ANY non-zero exit: tolerating
+ * specific exit codes is `gitTry`'s job, not this one's.
+ */
+export function gitBuffer(cwd, args, { env } = {}) {
   const result = execFileSync('git', args, {
     cwd,
     env: gitEnv(env),
@@ -39,7 +42,7 @@ export function gitBuffer(cwd, args, { allowed = [0], env } = {}) {
     maxBuffer: GIT_MAX_OUTPUT_BYTES,
     encoding: 'buffer',
     stdio: ['ignore', 'pipe', 'pipe'],
-    // execFileSync throws on non-zero; catch below to honour `allowed`.
+    // execFileSync throws on non-zero; gitTry catches to honour its `allowed`.
     windowsHide: true,
   });
   return result;

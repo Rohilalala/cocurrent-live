@@ -369,11 +369,12 @@ describe('saved working-tree bytes are the source, never the index', () => {
   });
 });
 
-describe('manifest identity covers the whole canonical manifest except manifestHash', () => {
-  const overlayOf = (fixture) => captureOverlay({
-    root: fixture.worktrees.a, baseCommit: fixture.baseCommit,
-  });
+/** Capture worktree A of a fixture with default limits. */
+const overlayOf = (fixture) => captureOverlay({
+  root: fixture.worktrees.a, baseCommit: fixture.baseCommit,
+});
 
+describe('manifest identity covers the whole canonical manifest except manifestHash', () => {
   test('manifestHash is the SHA-256 of the canonical body with manifestHash removed', () => {
     withFixture((fixture) => {
       writeFileSync(path.join(fixture.worktrees.a, TRIGGER), 'export const alpha = "identity";\n');
@@ -382,7 +383,7 @@ describe('manifest identity covers the whole canonical manifest except manifestH
       assert.equal(manifestHash, sha256Hex(Buffer.from(canonicalJson(body), 'utf8')));
       assert.ok(!canonicalJson(body).includes('manifestHash'), 'the hashed body excludes only manifestHash');
       // Every other wire field is inside the hashed body.
-      assert.deepEqual(Object.keys(body).sort(), [
+      assert.deepEqual(Object.keys(body).toSorted(), [
         'baseCommit', 'epochId', 'files', 'intentRevision', 'projectId',
         'protocolVersion', 'sequence', 'sessionId', 'specRevision',
       ]);

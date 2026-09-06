@@ -7,7 +7,7 @@ import { gitText } from './git.mjs';
 import { indexBytesDigest } from './worktree.mjs';
 
 function walk(root, current, out) {
-  for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+  for (const entry of readdirSync(current, { withFileTypes: true }).toSorted((a, b) => (a.name < b.name ? -1 : 1))) {
     if (entry.name === '.git') continue; // git internals are covered by HEAD/refs/index below
     const absolute = path.join(current, entry.name);
     const relPath = path.relative(root, absolute).split(path.sep).join('/');
