@@ -1,6 +1,10 @@
 // Explicit PostgreSQL integration test. Injected runners test orchestration only;
 // these results are never evidence of actual candidate/container execution.
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdtemp } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { buildDemoServer, issueDemoToken } from '../apps/server/dist/demo-server.js';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createPool } from '../apps/server/dist/pool.js';
@@ -99,6 +103,56 @@ try {
     JSON.stringify(passed.projection.coveredAcceptanceIds) === '["ac.email"]' && passed.projection.unverifiedAcceptanceIds.includes('ac.manual') &&
     passed.historical.some(record => record.attemptId === failed.attempt.attemptId && record.status === 'failed'),
     { state: passed.projection.state, covered: passed.projection.coveredAcceptanceIds, manual: passed.projection.unverifiedAcceptanceIds, historical: passed.historical });
+  // Actual feed subprocess, SSE and authenticated HTTP over the real DB runtime.
+  // Only the runner remains an injected test double; no native/container claim.
+  const feedRoot = await mkdtemp(join(root, 'feed-test-'));
+  const tokenFile = join(feedRoot, 'token');
+  const app = buildDemoServer({ runtime: linked.runtime, tokenFile, token: issueDemoToken(tokenFile) });
+  let child;
+  let exited;
+  try {
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const port = app.server.address().port;
+    const feedConfig = join(feedRoot, 'config.json');
+    await writeFile(feedConfig, JSON.stringify({ host: '127.0.0.1', port, tokenFile, bindings: config.bindings }), { mode: 0o600 });
+    child = spawn(process.execPath, [fileURLToPath(new URL('./feed.mjs', import.meta.url)), feedConfig], { stdio: ['ignore', 'pipe', 'pipe'] });
+    exited = once(child, 'exit');
+    let output = '', stderr = '';
+    child.stdout.on('data', data => { output += data; if (output.length > 1_048_576) child.kill('SIGTERM'); });
+    child.stderr.on('data', data => { stderr = (stderr + data).slice(-8192); });
+    async function until(predicate) {
+      const deadline = Date.now() + 5000;
+      while (!predicate()) {
+        if (child.exitCode !== null || child.signalCode !== null) throw new Error('Feed exited before its expected output: ' + stderr);
+        if (Date.now() >= deadline) throw new Error('Feed output deadline exceeded: ' + stderr);
+        await delay(20);
+      }
+    }
+    await until(() => output.includes('CURRENT CHECK PASSED'));
+    const passEnd = output.length;
+    await linked.capture('session.api', 3);
+    await until(() => output.slice(passEnd).includes('NOT CURRENT'));
+    const staleText = output.slice(passEnd);
+    check('actual terminal feed invalidates an earlier pass after a save',
+      !staleText.includes('CURRENT CHECK PASSED') && staleText.includes('NOT CURRENT'),
+      { staleDisplayed: staleText.includes('NOT CURRENT'), greenReplayed: staleText.includes('CURRENT CHECK PASSED') });
+    simulatedStatus = 'failed';
+    await linked.runtime.prepareCurrent();
+    await linked.runtime.runCurrent();
+    await until(() => output.slice(passEnd).includes('CURRENT CHECK FAILED'));
+    check('actual terminal feed renders mapped failures from fresh status',
+      output.includes('req.email') && output.includes('ctr.email') && output.includes('manual / unverified criteria: ac.manual'),
+      { failedDisplayed: true, mappedIdsDisplayed: output.includes('req.email') && output.includes('ctr.email'), manualUnverified: output.includes('manual / unverified criteria: ac.manual') });
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+      const killTimer = setTimeout(() => child.kill('SIGKILL'), 4000);
+      await exited;
+      clearTimeout(killTimer);
+    }
+    app.server.closeAllConnections();
+    await app.close();
+  }
   console.log(JSON.stringify({ kind: 'orchestration-integration-with-injected-runner', checks, allPassed: checks.every(check => check.passed) }, null, 2));
   process.exitCode = checks.every(check => check.passed) ? 0 : 1;
 } finally { await pool.end(); }

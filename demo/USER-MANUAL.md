@@ -118,7 +118,7 @@ cd "$CC_REPO"
 node demo/feed.mjs "$CC_RUN/config.json"
 ```
 
-Leave it visible. It connects to authenticated server events. At the current integration checkpoint it prints structured JSON; a concise terminal renderer is a separate in-progress improvement. No dashboard is needed.
+Leave it visible. It connects to authenticated server events. It now prints readable check results and identities from a fresh status retrieval after each event. Pending or stale states remain explicitly labelled; stored historical projections are not replayed as current green. No dashboard is needed.
 
 ### Terminal 3 — backend Claude session
 

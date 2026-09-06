@@ -56,3 +56,5 @@ The launcher requires real exports from companion/demo/index.mjs, runner/src/dem
 ```sh
 node demo/runtime-regressions.mjs .cocurrent-local/demo-run
 ```
+
+The feed uses `renderDemoStatus` after retrieving fresh authenticated status for each event. The PostgreSQL orchestration test additionally runs the real feed subprocess over actual HTTP/SSE, proving stale-source invalidation and mapped terminal failures. Its runner remains injected, so this does not claim candidate/container or native execution.
