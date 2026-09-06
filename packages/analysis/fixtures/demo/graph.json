@@ -1,0 +1,105 @@
+{
+  "projectId": "demo.account",
+  "note": "Approved-graph shape for the two-session local demo. Every mapping the projection reads is an EXPLICIT approved edge here; nothing is inferred from names, and packages/analysis contains no hardcoded fallback IDs. ac.manual carries no verified_by edge on purpose: no executed check may cover it.",
+  "nodes": [
+    {
+      "id": "req.email",
+      "kind": "requirement",
+      "title": "A signed-in user can update their account email",
+      "paths": [],
+      "tags": ["demo"],
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "task.api",
+      "kind": "task",
+      "title": "Return the updated email from the account update endpoint",
+      "paths": ["src/producer.ts"],
+      "tags": ["demo", "session.api"],
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "task.ui",
+      "kind": "task",
+      "title": "Render the returned email and the editable field error",
+      "paths": ["src/consumer.ts"],
+      "tags": ["demo", "session.ui"],
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "cmp.api",
+      "kind": "component",
+      "title": "Account update producer",
+      "paths": ["src/producer.ts"],
+      "tags": ["demo"],
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "cmp.ui",
+      "kind": "component",
+      "title": "Account email consumer",
+      "paths": ["src/consumer.ts"],
+      "tags": ["demo"],
+      "details": { "contractText": "", "checkProfileId": "", "acceptanceText": "" }
+    },
+    {
+      "id": "ctr.email",
+      "kind": "contract",
+      "title": "Email update response contract",
+      "paths": ["src/producer.ts"],
+      "tags": ["demo"],
+      "details": {
+        "contractText": "A successful update returns the stored email; an invalid update returns a field error naming email.",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "ac.email",
+      "kind": "acceptance",
+      "title": "Valid save shows the returned email; invalid input shows an editable field error",
+      "paths": [],
+      "tags": ["demo"],
+      "details": {
+        "contractText": "",
+        "checkProfileId": "profile.demo.email",
+        "acceptanceText": "Valid save shows the returned email; invalid input shows an editable field error."
+      }
+    },
+    {
+      "id": "ac.manual",
+      "kind": "acceptance",
+      "title": "Authentication, persistence, audit, HTTP and browser interaction",
+      "paths": [],
+      "tags": ["demo", "manual"],
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": "The signed-in user is authenticated, the new email persists across sessions, the change is audited, and the field is genuinely editable in a browser. Manual and unverified: NO approved check verifies this."
+      }
+    },
+    {
+      "id": "check.email",
+      "kind": "check",
+      "title": "Trusted account-email integration check",
+      "paths": [],
+      "tags": ["demo"],
+      "details": { "contractText": "", "checkProfileId": "profile.demo.email", "acceptanceText": "" }
+    }
+  ],
+  "edges": [
+    { "from": "task.api", "type": "implements", "to": "req.email" },
+    { "from": "task.ui", "type": "implements", "to": "req.email" },
+    { "from": "task.api", "type": "affects", "to": "cmp.api" },
+    { "from": "task.ui", "type": "affects", "to": "cmp.ui" },
+    { "from": "cmp.api", "type": "provides", "to": "ctr.email" },
+    { "from": "cmp.ui", "type": "consumes", "to": "ctr.email" },
+    { "from": "req.email", "type": "accepted_by", "to": "ac.email" },
+    { "from": "req.email", "type": "accepted_by", "to": "ac.manual" },
+    { "from": "ac.email", "type": "verified_by", "to": "check.email" }
+  ]
+}

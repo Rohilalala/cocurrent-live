@@ -1,0 +1,984 @@
+{
+  "note": "LITERAL input/output example for projectDemoStatus, regenerated and asserted by test/projection-example.test.ts. Identity values are synthetic demo fixtures standing in for server-persisted facts; the check outcomes are the real trusted-check vocabulary. Not a public wire schema.",
+  "exportPath": "import { projectDemoStatus } from '@cocurrent/analysis'",
+  "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+  "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+  "cases": {
+    "failed": {
+      "input": {
+        "job": {
+          "projectId": "demo.account",
+          "epochId": "epoch.demo",
+          "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+          "specRevision": 1,
+          "participants": [
+            {
+              "sessionId": "session.api",
+              "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+              "sequence": 4
+            },
+            {
+              "sessionId": "session.ui",
+              "manifestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+              "sequence": 7
+            }
+          ],
+          "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+          "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "imageIdentityKind": "registry-manifest",
+          "policyVersion": "0.2.0"
+        },
+        "attemptId": "attempt.1",
+        "ordinal": 1,
+        "sourcePosition": {
+          "specRevision": 1,
+          "sequences": {
+            "session.api": 4,
+            "session.ui": 7
+          }
+        },
+        "result": {
+          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "attemptId": "attempt.1",
+          "status": "failed",
+          "checks": [
+            {
+              "checkId": "check.email",
+              "result": "failed",
+              "exitCode": 1
+            }
+          ],
+          "logs": "runner://demo/attempt.1/check.email"
+        },
+        "currentIdentity": {
+          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "attemptId": "attempt.1",
+          "ordinal": 1,
+          "sourcePosition": {
+            "specRevision": 1,
+            "sequences": {
+              "session.api": 4,
+              "session.ui": 7
+            }
+          }
+        },
+        "approvedGraph": {
+          "projectId": "demo.account",
+          "specRevision": 1,
+          "nodes": [
+            {
+              "id": "req.email",
+              "kind": "requirement",
+              "title": "A signed-in user can update their account email",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "task.api",
+              "kind": "task",
+              "title": "Return the updated email from the account update endpoint",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo",
+                "session.api"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "task.ui",
+              "kind": "task",
+              "title": "Render the returned email and the editable field error",
+              "paths": [
+                "src/consumer.ts"
+              ],
+              "tags": [
+                "demo",
+                "session.ui"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "cmp.api",
+              "kind": "component",
+              "title": "Account update producer",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "cmp.ui",
+              "kind": "component",
+              "title": "Account email consumer",
+              "paths": [
+                "src/consumer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "ctr.email",
+              "kind": "contract",
+              "title": "Email update response contract",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "A successful update returns the stored email; an invalid update returns a field error naming email.",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "ac.email",
+              "kind": "acceptance",
+              "title": "Valid save shows the returned email; invalid input shows an editable field error",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "profile.demo.email",
+                "acceptanceText": "Valid save shows the returned email; invalid input shows an editable field error."
+              }
+            },
+            {
+              "id": "ac.manual",
+              "kind": "acceptance",
+              "title": "Authentication, persistence, audit, HTTP and browser interaction",
+              "paths": [],
+              "tags": [
+                "demo",
+                "manual"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": "The signed-in user is authenticated, the new email persists across sessions, the change is audited, and the field is genuinely editable in a browser. Manual and unverified: NO approved check verifies this."
+              }
+            },
+            {
+              "id": "check.email",
+              "kind": "check",
+              "title": "Trusted account-email integration check",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "profile.demo.email",
+                "acceptanceText": ""
+              }
+            }
+          ],
+          "edges": [
+            {
+              "from": "task.api",
+              "type": "implements",
+              "to": "req.email"
+            },
+            {
+              "from": "task.ui",
+              "type": "implements",
+              "to": "req.email"
+            },
+            {
+              "from": "task.api",
+              "type": "affects",
+              "to": "cmp.api"
+            },
+            {
+              "from": "task.ui",
+              "type": "affects",
+              "to": "cmp.ui"
+            },
+            {
+              "from": "cmp.api",
+              "type": "provides",
+              "to": "ctr.email"
+            },
+            {
+              "from": "cmp.ui",
+              "type": "consumes",
+              "to": "ctr.email"
+            },
+            {
+              "from": "req.email",
+              "type": "accepted_by",
+              "to": "ac.email"
+            },
+            {
+              "from": "req.email",
+              "type": "accepted_by",
+              "to": "ac.manual"
+            },
+            {
+              "from": "ac.email",
+              "type": "verified_by",
+              "to": "check.email"
+            }
+          ]
+        },
+        "profile": {
+          "schemaVersion": "0.2.0",
+          "profileId": "profile.demo.email",
+          "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "fixtureDigest": "d97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43",
+          "commands": [
+            {
+              "checkId": "check.email",
+              "executable": "/usr/local/bin/node",
+              "argv": [
+                "/checks/trusted-check/harness/run-check.mjs",
+                "--candidate",
+                "/candidate"
+              ],
+              "cwd": ".",
+              "acceptanceIds": [
+                "ac.email"
+              ]
+            }
+          ],
+          "limits": {
+            "platform": "linux/arm64",
+            "timeoutMs": 10000,
+            "maxOutputBytes": 65536,
+            "memoryBytes": 268435456,
+            "cpus": 1,
+            "pids": 64,
+            "tmpfsBytes": 16777216,
+            "network": "none",
+            "user": "1000:1000",
+            "readOnlyRootfs": "true",
+            "candidateMount": "read-only",
+            "trustedMount": "read-only",
+            "capDrop": "ALL",
+            "noNewPrivileges": "true"
+          }
+        },
+        "snapshots": [
+          {
+            "sessionId": "session.api",
+            "epochId": "epoch.demo",
+            "sequence": 4,
+            "specRevision": 1,
+            "intentRevision": 1,
+            "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+            "files": [
+              {
+                "path": "src/producer.ts",
+                "operation": "upsert"
+              }
+            ]
+          },
+          {
+            "sessionId": "session.ui",
+            "epochId": "epoch.demo",
+            "sequence": 7,
+            "specRevision": 1,
+            "intentRevision": 1,
+            "manifestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+            "files": [
+              {
+                "path": "src/consumer.ts",
+                "operation": "upsert"
+              }
+            ]
+          }
+        ],
+        "scopes": [
+          {
+            "sessionId": "session.api",
+            "taskIds": [
+              "task.api"
+            ],
+            "requirementIds": [
+              "req.email"
+            ],
+            "contractIds": [],
+            "plannedPaths": [
+              "src/producer.ts"
+            ],
+            "expectedSpecRevision": 1,
+            "expectedIntentRevision": 1
+          },
+          {
+            "sessionId": "session.ui",
+            "taskIds": [
+              "task.ui"
+            ],
+            "requirementIds": [
+              "req.email"
+            ],
+            "contractIds": [],
+            "plannedPaths": [
+              "src/consumer.ts"
+            ],
+            "expectedSpecRevision": 1,
+            "expectedIntentRevision": 1
+          }
+        ]
+      },
+      "output": {
+        "current": true,
+        "state": "current_failed",
+        "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+        "attemptId": "attempt.1",
+        "ordinal": 1,
+        "sourcePosition": {
+          "specRevision": 1,
+          "sequences": {
+            "session.api": 4,
+            "session.ui": 7
+          }
+        },
+        "nonCurrentReasons": [],
+        "findings": [
+          {
+            "id": "test.failed.7bcd297744686ab7ccbed2bdc27ce503",
+            "category": "test",
+            "severity": "blocking",
+            "summary": "Check check.email failed with exit 1 for candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8 (approved revision 1, profile b46b196a0ef9, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
+            "affectedIds": [
+              "ac.email",
+              "check.email",
+              "cmp.api",
+              "cmp.ui",
+              "ctr.email",
+              "req.email",
+              "task.api",
+              "task.ui"
+            ],
+            "paths": [],
+            "candidateId": "candidate.b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+            "revision": 1,
+            "evidenceRefs": [
+              "runner://demo/attempt.1/check.email"
+            ],
+            "state": "open"
+          },
+          {
+            "id": "contract.touched.b996d5be6f54dbd490128ff0039695d0",
+            "category": "contract",
+            "severity": "warning",
+            "summary": "Session session.api saved 1 file(s) mapped to approved contract ctr.email (src/producer.ts). Mapped consumers: cmp.ui, task.ui. Mapped providers: cmp.api, task.api. Alert only: an executed contract check is required before claiming a behavioural break, and a contract revision needs lead approval.",
+            "affectedIds": [
+              "cmp.api",
+              "cmp.ui",
+              "ctr.email",
+              "task.api",
+              "task.ui"
+            ],
+            "paths": [
+              "src/producer.ts"
+            ],
+            "candidateId": null,
+            "revision": 1,
+            "evidenceRefs": [],
+            "state": "open"
+          }
+        ],
+        "verifiedCheckIds": [],
+        "coveredAcceptanceIds": [],
+        "observedPassedAcceptanceIds": [],
+        "unverifiedAcceptanceIds": [
+          "ac.manual"
+        ],
+        "uncoveredAcceptanceIds": [
+          "ac.email"
+        ],
+        "checkOutcomes": [
+          {
+            "checkId": "check.email",
+            "result": "failed",
+            "exitCode": 1,
+            "termination": null
+          }
+        ],
+        "logsRef": "runner://demo/attempt.1/check.email",
+        "setupReason": null,
+        "notProven": [
+          "A declared scope overlap is a coordination risk, not a proven Git conflict.",
+          "A touched approved contract identifies mapped consumers, not a proven behavioural break.",
+          "An unmapped path is a visible coverage gap, not proof that nothing else is affected.",
+          "Only an executed check whose candidate identity matches the current source is behavioural evidence.",
+          "A self-consistent evidence record is not proof that a runner executed it; provenance stays with the server and runner.",
+          "Candidate identity is compared against a server-resolved job; that the job and profile came from trusted storage, and that a human approved that profile, are upstream facts this package cannot check.",
+          "Matching an approved image digest proves the runner was configured with the approved identity, not that the image with that digest actually executed.",
+          "An observation from a coverage-limited record is real and is reported, but it is not authoritative coverage and clears no failure.",
+          "This projection observes no container: execution provenance is caller-owned and unproven here.",
+          "A current_passed state means the mapped approved checks passed for this exact candidate; it is not overall application correctness and not human acceptance.",
+          "Acceptance criteria in unverifiedAcceptanceIds are mapped to no approved check and stay manual; no executed check can cover them.",
+          "This function never marks a persisted finding resolved: result history stays immutable and the apply transaction is deferred."
+        ],
+        "analysis": {
+          "specRevision": 1,
+          "findings": [
+            {
+              "id": "test.failed.7bcd297744686ab7ccbed2bdc27ce503",
+              "category": "test",
+              "severity": "blocking",
+              "summary": "Check check.email failed with exit 1 for candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8 (approved revision 1, profile b46b196a0ef9, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
+              "affectedIds": [
+                "ac.email",
+                "check.email"
+              ],
+              "paths": [],
+              "candidateId": "candidate.b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+              "revision": 1,
+              "evidenceRefs": [
+                "runner://demo/attempt.1/check.email"
+              ],
+              "state": "open"
+            },
+            {
+              "id": "contract.touched.b996d5be6f54dbd490128ff0039695d0",
+              "category": "contract",
+              "severity": "warning",
+              "summary": "Session session.api saved 1 file(s) mapped to approved contract ctr.email (src/producer.ts). Mapped consumers: cmp.ui, task.ui. Mapped providers: cmp.api, task.api. Alert only: an executed contract check is required before claiming a behavioural break, and a contract revision needs lead approval.",
+              "affectedIds": [
+                "cmp.api",
+                "cmp.ui",
+                "ctr.email",
+                "task.api",
+                "task.ui"
+              ],
+              "paths": [
+                "src/producer.ts"
+              ],
+              "candidateId": null,
+              "revision": 1,
+              "evidenceRefs": [],
+              "state": "open"
+            }
+          ],
+          "verifiedCheckIds": [],
+          "coveredAcceptanceIds": [],
+          "observedPassedAcceptanceIds": [],
+          "unmappedPaths": [],
+          "ignoredEvidence": [],
+          "rejectedEvidence": [],
+          "identityGaps": [],
+          "notProven": [
+            "A declared scope overlap is a coordination risk, not a proven Git conflict.",
+            "A touched approved contract identifies mapped consumers, not a proven behavioural break.",
+            "An unmapped path is a visible coverage gap, not proof that nothing else is affected.",
+            "Only an executed check whose candidate identity matches the current source is behavioural evidence.",
+            "A self-consistent evidence record is not proof that a runner executed it; provenance stays with the server and runner.",
+            "Candidate identity is compared against a server-resolved job; that the job and profile came from trusted storage, and that a human approved that profile, are upstream facts this package cannot check.",
+            "Matching an approved image digest proves the runner was configured with the approved identity, not that the image with that digest actually executed.",
+            "An observation from a coverage-limited record is real and is reported, but it is not authoritative coverage and clears no failure."
+          ]
+        }
+      }
+    },
+    "passed": {
+      "input": {
+        "job": {
+          "projectId": "demo.account",
+          "epochId": "epoch.demo",
+          "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+          "specRevision": 1,
+          "participants": [
+            {
+              "sessionId": "session.api",
+              "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+              "sequence": 4
+            },
+            {
+              "sessionId": "session.ui",
+              "manifestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+              "sequence": 7
+            }
+          ],
+          "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+          "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "imageIdentityKind": "registry-manifest",
+          "policyVersion": "0.2.0"
+        },
+        "attemptId": "attempt.2",
+        "ordinal": 2,
+        "sourcePosition": {
+          "specRevision": 1,
+          "sequences": {
+            "session.api": 4,
+            "session.ui": 7
+          }
+        },
+        "result": {
+          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "attemptId": "attempt.2",
+          "status": "passed",
+          "checks": [
+            {
+              "checkId": "check.email",
+              "result": "passed",
+              "exitCode": 0
+            }
+          ],
+          "logs": "runner://demo/attempt.2/check.email"
+        },
+        "currentIdentity": {
+          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "attemptId": "attempt.2",
+          "ordinal": 2,
+          "sourcePosition": {
+            "specRevision": 1,
+            "sequences": {
+              "session.api": 4,
+              "session.ui": 7
+            }
+          }
+        },
+        "approvedGraph": {
+          "projectId": "demo.account",
+          "specRevision": 1,
+          "nodes": [
+            {
+              "id": "req.email",
+              "kind": "requirement",
+              "title": "A signed-in user can update their account email",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "task.api",
+              "kind": "task",
+              "title": "Return the updated email from the account update endpoint",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo",
+                "session.api"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "task.ui",
+              "kind": "task",
+              "title": "Render the returned email and the editable field error",
+              "paths": [
+                "src/consumer.ts"
+              ],
+              "tags": [
+                "demo",
+                "session.ui"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "cmp.api",
+              "kind": "component",
+              "title": "Account update producer",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "cmp.ui",
+              "kind": "component",
+              "title": "Account email consumer",
+              "paths": [
+                "src/consumer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "ctr.email",
+              "kind": "contract",
+              "title": "Email update response contract",
+              "paths": [
+                "src/producer.ts"
+              ],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "A successful update returns the stored email; an invalid update returns a field error naming email.",
+                "checkProfileId": "",
+                "acceptanceText": ""
+              }
+            },
+            {
+              "id": "ac.email",
+              "kind": "acceptance",
+              "title": "Valid save shows the returned email; invalid input shows an editable field error",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "profile.demo.email",
+                "acceptanceText": "Valid save shows the returned email; invalid input shows an editable field error."
+              }
+            },
+            {
+              "id": "ac.manual",
+              "kind": "acceptance",
+              "title": "Authentication, persistence, audit, HTTP and browser interaction",
+              "paths": [],
+              "tags": [
+                "demo",
+                "manual"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "",
+                "acceptanceText": "The signed-in user is authenticated, the new email persists across sessions, the change is audited, and the field is genuinely editable in a browser. Manual and unverified: NO approved check verifies this."
+              }
+            },
+            {
+              "id": "check.email",
+              "kind": "check",
+              "title": "Trusted account-email integration check",
+              "paths": [],
+              "tags": [
+                "demo"
+              ],
+              "details": {
+                "contractText": "",
+                "checkProfileId": "profile.demo.email",
+                "acceptanceText": ""
+              }
+            }
+          ],
+          "edges": [
+            {
+              "from": "task.api",
+              "type": "implements",
+              "to": "req.email"
+            },
+            {
+              "from": "task.ui",
+              "type": "implements",
+              "to": "req.email"
+            },
+            {
+              "from": "task.api",
+              "type": "affects",
+              "to": "cmp.api"
+            },
+            {
+              "from": "task.ui",
+              "type": "affects",
+              "to": "cmp.ui"
+            },
+            {
+              "from": "cmp.api",
+              "type": "provides",
+              "to": "ctr.email"
+            },
+            {
+              "from": "cmp.ui",
+              "type": "consumes",
+              "to": "ctr.email"
+            },
+            {
+              "from": "req.email",
+              "type": "accepted_by",
+              "to": "ac.email"
+            },
+            {
+              "from": "req.email",
+              "type": "accepted_by",
+              "to": "ac.manual"
+            },
+            {
+              "from": "ac.email",
+              "type": "verified_by",
+              "to": "check.email"
+            }
+          ]
+        },
+        "profile": {
+          "schemaVersion": "0.2.0",
+          "profileId": "profile.demo.email",
+          "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "fixtureDigest": "d97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43",
+          "commands": [
+            {
+              "checkId": "check.email",
+              "executable": "/usr/local/bin/node",
+              "argv": [
+                "/checks/trusted-check/harness/run-check.mjs",
+                "--candidate",
+                "/candidate"
+              ],
+              "cwd": ".",
+              "acceptanceIds": [
+                "ac.email"
+              ]
+            }
+          ],
+          "limits": {
+            "platform": "linux/arm64",
+            "timeoutMs": 10000,
+            "maxOutputBytes": 65536,
+            "memoryBytes": 268435456,
+            "cpus": 1,
+            "pids": 64,
+            "tmpfsBytes": 16777216,
+            "network": "none",
+            "user": "1000:1000",
+            "readOnlyRootfs": "true",
+            "candidateMount": "read-only",
+            "trustedMount": "read-only",
+            "capDrop": "ALL",
+            "noNewPrivileges": "true"
+          }
+        },
+        "snapshots": [
+          {
+            "sessionId": "session.api",
+            "epochId": "epoch.demo",
+            "sequence": 4,
+            "specRevision": 1,
+            "intentRevision": 1,
+            "manifestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+            "files": [
+              {
+                "path": "src/producer.ts",
+                "operation": "upsert"
+              }
+            ]
+          },
+          {
+            "sessionId": "session.ui",
+            "epochId": "epoch.demo",
+            "sequence": 7,
+            "specRevision": 1,
+            "intentRevision": 1,
+            "manifestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+            "files": [
+              {
+                "path": "src/consumer.ts",
+                "operation": "upsert"
+              }
+            ]
+          }
+        ],
+        "scopes": [
+          {
+            "sessionId": "session.api",
+            "taskIds": [
+              "task.api"
+            ],
+            "requirementIds": [
+              "req.email"
+            ],
+            "contractIds": [],
+            "plannedPaths": [
+              "src/producer.ts"
+            ],
+            "expectedSpecRevision": 1,
+            "expectedIntentRevision": 1
+          },
+          {
+            "sessionId": "session.ui",
+            "taskIds": [
+              "task.ui"
+            ],
+            "requirementIds": [
+              "req.email"
+            ],
+            "contractIds": [],
+            "plannedPaths": [
+              "src/consumer.ts"
+            ],
+            "expectedSpecRevision": 1,
+            "expectedIntentRevision": 1
+          }
+        ]
+      },
+      "output": {
+        "current": true,
+        "state": "current_passed",
+        "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+        "attemptId": "attempt.2",
+        "ordinal": 2,
+        "sourcePosition": {
+          "specRevision": 1,
+          "sequences": {
+            "session.api": 4,
+            "session.ui": 7
+          }
+        },
+        "nonCurrentReasons": [],
+        "findings": [
+          {
+            "id": "contract.touched.b996d5be6f54dbd490128ff0039695d0",
+            "category": "contract",
+            "severity": "warning",
+            "summary": "Session session.api saved 1 file(s) mapped to approved contract ctr.email (src/producer.ts). Mapped consumers: cmp.ui, task.ui. Mapped providers: cmp.api, task.api. Alert only: an executed contract check is required before claiming a behavioural break, and a contract revision needs lead approval.",
+            "affectedIds": [
+              "cmp.api",
+              "cmp.ui",
+              "ctr.email",
+              "task.api",
+              "task.ui"
+            ],
+            "paths": [
+              "src/producer.ts"
+            ],
+            "candidateId": null,
+            "revision": 1,
+            "evidenceRefs": [],
+            "state": "open"
+          }
+        ],
+        "verifiedCheckIds": [
+          "check.email"
+        ],
+        "coveredAcceptanceIds": [
+          "ac.email"
+        ],
+        "observedPassedAcceptanceIds": [
+          "ac.email"
+        ],
+        "unverifiedAcceptanceIds": [
+          "ac.manual"
+        ],
+        "uncoveredAcceptanceIds": [],
+        "checkOutcomes": [
+          {
+            "checkId": "check.email",
+            "result": "passed",
+            "exitCode": 0,
+            "termination": null
+          }
+        ],
+        "logsRef": "runner://demo/attempt.2/check.email",
+        "setupReason": null,
+        "notProven": [
+          "A declared scope overlap is a coordination risk, not a proven Git conflict.",
+          "A touched approved contract identifies mapped consumers, not a proven behavioural break.",
+          "An unmapped path is a visible coverage gap, not proof that nothing else is affected.",
+          "Only an executed check whose candidate identity matches the current source is behavioural evidence.",
+          "A self-consistent evidence record is not proof that a runner executed it; provenance stays with the server and runner.",
+          "Candidate identity is compared against a server-resolved job; that the job and profile came from trusted storage, and that a human approved that profile, are upstream facts this package cannot check.",
+          "Matching an approved image digest proves the runner was configured with the approved identity, not that the image with that digest actually executed.",
+          "An observation from a coverage-limited record is real and is reported, but it is not authoritative coverage and clears no failure.",
+          "This projection observes no container: execution provenance is caller-owned and unproven here.",
+          "A current_passed state means the mapped approved checks passed for this exact candidate; it is not overall application correctness and not human acceptance.",
+          "Acceptance criteria in unverifiedAcceptanceIds are mapped to no approved check and stay manual; no executed check can cover them.",
+          "This function never marks a persisted finding resolved: result history stays immutable and the apply transaction is deferred."
+        ],
+        "analysis": {
+          "specRevision": 1,
+          "findings": [
+            {
+              "id": "contract.touched.b996d5be6f54dbd490128ff0039695d0",
+              "category": "contract",
+              "severity": "warning",
+              "summary": "Session session.api saved 1 file(s) mapped to approved contract ctr.email (src/producer.ts). Mapped consumers: cmp.ui, task.ui. Mapped providers: cmp.api, task.api. Alert only: an executed contract check is required before claiming a behavioural break, and a contract revision needs lead approval.",
+              "affectedIds": [
+                "cmp.api",
+                "cmp.ui",
+                "ctr.email",
+                "task.api",
+                "task.ui"
+              ],
+              "paths": [
+                "src/producer.ts"
+              ],
+              "candidateId": null,
+              "revision": 1,
+              "evidenceRefs": [],
+              "state": "open"
+            }
+          ],
+          "verifiedCheckIds": [
+            "check.email"
+          ],
+          "coveredAcceptanceIds": [
+            "ac.email"
+          ],
+          "observedPassedAcceptanceIds": [
+            "ac.email"
+          ],
+          "unmappedPaths": [],
+          "ignoredEvidence": [],
+          "rejectedEvidence": [],
+          "identityGaps": [],
+          "notProven": [
+            "A declared scope overlap is a coordination risk, not a proven Git conflict.",
+            "A touched approved contract identifies mapped consumers, not a proven behavioural break.",
+            "An unmapped path is a visible coverage gap, not proof that nothing else is affected.",
+            "Only an executed check whose candidate identity matches the current source is behavioural evidence.",
+            "A self-consistent evidence record is not proof that a runner executed it; provenance stays with the server and runner.",
+            "Candidate identity is compared against a server-resolved job; that the job and profile came from trusted storage, and that a human approved that profile, are upstream facts this package cannot check.",
+            "Matching an approved image digest proves the runner was configured with the approved identity, not that the image with that digest actually executed.",
+            "An observation from a coverage-limited record is real and is reported, but it is not authoritative coverage and clears no failure."
+          ]
+        }
+      }
+    }
+  }
+}

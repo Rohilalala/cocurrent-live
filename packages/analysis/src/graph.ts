@@ -26,6 +26,23 @@ export type GraphIndex = {
   checksFor: Map<string, string[]>;
   /** Check id -> acceptance ids that the check verifies. */
   acceptancesFor: Map<string, string[]>;
+  /**
+   * Reverse directions of the same approved edges, added so a consumer can walk from an
+   * executed check back to the records it actually bears on without re-scanning `edges`
+   * or inferring anything from names. Every one is built from an EXPLICIT edge.
+   */
+  /** Acceptance id -> requirement ids that declare it (`accepted_by`). */
+  requirementsFor: Map<string, string[]>;
+  /** Requirement id -> acceptance ids (`accepted_by`). */
+  acceptancesOf: Map<string, string[]>;
+  /** Requirement id -> task ids that implement it (`implements`). */
+  implementorsOf: Map<string, string[]>;
+  /** Task id -> component ids it declares `affects` on. */
+  componentsAffectedBy: Map<string, string[]>;
+  /** Component id -> contract ids it provides. */
+  contractsProvidedBy: Map<string, string[]>;
+  /** Component id -> contract ids it consumes. */
+  contractsConsumedBy: Map<string, string[]>;
   /** Approved path patterns that could not be parsed; kept visible, never silently dropped. */
   pathProblems: GraphPathProblem[];
 };
@@ -61,11 +78,31 @@ export function indexGraph(graph: ApprovedGraph): GraphIndex {
   const tasksAffecting = new Map<string, string[]>();
   const checksFor = new Map<string, string[]>();
   const acceptancesFor = new Map<string, string[]>();
+  const requirementsFor = new Map<string, string[]>();
+  const acceptancesOf = new Map<string, string[]>();
+  const implementorsOf = new Map<string, string[]>();
+  const componentsAffectedBy = new Map<string, string[]>();
+  const contractsProvidedBy = new Map<string, string[]>();
+  const contractsConsumedBy = new Map<string, string[]>();
   for (const edge of graph.edges) {
     if (!nodesById.has(edge.from) || !nodesById.has(edge.to)) continue;
-    if (edge.type === 'provides') push(providersOf, edge.to, edge.from);
-    if (edge.type === 'consumes') push(consumersOf, edge.to, edge.from);
-    if (edge.type === 'affects') push(tasksAffecting, edge.to, edge.from);
+    if (edge.type === 'provides') {
+      push(providersOf, edge.to, edge.from);
+      push(contractsProvidedBy, edge.from, edge.to);
+    }
+    if (edge.type === 'consumes') {
+      push(consumersOf, edge.to, edge.from);
+      push(contractsConsumedBy, edge.from, edge.to);
+    }
+    if (edge.type === 'affects') {
+      push(tasksAffecting, edge.to, edge.from);
+      push(componentsAffectedBy, edge.from, edge.to);
+    }
+    if (edge.type === 'implements') push(implementorsOf, edge.to, edge.from);
+    if (edge.type === 'accepted_by') {
+      push(acceptancesOf, edge.from, edge.to);
+      push(requirementsFor, edge.to, edge.from);
+    }
     if (edge.type === 'verified_by') {
       push(checksFor, edge.from, edge.to);
       push(acceptancesFor, edge.to, edge.from);
@@ -76,6 +113,12 @@ export function indexGraph(graph: ApprovedGraph): GraphIndex {
   sortValues(tasksAffecting);
   sortValues(checksFor);
   sortValues(acceptancesFor);
+  sortValues(requirementsFor);
+  sortValues(acceptancesOf);
+  sortValues(implementorsOf);
+  sortValues(componentsAffectedBy);
+  sortValues(contractsProvidedBy);
+  sortValues(contractsConsumedBy);
   return {
     specRevision: graph.specRevision,
     nodesById,
@@ -85,6 +128,12 @@ export function indexGraph(graph: ApprovedGraph): GraphIndex {
     tasksAffecting,
     checksFor,
     acceptancesFor,
+    requirementsFor,
+    acceptancesOf,
+    implementorsOf,
+    componentsAffectedBy,
+    contractsProvidedBy,
+    contractsConsumedBy,
     pathProblems,
   };
 }
@@ -121,4 +170,27 @@ export function mappedProviderIds(index: GraphIndex, contractId: string): string
   const ids: string[] = [...components];
   for (const component of components) ids.push(...(index.tasksAffecting.get(component) ?? []));
   return sortUnique(ids);
+}
+
+/**
+ * Every approved record an executed check actually bears on, reached by walking EXPLICIT
+ * approved edges only:
+ *
+ *   check <- verified_by <- acceptance <- accepted_by <- requirement
+ *   requirement <- implements <- task -> affects -> component -> provides/consumes -> contract
+ *
+ * Nothing is inferred from names, text or file contents, and no identifier is invented: a
+ * graph that does not declare an edge simply yields fewer ids. Membership here is a mapping
+ * fact, never a claim that the named record is broken.
+ */
+export function approvedRecordsBearingOnCheck(index: GraphIndex, checkId: string): string[] {
+  const acceptances = index.acceptancesFor.get(checkId) ?? [];
+  const requirements = acceptances.flatMap((id) => index.requirementsFor.get(id) ?? []);
+  const tasks = requirements.flatMap((id) => index.implementorsOf.get(id) ?? []);
+  const components = tasks.flatMap((id) => index.componentsAffectedBy.get(id) ?? []);
+  const contracts = components.flatMap((id) => [
+    ...(index.contractsProvidedBy.get(id) ?? []),
+    ...(index.contractsConsumedBy.get(id) ?? []),
+  ]);
+  return sortUnique([checkId, ...acceptances, ...requirements, ...tasks, ...components, ...contracts]);
 }
