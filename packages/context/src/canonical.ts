@@ -1,11 +1,17 @@
 /**
- * Canonical JSON encoding for hashed inputs.
+ * Canonical JSON, re-exported from @cocurrent/contracts.
  *
- * Follows the "Common wire rules" in docs/CONTRACTS.md: recursively sorted
- * object keys, preserved array order, UTF-8 JSON without whitespace, and no
- * non-integer numeric values in hashed input. Arrays that represent sets are
- * sorted by the caller before hashing.
+ * The local implementation this file used to hold is retired: two
+ * canonicalizers cannot be kept in agreement by review, and the shared one is
+ * strictly stronger (code-point key order, unpaired-surrogate and array-hole
+ * refusal, prototype and -0 normalization, Python parity). Behaviour preserved
+ * for this package's inputs: every hashed value here is a plain object of
+ * strings, integers, booleans and arrays, and the vectors and bundle-hash
+ * regressions cover the change.
  */
+export { canonicalJson } from '@cocurrent/contracts';
+
+/** Values this package hashes. The shared encoder accepts `unknown` and refuses the rest. */
 export type CanonicalValue =
   | string
   | number
@@ -13,20 +19,3 @@ export type CanonicalValue =
   | null
   | CanonicalValue[]
   | { [key: string]: CanonicalValue };
-
-export function canonicalJson(value: CanonicalValue): string {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'number') {
-    if (!Number.isInteger(value)) {
-      throw new TypeError('Canonical hashing rejects non-integer numeric values.');
-    }
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(',')}]`;
-  }
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
-}

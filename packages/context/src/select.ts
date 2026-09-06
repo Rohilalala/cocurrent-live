@@ -10,23 +10,23 @@
  * native-model imports, so apps/server can wrap this behind ContextService.
  */
 import { createHash } from 'node:crypto';
-import { canonicalJson } from './canonical.ts';
-import { rankOptionalCandidates } from './optional.ts';
-import type { OptionalCandidate } from './optional.ts';
-import { isSafePath } from './validate.ts';
+import { canonicalJson } from './canonical.js';
+import { rankOptionalCandidates } from './optional.js';
+import type { OptionalCandidate } from './optional.js';
+import { isSafePath } from './validate.js';
 import type {
   BlockedReason,
-  ContextBundle,
   ContextLimits,
   ContractBoundary,
   GraphEdge,
   GraphNode,
   Intent,
   RequirementsGraph,
-} from './types.ts';
+  Selection,
+} from './types.js';
 
 /** Bump when the rendered layout changes; it is part of the bundle hash. */
-export const RENDERING_VERSION = 'ctx-render-0.4.0';
+export const RENDERING_VERSION = 'ctx-render-0.5.0';
 
 /** docs/CONTEXT-ENGINE.md default: 24KiB of rendered UTF-8. */
 export const DEFAULT_BUDGET_BYTES = 24576;
@@ -39,22 +39,23 @@ interface GraphIndex {
   incoming: Map<string, string[]>;
 }
 
+function pushUnique(map: Map<string, string[]>, key: string, value: string): void {
+  const bucket = map.get(key) ?? [];
+  if (!bucket.includes(value)) bucket.push(value);
+  map.set(key, bucket);
+}
+
 function indexGraph(graph: RequirementsGraph): GraphIndex {
   const nodes = new Map<string, GraphNode>();
   for (const node of graph.nodes) if (!nodes.has(node.id)) nodes.set(node.id, node);
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, string[]>();
-  const push = (map: Map<string, string[]>, key: string, value: string): void => {
-    const bucket = map.get(key) ?? [];
-    if (!bucket.includes(value)) bucket.push(value);
-    map.set(key, bucket);
-  };
   for (const edge of graph.edges) {
     if (!nodes.has(edge.from) || !nodes.has(edge.to)) continue;
-    push(outgoing, `${edge.from} ${edge.type}`, edge.to);
-    push(incoming, `${edge.to} ${edge.type}`, edge.from);
+    pushUnique(outgoing, `${edge.from} ${edge.type}`, edge.to);
+    pushUnique(incoming, `${edge.to} ${edge.type}`, edge.from);
   }
-  for (const map of [outgoing, incoming]) for (const [key, value] of map) map.set(key, [...value].sort());
+  for (const map of [outgoing, incoming]) for (const [key, value] of map) map.set(key, [...value].toSorted());
   return { nodes, outgoing, incoming };
 }
 
@@ -71,7 +72,7 @@ function kindOf(index: GraphIndex, id: string): GraphNode['kind'] | null {
 }
 
 function sortedIds(ids: Iterable<string>): string[] {
-  return [...new Set(ids)].sort();
+  return [...new Set(ids)].toSorted();
 }
 
 function renderNodeHeader(node: GraphNode): string {
@@ -79,27 +80,33 @@ function renderNodeHeader(node: GraphNode): string {
 }
 
 function renderPaths(node: GraphNode): string[] {
-  return node.paths.length > 0 ? [`  paths: ${[...node.paths].sort().join(', ')}`] : [];
+  return node.paths.length > 0 ? [`  paths: ${[...node.paths].toSorted().join(', ')}`] : [];
 }
 
 function renderSources(node: GraphNode): string[] {
-  return node.sourceRefs.length > 0 ? [`  source: ${[...node.sourceRefs].sort().join(', ')}`] : [];
+  return node.sourceRefs.length > 0 ? [`  source: ${[...node.sourceRefs].toSorted().join(', ')}`] : [];
 }
 
 /**
- * Compute the mandatory context bundle for an explicit intent.
+ * PRIVATE selection path, shared by the public approved entry point and by
+ * preview/impact analysis.
+ *
+ * `revision` is the authoritative approved revision when the caller has one and
+ * `null` for preview analysis of an unapproved proposal. It is part of the hash
+ * input, so a preview bundle can never be mistaken for an approved one, and no
+ * caller has to fabricate an ApprovedSpecRef to run a selection.
  *
  * The closure is intentionally narrow: components come from the seed tasks'
  * own `affects` edges, so a frontend task receives the shared contract and its
- * counterpart IDs without the counterpart component's implementation detail.
- * (Assumption flagged for coordinator review; docs/CONTEXT-ENGINE.md does not
- * state whether a requirement's `affects` edges should widen the closure.)
+ * counterpart IDs without the counterpart component's implementation detail
+ * (confirmed by the coordinator as C4).
  */
-export function buildContext(
+export function selectContext(
   approvedGraph: RequirementsGraph,
   intent: Intent,
   limits: ContextLimits = {},
-): ContextBundle {
+  revision: number | null = null,
+): Selection {
   const budgetBytes = limits.budgetBytes ?? DEFAULT_BUDGET_BYTES;
   const index = indexGraph(approvedGraph);
   const blockedReasons: BlockedReason[] = [];
@@ -227,7 +234,7 @@ export function buildContext(
   if (wrongKind.length > 0) {
     blockedReasons.push({
       code: 'INTENT_ID_WRONG_KIND',
-      message: `${[...wrongKindMessages].sort().join('; ')}. Declare each ID in the field that matches its approved kind.`,
+      message: `${[...wrongKindMessages].toSorted().join('; ')}. Declare each ID in the field that matches its approved kind.`,
       ids: sortedIds(wrongKind),
     });
   }
@@ -245,7 +252,7 @@ export function buildContext(
   if (unsafePlannedPaths.length > 0) {
     blockedReasons.push({
       code: 'INVALID_INPUT',
-      message: `Planned paths must be repository-relative: ${[...unsafePlannedPaths].sort().join(', ')}.`,
+      message: `Planned paths must be repository-relative: ${[...unsafePlannedPaths].toSorted().join(', ')}.`,
       ids: [],
     });
   }
@@ -339,7 +346,9 @@ export function buildContext(
       canonicalJson({
         renderingVersion: RENDERING_VERSION,
         projectId: approvedGraph.projectId,
-        revision: approvedGraph.baseRevision,
+        // The authoritative approved revision, or an explicit preview marker.
+        // A proposal's baseRevision is never substituted here.
+        revision: revision === null ? 'preview:unapproved' : revision,
         mandatoryIds,
         includedIds,
         deferredIds,
@@ -351,7 +360,7 @@ export function buildContext(
     .digest('hex');
 
   return {
-    revision: approvedGraph.baseRevision,
+    revision,
     renderingVersion: RENDERING_VERSION,
     mandatoryIds,
     includedIds,
@@ -363,7 +372,7 @@ export function buildContext(
     budgetBytes,
     bundleHash,
     blocked: blockedReasons.length > 0,
-    blockedReasons: [...blockedReasons].sort((a, b) => {
+    blockedReasons: [...blockedReasons].toSorted((a, b) => {
       const left = `${a.code} ${a.message}`;
       const right = `${b.code} ${b.message}`;
       return left < right ? -1 : left > right ? 1 : 0;

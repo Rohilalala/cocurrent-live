@@ -9,8 +9,8 @@
  * and anchors are checked against a caller-supplied manifest produced by the
  * local prepare step, never against a claim inside the proposal.
  */
-import { ACYCLIC_RELATIONS, RELATION_RULES } from './relations.ts';
-import { parseProposal } from './shape.ts';
+import { ACYCLIC_RELATIONS, RELATION_RULES } from './relations.js';
+import { parseProposal } from './shape.js';
 import type {
   Diagnostic,
   GraphEdge,
@@ -18,7 +18,7 @@ import type {
   RequirementsGraph,
   SourceManifest,
   ValidationResult,
-} from './types.ts';
+} from './types.js';
 
 const DETAIL_REQUIREMENTS: { kind: GraphNode['kind']; field: keyof GraphNode['details'] }[] = [
   { kind: 'contract', field: 'contractText' },
@@ -47,15 +47,19 @@ function sortKey(diagnostic: Diagnostic): string {
 }
 
 function sortDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
-  return [...diagnostics].sort((a, b) => {
+  return [...diagnostics].toSorted((a, b) => {
     const left = sortKey(a);
     const right = sortKey(b);
     return left < right ? -1 : left > right ? 1 : 0;
   });
 }
 
+function outgoingKey(from: string, type: string): string {
+  return `${from} ${type}`;
+}
+
 function error(code: string, message: string, path: string, ids: string[] = []): Diagnostic {
-  return { code, severity: 'error', message, ids: [...ids].sort(), path };
+  return { code, severity: 'error', message, ids: [...ids].toSorted(), path };
 }
 
 /**
@@ -155,7 +159,6 @@ export function validateProposal(
   });
 
   const outgoing = new Map<string, Set<string>>();
-  const outgoingKey = (from: string, type: string): string => `${from} ${type}`;
   const seenEdges = new Set<string>();
   graph.edges.forEach((edge, index) => {
     const path = `/edges/${index}`;
@@ -238,7 +241,7 @@ export function validateProposal(
       ),
     );
   } else {
-    for (const sourceId of [...sources.keys()].sort()) {
+    for (const sourceId of [...sources.keys()].toSorted()) {
       const declared = sources.get(sourceId) as { path: string; sha256: string };
       const entry = manifest.get(sourceId);
       if (!entry) {
@@ -259,7 +262,7 @@ export function validateProposal(
     }
   }
 
-  for (const id of [...nodes.keys()].sort()) {
+  for (const id of [...nodes.keys()].toSorted()) {
     const node = nodes.get(id) as GraphNode;
     if (node.kind === 'task') {
       for (const relation of ['implements', 'affects'] as const) {
@@ -299,8 +302,8 @@ export function validateProposal(
     if (edge.type === 'provides') providers.set(edge.to, [...(providers.get(edge.to) ?? []), edge.from]);
     if (edge.type === 'consumes') consumers.set(edge.to, [...(consumers.get(edge.to) ?? []), edge.from]);
   }
-  for (const contractId of [...consumers.keys()].sort()) {
-    const consuming = [...(consumers.get(contractId) as string[])].sort();
+  for (const contractId of [...consumers.keys()].toSorted()) {
+    const consuming = [...(consumers.get(contractId) as string[])].toSorted();
     if (!providers.get(contractId)?.length) {
       diagnostics.push(
         error(
@@ -326,14 +329,14 @@ export function validateProposal(
       if (color === 2) return;
       state.set(id, 1);
       stack.push(id);
-      for (const next of [...(outgoing.get(outgoingKey(id, relation)) ?? [])].sort()) visit(next);
+      for (const next of [...(outgoing.get(outgoingKey(id, relation)) ?? [])].toSorted()) visit(next);
       stack.pop();
       state.set(id, 2);
     };
-    for (const id of [...nodes.keys()].sort()) visit(id);
+    for (const id of [...nodes.keys()].toSorted()) visit(id);
   }
 
-  for (const retiredId of [...graph.retiredIds].sort()) {
+  for (const retiredId of [...graph.retiredIds].toSorted()) {
     if (nodes.has(retiredId)) {
       diagnostics.push(
         error('LIVE_RETIRED_ID', `Retired ID ${retiredId} is still declared as a live node.`, '/retiredIds', [retiredId]),
@@ -346,7 +349,7 @@ export function validateProposal(
     ['assumptions', graph.assumptions],
   ] as const) {
     items.forEach((item, index) => {
-      const unknown = item.affectedIds.filter((id) => !nodes.has(id)).sort();
+      const unknown = item.affectedIds.filter((id) => !nodes.has(id)).toSorted();
       if (unknown.length > 0) {
         diagnostics.push(
           error(
@@ -363,7 +366,7 @@ export function validateProposal(
   const blocking = graph.openQuestions
     .filter((question) => question.blocking)
     .map((question) => question.id)
-    .sort();
+    .toSorted();
   if (blocking.length > 0) {
     diagnostics.push(
       error('BLOCKING_QUESTION', `Blocking open questions prevent approval: ${blocking.join(', ')}.`, '/openQuestions', blocking),

@@ -8,7 +8,7 @@
  * local presentation choice: it never creates an edge, never infers a
  * relationship from prose, and never changes approval or dependency semantics.
  */
-import type { GraphNode, RequirementsGraph } from './types.ts';
+import type { GraphNode, RequirementsGraph } from './types.js';
 
 /** Tasks, components and contracts are never optional candidates (README). */
 const CANDIDATE_KINDS: GraphNode['kind'][] = [
@@ -47,23 +47,28 @@ export interface OptionalCandidate {
  * the other) and a trailing `/**` segment. Any other glob syntax is NOT
  * interpreted and yields no positive relevance evidence.
  */
+function pathSegments(path: string): string[] {
+  return path.split('/').filter((segment) => segment.length > 0);
+}
+
+function isSegmentPrefix(shorter: string[], longer: string[]): boolean {
+  return shorter.length <= longer.length && shorter.every((segment, index) => segment === longer[index]);
+}
+
+function withoutWildcard(segments: string[]): string[] {
+  return segments.at(-1) === '**' ? segments.slice(0, -1) : segments;
+}
+
 export function pathsRelated(left: string, right: string): boolean {
-  const clean = (path: string): string[] => path.split('/').filter((segment) => segment.length > 0);
-  const leftSegments = clean(left);
-  const rightSegments = clean(right);
+  const leftSegments = pathSegments(left);
+  const rightSegments = pathSegments(right);
   if (leftSegments.length === 0 || rightSegments.length === 0) return false;
-
-  const prefixOf = (shorter: string[], longer: string[]): boolean =>
-    shorter.length <= longer.length && shorter.every((segment, index) => segment === longer[index]);
-
-  const withoutWildcard = (segments: string[]): string[] =>
-    segments.at(-1) === '**' ? segments.slice(0, -1) : segments;
 
   const leftBase = withoutWildcard(leftSegments);
   const rightBase = withoutWildcard(rightSegments);
   // An unsupported glob character anywhere else is not a match signal.
   if ([...leftBase, ...rightBase].some((segment) => /[*?[\]]/.test(segment))) return false;
-  return prefixOf(leftBase, rightBase) || prefixOf(rightBase, leftBase);
+  return isSegmentPrefix(leftBase, rightBase) || isSegmentPrefix(rightBase, leftBase);
 }
 
 /**
@@ -94,18 +99,18 @@ export function rankOptionalCandidates(
 
   const mandatory = new Set(mandatoryIds);
   const distances = new Map<string, number>();
-  let frontier = [...mandatory].sort();
+  let frontier = [...mandatory].toSorted();
   for (const id of frontier) distances.set(id, 0);
   for (let distance = 1; distance <= MAX_CANDIDATE_DISTANCE; distance += 1) {
     const next: string[] = [];
     for (const current of frontier) {
-      for (const neighbour of [...(neighbours.get(current) ?? [])].sort()) {
+      for (const neighbour of [...(neighbours.get(current) ?? [])].toSorted()) {
         if (distances.has(neighbour)) continue;
         distances.set(neighbour, distance);
         next.push(neighbour);
       }
     }
-    frontier = next.sort();
+    frontier = next.toSorted();
   }
 
   const mandatoryTags = new Set(
@@ -125,7 +130,7 @@ export function rankOptionalCandidates(
     if (distance === 0) continue;
     const node = nodes.get(id);
     if (!node || !CANDIDATE_KINDS.includes(node.kind)) continue;
-    const sharedTags = [...new Set(node.tags.filter((tag) => mandatoryTags.has(tag)))].sort();
+    const sharedTags = [...new Set(node.tags.filter((tag) => mandatoryTags.has(tag)))].toSorted();
     const pathRelated = node.paths.some((path) =>
       mandatoryPaths.some((mandatoryPath) => pathsRelated(path, mandatoryPath)),
     );
@@ -138,12 +143,12 @@ export function rankOptionalCandidates(
       pathRelated,
       // Resolved from approved governed_by edges, never from prose, and never
       // filtered by the candidate distance limit.
-      governingIds: [...new Set(governedBy.get(id) ?? [])].sort(),
+      governingIds: [...new Set(governedBy.get(id) ?? [])].toSorted(),
       score: 2 * sharedTags.length + (pathRelated ? 3 : 0) + (MAX_CANDIDATE_DISTANCE + 2 - distance),
     });
   }
 
-  return candidates.sort((a, b) => {
+  return candidates.toSorted((a, b) => {
     if (a.score !== b.score) return b.score - a.score;
     if (a.distance !== b.distance) return a.distance - b.distance;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;

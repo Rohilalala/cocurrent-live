@@ -1,10 +1,22 @@
+import type {
+  ApprovedSpecRef,
+  ContractBoundarySummary,
+  DomainBlockedReason,
+  DomainContextBundle,
+} from '@cocurrent/contracts';
+
+export type { ApprovedSpecRef, ContractBoundarySummary, DomainBlockedReason, DomainContextBundle };
+
 /**
  * Shared shapes for the deterministic requirements-graph core.
  *
- * These types mirror specs/requirements.schema.json (v0.2.0) and
- * specs/relations.json. They are hand written for CTX-01 because the generated
- * shared types are an FND-01 deliverable owned by Aditya; see the contract
- * request in coordination/reports/aayush/.
+ * The bundle, boundary and blocked-reason shapes are now the shared ones from
+ * @cocurrent/contracts. The graph shapes below stay local on purpose: the
+ * shared `RequirementsGraph` types `kind`, `priority` and `verification` as
+ * plain `string`, which cannot express the unions this package's relation and
+ * kind checks rely on. The shared graph helpers accept `unknown` and validate,
+ * so nothing is lost by keeping the stricter local shapes; discarding them to
+ * satisfy the compiler would remove real checks.
  *
  * Nothing here may import HTTP, database, filesystem or native-model modules.
  */
@@ -155,51 +167,29 @@ export interface ContextLimits {
   budgetBytes?: number;
 }
 
-export interface ContractBoundary {
-  contractId: string;
-  providerComponentIds: string[];
-  providerTaskIds: string[];
-  consumerComponentIds: string[];
-  consumerTaskIds: string[];
-}
+/**
+ * Adopted from @cocurrent/contracts. The local declarations these replace were
+ * field-for-field identical, as the CTX-01-007 owner review recorded.
+ */
+export type ContractBoundary = ContractBoundarySummary;
 
-export interface BlockedReason {
-  code: string;
-  message: string;
-  ids: string[];
-}
+export type BlockedReason = DomainBlockedReason;
 
-export interface ContextBundle {
-  revision: number;
-  renderingVersion: string;
-  /** The mandatory closure. Never reduced by a budget and never truncated. */
-  mandatoryIds: string[];
-  /**
-   * Exactly the records rendered here: mandatory, the optional records that
-   * fit, and the governing rules rendered with them. Disjoint from deferredIds.
-   */
-  includedIds: string[];
-  /**
-   * Optional records judged relevant that did not fit, including records
-   * deferred because their governing rules would not fit with them. Unrelated
-   * records are never listed. A deferred record is a hint, not a task seed, a
-   * prerequisite or authorization to edit; no retrieval operation exists yet.
-   */
-  deferredIds: string[];
-  prerequisiteTaskIds: string[];
-  contractBoundaries: ContractBoundary[];
-  renderedContext: string;
-  renderedBytes: number;
-  budgetBytes: number;
-  bundleHash: string;
-  /**
-   * True when this bundle cannot be delivered as mandatory context. False means
-   * only that context selection succeeded — it is NOT canStart. Authoritative
-   * approval, current-revision checks, prerequisite completion, scope leases
-   * and canStart are separate server responsibilities.
-   */
-  blocked: boolean;
-  blockedReasons: BlockedReason[];
+/**
+ * The approved-context result: the shared DomainContextBundle exactly.
+ *
+ * Its `revision` is the authoritative approved revision supplied through
+ * ApprovedSpecRef, never a proposal's baseRevision.
+ */
+export type ContextBundle = DomainContextBundle;
+
+/**
+ * Result of the PRIVATE selection path. Identical to ContextBundle except that
+ * `revision` is null for preview analysis of an unapproved proposal, so a
+ * preview result cannot be handed out as an approved bundle by accident.
+ */
+export interface Selection extends Omit<DomainContextBundle, 'revision'> {
+  revision: number | null;
 }
 
 export interface ImpactResult {
@@ -240,6 +230,7 @@ export interface ContextService {
   ): ValidationResult;
   buildContext(
     approvedGraph: RequirementsGraph,
+    approved: ApprovedSpecRef,
     intent: Intent,
     limits?: ContextLimits,
   ): ContextBundle;

@@ -73,31 +73,45 @@
             ]
           }
         ],
-        "renderingVersion": "ctx-render-0.4.0",
+        "renderingVersion": "ctx-render-0.5.0",
         "budgetBytes": 24576,
-        "revisionSource": "graph.baseRevision today; must become approvedRef.specRevision after adoption"
+        "revisionSource": "approvedRef.specRevision (adopted); selectContext, the private preview path, carries revision null"
       }
     },
     {
       "id": "different-project",
       "scenario": "Graph projectId differs from the approved reference's projectId.",
-      "status": "pending_adoption",
+      "status": "executable_now",
       "input": {
         "graph": "fixtures/graphs/impact-base.json",
         "approvedRef": {
           "projectId": "another-project"
         }
       },
-      "expectedAfterAdoption": "buildContext refuses with a blocked PROJECT_MISMATCH reason before rendering. A malformed approved reference is different: it is refused as a typed input error, which the server translates to INVALID_INPUT, rather than being turned into a normal bundle with an invented revision 0.",
       "executableToday": "computeImpact already refuses a cross-project pair with ImpactInputError PROJECT_MISMATCH, which is the same rule at the diff boundary.",
-      "owner": "packages/context after the signature change; the server also checks approved.projectId against the session in toWireContextBundle"
+      "owner": "packages/context after the signature change; the server also checks approved.projectId against the session in toWireContextBundle",
+      "expected": {
+        "blocked": true,
+        "blockedReasonCodes": [
+          "PROJECT_MISMATCH"
+        ],
+        "renderedContext": "",
+        "note": "buildContext refuses before rendering; a malformed reference is a ContextInputError instead."
+      }
     },
     {
       "id": "graph-hash-mismatch",
       "scenario": "Correct project, but the graph content does not hash to approvedRef.graphHash.",
-      "status": "policy_decided_implementation_pending",
-      "expectedAfterAdoption": "buildContext refuses with a blocked GRAPH_HASH_MISMATCH reason before rendering any graph text, comparing the graph against approvedRef.graphHash under the version 1 identity rule. The rule is decided; neither side implements it yet.",
-      "owner": "packages/context for the check; Aditya for the shared graphContentHash helper"
+      "status": "executable_now",
+      "owner": "packages/context for the check; Aditya for the shared graphContentHash helper",
+      "expected": {
+        "blocked": true,
+        "blockedReasonCodes": [
+          "GRAPH_HASH_MISMATCH"
+        ],
+        "renderedContext": "",
+        "note": "Compared with the shared graphContentHash before any text is rendered."
+      }
     },
     {
       "id": "proposal-base-versus-approved-revision",
@@ -108,8 +122,8 @@
         "baseRevision": 0
       },
       "expected": {
-        "bundleRevisionToday": 0,
-        "note": "bundle.revision is the proposal's baseRevision today and is documented as such. Under the decided boundary it must be approvedRef.specRevision, in the bundle and in its hash input; approvedRefProblems already refuses an object carrying baseRevision or proposalId with PROPOSAL_USED_AS_APPROVED. graphHash never substitutes for the approved revision number: identical content can recur at different revisions.",
+        "bundleRevisionSource": "approvedRef.specRevision",
+        "note": "baseRevision is excluded from the graph content hash, so changing it alone leaves both the reference match and the bundle byte-identical. Identical content at two approved revisions yields identical text and different bundle hashes.",
         "impactOfBaseRevisionOnlyChange": {
           "changedIds": [],
           "affectedTaskIds": [],
@@ -157,7 +171,7 @@
           "task.api"
         ],
         "blocked": false,
-        "note": "The pure core reports the prerequisite; it never decides canStart. decideCanStart({satisfiedPrerequisiteTaskIds: []}) is expected to return canStart false with PREREQUISITES_INCOMPLETE, which is a server decision and is pending adoption."
+        "note": "The core reports the prerequisite; it never decides canStart. decideCanStart with an empty satisfied set returning PREREQUISITES_INCOMPLETE remains a server decision."
       }
     },
     {
@@ -171,14 +185,16 @@
   "statusVocabulary": {
     "executable_now": "Asserted literally against the current pure core in packages/context/test.",
     "policy_decided_implementation_pending": "Coordinator 1 has decided the rule; no code implements it yet on either side. Never asserted as a pass.",
-    "pending_adoption": "Behavior of a shared boundary that this package has not adopted. The row names the owner and the expected refusal; never asserted as a pass."
+    "pending_adoption": "Behavior of a shared boundary that this package has not adopted. The row names the owner and the expected refusal; never asserted as a pass.",
+    "adopted_shared_helper": "The shared production implementation is consumed by packages/context and exercised by the suite.",
+    "implemented": "Implemented in packages/context and covered by the suite."
   },
   "graphIdentity": {
-    "status": "policy_decided_implementation_pending",
+    "status": "adopted_shared_helper",
     "decision": "Coordinator 1, 'approved graph content identity, version 1', consumed from the dispatch that followed CTX-01-007 (reviewed at e8308e69af55b6dad14bfd4282ecf7f0f136d1dc).",
     "rule": "Lowercase SHA-256 over UTF-8 canonical JSON of the normalized graph content. No wrapper field, version prefix or trailing newline. Include schemaVersion, projectId, sources, nodes, edges, retiredIds, openQuestions and assumptions; exclude only the top-level baseRevision. Sort sources/nodes/openQuestions/assumptions by id and edges by the actual (from,type,to) tuple. Sort node paths/tags/sourceRefs, edge sourceRefs, retiredIds and openQuestions/assumptions affectedIds as sets. Compare every string by Unicode code point. Refuse duplicate identity keys, duplicate edge triples, duplicate set items and malformed surrogates rather than repairing them. Copy before normalizing; never mutate the input. No trimming, case folding, Unicode normalization or prose rewriting.",
     "notIdentityOf": "Content identity only. It is not human approval, not proposal identity (proposalHash), not an approved revision number, and it never substitutes for the approval transaction's concurrency checks. Identical content can recur at different approved revisions.",
-    "referenceImplementation": "packages/context/test/graph-hash-reference.ts — TEST ONLY, self-contained, not for product consumption. Aditya owns the production helper and the shared canonicalizer.",
+    "referenceImplementation": "Production: graphContentHash / graphContentPreImage from @cocurrent/contracts, consumed by packages/context. packages/context/test/graph-hash-reference.ts stays a TEST-ONLY independent reference and is not a product dependency.",
     "vectors": [
       {
         "graph": "fixtures/graphs/impact-base.json",
@@ -207,7 +223,7 @@
     }
   },
   "previewAnalysis": {
-    "rule": "computeImpact and any preview analysis keep inspecting unapproved previous/next proposals without inventing an ApprovedSpecRef. During adoption the validated public buildContext entry and computeImpact share one private selection routine, and that internal path stays explicitly non-authoritative: no locally fabricated approved reference, and no second selection implementation.",
-    "status": "policy_decided_implementation_pending"
+    "rule": "computeImpact and preview analysis call the private selectContext with revision null; they never fabricate an ApprovedSpecRef and there is no second selector. Only buildContext stamps an authoritative revision.",
+    "status": "implemented"
   }
 }

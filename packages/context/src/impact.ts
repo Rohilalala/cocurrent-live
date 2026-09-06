@@ -12,11 +12,11 @@
  * approved revision are authoritative server inputs. Pure: no HTTP, database,
  * filesystem or native-model imports, and both inputs are read only.
  */
-import { canonicalJson } from './canonical.ts';
-import type { CanonicalValue } from './canonical.ts';
-import { buildContext } from './select.ts';
-import { parseProposal } from './shape.ts';
-import type { GraphEdge, GraphNode, ImpactResult, RequirementsGraph } from './types.ts';
+import { canonicalJson } from './canonical.js';
+import type { CanonicalValue } from './canonical.js';
+import { selectContext } from './select.js';
+import { parseProposal } from './shape.js';
+import type { GraphEdge, GraphNode, ImpactResult, RequirementsGraph } from './types.js';
 
 /** Identity of an edge: the (from, type, to) triple. */
 export interface EdgeKey {
@@ -62,7 +62,7 @@ function edgeKeyString(edge: EdgeKey): string {
 }
 
 function sortEdges(edges: EdgeKey[]): EdgeKey[] {
-  return [...edges].sort((a, b) => {
+  return [...edges].toSorted((a, b) => {
     const left = edgeKeyString(a);
     const right = edgeKeyString(b);
     return left < right ? -1 : left > right ? 1 : 0;
@@ -97,7 +97,7 @@ function repeated(values: string[]): string[] {
     if (seen.has(value)) twice.add(value);
     seen.add(value);
   }
-  return [...twice].sort();
+  return [...twice].toSorted();
 }
 
 /**
@@ -113,9 +113,9 @@ function comparableNode(node: GraphNode): CanonicalValue {
     description: node.description,
     priority: node.priority,
     verification: node.verification,
-    paths: [...new Set(node.paths)].sort(),
-    tags: [...new Set(node.tags)].sort(),
-    sourceRefs: [...new Set(node.sourceRefs)].sort(),
+    paths: [...new Set(node.paths)].toSorted(),
+    tags: [...new Set(node.tags)].toSorted(),
+    sourceRefs: [...new Set(node.sourceRefs)].toSorted(),
     details: {
       contractText: node.details.contractText,
       checkProfileId: node.details.checkProfileId,
@@ -128,7 +128,7 @@ function comparableNode(node: GraphNode): CanonicalValue {
 function comparableEdge(edge: GraphEdge): CanonicalValue {
   return {
     rationale: edge.rationale,
-    sourceRefs: [...new Set(edge.sourceRefs)].sort(),
+    sourceRefs: [...new Set(edge.sourceRefs)].toSorted(),
   };
 }
 
@@ -143,7 +143,7 @@ function assertUsableInputs(previous: RequirementsGraph, next: RequirementsGraph
   ] as const) {
     const shape = parseProposal(graph);
     if (!shape.graph) {
-      const codes = [...new Set(shape.diagnostics.map((diagnostic) => diagnostic.code))].sort();
+      const codes = [...new Set(shape.diagnostics.map((diagnostic) => diagnostic.code))].toSorted();
       throw new ImpactInputError(
         'INVALID_INPUT',
         `The ${label} graph does not satisfy the v0.2.0 document shape (${codes.join(', ')}); impact cannot be computed.`,
@@ -238,7 +238,7 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
   // fallbacks"): a global constraint reaches every bundle without an incoming
   // edge, and graph-wide metadata has no edge to traverse at all.
   const conservativeReasons: string[] = [];
-  const touchedNodeIds = [...addedNodeIds, ...removedNodeIds, ...modifiedNodeIds].sort();
+  const touchedNodeIds = [...addedNodeIds, ...removedNodeIds, ...modifiedNodeIds].toSorted();
   const globalIds = touchedNodeIds.filter(
     (id) => isGlobalConstraint(previousNodes.get(id)) || isGlobalConstraint(nextNodes.get(id)),
   );
@@ -254,15 +254,15 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
   }
 
   return {
-    addedNodeIds: addedNodeIds.sort(),
-    removedNodeIds: removedNodeIds.sort(),
-    modifiedNodeIds: modifiedNodeIds.sort(),
+    addedNodeIds: addedNodeIds.toSorted(),
+    removedNodeIds: removedNodeIds.toSorted(),
+    modifiedNodeIds: modifiedNodeIds.toSorted(),
     addedEdges: sortEdges(addedEdges),
     removedEdges: sortEdges(removedEdges),
     modifiedEdges: sortEdges(modifiedEdges),
-    changedMetadata: [...changedMetadata].sort(),
+    changedMetadata: [...changedMetadata].toSorted(),
     conservative: conservativeReasons.length > 0,
-    conservativeReasons: conservativeReasons.sort(),
+    conservativeReasons: conservativeReasons.toSorted(),
   };
 }
 
@@ -271,8 +271,9 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
  * task: the mandatory closure, the optional candidates and their supporting
  * rules, and the prerequisite tasks rendered by ID and title.
  *
- * Computed with the real selection at an unlimited budget, so a record that a
- * budgeted session would have deferred still counts — a deferred record is
+ * Computed with the same private selection the approved entry point uses, at an
+ * unlimited budget, so a record that a budgeted session would have deferred
+ * still counts — a deferred record is
  * named in the rendering, and no cache here can prove what a live session
  * received. Contract counterparts are deliberately excluded: only their IDs are
  * rendered, and a change to the edge that names them shows up as a changed edge
@@ -282,8 +283,11 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
  * and 10,000 edges (docs/PRD.md), where that stays cheap.
  */
 function deliveredRecordIds(graph: RequirementsGraph, taskId: string): string[] {
-  const bundle = buildContext(graph, { taskIds: [taskId] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
-  return [...bundle.includedIds, ...bundle.deferredIds, ...bundle.prerequisiteTaskIds];
+  // The PRIVATE selection path with no revision: impact analyses unapproved
+  // proposals, so it must never fabricate an ApprovedSpecRef to reach the
+  // public wrapper, and there is no second selector to drift from.
+  const selection = selectContext(graph, { taskIds: [taskId] }, { budgetBytes: Number.MAX_SAFE_INTEGER }, null);
+  return [...selection.includedIds, ...selection.deferredIds, ...selection.prerequisiteTaskIds];
 }
 
 /**
@@ -324,7 +328,7 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
     changed.add(edge.from);
     changed.add(edge.to);
   }
-  const changedIds = [...changed].sort();
+  const changedIds = [...changed].toSorted();
 
   const allTaskIds = new Set<string>();
   const allComponentIds = new Set<string>();
@@ -338,8 +342,8 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
   if (diff.conservative) {
     return {
       changedIds,
-      affectedTaskIds: [...allTaskIds].sort(),
-      affectedComponentIds: [...allComponentIds].sort(),
+      affectedTaskIds: [...allTaskIds].toSorted(),
+      affectedComponentIds: [...allComponentIds].toSorted(),
     };
   }
 
@@ -365,7 +369,7 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
     const current = frontier.shift() as string;
     if (reached.has(current)) continue;
     reached.add(current);
-    for (const dependent of [...(dependents.get(current) ?? [])].sort()) {
+    for (const dependent of [...(dependents.get(current) ?? [])].toSorted()) {
       if (!reached.has(dependent)) frontier.push(dependent);
     }
   }
@@ -392,7 +396,7 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
     }
   }
 
-  const affectedTaskIds = [...affectedTasks].sort();
+  const affectedTaskIds = [...affectedTasks].toSorted();
   const affectedComponentIds = new Set<string>(
     [...reached].filter((id) => kindsOf(id).has('component')),
   );
@@ -408,6 +412,6 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
   return {
     changedIds,
     affectedTaskIds,
-    affectedComponentIds: [...affectedComponentIds].sort(),
+    affectedComponentIds: [...affectedComponentIds].toSorted(),
   };
 }

@@ -13,8 +13,8 @@
  * graph algorithms. Node type stripping executes this file; it does not type
  * check it.
  */
-import { NODE_KINDS, RELATION_TYPES, SCHEMA_VERSION } from './relations.ts';
-import type { Diagnostic, RequirementsGraph } from './types.ts';
+import { NODE_KINDS, RELATION_TYPES, SCHEMA_VERSION } from './relations.js';
+import type { Diagnostic, RequirementsGraph } from './types.js';
 
 const ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -63,7 +63,7 @@ class Collector {
   readonly diagnostics: Diagnostic[] = [];
 
   add(code: string, message: string, path: string, ids: string[] = []): void {
-    this.diagnostics.push({ code, severity: 'error', message, ids: [...ids].sort(), path });
+    this.diagnostics.push({ code, severity: 'error', message, ids: [...ids].toSorted(), path });
   }
 
   get ok(): boolean {
@@ -73,7 +73,7 @@ class Collector {
 
 function checkKeys(value: Record<string, unknown>, allowed: string[], path: string, out: Collector): void {
   const label = path === '' ? '(root)' : path;
-  for (const key of Object.keys(value).sort()) {
+  for (const key of Object.keys(value).toSorted()) {
     if (!allowed.includes(key)) {
       out.add('SHAPE_UNKNOWN_FIELD', `Unknown field ${key} is rejected at ${label}.`, `${path}/${key}`);
     }

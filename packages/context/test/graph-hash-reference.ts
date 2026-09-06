@@ -84,7 +84,7 @@ export function referenceCanonicalJson(value: unknown, path = '<root>'): string 
   }
   if (typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    const keys = Object.keys(record).sort(compareCodePoints);
+    const keys = Object.keys(record).toSorted(compareCodePoints);
     return `{${keys
       .map((key) => {
         const child = record[key];
@@ -111,7 +111,7 @@ function normalizeSet(values: readonly string[], where: string): string[] {
     }
     seen.add(value);
   }
-  return [...values].sort(compareCodePoints);
+  return [...values].toSorted(compareCodePoints);
 }
 
 function sortById<T extends { id: string }>(items: readonly T[], where: string): T[] {
@@ -122,7 +122,7 @@ function sortById<T extends { id: string }>(items: readonly T[], where: string):
     }
     seen.add(item.id);
   }
-  return [...items].sort((a, b) => compareCodePoints(a.id, b.id));
+  return [...items].toSorted((a, b) => compareCodePoints(a.id, b.id));
 }
 
 interface HashableGraph {
@@ -184,7 +184,7 @@ export function referenceGraphPreImage(graph: HashableGraph): Record<string, unk
         sourceRefs: normalizeSet(edge.sourceRefs as string[], `edge ${key} sourceRefs`),
       };
     })
-    .sort((a, b) =>
+    .toSorted((a, b) =>
       compareCodePoints(
         `${String(a.from)} ${String(a.type)} ${String(a.to)}`,
         `${String(b.from)} ${String(b.type)} ${String(b.to)}`,

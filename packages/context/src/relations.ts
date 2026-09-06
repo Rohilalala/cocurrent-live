@@ -5,7 +5,7 @@
  * packages/context must stay free of filesystem I/O, so the table is embedded
  * and test/context.test.ts asserts it still equals the parsed spec file.
  */
-import type { NodeKind, RelationType } from './types.ts';
+import type { NodeKind, RelationType } from './types.js';
 
 export const SCHEMA_VERSION = '0.2.0';
 

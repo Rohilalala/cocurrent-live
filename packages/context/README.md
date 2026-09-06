@@ -1,17 +1,22 @@
 # packages/context
 
-Pure, dependency-free requirements-graph validation and deterministic context
-selection. No HTTP, database, filesystem or native-model imports; `node:crypto`
-for SHA-256 is the only runtime import. Ownership and read order are in
+Pure requirements-graph validation and deterministic context selection. Its only
+dependency is `@cocurrent/contracts` (shared canonical encoder, graph-content
+hash, domain bundle and approved-reference types); no HTTP, database, filesystem
+or native-model imports, with `node:crypto` for SHA-256. Ownership and read order are in
 [AGENTS.md](AGENTS.md); the behavior contract is
 [docs/CONTEXT-ENGINE.md](../../docs/CONTEXT-ENGINE.md) and
 [docs/PRODUCT-RULES.md](../../docs/PRODUCT-RULES.md).
 
-Run the tests from the repository root:
+Run the tests inside the workspace (Node 24.20.0, pnpm 10.11.0):
 
 ```sh
-node --test packages/context/test/context.test.ts
+pnpm --filter @cocurrent/context test
 ```
+
+The package now depends on `@cocurrent/contracts` for the shared canonical
+encoder, the graph-content hash and the domain bundle types, so it is built and
+tested through the workspace rather than with the Node test runner.
 
 ## Two separate validation boundaries
 
@@ -23,7 +28,34 @@ the checks are separate. Without a prepared source manifest a run is a preview:
 
 ## Context selection
 
-`buildContext(approvedGraph, intent, limits)` returns a `ContextBundle`.
+`buildContext(approvedGraph, approved, intent, limits)` returns a
+`ContextBundle` (the shared `DomainContextBundle`). `approved` is a
+server-resolved `ApprovedSpecRef`; it is validated, never treated as evidence
+that a human approved anything.
+
+The reference is checked before anything is selected or rendered:
+
+- a missing, malformed, non-integer, negative or unsafe-integer reference is a
+  `ContextInputError` (`INVALID_APPROVED_REF`), which the server maps to
+  `INVALID_INPUT`. It never becomes a bundle: inventing revision 0 or reusing
+  the proposal's `baseRevision` to satisfy the bundle shape is exactly the
+  failure this avoids;
+- a graph the shared boundary refuses to hash is a `ContextInputError`
+  (`INVALID_GRAPH`);
+- a well-shaped reference naming another project blocks with `PROJECT_MISMATCH`,
+  and one whose `graphHash` disagrees with the shared `graphContentHash` blocks
+  with `GRAPH_HASH_MISMATCH`. Both refusals render **no** graph text at all.
+
+`bundle.revision`, and the revision inside the bundle-hash pre-image, come from
+`approved.specRevision` only. Identical graph content at two approved revisions
+therefore renders identical text with different bundle hashes.
+
+`selectContext(graph, intent, limits, revision)` is the same selection without a
+reference: it is the private path the approved entry point uses, and the one
+`computeImpact` and preview analysis use with `revision: null`. Preview results
+carry `revision: null` and hash a `preview:unapproved` marker, so they cannot be
+mistaken for approved bundles, and nothing fabricates an `ApprovedSpecRef` to
+reach the public wrapper.
 
 - `mandatoryIds` — the mandatory closure over explicit approved edges. Never
   reduced by a budget, never truncated, unaffected by optional selection.
@@ -325,9 +357,10 @@ graphs in `fixtures/graphs/`. The populated vector carries both `U+FFFD` and
 produces a different digest; a recorded wrong-ordering control asserts that.
 With those characters in separate arrays the golden digest could not
 discriminate the ordering at all. The reference implementation is
-`packages/context/test/graph-hash-reference.ts` — **test only**, self-contained,
-and not for product consumption: the production helper and the shared
-canonicalizer belong to `@cocurrent/contracts`.
+`@cocurrent/contracts` (`graphContentHash` / `graphContentPreImage`), consumed by
+this package and exercised against both committed vectors.
+`packages/context/test/graph-hash-reference.ts` remains a **test-only**,
+self-contained second opinion; it is not a product dependency.
 
 Content identity is not approval, not proposal identity and not an approved
 revision. Identical content can recur at different approved revisions, so the
