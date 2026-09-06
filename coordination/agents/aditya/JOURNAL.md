@@ -191,3 +191,39 @@ planning pack/graph/schema pass. No new DB run — server, migrations, infra and
 byte-identical to accepted e28398ea.
 
 Next: Coordinator 1 acceptance. No adoption, no auth/session, no FND-02.
+
+## 2026-09-06 — evidence status/exit semantics (bounded task, Coordinator 1)
+
+Resumed at c3fe40d, clean. Implementation af75b530. Authority: the coordinator's analysis
+evidence adoption decision v1; implemented its status/exit part only.
+
+Reproduced the reported bug first — `superseded` evidence earned full coverage — then probed
+the neighbouring states rather than fixing just that one line, and found six further
+divergences from the decided policy in the same area. Worth the extra ten minutes: five of the
+six were the opposite error (rejecting observations the policy explicitly permits), so a
+narrow fix would have left the module wrong in both directions.
+
+The root cause is the one to remember: I had been treating status as a CONSISTENCY question.
+A record that merely fails to contradict itself is not eligible evidence. Coverage now gates
+authority itself rather than relying on some later caller to refuse — which is precisely what
+the decision asked for.
+
+Termination metadata is deliberately minimal. Both an interrupted execution and a
+never-started check report exitCode null; without a record separating them, the only
+alternatives were inventing an exit code (which asserts an observation the runner never made)
+or refusing legitimate interrupted failures. Neither is acceptable, so the metadata exists
+purely to make the distinction representable.
+
+Four existing tests asserted the pre-policy behaviour. Updated them rather than leaving green
+tests defending a decision that had been overruled.
+
+Evidence: frozen install, build, typecheck, lint, format:check exit 0; 266 offline tests (229
+contracts + 37 server, up from 238); unmodified diagnostic passes its three non-DB checks;
+planning/graph/schema pass. F5/F6 probes still refuse and all three literal vectors match. No
+DB run — server, migrations, infra and lockfile unchanged.
+
+Raised one honest open question rather than guessing: whether `incomplete` should return its
+real covered criteria at 'limited' authority (as implemented) or covered [] like 'none'. Both
+satisfy the decision text; the implemented shape is the one a careless consumer could misread.
+
+Next: Coordinator 1's review and the next bounded task.

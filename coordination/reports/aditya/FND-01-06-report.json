@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "af75b5300c707386dd51cba3029fcd7d596e7069",
+  "branch": "agent/aditya/w0",
+  "summary": "BOUNDED TASK: shared evidence status/exit semantics only, per the status-and-exit section of the coordinator's analysis evidence adoption decision v1. Per-failure clearance and graph hashing are later assignments and were not touched. The repaired F5/F6 identity and coverage safeguards, the F7/F8 controls, the F1-F4 regressions and the literal candidate/profile/snapshot vectors are preserved and re-verified. apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml are unchanged, so no database execution was required. No peer source, server, auth, coordinator state or cross-agent merge was touched. REPRODUCED FIRST. The reported bug: golden evidence relabelled `superseded` returned no problems and acceptanceCoverage ok:true with every criterion covered. Probing the neighbouring states in the same area found six further divergences from the decided policy: `cancelled`, `checking` and `incomplete` had their observations rejected outright (EXECUTION_IN_NON_EXECUTING_STATE / PROOF_BEFORE_COMPLETION) rather than retained and gated; a pre-execution candidate carrying not_run rows with null exits was refused although the policy explicitly permits them; a `failed` row with a null exit was refused outright with no way to express an interrupted execution; and a `passed` candidate concealing an excluded expected participant was accepted. ROOT CAUSE: status was treated as a consistency question. A record that merely fails to contradict itself is not eligible evidence, so coverage now gates authority ITSELF rather than relying on a later caller to refuse. IMPLEMENTED: candidate statuses are grouped over the existing wire enum, adding no public status or result value. Pre-execution (queued/assembling/conflict/setup_required) may carry not_run rows with null exits or an empty list, but no completed check. Non-authoritative (checking/cancelled/superseded) may retain consistent historical observations that earn no current coverage and cannot clear a failure. Coverage-limited (incomplete) retains real subset observations, which may expose failures, at limited authority. Authoritative (passed/failed) grants current coverage. acceptanceCoverage returns `authority` and `authorityReason` and reports zero covered criteria when authority is none; decideFailureClearing additionally refuses on NOT_AUTHORITATIVE or COVERAGE_LIMITED. `passed` now requires an actual exit 0 for every approved check and may not conceal an excluded expected participant, since such a candidate is incomplete. A complete `failed` candidate still contributes its valid passed checks at their approved scope. A `failed` row may carry a null exit only when execution started and was interrupted, killed or timed out, and must then record minimal INTERNAL termination metadata; that is the only thing separating it from a check that never started, which is not_run with a null exit and no termination. No exit code is invented for a termination, a null exit is not treated as proof of a semantic assertion failure, and evidenceRef remains a pointer rather than provenance.",
+  "changedPaths": [
+    "docs/CONTRACTS.md",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/test/evidence.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at c3fe40df722680952a35f5c278f6af59a3ed409f, matching the expected HEAD; nothing reset and no newer work discarded."
+    },
+    {
+      "command": "node --input-type=module <status/exit probes> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "superseded -> problems [] and coverage ok:true covered ['acc.alpha','acc.compiles','acc.zeta'] uncovered []; cancelled -> EXECUTION_IN_NON_EXECUTING_STATE; checking -> PROOF_BEFORE_COMPLETION; incomplete -> EXECUTION_IN_NON_EXECUTING_STATE; queued with not_run/null rows -> EXECUTION_IN_NON_EXECUTING_STATE; failed with a null exit -> FAILED_WITHOUT_NONZERO_EXIT; passed with excludedSessions ['session.docs'] -> [] (accepted)."
+    },
+    {
+      "command": "node --input-type=module <same probes> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "superseded/cancelled/checking -> problems [] with authority 'none' and covered []; incomplete -> problems [] with authority 'limited' and its real observations preserved; passed -> authority 'current'; complete failed -> authority 'current' with covered ['acc.compiles'] only; queued with not_run rows -> []; queued with an empty list -> []; queued with a completed row -> COMPLETED_CHECK_BEFORE_EXECUTION; failed+null WITH termination -> []; failed+null WITHOUT termination -> FAILED_NULL_WITHOUT_TERMINATION; passed concealing an excluded participant -> PASSED_WITH_EXCLUDED_PARTICIPANTS."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pinned Node v24.20.0 and pnpm 10.11.0. Lockfile unchanged; root engines untouched and no Node 25 exemption introduced."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors under strict/exactOptionalPropertyTypes/noUncheckedIndexedAccess."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and zero warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier over TypeScript/JSON/YAML source."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "266 offline tests, up from 238: 229 in @cocurrent/contracts (8 files) and 37 in @cocurrent/server (3 files). Vitest, no network, no database, no containers."
+    },
+    {
+      "command": "pnpm test:contracts (status classification table)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Asserts the four groups partition all ten Candidate.status values exactly once and that their union equals the enum, then maps each group to its authority: pre-execution and non-authoritative to 'none', incomplete to 'limited', passed/failed to 'current'."
+    },
+    {
+      "command": "pnpm test:contracts (per-check result/exit/termination table)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Thirteen rows: passed with exit 0 accepted; passed with exit 1, with a null exit, or carrying termination refused; failed with a nonzero exit accepted; failed with exit 0 refused; failed with a null exit accepted only with termination and refused without it; failed carrying both an exit and termination refused; not_run with a null exit and no evidence ref accepted; not_run reporting an exit or termination refused; a completed row without an evidence ref refused. A further case asserts that an interrupted failure and a never-started check both report exitCode null and are separated only by the termination record."
+    },
+    {
+      "command": "pnpm test:contracts (status x observations matrix)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pre-execution states accept an empty list and not_run rows but refuse completed rows, and never earn authority even with not_run rows. Non-authoritative states validate clean yet report authority 'none' with covered [] and a reason naming the status; this is the reported defect, now covered directly. incomplete retains a real mixed pass/fail observation at authority 'limited'. A complete failed candidate keeps covered ['acc.compiles'] at authority 'current'. passed requires an actual exit 0 for every approved check, and refuses a concealed excluded participant while the same record as incomplete is legitimate and coverage-limited. failed still requires an actual failure."
+    },
+    {
+      "command": "pnpm test:contracts (clearing gated on authority)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Every non-authoritative status is refused with NOT_AUTHORITATIVE although the record is consistent; incomplete is refused with COVERAGE_LIMITED; a genuine current pass still clears with no reasons."
+    },
+    {
+      "command": "node --input-type=module <F5/F6 preservation probes>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Confirmed without reimplementing them: a raw ApprovedCheckMapping is still refused with NOT_AN_APPROVED_PROFILE, and the two-to-one participant reduction is still refused with PARTICIPANTS_DROPPED. The three literal vectors still match: candidate 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, profile 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49, snapshot manifest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "37 tests unchanged, including the F1-F4 boundary regressions and the documented HTTP status cases. No server source changed."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The coordinator's diagnostic run UNMODIFIED (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d) without --database: all three non-DB checks pass and reportSchemaValid is true."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not required and not run: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY, so server and migration behaviour is unchanged. The cited evidence remains the accepted FIX-01 correction's 22 integration checks against a newly created disposable database. The development database was not touched."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: 4 schemas, 5 fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls. No schema file changed; no public status or result enum was added."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to the tested implementation."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Changed paths are packages/contracts, docs/CONTRACTS.md and coordination/{agents,reports}/aditya only. No peer package, no server source, no scripts/, no coordinator state."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "API CHANGES this round, all internal to packages/contracts and adding no public wire value: CheckOutcome gains an optional `termination` field ({ kind: 'timeout'|'killed'|'interrupted'; detail: string }) valid only on a failed row with a null exit; CoverageResult's success variant gains `authority` ('current'|'limited'|'none') and `authorityReason`; new exports PRE_EXECUTION_STATES, NON_AUTHORITATIVE_STATES, COVERAGE_LIMITED_STATES, AUTHORITATIVE_STATES and coverageAuthority(status); the former NO_EXECUTION_STATES and NON_TERMINAL_STATES exports are removed because their membership contradicted the decided policy; new problem codes COMPLETED_CHECK_BEFORE_EXECUTION, PASSED_WITH_EXCLUDED_PARTICIPANTS, PASSED_WITH_TERMINATION, FAILED_WITH_ZERO_EXIT, FAILED_NULL_WITHOUT_TERMINATION, FAILED_EXIT_WITH_TERMINATION, NOT_RUN_WITH_TERMINATION replace EXECUTION_IN_NON_EXECUTING_STATE, PROOF_BEFORE_COMPLETION and FAILED_WITHOUT_NONZERO_EXIT; decideFailureClearing gains NOT_AUTHORITATIVE, COVERAGE_LIMITED and COVERAGE_NOT_AUTHORITATIVE reasons.",
+    "UNRESOLVED INPUT QUESTION, the one thing I could not settle from the decision document: `incomplete` currently yields authority 'limited' and RETURNS its real covered criteria, so a caller that ignores `authority` would read the same covered list as an authoritative record. The alternative is to return covered [] for 'limited' as well, matching what 'none' does, and expose the subset observations only through a separate field. The decision says incomplete observations 'may be retained' and 'earn no unqualified project verification', which is satisfied either way. I chose to preserve the observations because discarding them would lose the failures they expose, but this is the boundary most likely to be misread by a consumer, so please confirm which shape you want before Priyanshu adopts it.",
+    "CARRIED FORWARD, unchanged this round: per-failure clearance and graph hashing are later assignments; the buildContext signature remains an owner-review gate with Aayush; the authoritative universe of required acceptance criteria for project-scoped coverage still comes from the approved graph and is not produced by this package; the public image-schema tightening remains a coordinated migration proposal."
+  ],
+  "remaining": [
+    "Per-failure clearance record (server-resolved, associated with the exact persisted failure/finding identity and its prior candidate/attempt) is a later assignment and was deliberately not started this round.",
+    "Context graph-hash decision is a later assignment and was not touched.",
+    "Shared interfaces remain UNREVIEWED and unadopted by Satyam, Priyanshu, Aayush, Aditya 2 and Aditya 3. Nothing here is frozen.",
+    "Auth/session skeleton remains the next separate FND-01 step; no device credential store, membership resolution or session model exists.",
+    "Execution provenance is not implemented and not simulated. Termination metadata records what the runner reported; it attests nothing.",
+    "Attempt ordinal allocation and the atomic result-application transaction are defined as pure inputs only; the server components do not exist.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema; only 0001_projects.sql exists.",
+    "Snapshot admission remains unimplemented; /v1/snapshots, /v1/events and /v1/sessions/heartbeat still answer CAPABILITY_MISSING.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store.",
+    "Root README with the exact bootstrap commands remains outside the editable paths.",
+    "Retention defaults still not proposed; infra/compose.yaml still covers only the development database.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. This tested implementation is af75b5300c707386dd51cba3029fcd7d596e7069, on top of the reviewed c3fe40df; a following report-only commit carries this report and the checkpoint. No main push, no force push, no new branch, no cross-agent merge.",
+  "nextAction": "Await Coordinator 1's review and the next bounded task. One input question needs an answer before Priyanshu adopts this: whether `incomplete` should return its real covered criteria at authority 'limited', as implemented, or return covered [] like 'none' and expose subset observations separately. Per-failure clearance and graph hashing remain queued as later assignments; no adoption, auth/session work or FND-02 until reviewed."
+}

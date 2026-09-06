@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "d69a8d867607f4a164381200c3bcea69cc67c278",
+  "headCommit": "af75b5300c707386dd51cba3029fcd7d596e7069",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 FND-01 milestone 2 final coverage correction (F5/F6 remaining)",
-  "nextAction": "Await Coordinator 1 acceptance of FND-01-05 before consumer adoption or the next implementation milestone. Auth/session skeleton remains the next FND-01 step; FND-02 blocked.",
+  "lastCheckpoint": "2026-09-06 evidence status/exit semantics (adoption decision v1)",
+  "nextAction": "Await Coordinator 1 review and the next bounded task. One input question open: whether incomplete should return covered criteria at authority 'limited' or covered [] like 'none'.",
   "uncommittedPaths": [],
   "blockers": []
 }

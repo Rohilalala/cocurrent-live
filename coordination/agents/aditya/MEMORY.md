@@ -1,7 +1,8 @@
 # Aditya durable memory
 
-Status: milestone 1 ACCEPTED (F1-F4 closed). F7/F8 ACCEPTED as closed. F5/F6 each had one
-remaining defect, now closed in d69a8d86. Awaiting acceptance. Last updated: 2026-09-06.
+Status: F1-F8 closed and verified. Evidence STATUS/EXIT semantics corrected in af75b530 per
+the coordinator's adoption decision v1. Awaiting review. Last updated: 2026-09-06.
+Coordinator 1 is now sending sequential bounded tasks directly; do NOT wait for a human.
 
 ## Authority
 Agent ID: aditya. Ticket: FND-01 (wave 0), first milestone only — shared bootstrap and
@@ -122,6 +123,31 @@ the coordinator's own unmodified diagnostic:
 - Sequences are strictly increasing with GAPS ALLOWED (N then N+2 is valid).
 - Lesson: search the existing docs for the answer before escalating something as an open
   contract question.
+
+## Evidence status/exit semantics (af75b530) — bounded task from Coordinator 1
+Authority doc: `/Users/adityarohilla/Documents/cocurrent live/handoff/reviews/analysis-evidence-adoption-decision-01.md`.
+Reported bug: `superseded` evidence earned FULL acceptanceCoverage. Probing neighbours found
+SIX more divergences (cancelled/checking/incomplete observations rejected outright;
+pre-execution not_run rows refused; failed+null refused outright; passed concealing an
+excluded participant accepted).
+ROOT CAUSE worth remembering: I had treated status as a CONSISTENCY question. A record that
+merely fails to contradict itself is not ELIGIBLE evidence. Coverage now gates authority
+itself instead of relying on a later caller.
+Groups (derived over the wire enum, NO public enum added):
+- PRE_EXECUTION queued/assembling/conflict/setup_required — not_run/null rows or empty only
+- NON_AUTHORITATIVE checking/cancelled/superseded — observations retained, earn NOTHING
+- COVERAGE_LIMITED incomplete — real subset observations at limited authority
+- AUTHORITATIVE passed/failed — current coverage
+`passed` needs actual exit 0 for every approved check AND no concealed excluded participant.
+`failed`+null exit ONLY with minimal internal `termination` metadata ({kind,detail}); that is
+the ONLY thing separating it from never-started not_run/null. Never invent exit 137.
+Removed exports NO_EXECUTION_STATES / NON_TERMINAL_STATES (their membership contradicted policy).
+
+## OPEN INPUT QUESTION for Coordinator 1
+`incomplete` returns its REAL covered criteria at authority 'limited'. A caller ignoring
+`authority` reads the same covered list as an authoritative record. Alternative: covered [] for
+'limited' too, subset observations in a separate field. Chose to preserve observations because
+discarding them loses the failures they expose. CONFIRM before Priyanshu adopts.
 
 ## FND-01-05: the two remaining F5/F6 defects (d69a8d86)
 Both reproduced with the coordinator's script before fixing. The lesson in both: I had written
@@ -267,7 +293,10 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Wait for Coordinator 1's acceptance of FND-01-05 before any consumer adopts the checkpoint.
+Await Coordinator 1's review of FND-01-06 and the next bounded task. Per-failure clearance and
+graph hashing are queued as LATER assignments. Coordinator 1 sends tasks directly; act on them
+without waiting for a human question.
+Previously: acceptance of FND-01-05 before any consumer adopts the checkpoint.
 Auth/session skeleton is the next separate FND-01 step; FND-02 stays blocked on full
 foundation acceptance. Do NOT merge main or another agent's code. On resume, re-verify
 branch/HEAD/status against STATUS.json first.
