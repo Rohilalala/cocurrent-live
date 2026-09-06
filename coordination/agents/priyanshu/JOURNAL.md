@@ -11,3 +11,12 @@ Append dated checkpoints with ticket, source commit, actual evidence, decisions 
 - Not proven: no TypeScript compiler analysis, no trusted-harness tampering case, no container or integrated runner/server run. The fixture check runs in process and is not product end-to-end evidence.
 - Next: hand the coordinator the readable/JSON report and a Git bundle of the branch; wait for review before ANA-02.
 - Push authorized and performed 2026-09-06: `agent/priyanshu/w0` -> origin, remote SHA `7060a5f0d2fa20d8570be6c77cbb43a3a66696d6` verified equal to local HEAD; `main` untouched. Upload enables review, not acceptance.
+
+## 2026-09-06 — ANA-01 correction FIX-01
+- Continued on `agent/priyanshu/w0`; no branch per correction, no reset, no history rewrite. Base unchanged `c525557a...`; tested implementation `9542388eae45906a64b15673ec832dfda1c24dd2`.
+- The coordinator's review and diagnostic files were not supplied in this clone, so the five reported assertions were reproduced independently against `9b40d1e` before fixing, then turned into owned regression tests.
+- P1: added `src/consistency.ts` (candidate-status / check-result / exit-code matrix). A pass claimed with exit 1 or no exit, and a queued candidate claiming a completed check, now verify nothing and raise an explicit blocking coverage diagnostic; incomplete or session-excluding candidates no longer verify. A failed candidate with a passed check beside a failed one still verifies that pass.
+- P2: `reconcileFindings` applies revision freshness before same-id replacement and before state transitions, so an older observation cannot replace, resolve or downgrade a newer record. Stable identifiers and legitimate progress preserved.
+- Evidence: `node --test "test/*.test.ts"` exit 0, 71 pass / 0 fail. `validate_pack.py`, `simulate_graph.py`, `git diff --check` (working tree and foundation-to-implementation) and `validate_schemas.py` all exit 0. Report JSON validated against the approved AgentReport definition. `pnpm typecheck` and all runner/Docker/server gates remain not_run for stated missing prerequisites.
+- Open contracts: Finding.sessionIds (unapproved), the five-layer CheckExecutionEvidence proposal including expected identity inputs and attempt/coverage identity, a same-revision observation ordering token, and FND-01 workspace wiring.
+- Next: wait for coordinator review; do not start ANA-02.
