@@ -42,6 +42,10 @@ export const BASELINE_FILES = Object.freeze({
   'src/gamma.ts': 'export const gamma = "base";\n',
   'src/delta.ts': 'export const delta = "base";\n',
   'src/removed.ts': 'export const removed = "base";\n',
+  // Unchanged, sorts after every changed src/ path, and is far larger than the
+  // small overlay budgets used in the R3 regressions. It must contribute zero
+  // overlay bytes, so it can never exhaust a budget it does not belong to.
+  'src/zeta-large.ts': `export const zeta = "${'z'.repeat(4000)}";\n`,
   'docs/note.md': '# note\n\nbase\n',
   'scripts/run.sh': '#!/bin/sh\necho base\n',
   '.gitignore': 'node_modules/\n.env\nbuild/\n',

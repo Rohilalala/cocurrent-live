@@ -10,6 +10,6 @@ PY=${1:-"$ROOT/.venv-planning/bin/python"}
 OUT="${TMPDIR:-/tmp}/cocurrent-cmp01-out"
 
 cd "$ROOT"
-node --test apps/companion/proof/test/capture.test.mjs
+node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs
 "$PY" apps/companion/proof/validate_snapshot.py \
   "$OUT/session.a.snapshot.json" "$OUT/session.b.snapshot.json"

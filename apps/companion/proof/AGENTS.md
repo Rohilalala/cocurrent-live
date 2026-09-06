@@ -7,7 +7,7 @@ Aditya Jee. Read the root AGENTS.md, docs/SNAPSHOTS.md and docs/REPOSITORY-MAP.m
 
 # Run / test
 From repository root:
-`node --test apps/companion/proof/test/capture.test.mjs`
+`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs`
 `.venv-planning/bin/python apps/companion/proof/validate_snapshot.py "$TMPDIR/cocurrent-cmp01-out"/session.a.snapshot.json "$TMPDIR/cocurrent-cmp01-out"/session.b.snapshot.json`
 Both together: `apps/companion/proof/run-proof.sh`
 The tests must run before the validator; the tests emit the snapshots the validator reads.
@@ -22,6 +22,10 @@ array with a sanitized environment and a 20s timeout; a GitError message carries
 workspace belong to Aditya's FND-01. Do not add one. Do not point these fixtures at a real checkout.
 Never use `git status` in capture code; it refreshes and rewrites the participant index, which breaks
 the preservation gate. Chokidar timing, upload transport and reconnect are NOT covered here.
+Two skip classes are NOT interchangeable: `limitations` are deterministic policy refusals and leave the
+capture eligible; `refusals` mean the saved state is unknown and make it ineligible. Never downgrade a
+refusal to a limitation to make a capture look complete. `lib/faults.mjs` patches builtin `fs` and is
+test-only; never import it from capture code.
 
 # Last updated
 2026-09-06

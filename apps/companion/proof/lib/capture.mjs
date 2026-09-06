@@ -5,17 +5,39 @@
 // committed on a descendant branch is part of the saved state and must appear,
 // and a committed change that was later undone in the saved file must NOT
 // appear, because the saved bytes equal B again.
+//
+// Two classes of skipped path are reported separately, because they mean very
+// different things:
+//   limitations - deterministic policy refusals (binary, oversize, symlink,
+//                 submodule, excluded). We know exactly what was skipped and
+//                 why, so the capture is still complete and eligible.
+//   refusals    - we could NOT determine the saved state (a symlinked or
+//                 unreadable ancestor, an I/O or permission error, a file that
+//                 changed under us). The capture is incomplete and ineligible;
+//                 buildSnapshot refuses to turn it into a wire snapshot.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxFileBytes: 1024 * 1024, // docs/SNAPSHOTS.md pilot rule: refuse >1MB files
-  maxOverlayBytes: 20 * 1024 * 1024, // default overlay cap
+  maxOverlayBytes: 20 * 1024 * 1024, // default cap on INCLUDED changed bytes
   binarySniffBytes: 8000,
   readRetries: 3,
 });
+
+// Deterministic policy refusals: reported, but the capture stays usable.
+export const LIMITATION_REASONS = Object.freeze([
+  'baseline_symlink', 'binary', 'excluded_path', 'file_too_large', 'submodule', 'symlink',
+]);
+
+// Safety refusals: the saved state could not be determined at all.
+export const REFUSAL_REASONS = Object.freeze([
+  'ancestor_not_directory', 'ancestor_symlink', 'changed_during_capture',
+  'directory_replaces_file', 'io_error', 'not_a_regular_file', 'permission_denied',
+  'read_error', 'unsafe_path',
+]);
 
 // Never captured, even if a lead's allowlist forgot them.
 const EXCLUDED_SEGMENTS = new Set(['.git', 'node_modules', '.cocurrent-local', 'dist', 'coverage']);
@@ -33,6 +55,15 @@ export class OverlayCapError extends Error {
     super(message);
     this.name = 'OverlayCapError';
     this.code = 'overlay_cap_exceeded';
+  }
+}
+
+export class IneligibleOverlayError extends Error {
+  constructor(refusals) {
+    super(`overlay is ineligible for a wire snapshot: ${refusals.map((r) => `${r.path} (${r.reason})`).join(', ')}`);
+    this.name = 'IneligibleOverlayError';
+    this.code = 'overlay_ineligible';
+    this.refusals = refusals;
   }
 }
 
@@ -81,8 +112,22 @@ function isExcluded(p) {
   return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
 }
 
-function diskMode(stat) {
-  return (stat.mode & 0o111) !== 0 ? '100755' : '100644';
+/**
+ * Classify a filesystem error. Only ENOENT is verified absence; everything else
+ * means we do not know what is there, so it must never become a deletion.
+ */
+function errorReason(error) {
+  switch (error.code) {
+    case 'EACCES':
+    case 'EPERM':
+      return 'permission_denied';
+    case 'ELOOP':
+      return 'ancestor_symlink';
+    case 'ENOTDIR':
+      return 'ancestor_not_directory';
+    default:
+      return 'io_error';
+  }
 }
 
 function looksBinary(buffer, sniffBytes) {
@@ -114,25 +159,109 @@ function baselineBlobDigest(root, oid) {
   return { sha256: sha256Hex(bytes), size: bytes.length };
 }
 
-/**
- * Read a file and confirm it did not change underneath us. docs/SNAPSHOTS.md
- * requires verifying size/mtime before and after the read and retrying.
- */
-function readStable(absolute, retries) {
-  for (let attempt = 0; attempt <= retries; attempt += 1) {
-    const before = lstatSync(absolute);
-    const bytes = readFileSync(absolute);
-    const after = lstatSync(absolute);
-    if (before.size === after.size && before.mtimeMs === after.mtimeMs && bytes.length === after.size) {
-      return { bytes, stat: after };
-    }
+/** lstat one ancestor directory. Never follows a symlink. */
+function classifyDirectory(root, relDir) {
+  try {
+    const stat = lstatSync(path.join(root, relDir));
+    if (stat.isSymbolicLink()) return { kind: 'refused', reason: 'ancestor_symlink' };
+    if (!stat.isDirectory()) return { kind: 'refused', reason: 'ancestor_not_directory' };
+    return { kind: 'ok', dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    // A genuinely missing ancestor means the whole subtree is absent, which is
+    // a real deletion. Anything else is an unknown, not an absence.
+    if (error.code === 'ENOENT') return { kind: 'absent' };
+    return { kind: 'refused', reason: errorReason(error) };
   }
-  return null; // unstable during capture; caller reschedules
+}
+
+/**
+ * Walk every ancestor directory of `relPath`, memoized per directory.
+ * A refused ancestor must stop the descendant becoming either an upsert or a
+ * deletion: we cannot see what is really underneath it.
+ */
+function classifyAncestors(root, relPath, cache) {
+  const parts = relPath.split('/');
+  parts.pop();
+  const chain = [];
+  let prefix = '';
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    let entry = cache.get(prefix);
+    if (entry === undefined) {
+      entry = classifyDirectory(root, prefix);
+      cache.set(prefix, entry);
+    }
+    if (entry.kind !== 'ok') return { kind: entry.kind, reason: entry.reason, at: prefix };
+    chain.push({ prefix, dev: entry.dev, ino: entry.ino });
+  }
+  return { kind: 'ok', chain };
+}
+
+/**
+ * Read a regular file through a descriptor opened with O_NOFOLLOW.
+ *
+ * The bytes come from the descriptor that fstat validated, not from a pathname
+ * resolved a second time, so a leaf swapped for a symlink after the lstat check
+ * cannot be read. The ancestor chain is re-verified by dev/ino after the read.
+ *
+ * REMAINING LIMITATION: Node exposes no portable openat/O_RESOLVE_BENEATH, so a
+ * directory swapped between the ancestor check and the open is still a window.
+ * It is narrowed by the post-read dev/ino re-check, not eliminated. A capture in
+ * that window is classified changed_during_capture, never emitted as source.
+ */
+function readRegularFile(root, relPath, limits, ancestorChain) {
+  let fd;
+  try {
+    fd = openSync(path.join(root, relPath), constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (error.code === 'ELOOP' || error.code === 'EMLINK') return { refused: 'symlink' };
+    if (error.code === 'ENOENT') return { refused: 'changed_during_capture' };
+    if (error.code === 'EISDIR') return { refused: 'directory_replaces_file' };
+    return { refused: errorReason(error) };
+  }
+  try {
+    const before = fstatSync(fd);
+    if (!before.isFile()) return { refused: 'not_a_regular_file' };
+    if (before.size > limits.maxFileBytes) return { refused: 'file_too_large' };
+
+    // Bounded read: never allocate past the per-file limit, even if the file
+    // grows between fstat and the read. One extra byte detects that growth.
+    const capacity = Math.min(before.size, limits.maxFileBytes) + 1;
+    const buffer = Buffer.allocUnsafe(capacity);
+    let read = 0;
+    while (read < capacity) {
+      const n = readSync(fd, buffer, read, capacity - read, read);
+      if (n === 0) break;
+      read += n;
+    }
+    if (read > limits.maxFileBytes) return { refused: 'file_too_large' };
+
+    const after = fstatSync(fd);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || read !== after.size) {
+      return { refused: 'changed_during_capture' };
+    }
+    for (const ancestor of ancestorChain) {
+      try {
+        const stat = lstatSync(path.join(root, ancestor.prefix));
+        if (stat.isSymbolicLink() || stat.dev !== ancestor.dev || stat.ino !== ancestor.ino) {
+          return { refused: 'changed_during_capture' };
+        }
+      } catch {
+        return { refused: 'changed_during_capture' };
+      }
+    }
+    return { bytes: buffer.subarray(0, read), stat: after };
+  } catch (error) {
+    return { refused: error.code === 'EACCES' || error.code === 'EPERM' ? 'permission_denied' : 'read_error' };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**
  * Capture the complete saved overlay of `root` relative to `baseCommit`.
- * Performs read-only Git plumbing: never touches HEAD, refs, the index or files.
+ * Performs read-only Git plumbing and read-only filesystem access: never
+ * touches HEAD, refs, the index or files.
  */
 export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
   const resolvedBase = gitText(root, ['rev-parse', `${baseCommit}^{commit}`]);
@@ -153,85 +282,110 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
   const candidates = new Set([...baseline.keys(), ...tracked, ...others]);
 
   const files = [];
-  const unsupported = [];
-  const excluded = [];
-  const unstable = [];
+  const limitations = [];
+  const refusals = [];
+  const ancestorCache = new Map();
   let overlayBytes = 0;
 
-  const note = (list, p, reason) => list.push({ path: p, reason });
+  const limit = (p, reason) => limitations.push({ path: p, reason });
+  const refuse = (p, reason) => refusals.push({ path: p, reason });
 
   for (const relPath of [...candidates].sort()) {
     if (!isSafeRepoPath(relPath)) {
-      note(unsupported, relPath, 'unsafe_path');
+      refuse(relPath, 'unsafe_path');
       continue;
     }
     if (isExcluded(relPath)) {
-      note(excluded, relPath, 'excluded_path');
+      limit(relPath, 'excluded_path');
       continue;
     }
 
     const base = baseline.get(relPath);
     if (base && base.mode === '160000') {
-      note(unsupported, relPath, 'submodule');
+      limit(relPath, 'submodule');
       continue;
     }
     if (base && base.mode === '120000') {
-      note(unsupported, relPath, 'baseline_symlink');
+      limit(relPath, 'baseline_symlink');
       continue;
     }
 
-    let stat = null;
-    try {
-      stat = lstatSync(path.join(root, relPath));
-    } catch {
-      stat = null; // absent on disk
+    // R1: a symlinked or unreadable ancestor must block BOTH an upsert and a
+    // deletion. Neither the bytes nor the absence below it can be trusted.
+    const ancestors = classifyAncestors(root, relPath, ancestorCache);
+    if (ancestors.kind === 'refused') {
+      refuse(relPath, ancestors.reason);
+      continue;
     }
 
-    if (stat === null) {
+    let leaf = null;
+    if (ancestors.kind === 'ok') {
+      try {
+        leaf = lstatSync(path.join(root, relPath));
+      } catch (error) {
+        // R2: only ENOENT is verified absence. Everything else is unknown and
+        // must never be published as a deletion.
+        if (error.code !== 'ENOENT') {
+          refuse(relPath, errorReason(error));
+          continue;
+        }
+      }
+    }
+    // ancestors.kind === 'absent' leaves leaf null: the subtree really is gone.
+
+    if (leaf === null) {
       if (base) {
-        // Present in B, absent from the saved state: an explicit deletion.
         files.push({ path: relPath, operation: 'delete', sha256: null, size: 0, mode: base.mode });
       }
       continue;
     }
 
-    if (stat.isSymbolicLink()) {
-      note(unsupported, relPath, 'symlink');
+    if (leaf.isSymbolicLink()) {
+      limit(relPath, 'symlink');
       continue;
     }
-    if (stat.isDirectory()) {
-      note(unsupported, relPath, 'directory_replaces_file');
+    if (leaf.isDirectory()) {
+      refuse(relPath, 'directory_replaces_file');
       continue;
     }
-    if (!stat.isFile()) {
-      note(unsupported, relPath, 'not_a_regular_file');
+    if (!leaf.isFile()) {
+      refuse(relPath, 'not_a_regular_file');
       continue;
     }
-    if (stat.size > limits.maxFileBytes) {
-      note(unsupported, relPath, 'file_too_large');
+    if (leaf.size > limits.maxFileBytes) {
+      limit(relPath, 'file_too_large');
       continue;
-    }
-    if (overlayBytes + stat.size > limits.maxOverlayBytes) {
-      throw new OverlayCapError(`overlay exceeds ${limits.maxOverlayBytes} bytes at ${relPath}`);
     }
 
-    const read = readStable(path.join(root, relPath), limits.readRetries);
+    let read = null;
+    let lastRefusal = null;
+    for (let attempt = 0; attempt <= limits.readRetries; attempt += 1) {
+      const outcome = readRegularFile(root, relPath, limits, ancestors.chain);
+      if (outcome.bytes !== undefined) {
+        read = outcome;
+        break;
+      }
+      lastRefusal = outcome.refused;
+      // Only a transient change is worth retrying; a policy or safety refusal
+      // will not resolve itself.
+      if (outcome.refused !== 'changed_during_capture') break;
+    }
     if (read === null) {
-      note(unstable, relPath, 'changed_during_capture');
+      if (LIMITATION_REASONS.includes(lastRefusal)) limit(relPath, lastRefusal);
+      else refuse(relPath, lastRefusal ?? 'read_error');
       continue;
     }
+
     if (looksBinary(read.bytes, limits.binarySniffBytes)) {
-      note(unsupported, relPath, 'binary');
-      continue;
-    }
-    if (read.bytes.length > limits.maxFileBytes) {
-      note(unsupported, relPath, 'file_too_large');
+      limit(relPath, 'binary');
       continue;
     }
 
     const digest = sha256Hex(read.bytes);
-    const mode = diskMode(read.stat);
+    const mode = (read.stat.mode & 0o111) !== 0 ? '100755' : '100644';
 
+    // R3: compare against B BEFORE charging the overlay budget. An unchanged
+    // file contributes zero changed bytes no matter how large it is.
     if (base && base.type === 'blob') {
       const baseBlob = baselineBlobDigest(root, base.oid);
       if (baseBlob.sha256 === digest && base.mode === mode) {
@@ -239,39 +393,69 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
       }
     }
 
+    if (overlayBytes + read.bytes.length > limits.maxOverlayBytes) {
+      throw new OverlayCapError(
+        `included changed bytes exceed ${limits.maxOverlayBytes} at ${relPath}`,
+      );
+    }
     overlayBytes += read.bytes.length;
     files.push({ path: relPath, operation: 'upsert', sha256: digest, size: read.bytes.length, mode });
   }
 
-  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const bySortedPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : (a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0));
+  files.sort(bySortedPath);
+  limitations.sort(bySortedPath);
+  refusals.sort(bySortedPath);
+
+  // Check the ACTUAL included total, not just the running counter.
+  const includedBytes = files.reduce((sum, f) => sum + (f.operation === 'upsert' ? f.size : 0), 0);
+  if (includedBytes !== overlayBytes) {
+    throw new Error(`internal overlay accounting mismatch: ${includedBytes} != ${overlayBytes}`);
+  }
+  if (includedBytes > limits.maxOverlayBytes) {
+    throw new OverlayCapError(`included changed bytes ${includedBytes} exceed ${limits.maxOverlayBytes}`);
+  }
+
+  const complete = refusals.length === 0;
   return {
     baseCommit: resolvedBase,
     files,
-    unsupported,
-    excluded,
-    unstable,
-    overlayBytes,
-    complete: unstable.length === 0,
+    limitations,
+    refusals,
+    overlayBytes: includedBytes,
+    complete,
+    eligible: complete,
   };
 }
 
 /**
  * Build the wire Snapshot for specs/protocol.schema.json#/$defs/Snapshot.
  * manifestHash is the SHA-256 of the canonical snapshot with manifestHash removed.
+ *
+ * Refuses an ineligible overlay outright, so a capture that could not determine
+ * the saved state can never be presented as a complete wire snapshot. The
+ * snapshot carries no limitations field: there is no approved schema for one
+ * (see the CMP-01 contract request), so nothing is invented here.
  */
 export function buildSnapshot({
-  projectId, sessionId, epochId, baseCommit, sequence, specRevision, intentRevision, files,
+  projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay,
 }) {
+  if (!overlay || !Array.isArray(overlay.files)) {
+    throw new TypeError('buildSnapshot requires an overlay from captureOverlay');
+  }
+  if (!overlay.eligible) {
+    throw new IneligibleOverlayError(overlay.refusals ?? []);
+  }
   const body = {
     protocolVersion: '0.2.0',
     projectId,
     sessionId,
     epochId,
-    baseCommit,
+    baseCommit: overlay.baseCommit,
     sequence,
     specRevision,
     intentRevision,
-    files,
+    files: overlay.files,
   };
   const manifestHash = sha256Hex(Buffer.from(canonicalJson(body), 'utf8'));
   return { ...body, manifestHash };

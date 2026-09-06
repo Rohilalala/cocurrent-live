@@ -18,8 +18,33 @@ network, no native client. It is not product end-to-end evidence.
 | Baseline-tracked excluded paths (`.env.local`, `dist/`) are refused even though `.gitignore` cannot help | `lib/capture.mjs` |
 | Manifest paths are safe, normalized POSIX, sorted and unique | `lib/capture.mjs` |
 | `manifestHash` is the SHA-256 of the canonical snapshot excluding `manifestHash` itself | `lib/capture.mjs` |
-| Capture leaves HEAD, refs, index bytes and working files byte-identical | `lib/preserve.mjs` |
+| Capture leaves HEAD, refs, index bytes and working files byte-identical, including when a capture hits an injected fault | `lib/preserve.mjs` |
+| A symlinked ancestor is refused: no descendant is read, and none becomes an upsert or a deletion | `lib/capture.mjs` |
+| Reads go through an `O_NOFOLLOW` descriptor that `fstat` validated, not a re-resolved pathname | `lib/capture.mjs` |
+| Only `ENOENT` is a deletion; `EIO`/`EACCES` refuse and mark the capture ineligible | `lib/capture.mjs` |
+| The overlay budget charges only included changed bytes, so an unchanged file costs nothing | `lib/capture.mjs` |
+| An ineligible overlay cannot be turned into a wire snapshot at all | `lib/capture.mjs` |
 | Output validates against `specs/protocol.schema.json#/$defs/Snapshot`, with a negative control | `validate_snapshot.py` |
+
+## Two skip classes, deliberately not interchangeable
+
+`limitations` are deterministic policy refusals — binary, oversize, leaf symlink, submodule, excluded
+build artefacts. We know exactly what was skipped and why, so the capture stays complete and eligible;
+an excluded `dist/` must not condemn an otherwise usable project.
+
+`refusals` mean the saved state could not be determined at all — a symlinked or unreadable ancestor, an
+I/O or permission error, a file that changed under us. They make the capture incomplete and ineligible,
+and `buildSnapshot` throws rather than emitting a wire snapshot. Refused required source must never
+become an unqualified green result.
+
+## Known remaining race
+
+Reads use `openSync(..., O_RDONLY | O_NOFOLLOW)` and take their bytes from the descriptor that `fstat`
+validated, so a leaf swapped for a symlink after the check cannot be read. The ancestor chain is
+re-verified by `dev`/`ino` after the read. Node exposes no portable `openat`/`O_RESOLVE_BENEATH`, so a
+*directory* swapped between the ancestor check and the open remains a narrowed, not eliminated, window;
+a capture caught in it is classified `changed_during_capture` and is never emitted as source. Fully
+race-safe during-read resource enforcement is still outstanding.
 
 ## What this does NOT prove
 
