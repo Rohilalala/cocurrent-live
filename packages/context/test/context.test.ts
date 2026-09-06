@@ -29,7 +29,12 @@ import {
   validateProposal,
 } from '../src/index.ts';
 import type { ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.ts';
-import { GraphIdentityError, referenceGraphIdentity } from './graph-hash-reference.ts';
+import {
+  GraphIdentityError,
+  referenceCanonicalJson,
+  referenceGraphIdentity,
+  referenceGraphPreImage,
+} from './graph-hash-reference.ts';
 
 const ROOT = join(import.meta.dirname, '../../..');
 
@@ -1478,7 +1483,12 @@ const COMPAT = readJson('fixtures/graphs/interface-compat.json') as {
   rows: CompatRow[];
   graphIdentity: {
     status: string;
-    vectors: { graph: string; sha256: string; preImageBytes: number }[];
+    vectors: {
+      graph: string;
+      sha256: string;
+      preImageBytes: number;
+      wrongOrderingControl?: { sha256: string; method: string; note: string };
+    }[];
   };
 };
 
@@ -1578,12 +1588,17 @@ test('the populated vector actually exercises the metadata and Unicode rules', (
   }
   assert.ok(graph.openQuestions.some((question) => question.blocking));
   assert.ok(graph.assumptions.every((assumption) => assumption.requiresLeadReview === true));
-  const tags = graph.nodes.flatMap((node) => node.tags);
-  assert.ok(tags.includes('\u{1F600}'), 'astral tag present');
-  assert.ok(tags.includes('\uFFFD'), 'replacement-character tag present');
-  // U+FFFD sorts before U+1F600 by code point; a UTF-16 default sort would not
-  // be reliable here, which is why the decision names code-point order.
+  // Both characters must sit in the SAME set-semantic array, or the per-array
+  // comparator is never asked to compare them (finding H1).
+  const together = graph.nodes.find(
+    (node) => node.tags.includes('\u{1F600}') && node.tags.includes('\uFFFD'),
+  );
+  assert.ok(together, 'one node must carry both U+1F600 and U+FFFD in its tags');
+  assert.equal(together.id, 'req.export');
+  // U+FFFD sorts before U+1F600 by code point and after it by UTF-16 code unit,
+  // which is exactly the discrimination the decision's ordering rule needs.
   assert.ok('\uFFFD'.codePointAt(0)! < '\u{1F600}'.codePointAt(0)!);
+  assert.deepEqual(['\u{1F600}', '\uFFFD'].sort(), ['\u{1F600}', '\uFFFD'], 'default sort disagrees');
   assert.ok(graph.nodes.some((node) => node.paths.length >= 2 && node.sourceRefs.length >= 2));
   assert.ok(graph.edges.some((edge) => edge.sourceRefs.length >= 2));
   // Synthetic: no human approved it and its sources are not real documents.
@@ -1616,6 +1631,38 @@ test('full re-normalization is order independent across every declared set array
     assert.equal(identity.sha256, vector.sha256, `${vector.graph} survives a full reordering`);
     assert.equal(identity.preImageBytes, vector.preImageBytes);
   }
+});
+
+test('a wrong (UTF-16) tag ordering changes the digest', () => {
+  const vector = IDENTITY.vectors.find((candidate) => candidate.graph.endsWith('hash-vector-populated.json'));
+  assert.ok(vector?.wrongOrderingControl, 'the wrong-ordering control must be recorded');
+  const graph = readJson(vector.graph) as RequirementsGraph;
+
+  // Both characters live in one node's tags, so the per-array comparator is
+  // actually asked to compare them (finding H1: with them in separate arrays a
+  // broken comparator produced the same golden digest).
+  const node = graph.nodes.find((candidate) => candidate.id === 'req.export');
+  assert.ok(node?.tags.includes('\u{1F600}') && node.tags.includes('\uFFFD'));
+
+  const correct = referenceGraphIdentity(graph as never);
+  assert.equal(correct.sha256, vector.sha256);
+
+  // Substitute the wrong ordering INTO already-normalized content and encode it
+  // without re-running the normalizer, so the digest reflects that ordering.
+  const preImage = referenceGraphPreImage(graph as never) as { nodes: { tags: string[] }[] };
+  for (const entry of preImage.nodes) entry.tags = [...entry.tags].sort();
+  const wrongDigest = createHash('sha256')
+    .update(referenceCanonicalJson(preImage), 'utf8')
+    .digest('hex');
+  assert.notEqual(wrongDigest, correct.sha256, 'a UTF-16 ordering must not reproduce the golden digest');
+  assert.equal(wrongDigest, vector.wrongOrderingControl.sha256);
+
+  // The same array reversed in the source graph still normalizes to the golden
+  // digest, so the control discriminates ordering rather than input order.
+  const reversed = structuredClone(graph);
+  const reversedNode = reversed.nodes.find((candidate) => candidate.id === 'req.export');
+  reversedNode?.tags.reverse();
+  assert.equal(referenceGraphIdentity(reversed as never).sha256, vector.sha256);
 });
 
 test('duplicates and malformed strings are refused, never repaired into the original digest', () => {
@@ -1652,7 +1699,7 @@ test('duplicates and malformed strings are refused, never repaired into the orig
   // These are INPUT REFUSAL controls, not content-identity controls: a refused
   // graph has no digest at all, so it can never collide with the vector.
   const clean = referenceGraphIdentity(base as never);
-  assert.equal(clean.sha256, '3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d');
+  assert.equal(clean.sha256, '103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b');
 });
 
 test('every real content edit changes the digest', () => {

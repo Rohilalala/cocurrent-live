@@ -320,7 +320,11 @@ copied, never mutated, and nothing is trimmed, case-folded, Unicode-normalized
 or rewritten.
 
 Conformance vectors live in `fixtures/graphs/interface-compat.json`, with the
-graphs in `fixtures/graphs/`. The reference implementation is
+graphs in `fixtures/graphs/`. The populated vector carries both `U+FFFD` and
+`U+1F600` in **one** node's tags, so a wrong (UTF-16 code-unit) comparator
+produces a different digest; a recorded wrong-ordering control asserts that.
+With those characters in separate arrays the golden digest could not
+discriminate the ordering at all. The reference implementation is
 `packages/context/test/graph-hash-reference.ts` — **test only**, self-contained,
 and not for product consumption: the production helper and the shared
 canonicalizer belong to `@cocurrent/contracts`.

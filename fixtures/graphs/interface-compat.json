@@ -189,10 +189,15 @@
       },
       {
         "graph": "fixtures/graphs/hash-vector-populated.json",
-        "preImageBytes": 6765,
-        "sha256": "3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d",
-        "covers": "Three sources, multi-entry node paths/tags/sourceRefs, multi-entry edge sourceRefs, two retiredIds, two openQuestions (one blocking) and two assumptions, each with two or more affectedIds, and discriminating Unicode tags U+FFFD and U+1F600.",
-        "independentlyReproduced": "Test-only reference helper and an independent Python normalizer produced the same byte length and digest."
+        "preImageBytes": 6771,
+        "sha256": "103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b",
+        "covers": "Three sources, multi-entry node paths/tags/sourceRefs, multi-entry edge sourceRefs, two retiredIds, two openQuestions (one blocking) and two assumptions, each with two or more affectedIds, and the discriminating tags U+FFFD and U+1F600 in the SAME node tag array (req.export), so a wrong comparator actually changes the digest.",
+        "independentlyReproduced": "Test-only reference helper and an independent Python normalizer produced the same byte length and digest.",
+        "wrongOrderingControl": {
+          "method": "Take the correctly normalized pre-image, re-sort each node's tags with JavaScript default .sort() (UTF-16 code units), canonical-encode without re-running the normalizer.",
+          "sha256": "1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f",
+          "note": "Before the H1 correction U+FFFD and U+1F600 sat in different node tag arrays, so this wrong-ordering control produced 3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d, identical to the then-correct vector: the golden test could not have caught a broken comparator. With both characters in one array the two digests differ."
+        }
       }
     ],
     "productionHelperRecommendation": {
