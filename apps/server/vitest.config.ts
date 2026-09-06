@@ -15,6 +15,10 @@ export default defineConfig({
           include: ["test/**/*.integration.ts"],
           environment: "node",
           testTimeout: 30_000,
+          // One database serves every integration file, and these suites reset
+          // the schema and apply migrations. Running the files concurrently let
+          // one drop the tables another was mid-way through using.
+          fileParallelism: false,
         },
       },
     ],

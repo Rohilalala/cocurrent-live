@@ -224,6 +224,12 @@ function shipped(): Array<{ filename: string; sql: string }> {
   return readMigrations().map((m) => ({ filename: m.filename, sql: m.sql }));
 }
 
+/** The next free version after the shipped head, zero-padded. */
+function nextVersion(): string {
+  const head = readMigrations().at(-1)?.version ?? "0000";
+  return String(Number(head) + 1).padStart(4, "0");
+}
+
 /** A temp directory holding the given migration files. */
 function fixture(files: Array<{ filename: string; sql: string }>): string {
   const dir = mkdtempSync(join(tmpdir(), "cocurrent-hist-"));
@@ -287,7 +293,9 @@ describe.runIf(DATABASE_URL !== "")("append-only history enforcement", () => {
     const client = await pool.connect();
     try {
       const applied = await readAppliedMigrations(client);
-      expect(applied.map((a) => a.version)).toEqual(["0001"]);
+      // The shipped set grows as migrations are appended; assert against it
+      // rather than against a version number frozen when 0001 was the only file.
+      expect(applied.map((a) => a.version)).toEqual(readMigrations().map((m) => m.version));
     } finally {
       client.release();
     }
@@ -299,12 +307,17 @@ describe.runIf(DATABASE_URL !== "")("append-only history enforcement", () => {
   });
 
   it("rolls back a failed append and leaves the ledger untouched", async () => {
-    const dir = fixture([...shipped(), { filename: "0002_broken.sql", sql: "CREATE TABLE ;" }]);
+    const dir = fixture([
+      ...shipped(),
+      { filename: `${nextVersion()}_broken.sql`, sql: "CREATE TABLE ;" },
+    ]);
     await expect(migrate(pool, dir)).rejects.toThrow();
     const client = await pool.connect();
     try {
       const applied = await readAppliedMigrations(client);
-      expect(applied.map((a) => a.version)).toEqual(["0001"]);
+      // The shipped set grows as migrations are appended; assert against it
+      // rather than against a version number frozen when 0001 was the only file.
+      expect(applied.map((a) => a.version)).toEqual(readMigrations().map((m) => m.version));
     } finally {
       client.release();
     }
@@ -315,13 +328,16 @@ describe.runIf(DATABASE_URL !== "")("append-only history enforcement", () => {
   });
 
   it("still accepts a genuine later append", async () => {
+    // Numbered past the shipped head, so appending a real migration never
+    // collides with this fixture.
+    const appended = `${nextVersion()}_appended.sql`;
     const dir = fixture([
       ...shipped(),
-      { filename: "0002_appended.sql", sql: "CREATE TABLE appended (id TEXT PRIMARY KEY);" },
+      { filename: appended, sql: "CREATE TABLE appended (id TEXT PRIMARY KEY);" },
     ]);
     const result = await migrate(pool, dir);
-    expect(result.applied).toEqual(["0002_appended.sql"]);
-    expect(result.alreadyApplied).toEqual(["0001_projects.sql"]);
+    expect(result.applied).toEqual([appended]);
+    expect(result.alreadyApplied).toEqual(shipped().map((m) => m.filename));
 
     const rerun = await migrate(pool, dir);
     expect(rerun.applied).toEqual([]);
