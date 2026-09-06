@@ -1,0 +1,142 @@
+// Synthetic fixture repository: baseline B plus two linked worktrees.
+// Nothing here touches the developing agents' real checkouts.
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const FIXTURE_ENV = {
+  PATH: process.env.PATH ?? '/usr/bin:/bin',
+  HOME: process.env.HOME ?? '/nonexistent',
+  LANG: 'C',
+  LC_ALL: 'C',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_AUTHOR_NAME: 'Synthetic Fixture',
+  GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+  GIT_COMMITTER_NAME: 'Synthetic Fixture',
+  GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+  GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+  GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+};
+
+function git(cwd, args) {
+  return execFileSync('git', args, {
+    cwd, env: FIXTURE_ENV, timeout: 20_000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function write(root, relPath, contents, { executable = false } = {}) {
+  const absolute = path.join(root, relPath);
+  mkdirSync(path.dirname(absolute), { recursive: true });
+  writeFileSync(absolute, contents);
+  if (executable) chmodSync(absolute, 0o755);
+  return absolute;
+}
+
+/** Baseline file set of B. Kept small and entirely textual. */
+export const BASELINE_FILES = Object.freeze({
+  'src/alpha.ts': 'export const alpha = "base";\n',
+  'src/beta.ts': 'export const beta = "base";\n',
+  'src/gamma.ts': 'export const gamma = "base";\n',
+  'src/delta.ts': 'export const delta = "base";\n',
+  'src/removed.ts': 'export const removed = "base";\n',
+  'docs/note.md': '# note\n\nbase\n',
+  'scripts/run.sh': '#!/bin/sh\necho base\n',
+  '.gitignore': 'node_modules/\n.env\nbuild/\n',
+  // Tracked-in-B paths that the hard exclusion filter must still refuse, even
+  // though .gitignore cannot help once a path is already tracked.
+  '.env.local': 'TRACKED_SECRET_LOOKING_VALUE=base\n',
+  'dist/generated.js': 'module.exports = "base";\n',
+  // Deliberately NOT excluded: .env.example is an allowed committed template.
+  '.env.example': 'SECRET_LOOKING_VALUE=\n',
+});
+
+/**
+ * Create a primary clone at B with two linked worktrees.
+ * @returns {{scratch:string, primary:string, baseCommit:string, worktrees:{a:string,b:string}}}
+ */
+export function createFixture() {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'cocurrent-cmp01-'));
+  const primary = path.join(scratch, 'primary');
+  mkdirSync(primary);
+  git(primary, ['init', '-q', '-b', 'main']);
+  git(primary, ['config', 'user.name', 'Synthetic Fixture']);
+  git(primary, ['config', 'user.email', 'fixture@example.invalid']);
+  for (const [relPath, contents] of Object.entries(BASELINE_FILES)) {
+    write(primary, relPath, contents, { executable: false });
+  }
+  git(primary, ['add', '-A']);
+  git(primary, ['commit', '-q', '-m', 'Synthetic baseline B']);
+  const baseCommit = git(primary, ['rev-parse', 'HEAD']);
+
+  const a = path.join(scratch, 'wt-a');
+  const b = path.join(scratch, 'wt-b');
+  git(primary, ['worktree', 'add', '-q', a, '-b', 'session/a', baseCommit]);
+  git(primary, ['worktree', 'add', '-q', b, '-b', 'session/b', baseCommit]);
+
+  return { scratch, primary, baseCommit, worktrees: { a, b } };
+}
+
+/**
+ * Apply the CMP-01 case matrix to worktree A.
+ * Each mutation is a deliberate fixture edit made BEFORE the preservation
+ * baseline is taken, never during capture.
+ */
+export function applyWorktreeACases(root) {
+  // 1. Committed descendant change: must appear in the overlay even though
+  //    `git diff HEAD` would be silent about it.
+  write(root, 'src/alpha.ts', 'export const alpha = "committed-descendant";\n');
+  // 6a. Committed deletion.
+  git(root, ['rm', '-q', 'src/removed.ts']);
+  // 2. Committed change that is later undone in the saved file.
+  write(root, 'src/beta.ts', 'export const beta = "committed-then-undone";\n');
+  git(root, ['add', 'src/alpha.ts', 'src/beta.ts']);
+  git(root, ['commit', '-q', '-m', 'Descendant commit on session/a']);
+  write(root, 'src/beta.ts', BASELINE_FILES['src/beta.ts']); // restored to B's exact bytes
+
+  // 3. Unstaged modification.
+  write(root, 'src/gamma.ts', 'export const gamma = "unstaged";\n');
+  // 4. Staged (index) modification.
+  write(root, 'src/delta.ts', 'export const delta = "staged";\n');
+  git(root, ['add', 'src/delta.ts']);
+  // 5. New untracked text file.
+  write(root, 'src/new-file.ts', 'export const created = true;\n');
+  // 6b. Working-tree deletion, not staged.
+  rmSync(path.join(root, 'docs/note.md'));
+  // 7. Executable-mode-only change; bytes identical to B.
+  chmodSync(path.join(root, 'scripts/run.sh'), 0o755);
+  // 8. Unsupported: symlink.
+  symlinkSync('src/alpha.ts', path.join(root, 'src/link.ts'));
+  // 9. Unsupported: oversized file (2MB of text).
+  write(root, 'src/big.txt', 'x'.repeat(2 * 1024 * 1024));
+  // 10. Unsupported: binary content.
+  writeFileSync(path.join(root, 'src/blob.bin'), Buffer.from([0x41, 0x00, 0x42, 0x00]));
+  // 11. Ignored paths must never be captured.
+  write(root, 'node_modules/pkg/index.mjs', 'module.exports = 1;\n');
+  write(root, '.env', 'SECRET_LOOKING_VALUE=must-not-be-captured\n');
+  // 12. Baseline-TRACKED excluded paths, modified and deleted, must still be
+  //     refused by the hard filter rather than by .gitignore.
+  write(root, '.env.local', 'TRACKED_SECRET_LOOKING_VALUE=changed\n');
+  rmSync(path.join(root, 'dist/generated.js'));
+  // 13. .env.example is not excluded and must be captured normally.
+  write(root, '.env.example', 'SECRET_LOOKING_VALUE=\nNEW_VALUE=\n');
+
+  return git(root, ['rev-parse', 'HEAD']);
+}
+
+/** A small, different case set for worktree B, to prove per-worktree isolation. */
+export function applyWorktreeBCases(root) {
+  write(root, 'src/gamma.ts', 'export const gamma = "worktree-b";\n');
+  write(root, 'src/only-in-b.ts', 'export const onlyInB = true;\n');
+  git(root, ['add', 'src/gamma.ts', 'src/only-in-b.ts']);
+  git(root, ['commit', '-q', '-m', 'Descendant commit on session/b']);
+  return git(root, ['rev-parse', 'HEAD']);
+}
+
+export function destroyFixture(fixture) {
+  rmSync(fixture.scratch, { recursive: true, force: true });
+}
+
+export { git as fixtureGit, write as fixtureWrite };
