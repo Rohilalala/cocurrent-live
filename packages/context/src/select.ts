@@ -11,6 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { canonicalJson } from './canonical.ts';
+import { isSafePath } from './validate.ts';
 import type {
   BlockedReason,
   ContextBundle,
@@ -23,7 +24,7 @@ import type {
 } from './types.ts';
 
 /** Bump when the rendered layout changes; it is part of the bundle hash. */
-export const RENDERING_VERSION = 'ctx-render-0.1.0';
+export const RENDERING_VERSION = 'ctx-render-0.2.0';
 
 /** docs/CONTEXT-ENGINE.md default: 24KiB of rendered UTF-8. */
 export const DEFAULT_BUDGET_BYTES = 24576;
@@ -188,28 +189,57 @@ export function buildContext(
     });
   }
 
-  // Explicitly declared intent IDs are checked, never silently accepted.
-  const declared = sortedIds([...(intent.requirementIds ?? []), ...(intent.contractIds ?? [])]);
-  const unknownDeclared = declared.filter((id) => !index.nodes.has(id));
-  const outsideClosure = declared.filter((id) => index.nodes.has(id) && !mandatoryIds.includes(id));
+  // Explicitly declared intent IDs are checked per field, never silently
+  // reclassified: a requirement ID that names a component is a mapping defect
+  // even when that component is in the mandatory closure.
+  const declaredFields: { field: 'requirementIds' | 'contractIds'; kind: GraphNode['kind']; ids: string[] }[] = [
+    { field: 'requirementIds', kind: 'requirement', ids: sortedIds(intent.requirementIds ?? []) },
+    { field: 'contractIds', kind: 'contract', ids: sortedIds(intent.contractIds ?? []) },
+  ];
+  const unknownDeclared: string[] = [];
+  const wrongKind: string[] = [];
+  const outsideClosure: string[] = [];
+  const wrongKindMessages: string[] = [];
+  for (const declaration of declaredFields) {
+    for (const id of declaration.ids) {
+      const kind = kindOf(index, id);
+      if (kind === null) {
+        unknownDeclared.push(id);
+        continue;
+      }
+      if (kind !== declaration.kind) {
+        wrongKind.push(id);
+        wrongKindMessages.push(`${declaration.field} must name ${declaration.kind} records, but ${id} is a ${kind}`);
+        continue;
+      }
+      if (!mandatoryIds.includes(id)) outsideClosure.push(id);
+    }
+  }
   if (unknownDeclared.length > 0) {
     blockedReasons.push({
       code: 'UNKNOWN_INTENT_ID',
-      message: `Intent references IDs that do not exist in this approved revision: ${unknownDeclared.join(', ')}.`,
-      ids: unknownDeclared,
+      message: `Intent references IDs that do not exist in this approved revision: ${sortedIds(unknownDeclared).join(', ')}.`,
+      ids: sortedIds(unknownDeclared),
+    });
+  }
+  if (wrongKind.length > 0) {
+    blockedReasons.push({
+      code: 'INTENT_ID_WRONG_KIND',
+      message: `${[...wrongKindMessages].sort().join('; ')}. Declare each ID in the field that matches its approved kind.`,
+      ids: sortedIds(wrongKind),
     });
   }
   if (outsideClosure.length > 0) {
     blockedReasons.push({
       code: 'INTENT_ID_OUTSIDE_CLOSURE',
-      message: `Intent claims IDs that the approved edges do not connect to the declared tasks: ${outsideClosure.join(', ')}.`,
-      ids: outsideClosure,
+      message: `Intent claims IDs that the approved edges do not connect to the declared tasks: ${sortedIds(outsideClosure).join(', ')}.`,
+      ids: sortedIds(outsideClosure),
     });
   }
 
-  const unsafePlannedPaths = (intent.plannedPaths ?? []).filter(
-    (path) => path.length === 0 || path.startsWith('/') || path.split('/').includes('..'),
-  );
+  // Same repository-relative path policy as approved node paths: reject rather
+  // than rewrite. This validates a declaration; it does not confine writes.
+  const unsafePlannedPaths = (intent.plannedPaths ?? []).filter((path) => !isSafePath(path));
   if (unsafePlannedPaths.length > 0) {
     blockedReasons.push({
       code: 'INVALID_INPUT',
@@ -269,7 +299,11 @@ export function buildContext(
     budgetBytes,
     bundleHash,
     blocked: blockedReasons.length > 0,
-    blockedReasons: [...blockedReasons].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)),
+    blockedReasons: [...blockedReasons].sort((a, b) => {
+      const left = `${a.code} ${a.message}`;
+      const right = `${b.code} ${b.message}`;
+      return left < right ? -1 : left > right ? 1 : 0;
+    }),
   };
 }
 
@@ -340,19 +374,32 @@ function render(index: GraphIndex, input: RenderInput): string {
     const acceptance = node(id);
     if (!acceptance) continue;
     lines.push(renderNodeHeader(acceptance), `  ${acceptance.details.acceptanceText}`);
-    for (const checkId of targets(index, id, 'verified_by')) {
-      const check = node(checkId);
-      if (!check) continue;
-      lines.push(`  verified by ${check.id} profile=${check.details.checkProfileId} (${check.verification})`);
-    }
+    const verifiedBy = targets(index, id, 'verified_by').filter((checkId) => input.checks.includes(checkId));
+    lines.push(`  verified by: ${verifiedBy.join(', ') || 'NONE'}`);
     if (acceptance.verification === 'manual') {
       lines.push('  manual criterion: no automated check can report this as verified.');
     }
   }
+
+  // Each selected check is described once, with the acceptance criteria it
+  // covers, so a check shared by several criteria stays mapped without
+  // repeating its prose.
+  lines.push('', '## CHECKS');
   for (const id of input.checks) {
-    if (input.acceptances.some((acceptanceId) => targets(index, acceptanceId, 'verified_by').includes(id))) continue;
     const check = node(id);
-    if (check) lines.push(`${renderNodeHeader(check)} profile=${check.details.checkProfileId}`);
+    if (!check) continue;
+    const covers = input.acceptances.filter((acceptanceId) => targets(index, acceptanceId, 'verified_by').includes(id));
+    lines.push(renderNodeHeader(check), `  ${check.description}`);
+    lines.push(`  profile: ${check.details.checkProfileId || 'NONE'}`);
+    lines.push(`  covers acceptance: ${covers.join(', ') || 'NONE'}`);
+    lines.push(...renderSources(check));
+  }
+  if (input.checks.length === 0) {
+    lines.push('none selected');
+  } else {
+    lines.push(
+      'A check profile names approved harness configuration. Its description states what must be verified; it never authorizes a command and never reports a pass.',
+    );
   }
 
   lines.push('', '# PREREQUISITE TASKS');

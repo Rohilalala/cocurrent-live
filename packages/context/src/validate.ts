@@ -26,8 +26,13 @@ const DETAIL_REQUIREMENTS: { kind: GraphNode['kind']; field: keyof GraphNode['de
   { kind: 'acceptance', field: 'acceptanceText' },
 ];
 
-/** Diagnostics that describe approval readiness rather than graph correctness. */
-const APPROVAL_ONLY_CODES = new Set(['BLOCKING_QUESTION', 'EMPTY_GRAPH']);
+/**
+ * Diagnostics that describe approval readiness rather than graph correctness.
+ * `valid` stays true when only these are present: the document's structure and
+ * graph semantics hold. `approvable` is false whenever any diagnostic exists,
+ * so a preview run can never be mistaken for approval readiness.
+ */
+const APPROVAL_ONLY_CODES = new Set(['BLOCKING_QUESTION', 'EMPTY_GRAPH', 'SOURCE_MANIFEST_REQUIRED']);
 
 /** Repository-relative POSIX patterns only: no absolute, traversal or machine paths. */
 export function isSafePath(path: string): boolean {
@@ -59,6 +64,10 @@ function error(code: string, message: string, path: string, ids: string[] = []):
  * @param previous The currently approved graph. Update-identity, retirement
  *   and revision-diff validation is CTX-02 work, so a non-null value is
  *   reported as unimplemented rather than silently ignored.
+ * @param sourceManifest Prepared source facts. Without it the run is a preview:
+ *   `valid` can still be true (structure and graph semantics hold) but
+ *   `approvable` is false, because provenance was never checked. The proposal's
+ *   own `sources` array is a claim, never a substitute for prepared facts.
  */
 export function validateProposal(
   proposal: unknown,
@@ -220,7 +229,15 @@ export function validateProposal(
     });
   }
 
-  if (sourceManifest) {
+  if (!sourceManifest) {
+    diagnostics.push(
+      error(
+        'SOURCE_MANIFEST_REQUIRED',
+        'No prepared source manifest was supplied, so the declared source hashes and anchors are unverified. Graph validation ran as a preview; approval requires prepared source facts from the local prepare step.',
+        '/sources',
+      ),
+    );
+  } else {
     for (const sourceId of [...sources.keys()].sort()) {
       const declared = sources.get(sourceId) as { path: string; sha256: string };
       const entry = manifest.get(sourceId);

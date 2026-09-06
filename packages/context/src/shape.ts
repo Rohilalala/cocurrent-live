@@ -5,11 +5,13 @@
  * means the document has the declared v0.2.0 structure; it says nothing about
  * dependencies, provenance or coverage.
  *
- * Contract request (see coordination/reports/aayush/): FND-01 should generate
- * an Ajv Draft 2020-12 validator from specs/requirements.schema.json and this
- * hand-written guard should then be replaced by it. Until that dependency
- * lands, packages/context cannot install Ajv, so the guard exists to keep an
- * unvalidated document from reaching the graph algorithms.
+ * PROVISIONAL (contract requests C2/C3, pending a coordinator-approved FND
+ * integration step): FND-01 should generate an Ajv Draft 2020-12 validator from
+ * specs/requirements.schema.json, and this hand-written guard is then deleted
+ * rather than maintained beside the schema. Until that lands, packages/context
+ * cannot install Ajv, so the guard keeps an unvalidated document out of the
+ * graph algorithms. Node type stripping executes this file; it does not type
+ * check it.
  */
 import { NODE_KINDS, RELATION_TYPES, SCHEMA_VERSION } from './relations.ts';
 import type { Diagnostic, RequirementsGraph } from './types.ts';

@@ -121,11 +121,23 @@ export interface Diagnostic {
 }
 
 export interface ValidationResult {
-  /** No error diagnostics: shape and semantics both hold. */
+  /**
+   * Structural and graph correctness only. True when the only diagnostics left
+   * are approval-readiness ones (blocking questions, an empty graph, or a
+   * missing prepared source manifest).
+   */
   valid: boolean;
-  /** valid, non-empty, and no blocking open question. Approval remains a human act. */
+  /**
+   * No diagnostics at all, including provenance: the proposal is ready to be
+   * put in front of the lead. False whenever source facts were not verified.
+   * Approval itself remains a human act on the server, never this function.
+   */
   approvable: boolean;
   diagnostics: Diagnostic[];
+  /**
+   * 'verified' only when a prepared source manifest was supplied and checked.
+   * 'skipped' marks a preview run; it never means the sources were trusted.
+   */
   sourceVerification: 'verified' | 'skipped';
 }
 
@@ -170,6 +182,12 @@ export interface ContextBundle {
   renderedBytes: number;
   budgetBytes: number;
   bundleHash: string;
+  /**
+   * True when this bundle cannot be delivered as mandatory context. False means
+   * only that context selection succeeded — it is NOT canStart. Authoritative
+   * approval, current-revision checks, prerequisite completion, scope leases
+   * and canStart are separate server responsibilities.
+   */
   blocked: boolean;
   blockedReasons: BlockedReason[];
 }
@@ -181,7 +199,18 @@ export interface ImpactResult {
 }
 
 /**
- * Proposed narrow boundary for apps/server and packages/adapters.
+ * Proposed narrow boundary for apps/server and packages/adapters. PROVISIONAL:
+ * these shapes stay local to packages/context until Aditya and the coordinator
+ * reconcile them with the wire schemas in specs/.
+ *
+ * Preconditions the caller still owns:
+ * - `RequirementsGraph.baseRevision` is the proposal's base, NOT the approved
+ *   server revision; the server supplies revision identity.
+ * - `validateProposal` never approves anything; only the designated lead does.
+ * - `buildContext(...).blocked === false` means context selection succeeded, not
+ *   that an agent may start coding. canStart, prerequisite completion, scope
+ *   leases and staleness are server responsibilities.
+ *
  * Names follow docs/CONTRACTS.md "Internal module contracts to freeze".
  * computeImpact is declared but NOT implemented in CTX-01 milestone 1.
  */

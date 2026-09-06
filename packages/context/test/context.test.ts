@@ -90,10 +90,30 @@ test('global-constraint fixture passes validation', () => {
   assert.equal(result.approvable, true);
 });
 
-test('validation without a prepared manifest reports source verification as skipped', () => {
+test('validation without a prepared manifest is a preview, never approvable', () => {
   const result = validateProposal(EXAMPLE);
   assert.equal(result.sourceVerification, 'skipped');
-  assert.equal(result.valid, true);
+  assert.equal(result.valid, true, 'structure and graph semantics still hold');
+  assert.equal(result.approvable, false, 'unverified provenance cannot be approvable');
+  assert.deepEqual(codes(result.diagnostics), ['SOURCE_MANIFEST_REQUIRED']);
+});
+
+test('a tampered hash and an invented anchor are not approvable without a manifest', () => {
+  const candidate = structuredClone(EXAMPLE);
+  candidate.sources[0]!.sha256 = '0'.repeat(64);
+  candidate.nodes[0]!.sourceRefs = ['src-account#REQ-INVENTED'];
+  const result = validateProposal(candidate);
+  assert.equal(result.approvable, false);
+  assert.deepEqual(codes(result.diagnostics), ['SOURCE_MANIFEST_REQUIRED']);
+  assert.equal(result.sourceVerification, 'skipped', 'no source verdict is claimed from the document itself');
+});
+
+test('a source absent from the prepared manifest is reported', () => {
+  const manifest = preparedManifest();
+  const result = validateProposal(EXAMPLE, null, { entries: [] });
+  assert.ok(codes(result.diagnostics).includes('SOURCE_NOT_PREPARED'));
+  assert.equal(result.approvable, false);
+  assert.equal(validateProposal(EXAMPLE, null, manifest).approvable, true, 'positive control still approvable');
 });
 
 for (const testCase of INDEX.invalid) {
@@ -134,7 +154,18 @@ test('a duplicate edge triple and a self edge are rejected', () => {
     sourceRefs: ['src-account#ARCH-ACCOUNT'],
   });
   // A self depends_on edge is both an invalid endpoint pair and a trivial ordering cycle.
-  assert.deepEqual(codes(validateProposal(graph).diagnostics), ['DUPLICATE_EDGE', 'SELF_EDGE', 'TASK_CYCLE']);
+  // The preview run also reports its own missing prepared source manifest.
+  assert.deepEqual(codes(validateProposal(graph).diagnostics), [
+    'DUPLICATE_EDGE',
+    'SELF_EDGE',
+    'SOURCE_MANIFEST_REQUIRED',
+    'TASK_CYCLE',
+  ]);
+  assert.deepEqual(codes(validateProposal(graph, null, preparedManifest()).diagnostics), [
+    'DUPLICATE_EDGE',
+    'SELF_EDGE',
+    'TASK_CYCLE',
+  ]);
 });
 
 test('source hashes and anchors are checked against the prepared manifest, not the document', () => {
@@ -177,7 +208,7 @@ test('frontend task receives the shared contract, rules and acceptance without t
   assert.match(bundle.renderedContext, /PATCH \/account\/email/);
   assert.match(bundle.renderedContext, /provided by: cmp\.api \(tasks task\.api\)/);
   assert.match(bundle.renderedContext, /invalid input shows an editable field error/);
-  assert.match(bundle.renderedContext, /profile=account-integration/);
+  assert.match(bundle.renderedContext, /profile: account-integration/);
   assert.ok(!bundle.renderedContext.includes('Validate input and persist account email.'));
 });
 
@@ -282,4 +313,184 @@ test('planned paths must stay repository relative', () => {
 test('canonical hashing sorts keys, keeps array order and rejects non-integers', () => {
   assert.equal(canonicalJson({ b: 1, a: [2, 1] }), '{"a":[2,1],"b":1}');
   assert.throws(() => canonicalJson({ ratio: 0.5 }), TypeError);
+});
+
+// --- FIX-01 regressions -----------------------------------------------------
+
+test('a mismatched hash and an invented anchor are caught when a manifest exists', () => {
+  const manifest = preparedManifest();
+  const tampered = structuredClone(EXAMPLE);
+  tampered.sources[0]!.sha256 = '0'.repeat(64);
+  const hashResult = validateProposal(tampered, null, manifest);
+  assert.deepEqual(codes(hashResult.diagnostics), ['SOURCE_HASH_MISMATCH']);
+  assert.equal(hashResult.approvable, false);
+
+  const invented = structuredClone(EXAMPLE);
+  invented.nodes[0]!.sourceRefs = ['src-account#REQ-INVENTED'];
+  const anchorResult = validateProposal(invented, null, manifest);
+  assert.deepEqual(codes(anchorResult.diagnostics), ['SOURCE_ANCHOR']);
+  assert.equal(anchorResult.approvable, false);
+});
+
+test('intent ID fields are validated by kind, not by membership in the closure', () => {
+  const requirementFieldHoldsComponent = buildContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['cmp.ui'],
+  });
+  assert.equal(requirementFieldHoldsComponent.blocked, true);
+  assert.deepEqual(requirementFieldHoldsComponent.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.deepEqual(requirementFieldHoldsComponent.blockedReasons[0]?.ids, ['cmp.ui']);
+  assert.match(requirementFieldHoldsComponent.blockedReasons[0]?.message ?? '', /requirementIds must name requirement records, but cmp\.ui is a component/);
+
+  const contractFieldHoldsRequirement = buildContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    contractIds: ['req.email'],
+  });
+  assert.deepEqual(contractFieldHoldsRequirement.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.match(
+    contractFieldHoldsRequirement.blockedReasons[0]?.message ?? '',
+    /contractIds must name contract records, but req\.email is a requirement/,
+  );
+
+  const bothWrong = buildContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['cmp.ui'],
+    contractIds: ['req.email'],
+  });
+  assert.deepEqual(bothWrong.blockedReasons.map((reason) => reason.code), ['INTENT_ID_WRONG_KIND']);
+  assert.deepEqual(bothWrong.blockedReasons[0]?.ids, ['cmp.ui', 'req.email']);
+});
+
+test('correctly typed intent IDs are accepted, and omitted lists stay optional', () => {
+  const declared = buildContext(EXAMPLE, {
+    taskIds: ['task.ui'],
+    requirementIds: ['req.email'],
+    contractIds: ['ctr.email'],
+  });
+  assert.equal(declared.blocked, false);
+  assert.deepEqual(declared.blockedReasons, []);
+
+  const omitted = buildContext(EXAMPLE, { taskIds: ['task.ui'] });
+  assert.equal(omitted.blocked, false);
+  assert.equal(declared.bundleHash, omitted.bundleHash, 'declaring the mandatory IDs does not change the bundle');
+});
+
+test('unknown and correctly typed but out-of-closure intent IDs still block', () => {
+  const unknown = buildContext(EXAMPLE, { taskIds: ['task.ui'], contractIds: ['ctr.nope'] });
+  assert.deepEqual(unknown.blockedReasons.map((reason) => reason.code), ['UNKNOWN_INTENT_ID']);
+
+  const wider = structuredClone(EXAMPLE);
+  wider.nodes.push({
+    id: 'req.billing',
+    kind: 'requirement',
+    title: 'Unrelated billing requirement',
+    description: 'Not connected to the account tasks.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  const outside = buildContext(wider, { taskIds: ['task.ui'], requirementIds: ['req.billing'] });
+  assert.deepEqual(outside.blockedReasons.map((reason) => reason.code), ['INTENT_ID_OUTSIDE_CLOSURE']);
+  assert.deepEqual(outside.blockedReasons[0]?.ids, ['req.billing']);
+});
+
+test('planned paths follow the approved repository-relative path policy', () => {
+  const unsafe = [
+    'src\\..\\outside.ts',
+    '/etc/passwd',
+    '../outside/file.ts',
+    'C:/Users/someone/file.ts',
+    `src/${String.fromCharCode(0)}nul.ts`,
+    '',
+  ];
+  for (const path of unsafe) {
+    const bundle = buildContext(EXAMPLE, { taskIds: ['task.ui'], plannedPaths: [path] });
+    assert.deepEqual(
+      bundle.blockedReasons.map((reason) => reason.code),
+      ['INVALID_INPUT'],
+      `expected ${JSON.stringify(path)} to be rejected`,
+    );
+    assert.match(bundle.blockedReasons[0]?.message ?? '', /repository-relative/);
+  }
+
+  const legal = buildContext(EXAMPLE, { taskIds: ['task.ui'], plannedPaths: ['src/ui/email.ts'] });
+  assert.equal(legal.blocked, false, 'a legal relative path is a control, not a defect');
+});
+
+test('a mandatory check description reaches the rendering and changes the hash', () => {
+  const mutated = structuredClone(EXAMPLE);
+  const check = mutated.nodes.find((node) => node.id === 'check.email');
+  assert.ok(check);
+  check.description = 'UNIQUE-VERIFICATION-REQUIREMENT-XYZ: assert the 422 body carries code INVALID_EMAIL and field email.';
+
+  const before = buildContext(EXAMPLE, { taskIds: ['task.ui'] });
+  const after = buildContext(mutated, { taskIds: ['task.ui'] });
+  assert.ok(after.mandatoryIds.includes('check.email'));
+  assert.match(after.renderedContext, /UNIQUE-VERIFICATION-REQUIREMENT-XYZ/);
+  assert.ok(!before.renderedContext.includes('UNIQUE-VERIFICATION-REQUIREMENT-XYZ'));
+  assert.notEqual(after.bundleHash, before.bundleHash, 'rendered-text changes must move the hash');
+
+  assert.match(after.renderedContext, /check\.email \[must\/automated\] Email integration check/);
+  assert.match(after.renderedContext, /profile: account-integration/);
+  assert.match(after.renderedContext, /covers acceptance: ac\.email/);
+  assert.match(after.renderedContext, /never authorizes a command and never reports a pass/);
+});
+
+test('a check shared by two acceptance criteria is mapped once without duplicated prose', () => {
+  const shared = structuredClone(EXAMPLE);
+  shared.nodes.push({
+    id: 'ac.email.error',
+    kind: 'acceptance',
+    title: 'Invalid email flow',
+    description: 'Second criterion covered by the same profile.',
+    sourceRefs: ['src-account#AC-EMAIL'],
+    paths: [],
+    tags: ['account'],
+    priority: 'must',
+    verification: 'automated',
+    details: { contractText: '', checkProfileId: '', acceptanceText: 'An invalid email returns 422 and stays editable.' },
+  });
+  shared.edges.push(
+    {
+      from: 'req.email',
+      type: 'accepted_by',
+      to: 'ac.email.error',
+      rationale: 'Second approved criterion for the same requirement.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+    {
+      from: 'ac.email.error',
+      type: 'verified_by',
+      to: 'check.email',
+      rationale: 'The same approved profile covers both criteria.',
+      sourceRefs: ['src-account#AC-EMAIL'],
+    },
+  );
+
+  const bundle = buildContext(shared, { taskIds: ['task.ui'] });
+  assert.ok(bundle.mandatoryIds.includes('ac.email.error'));
+  const occurrences = bundle.renderedContext.split('Execute trusted fixture profile.').length - 1;
+  assert.equal(occurrences, 1, 'the check description appears once');
+  assert.match(bundle.renderedContext, /covers acceptance: ac\.email, ac\.email\.error/);
+});
+
+test('a larger mandatory description is accounted for at the byte-budget boundary', () => {
+  const mutated = structuredClone(EXAMPLE);
+  const check = mutated.nodes.find((node) => node.id === 'check.email');
+  assert.ok(check);
+  check.description = `${'verification detail '.repeat(40)}end.`;
+
+  const exact = buildContext(mutated, { taskIds: ['task.ui'] });
+  const atBudget = buildContext(mutated, { taskIds: ['task.ui'] }, { budgetBytes: exact.renderedBytes });
+  const underBudget = buildContext(mutated, { taskIds: ['task.ui'] }, { budgetBytes: exact.renderedBytes - 1 });
+
+  assert.equal(exact.renderedBytes, Buffer.byteLength(exact.renderedContext, 'utf8'));
+  assert.ok(exact.renderedContext.includes(check.description), 'the full description is inside the accounted bytes');
+  assert.equal(atBudget.blocked, false, 'exactly at the budget is not over it');
+  assert.equal(underBudget.blocked, true);
+  assert.deepEqual(underBudget.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
+  assert.equal(underBudget.renderedContext, exact.renderedContext, 'still no truncation');
 });
