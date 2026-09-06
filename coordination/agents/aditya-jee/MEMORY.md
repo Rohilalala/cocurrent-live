@@ -437,8 +437,53 @@ Overlaying with `rm -rf apps/companion` + git archive DELETES node_modules. Use
 `rsync -a --delete --exclude node_modules apps/companion/ "$COMPOSITE/apps/companion/"` then reinstall
 `--offline` (~0.3s). Also: adding an export nothing imports (`__internals`) is an instant oxlint finding.
 
+## DEMO FIX-01: stop drain + physical containment (COMPLETE) — by Aditya 3
+Implementation `37739ca0a220008de5ccbdb23c9be8f0daa342d7` (tested); appends `CMP-01-DEMO-02.md`/`.json`.
+CMP-01-DEMO-01 preserved unrewritten. 131 proof (hashes UNCHANGED) + 36 package (17 watcher + 19 demo).
+C2 had independently connected d65ff12 to runner 33a0a61 with real containers (pass -> real failure ->
+restoration pass); that is COORDINATOR evidence, not mine.
+
+### FIX-1 — stop() did not drain publication
+`scheduler.stop()` is SYNCHRONOUS and returns NO in-flight promise, so closing the watcher left a capture,
+its blob writes and its onSnapshot running after stop() resolved. Reproduced myself on d65ff12, matching
+C2: held-nextSequence and held-onSnapshot both `stopResolvedBeforeRelease: TRUE`; the held onSnapshot
+completed AFTER stop returned. Fix: track the in-flight capture as a non-throwing promise and await it.
+**ORDER IS LOAD-BEARING**: stopped + generation bump FIRST (suppress not-yet-entered handoffs), close
+watcher SECOND (nothing new starts), await in-flight LAST. All callers share ONE `stopPromise` — a repeated
+stop must NOT return early just because `stopped` is true.
+
+### The lesson that cost a cycle
+My first fix used an `insidePublication` BOOLEAN to detect reentrancy. Probe still showed TRUE: a boolean
+says only "a publication is running", which is EQUALLY true for an EXTERNAL stop made while one runs — so
+the drain was skipped in exactly the case that matters. **Use `AsyncLocalStorage`** (node:async_hooks): its
+store follows the publication's own awaits and is absent on any other caller's stack. Generalize: to tell
+"called FROM X" from "called WHILE X runs", you need async context, never a flag.
+
+### FIX-2 — containment was LEXICAL only
+`path.resolve` only normalises TEXT. `<external>/alias/state` with `alias -> worktree` passed the guard and
+created the blob store INSIDE participant source (which would also feed back into the next capture).
+Fix: `resolvePhysicalPath` walks up to the deepest EXISTING ancestor, realpaths it, re-appends the
+not-yet-created suffix; then physical containment checks vs worktree + gitDir + gitCommonDir.
+**Resolve Git storage THROUGH GIT (`resolveWorktree`), never by matching a literal `.git` segment** — a
+linked worktree's `.git` is a FILE, the private git dir lives under the common dir. An unrelated dir merely
+NAMED `.git` is correctly no longer refused (the old test asserting that encoded the defective rule and was
+replaced).
+**Do NOT refuse symlinked ancestors outright** — macOS tmpdir reaches through `/var -> /private/var`, so
+that rejects every legitimate stateDir here. Resolution is POINT-IN-TIME; the ancestor-swap race is not
+closed and is not claimed.
+
+### Abandoned honestly
+Replaying the new regressions against the pre-fix module HANGS rather than fails: on the old code a
+non-draining stop leaves a watcher + in-flight capture alive so `node --test` never exits. Symptom, not a
+clean signal — reported as not_run with the reason, and the before/after probe used as the real evidence.
+
 ## Next action
-Hand C1 the export and invocation (done in chat + report). Remaining companion work needs its own dispatch:
+C1 takes 37739ca directly — export, dependency and invocation are unchanged from CMP-01-DEMO-01, so no
+integration change beyond the SHA. Remaining companion work needs its own dispatch: Linux real-event and
+boundary coverage, blob-store retention/GC, and anything touching transport, durable sequence, IPC or the
+native client. Root lockfile adoption of chokidar 5.0.0 stays Coordinator 1's decision. Revision-3
+omission/coverage and deletion-mode requests remain PENDING.
+Earlier note kept: hand C1 the export and invocation (done in chat + report). Remaining companion work needs its own dispatch:
 Linux real-event coverage, blob-store retention/GC, and anything touching transport, persistence, IPC or the
 native client. Root lockfile adoption of chokidar 5.0.0 stays Coordinator 1's decision (20-line delta,
 uncommitted in the composite). Revision-3 omission/coverage and deletion-mode requests remain PENDING —

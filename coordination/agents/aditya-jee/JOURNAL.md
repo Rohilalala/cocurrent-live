@@ -361,3 +361,41 @@ Evidence: 131 proof (hashes unchanged) + 29 real-dependency tests; lint, format,
 whitespace all clean. Not proven and not claimed: transport, admission, sequence durability, blob retention,
 Linux. And publishing blobs alongside a manifest makes the pair coherent — it does not make the manifest an
 atomic filesystem snapshot, and I said so in the report rather than letting the demo imply it.
+
+## 2026-09-07 — demo shutdown drain and physical state containment (Aditya 3)
+
+Two real defects, both mine, both found by someone else running my code harder than I had. Reproduced each
+myself before editing rather than trusting the report — my numbers came out identical to C2's, which is the
+only way to know we were looking at the same thing.
+
+The stop() one is a design mistake I can name precisely: I built a wrapper around a scheduler whose stop is
+synchronous and returns nothing, and then wrote a stop() that awaited the watcher and called that draining.
+Closing the door is not the same as waiting for the people inside to leave.
+
+The fix took two attempts and the first one is the interesting part. I guarded the drain with an
+`insidePublication` boolean, re-ran the probe, and it still showed stop resolving early. The boolean was
+answering the wrong question: it says "a publication is running", which is equally true when an external
+caller stops us mid-flight — exactly the case the drain exists for. AsyncLocalStorage answers the actual
+question, "am I on that publication's stack". I would not have caught that by reading my own code; the
+probe caught it, which is why I re-ran it instead of assuming the patch worked.
+
+The containment one is more embarrassing because I had written the guard and believed it. path.resolve
+normalises text and nothing else, so a symlinked alias walked straight through it and put a blob store
+inside participant source — which would then have fed itself back into the next capture. Resolving
+physically was the fix; resolving Git storage through Git rather than looking for a `.git` substring was
+the other half, because a linked worktree's .git is a file and the private dir hides under the common one.
+
+I deliberately did not refuse symlinked ancestors wholesale, even though it is the more paranoid-sounding
+option: on macOS the temp directory itself is behind /var -> /private/var, so that rule would reject every
+legitimate state directory on the platform. Better a correct resolution than a rule that looks strict and
+is unusable.
+
+One prior assertion of mine had to go: the test that a stateDir containing a literal `.git` segment is
+refused. It encoded the defective rule. Replacing rather than quietly deleting it, and saying so.
+
+Tried to replay the new regressions against the pre-fix module and it hung instead of failing — a
+non-draining stop leaves a watcher alive so node --test never exits. Recorded that as not_run with the
+reason rather than dressing a hang up as a red test.
+
+Evidence: 131 proof with hashes unchanged, 36 package tests, lint/format/planning/schema/whitespace clean.
+Pushed the fix before writing the report so C1 was not waiting on my prose.
