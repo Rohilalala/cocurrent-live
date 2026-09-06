@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "0154a1d66bc77d250c32d73dcee1d14d19442d31",
+  "headCommit": "b805e26d088458aa841cd9bb4f23b82c0c5bdf12",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 demo context bridge: resolveDemoContext + package CLI over the real buildContext; 99 Vitest tests, CLI exercised on Node 24.20.0",
-  "nextAction": "Available for a concrete demo blocker. C1 owns HTTP/native glue and root toolchain integration on integration/hackathon-demo-20260906.",
+  "lastCheckpoint": "2026-09-06 demo bridge boundary fix: malformed graph refused as INVALID_GRAPH; coordinator demo graph exercised; 101 tests on Node 24.20.0",
+  "nextAction": "Available for a concrete demo blocker. C1 owns HTTP/native glue and root toolchain integration.",
   "uncommittedPaths": [],
   "blockers": []
 }

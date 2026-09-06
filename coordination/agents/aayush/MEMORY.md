@@ -95,6 +95,14 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Bootstrap pair: `fixtures/graphs/impact-base.json` + `fixtures/graphs/demo-approved-ref.json` (specRevision 1, graphHash ad12f39c…, deliberately != baseRevision 0).
 - Suite is 99 tests. C1 owns HTTP/native glue and root tsconfig/lockfile integration; branch stays `agent/aayush/w0`.
 
+## Demo bridge boundary fix (2026-09-06), tested at `b805e26d088458aa841cd9bb4f23b82c0c5bdf12`
+- Defect at `0154a1d`: `resolveDemoContext` read `graph.nodes` (via `taskProblem`) BEFORE any validation, so null/{}/nodes-null/nodes-non-array/null-entry/string threw TypeError. All six reproduced.
+- Fix: `parseProposal` (existing structural validator, no new one) runs first → typed `INVALID_GRAPH` with diagnostics capped at 10. Precedence: bad graph beats bad ref; well-shaped graph keeps NOT_A_DEMO_TASK / UNKNOWN_TASK_ID / NOT_A_TASK. Malformed-document text never enters reasons (injection test).
+- CLI wraps the call: unexpected throw → bounded JSON + stderr line + exit 1. Bad invocation / unreadable file = exit 2.
+- Export shapes unchanged: `{ok:true,taskId,bundle}` / `{ok:false,code,reasons,bundle?}`. No canStart in this package.
+- Coordinator demo graph committed as `fixtures/graphs/demo-pilot.json` + `demo-pilot-approved-ref.json` (TEST-ONLY authority, hash `af5c0639…` reproduced independently). Both tasks: mandatory = ac.email, ac.manual, check.email, con.lead, ctr.email, req.email + own task/component; no counterpart; prerequisites and deferred empty; ac.manual manual with `verified by: NONE`; paths src/producer.ts and src/consumer.ts.
+- Suite is 101 tests.
+
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.
 - Local Node is v22.20.0 (target is Node 24 LTS). Node's built-in `--test` runner plus default TypeScript type stripping executes `packages/context/**/*.ts` with zero dependencies, so the algorithm is proven by real execution without creating a competing root manifest. Type stripping does NOT type-check; no type checker has run on this code.

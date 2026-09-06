@@ -119,3 +119,10 @@ Priority shifted to a local demo. Preserved the migration (implementation `ef3e0
 Verified in a fresh composite worktree at shared `8a2565a` on Node 24.20.0: build, source+suite typecheck, 99 Vitest tests, root lint, and three CLI invocations (`task.api` and `task.ui` exit 0, `task.iso` exit 1). Tested bridge commit `0154a1d66bc77d250c32d73dcee1d14d19442d31`, pushed.
 
 Next: available for a concrete demo blocker; C1 wires HTTP/native to the same helper.
+
+## 2026-09-06 — demo bridge boundary fix
+Reproduced the malformed-input defect against `0154a1d` (six TypeErrors), fixed it by running the existing structural validator first in `resolveDemoContext` and returning a bounded typed `INVALID_GRAPH` refusal, and hardened the CLI so no invocation ends in a stack dump. Export shapes unchanged.
+
+Exercised the coordinator's demo graph, committed as a fixture with its TEST-ONLY reference: both tasks deliver exactly ac.email, ac.manual, check.email, con.lead, ctr.email, req.email plus their own task and component, no counterpart record, no prerequisites, ac.manual visibly manual, demo source paths. Content hash reproduced the supplied `af5c0639…` independently.
+
+Evidence at `b805e26d088458aa841cd9bb4f23b82c0c5bdf12`: build, typecheck (one real test type error found and fixed), 101 Vitest tests, root lint, CLI controls, `validate_pack.py` and `git diff --check` all clean on Node 24.20.0.
