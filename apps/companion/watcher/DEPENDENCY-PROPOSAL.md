@@ -52,3 +52,40 @@ baseline-relative overlay computed by the existing `captureOverlay`.
 
 Installed and exercised in an isolated composite worktree with pinned **pnpm 10.11.0** and a private
 dependency directory. The actual installed tree and versions are recorded in the CMP-01-07 report.
+
+## Observed root lockfile delta (for Coordinator 1 / Aditya)
+
+Installed and exercised in an isolated composite worktree detached at the shared candidate
+`8a2565aa25f4a8b9c8113a7747af6c4707df55d4`, with `apps/companion/**` overlaid from an exact commit on
+`agent/aditya-jee/w0`. The workspace glob `apps/*` picks the package up with **no root change**, exactly as
+the comment in `pnpm-workspace.yaml` anticipates.
+
+`pnpm install` with pinned **pnpm 10.11.0** produced a 20-line addition to `pnpm-lock.yaml` and nothing else:
+
+```yaml
+  apps/companion:
+    dependencies:
+      chokidar:
+        specifier: 5.0.0
+        version: 5.0.0
+
+  chokidar@5.0.0:
+    resolution: {integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==}
+    engines: {node: '>= 20.19.0'}
+
+  readdirp@5.1.1:
+    resolution: {integrity: sha512-Kko+Y5XQ6fM+Ce3dq3m9YGxnacYZYl9cA1wZjaF3Vbry2L3i1qVg8+CAgNPsXRArPMUMCaOR7oa9Nqntc43JKA==}
+    engines: {node: '>= 20.19.0'}
+```
+
+`readdirp@5.1.1` is chokidar's only transitive dependency. Two packages, no peer conflicts, no build scripts
+(installed with `--ignore-scripts`). Both declare `node >= 20.19.0`; the pinned runtime is 24.20.0.
+
+**That lockfile change is deliberately NOT committed to `agent/aditya-jee/w0`.** It exists only as an
+uncommitted proposal in the composite worktree
+(`PROPOSED-lockfile-delta-for-aditya-1.patch`), because `pnpm-lock.yaml` is a root file owned by
+Coordinator 1 / Aditya. Neither the candidate nor any moving tip was merged into this branch.
+
+Adding `apps/companion/package.json` also brings the package into the root `oxlint` scope for the first
+time. It was the only package in the candidate producing findings; those are fixed, and
+`oxlint --deny-warnings apps packages` now exits 0 with the package overlaid.

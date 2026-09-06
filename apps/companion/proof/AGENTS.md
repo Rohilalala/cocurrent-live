@@ -21,8 +21,9 @@ it, comment out the `after()` hook in test/capture.test.mjs and re-run. Every gi
 array with a sanitized environment and a 20s timeout; a GitError message carries the real exit status.
 
 # Landmines
-`.mjs` extensions are deliberate: there is no package.json here, because root manifests and the pnpm
-workspace belong to Aditya's FND-01. Do not add one. Do not point these fixtures at a real checkout.
+`.mjs` extensions are deliberate, and there is no package.json IN THIS DIRECTORY: the package boundary is
+`apps/companion/package.json`, which is what the workspace glob `apps/*` expects. Do not add a second
+manifest here. `proof/` itself stays dependency-free so it runs from a bare worktree with no install. Do not point these fixtures at a real checkout.
 Never use `git status` in capture code; it refreshes and rewrites the participant index, which breaks
 the preservation gate. Chokidar timing, upload transport and reconnect are NOT covered here.
 THREE skip classes, not interchangeable. `excluded` is policy-excluded artifacts and is harmless.
@@ -73,6 +74,13 @@ slower capture is in flight. After a FAILED capture the pending flag is delibera
 failing callback plus arriving events would retry back-to-back; the next explicit trigger or the 30s sweep
 retries instead. An in-flight capture is not cancellable: on stop or rebind it is awaited and its result is
 suppressed by a generation check, so no consumer is called for an obsolete binding.
+SCH1: a rejection is recognised by the FACT that the callback threw, NEVER by the truthiness of what it
+threw. `Promise.reject(false)` is a failure; a callback that RETURNS `false` succeeded. `onError` always
+receives a real Error, with the raw value on `thrown`.
+SCH2: `busy` stays true across the consumer callbacks, so a consumer calling notifySaved/notifyReconnect/
+notifyTransition/rebind from inside onResult or onError coalesces into the single pending slot instead of
+starting a capture underneath the current one. Exactly ONE place releases `busy` and starts the next run,
+and drainPending re-checks it. Never move a consumer callback outside that window.
 Scheduler timing tests use an injected timer boundary (`timers: {now, set, clear}`), never wall-clock
 sleeps and never a global timer patch — lib/faults.mjs already patches `fs`, and stacking global patches
 invites ordering bugs.
