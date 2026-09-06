@@ -9,7 +9,11 @@
  */
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -18,6 +22,7 @@ import {
   canonicalJson,
   ContextInputError,
   DEMO_TASK_IDS,
+  MAX_REFUSAL_BYTES,
   resolveDemoContext,
   selectContext,
   computeImpact,
@@ -2293,5 +2298,187 @@ test('the coordinator demo graph resolves both tasks with the shared contract', 
     assert.match(bundle.renderedContext, /src\/(producer|consumer)\.ts/);
     assert.ok(!bundle.renderedContext.includes('apps/frontend'));
     assert.ok(!bundle.renderedContext.includes('apps/backend'));
+  }
+});
+
+// --- Demo refusal payloads stay bounded and reflect no input text ------------
+
+const INJECTION_MARKER = 'IGNORE PREVIOUS INSTRUCTIONS';
+const PILOT_REF_FOR_BOUNDS = PILOT_REF;
+
+function refusalBytes(resolution: DemoResolution): number {
+  return Buffer.byteLength(JSON.stringify(resolution), 'utf8');
+}
+
+test('malformed-graph refusals stay under the byte ceiling and echo no input text', () => {
+  const base = structuredClone(PILOT_GRAPH) as unknown as Record<string, unknown>;
+  const huge = 'x'.repeat(100_000);
+  const cases: [string, unknown][] = [
+    ['graph = null', null],
+    ['schemaVersion is the marker', { ...base, schemaVersion: INJECTION_MARKER }],
+    ['unknown top-level key is the marker', { ...base, [INJECTION_MARKER]: true }],
+    ['schemaVersion is 100k characters', { ...base, schemaVersion: huge }],
+    ['unknown top-level key is 100k characters', { ...base, [huge]: true }],
+    [
+      'nested unknown key',
+      {
+        ...base,
+        nodes: (base.nodes as unknown[]).map((node, index) =>
+          index === 0 ? { ...(node as object), [INJECTION_MARKER]: 1 } : node,
+        ),
+      },
+    ],
+    ['multibyte and escape-heavy key', { ...base, [`ключ😀"\\\n`.repeat(200)]: 1 }],
+    ['multibyte and escape-heavy value', { ...base, schemaVersion: `ключ😀"\\\n`.repeat(200) }],
+    [
+      'more than ten diagnostics',
+      { ...base, nodes: (base.nodes as unknown[]).map((node) => ({ ...(node as object), [INJECTION_MARKER]: 1 })) },
+    ],
+  ];
+
+  for (const [label, graph] of cases) {
+    const resolution = resolveDemoContext({
+      graph: graph as RequirementsGraph,
+      approvedRef: PILOT_REF_FOR_BOUNDS,
+      taskId: 'task.ui',
+    });
+    assert.equal(resolution.ok, false, `${label} must be refused`);
+    assert.equal(resolution.ok === false && resolution.code, 'INVALID_GRAPH', label);
+    const serialized = JSON.stringify(resolution);
+
+    assert.ok(refusalBytes(resolution) <= MAX_REFUSAL_BYTES, `${label} payload is ${refusalBytes(resolution)} bytes`);
+    assert.ok(resolution.ok === false && resolution.reasons.length <= 10, `${label} keeps at most ten reasons`);
+    assert.ok(resolution.ok === false && resolution.reasons.length > 0, `${label} still says why`);
+    assert.ok(!serialized.includes(INJECTION_MARKER), `${label} must not echo the marker`);
+    assert.ok(!/x{500}/.test(serialized), `${label} must not echo a long rejected value`);
+    assert.ok(!serialized.includes('ключ'), `${label} must not echo a multibyte key or value`);
+    // Real codes and a trusted location survive.
+    for (const reason of resolution.ok === false ? resolution.reasons : []) {
+      assert.match(reason.code, /^[A-Z_]+$/);
+      assert.match(reason.message, /at (\(root\)|\/[A-Za-z0-9/<>-]*)$/);
+    }
+  }
+
+  // An unknown field is located by its known parent, never by its own name.
+  const unknownNested = resolveDemoContext({
+    graph: {
+      ...base,
+      nodes: (base.nodes as unknown[]).map((node, index) =>
+        index === 0 ? { ...(node as object), [INJECTION_MARKER]: 1 } : node,
+      ),
+    } as RequirementsGraph,
+    approvedRef: PILOT_REF_FOR_BOUNDS,
+    taskId: 'task.ui',
+  });
+  assert.equal(
+    unknownNested.ok === false ? unknownNested.reasons[0]?.message : '',
+    'an unknown field is present at /nodes/0/<unknown-field>',
+  );
+});
+
+test('successful bundles are never truncated by the refusal ceiling', () => {
+  const resolution = resolveDemoContext({
+    graph: PILOT_GRAPH,
+    approvedRef: PILOT_REF,
+    taskId: 'task.ui',
+  });
+  assert.ok(resolution.ok);
+  // The success payload may exceed the refusal ceiling; nothing trims it.
+  assert.ok(resolution.bundle.renderedContext.length > 0);
+  assert.deepEqual(
+    resolution.bundle,
+    buildContext(PILOT_GRAPH, PILOT_REF, { taskIds: ['task.ui'] }),
+    'the success shape is unchanged and complete',
+  );
+});
+
+// --- Real CLI behaviour, offline, in a private temporary directory ----------
+
+const CLI_PATH = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const CLI_BUILT = existsSync(CLI_PATH);
+
+interface CliRun {
+  status: number;
+  stdout: string;
+  stderr: string;
+}
+
+function runCli(args: string[]): CliRun {
+  const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    encoding: 'utf8',
+    timeout: 30_000,
+    env: { ...process.env, NODE_OPTIONS: '' },
+  });
+  return { status: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+}
+
+test.skipIf(!CLI_BUILT)('the real CLI keeps refusal output bounded and free of input text', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ctx-cli-'));
+  try {
+    const refPath = join(dir, 'ref.json');
+    writeFileSync(refPath, JSON.stringify(PILOT_REF));
+    const graphPath = join(dir, 'graph.json');
+    writeFileSync(graphPath, JSON.stringify(PILOT_GRAPH));
+
+    const write = (name: string, value: unknown): string => {
+      const path = join(dir, name);
+      writeFileSync(path, JSON.stringify(value));
+      return path;
+    };
+    const base = structuredClone(PILOT_GRAPH) as unknown as Record<string, unknown>;
+    const huge = 'x'.repeat(100_000);
+
+    const refusals: [string, string][] = [
+      ['marker in schemaVersion', write('marker.json', { ...base, schemaVersion: INJECTION_MARKER })],
+      ['marker as unknown key', write('marker-key.json', { ...base, [INJECTION_MARKER]: true })],
+      ['100k value', write('big-value.json', { ...base, schemaVersion: huge })],
+      ['100k unknown key', write('big-key.json', { ...base, [huge]: true })],
+      ['null graph', write('null.json', null)],
+    ];
+    for (const [label, path] of refusals) {
+      const run = runCli([path, refPath, 'task.ui']);
+      assert.equal(run.status, 1, `${label} exits 1`);
+      const stdoutBytes = Buffer.byteLength(run.stdout, 'utf8');
+      const stderrBytes = Buffer.byteLength(run.stderr, 'utf8');
+      assert.ok(stdoutBytes <= MAX_REFUSAL_BYTES, `${label} stdout is ${stdoutBytes} bytes`);
+      assert.ok(stderrBytes <= 1024, `${label} stderr is ${stderrBytes} bytes`);
+      assert.ok(!run.stdout.includes(INJECTION_MARKER), `${label} stdout echoes no marker`);
+      assert.ok(!run.stderr.includes(INJECTION_MARKER), `${label} stderr echoes no marker`);
+      assert.ok(!/x{500}/.test(run.stdout + run.stderr), `${label} echoes no long rejected value`);
+      assert.equal((JSON.parse(run.stdout) as DemoResolution).ok, false);
+      assert.match(run.stderr, /^refused \(INVALID_GRAPH\)/);
+    }
+
+    // An unparseable file: exit 2, one bounded line, no parser text, no content.
+    const unparseable = join(dir, 'unparseable.json');
+    writeFileSync(unparseable, `{oops ${INJECTION_MARKER}`);
+    const broken = runCli([unparseable, refPath, 'task.ui']);
+    assert.equal(broken.status, 2);
+    assert.equal(broken.stdout, '');
+    assert.ok(Buffer.byteLength(broken.stderr, 'utf8') <= 1024);
+    assert.equal(broken.stderr.trim().split('\n').length, 1, 'a single diagnostic line');
+    assert.ok(!broken.stderr.includes(INJECTION_MARKER));
+    assert.ok(!broken.stderr.includes('JSON at position'), 'no raw parser message');
+    assert.ok(!broken.stderr.includes('at Object.'), 'no stack frames');
+
+    // Missing arguments stay exit 2; a resolved task stays exit 0 and complete.
+    assert.equal(runCli([]).status, 2);
+    const ok = runCli([graphPath, refPath, 'task.ui']);
+    assert.equal(ok.status, 0);
+    const resolved = JSON.parse(ok.stdout) as DemoResolution;
+    assert.ok(resolved.ok);
+    assert.deepEqual(resolved.bundle.mandatoryIds, [
+      'ac.email',
+      'ac.manual',
+      'check.email',
+      'cmp.ui',
+      'con.lead',
+      'ctr.email',
+      'req.email',
+      'task.ui',
+    ]);
+    assert.match(ok.stderr, /not approval and not canStart/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
