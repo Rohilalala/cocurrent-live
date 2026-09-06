@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "e4e289c323ba4f04cb26eb95bd4481edb7f0efd2",
+  "headCommit": "e28398ea3d88ab07be83a8b5ef6fd9f1a8c13f1b",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 FND-01 first milestone",
-  "nextAction": "Await coordinator review of the FND-01 first-milestone report. Do not start FND-02 or integrate another branch.",
+  "lastCheckpoint": "2026-09-06 FND-01 milestone 1 correction FIX-01",
+  "nextAction": "Await coordinator acceptance of FND-01-02. Do not start FND-02 or integrate another branch.",
   "uncommittedPaths": [],
   "blockers": []
 }

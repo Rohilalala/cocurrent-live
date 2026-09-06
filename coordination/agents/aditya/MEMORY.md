@@ -1,7 +1,7 @@
 # Aditya durable memory
 
-Status: FND-01 first milestone implemented and locally committed. Awaiting coordinator review.
-Last updated: 2026-09-06.
+Status: FND-01 milestone 1 CORRECTION (FIX-01) implemented and locally committed.
+Awaiting coordinator acceptance. Last updated: 2026-09-06.
 
 ## Authority
 Agent ID: aditya. Ticket: FND-01 (wave 0), first milestone only — shared bootstrap and
@@ -19,7 +19,8 @@ reported.
 - Worktree: `outputs/cocurrent-aditya`, branch `agent/aditya/w0`.
 - Base commit: `460da9252808ad564384b509b48eef2218b08c5c` (verified clean at session start;
   all three worktrees were at this commit).
-- Implementation commit: see STATUS.json `headCommit`.
+- Implementation commits: `e4e289c3` (first milestone), `e28398ea` (FIX-01 correction).
+  `ad7a348` is the cherry-picked coordinator validator fix. See STATUS.json `headCommit`.
 - Sibling worktrees: `cocurrent-live` (main), `cocurrent-aditya-jee` (agent/aditya-jee/w0).
   Shared Git objects, separate indexes. Never touch either.
 
@@ -45,10 +46,13 @@ is Node 26.3.0, which violates `engines`.
 - **JS `Array.sort()` is UTF-16 code-unit order; Python sorts by code point.** They disagree
   for astral characters vs U+E000..U+FFFF. canonical.ts sorts by code point. Proven against
   python3 in packages/contracts/test/parity.test.ts.
-- **`scripts/validate_pack.py:50` breaks after `pnpm install`**: it demands an AGENTS.md in
-  every non-dot top-level directory, and node_modules is gitignored. Verified the only
-  error; passes with 0 errors when node_modules is absent. scripts/ is coordinator-owned,
-  so it is reported, not fixed. Every agent will hit this.
+- **RESOLVED: `scripts/validate_pack.py` node_modules complaint.** The coordinator agreed
+  and supplied `34048787` on `coordination/publish-foundation`. Cherry-picked as `ad7a348`.
+  It CONFLICTED, because the fix's parent (the six-session launch `c525557`) also rewrote
+  the adjacent machineGroup line. Resolved by keeping THIS branch's machineGroup line and
+  taking only the node_modules exclusion: my STATE.json has five agents and no `aditya-2`
+  key, so the six-session variant would raise KeyError here. Re-verified with a negative
+  control: an unguided source directory still fails.
 - Fastify 5.12 deprecated the top-level `disableRequestLogging`; its default request log is
   method/url/status/duration/reqId and never the body, which already satisfies
   docs/SECURITY.md, so the option was dropped rather than replaced.
@@ -79,6 +83,43 @@ Local dev database left running: `docker compose -p cc-aditya --env-file infra/.
 `cocurrent_cli`. `infra/.env` exists locally, is gitignored, and holds a throwaway local
 password. Stop with `... down` when finished.
 
+## FIX-01 corrections (coordinator review of e4e289c3)
+Four real defects, all reproduced with a failing test before the fix, all now passing under
+the coordinator's own unmodified diagnostic:
+- F1: the Fastify global error handler hardcoded `operation: "doctor"`, so a malformed or
+  oversized body to /v1/operations/define produced an envelope that failed my OWN
+  `validateOperationResult('define', ...)`. Fixed by recovering the operation from trusted
+  route context (params, then the request path) - never from the unreadable body. The
+  framework's 4xx status is now preserved instead of flattened to 400, so 413/415 survive.
+- F2: readiness compared only the highest version, so an edited already-applied migration
+  still read ready:true while `pnpm migrate` refused the same schema - two entry points
+  disagreeing about whether the schema was usable. Now validates the full ordered history.
+  Also, `readAppliedMigrations` ran CREATE TABLE and readiness called it, so the probe
+  mutated what it inspected; ledger creation split into `ensureMigrationLedger`, and
+  `migrationLedgerExists` uses to_regclass so the probe is genuinely read-only.
+- F3: append-only was not enforced. Checksums were only compared for files still on disk
+  and any version missing from the ledger was applied, so an emptied migrations directory
+  looked like "nothing pending" and `0000_backfill.sql` ran retroactively after 0001.
+  `validateHistory` now requires the ledger to be an exact PREFIX of ordered source
+  migrations by version+filename+checksum. Prefix comparison is what catches all three
+  corruptions at once; a version map cannot.
+- F4: `Array.prototype.map` skips holes, so `canonicalJson(Array(1))` encoded as `[]` and
+  hashed equal to the empty array. Holes now rejected by index.
+
+## Snapshot contract answers (coordinator clarification 01) - I was wrong twice
+- The manifest pre-image was NEVER unspecified: docs/SNAPSHOTS.md:13 already said hash the
+  whole manifest with only `manifestHash` omitted. I raised it as an open question without
+  finding the existing rule. Now implemented once in packages/contracts/src/snapshot.ts and
+  exported with `SNAPSHOT_FIXTURE`
+  (digest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2).
+- I proposed rejecting every duplicate sequence with 409. That CONTRADICTS
+  docs/SNAPSHOTS.md:16, which requires an identical retry to be idempotent.
+- I claimed an epoch change resets the sequence. It does not: the sequence stays monotonic
+  across epochs for a session's lifetime, or numbers get reused under the per-session rule.
+- Sequences are strictly increasing with GAPS ALLOWED (N then N+2 is valid).
+- Lesson: search the existing docs for the answer before escalating something as an open
+  contract question.
+
 ## Baseline drift observed at end of session (inspected read-only, changed nothing)
 Main moved 460da925 -> c525557 during this session; my base is an ancestor, so it is a
 fast-forward. A SIXTH agent `aditya-2` now owns apps/runner (RUN-01); Priyanshu keeps
@@ -90,14 +131,21 @@ which I edited, but in disjoint hunks: `git merge-tree` reports zero conflicts.
 Do NOT rebase or merge without an explicit coordinator instruction.
 
 ## Outstanding assumptions needing review
-1. `manifestHash` pre-image is unspecified — I propose canonicalHash of the manifest with
-   `manifestHash` omitted and `files` sorted by path. Aditya Jee must confirm before CMP-01
-   implements it, or every snapshot is rejected at admission.
-2. Snapshot `sequence` — I intend strictly increasing, not contiguous.
-3. All shared interfaces are PROVISIONAL. Satyam, Priyanshu and Aayush have not reviewed
-   anything. Never present those reviews as done.
+1. RESOLVED by clarification 01 (manifest pre-image and sequence rules). See above.
+2. STILL OPEN: `specs/openapi.json` documents no HTTP status for NOT_FOUND,
+   CAPABILITY_MISSING, SETUP_REQUIRED, OFFLINE or INTERNAL. Mapping lives in
+   apps/server/src/errors.ts; openapi.json deliberately NOT edited.
+3. All shared interfaces remain PROVISIONAL. Satyam, Priyanshu, Aayush and Aditya 2 have
+   reviewed nothing. Never present those reviews as done, and never claim interface freeze.
+4. Aditya Jee's `limitations` / deletion-mode requests are RECORDED, NOT ADOPTED. They need
+   a complete contract proposal (reason enum, path validation, canonical ordering,
+   eligibility) with schema, examples, generated types and consumers migrated together plus
+   the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Wait for the coordinator's review of the FND-01 first-milestone report. Do NOT start FND-02,
-do not integrate another branch, do not push. On resume, re-verify branch/HEAD/status
-against STATUS.json before editing.
+Wait for coordinator acceptance of FND-01-02. Do NOT start FND-02, do not integrate another
+branch, do not push. On resume, re-verify branch/HEAD/status against STATUS.json first.
+
+Local dev database container is still running and was NOT reset; the correction created its
+own disposable databases (cc_fix01_*, cc_fix01f_*) and the coordinator diagnostic creates
+cc_review_*. None were deleted; no volume deletion is authorized.

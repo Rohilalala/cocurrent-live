@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "e28398ea3d88ab07be83a8b5ef6fd9f1a8c13f1b",
+  "branch": "agent/aditya/w0",
+  "summary": "FND-01 MILESTONE 1 CORRECTION (FIX-01) ONLY; the full FND-01 ticket is still incomplete and no interface is frozen. Source history: foundation 460da925 -> first milestone e4e289c3 -> report 41e2059 -> cherry-picked coordinator validator fix ad7a348 (from 34048787a298c5ed95b3ff827a1ce76a12975da1) -> this correction e28398ea. F1: the Fastify global error handler hardcoded operation 'doctor', so malformed JSON and oversized bodies to /v1/operations/define produced envelopes that failed the package's own validateOperationResult('define',...). The operation is now recovered from trusted route context (route params, falling back to the request path) and never from the body that could not be read; requestId stays 'unknown', 'doctor' remains only the genuinely-unknown-route fallback, and the framework's own 4xx status is preserved rather than flattened, so 413 and 415 stay themselves. F2: readiness compared only the highest migration version, so an edited already-applied migration still reported ready:true while the migration command refused the same schema -- the two entry points disagreed about whether the schema was usable. Readiness now validates the whole ordered history (versions, filenames, checksums) and reports failing problem codes. It is also now genuinely read-only: readAppliedMigrations no longer performs DDL, ledger creation moved to ensureMigrationLedger, and migrationLedgerExists answers via to_regclass, so an unmigrated database is reported not-ready without creating anything. F3: the harness did not enforce its own append-only history -- checksums were compared only for files still present and any version absent from the ledger was applied, so an emptied migrations directory looked like 'nothing pending' and a 0000_backfill.sql added after 0001 ran retroactively. validateHistory now requires the applied ledger to be an exact PREFIX of the ordered source migrations by version, filename and checksum, rejecting removed, renamed, reordered, back-filled and duplicate-version history before any DDL runs, while still permitting later appends and unchanged reruns; the advisory lock, transaction and rollback are unchanged. F4: Array.prototype.map skips holes, so canonicalJson(Array(1)) encoded as [] and hashed equal to the empty array; holes are now rejected by index, with dense order, undefined rejection, safe-integer rules, Unicode ordering and Python parity unchanged. Snapshot contract: I had wrongly raised the manifest pre-image as unspecified (docs/SNAPSHOTS.md:13 already defined it) and wrongly proposed rejecting every duplicate sequence (contradicting docs/SNAPSHOTS.md:16) and resetting the sequence per epoch. All three are corrected. packages/contracts/src/snapshot.ts now holds the single shared implementation plus SNAPSHOT_FIXTURE (complete manifest, canonical text, digest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2) with a non-BMP vs BMP path ordering control and a Python parity check; docs/SNAPSHOTS.md and docs/CONTRACTS.md record the clarified manifest and sequence rules. No authentication, snapshot admission, native integration or FND-02 transaction is implemented, and Aditya Jee's limitations/deletion-mode requests are recorded but deliberately NOT adopted.",
+  "changedPaths": [
+    "apps/server/src/migrate.ts",
+    "apps/server/src/readiness.ts",
+    "apps/server/src/server.ts",
+    "apps/server/test/boundary.test.ts",
+    "apps/server/test/migrate.integration.ts",
+    "coordination/reports/aditya/FND-01-01-companion-interface-note.md",
+    "docs/CONTRACTS.md",
+    "docs/SNAPSHOTS.md",
+    "packages/contracts/src/canonical.ts",
+    "packages/contracts/src/index.ts",
+    "packages/contracts/src/snapshot.ts",
+    "packages/contracts/test/canonical.test.ts",
+    "packages/contracts/test/snapshot.test.ts",
+    "scripts/validate_pack.py"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at 41e205973a64d3449ac4027f9bcfa4a56e884fea, matching the dispatch's expected continuation HEAD. No divergence to reconcile; nothing reset or relocated."
+    },
+    {
+      "command": "git show --stat 34048787a298c5ed95b3ff827a1ce76a12975da1",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Confirmed the single intended delta before importing: scripts/validate_pack.py, 1 file changed, 1 insertion, 1 deletion, adding the node_modules exclusion to the directory-guide comprehension."
+    },
+    {
+      "command": "git cherry-pick -x 34048787a298c5ed95b3ff827a1ce76a12975da1",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "CONFLICT (content) in scripts/validate_pack.py, reported rather than reset. The fix's parent is the six-session launch revision c525557, which also rewrote the adjacent machineGroup line. Resolved by keeping THIS branch's machineGroup line and taking only the node_modules exclusion: this tree's STATE.json has five agents and no aditya-2 key, so the six-session variant would raise KeyError here. Final delta vs 460da925 is exactly the one intended line; committed as ad7a348. No merge of the six-session branch."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Now allPassed true with node_modules installed (260 files, 5 agents, 15 tickets, 22 commands, errors []). Previously exit 1. This was the one failing check in FND-01-01."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py with a synthetic unguided source directory",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control matching the coordinator's: creating an unguided-source/ directory without AGENTS.md still fails with 'Missing top-level guide unguided-source'. The exclusion is narrow and did not blanket-exempt source directories. Directory removed afterwards."
+    },
+    {
+      "command": "vitest run test/canonical.test.ts (F4 regression, before the fix)",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Failing regression written first: 'rejects array holes rather than silently dropping them' and 'rejects leading, interior and trailing holes' both failed with 'expected function to throw an error, but it didn't', reproducing the reported collision."
+    },
+    {
+      "command": "vitest run --project unit test/boundary.test.ts (F1 regression, before the fix)",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Failing regression written first: 'keeps the route's operation discriminator when the body cannot be parsed' and 'keeps the operation discriminator when the body is too large' both failed, matching the review's two observed cases exactly. The unsupported-content-type case passed already because Fastify ships a text/plain parser, so that request reaches the handler normally."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages, strict TypeScript, NodeNext ESM, target ES2024."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors after the migrate/readiness API split and the new snapshot module."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint 1.81.0 with --deny-warnings, zero errors and zero warnings. Not a no-op: it caught a genuine constant-comparison in my own ordering demonstration, plus mutating reverse()/sort() and sparse-array-literal usage, all fixed rather than suppressed. The F4 test now builds its holes by extending length so the intent survives the sparse-array rule."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier 3.9.6 over TypeScript/JSON/YAML source; foundation prose files still untouched."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "121 offline tests, up from 95: 87 in @cocurrent/contracts (5 files) and 34 in @cocurrent/server (3 files). No network, no database, no containers."
+    },
+    {
+      "command": "pnpm test:contracts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "87 tests. New F4 controls: Array(1) refused, leading/interior/trailing holes refused by index, dense arrays with explicit nulls still encode in order, explicit undefined elements still refused. New snapshot suite: digest covers the whole manifest minus manifestHash; sequence/epoch/baseline/both revisions each change the digest; the fixture matches its recorded canonical text and digest; python3 reproduces the digest; non-BMP path ordering differs from default UTF-16 sorting; and non-canonical manifests (unsorted, naively sorted, duplicate, absolute, parent-escaping, NUL, backslash, empty, deletion carrying a digest, upsert missing one) are refused rather than normalised."
+    },
+    {
+      "command": "COCURRENT_TEST_DATABASE_URL=<fresh disposable db> pnpm test:integration",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "22 tests, up from 11, against a NEWLY created disposable database (the suite resets the public schema, so the development database was never pointed at). New F2 cases: not-ready on an unmigrated database; readiness creates no tables while probing, verified by pg_tables before and after and by migrationLedgerExists returning false; /readyz is 503 before migrating and the schema stays empty; readiness fails on checksum drift (CHECKSUM_MISMATCH), on missing applied history whose latest version still matches (VERSION_MISMATCH -- the case a max-version check passes), and on a renamed applied migration (FILENAME_MISMATCH). New F3 cases: migrating with an emptied source directory is refused; a 0000_backfill.sql below the applied head is refused and the ledger still holds only 0001; duplicate version identities are refused; a failed append rolls back leaving the ledger and schema untouched; and a genuine later append still applies, reruns idempotently and reports ready."
+    },
+    {
+      "command": "pnpm test:integration with COCURRENT_TEST_DATABASE_URL unset",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control preserved: the gate still FAILS with 'COCURRENT_TEST_DATABASE_URL is not set; this gate did not run against a database' rather than skipping."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo> --database",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The coordinator's own diagnostic, run UNMODIFIED (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d), now reports allPassed true with all six previously failing expectations passing: malformed JSON, oversize body, sparse array canonical hash, readiness after migration checksum drift, applied migration absent from source, and new migration below applied head. It exited 1 against the reviewed SHA. It created its own isolated database and its embedded integration run exited 0; reportSchemaValid true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged; notProven list still reported honestly."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: 4 schemas, 5 valid fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls. specs/ was not modified by this correction."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors across the whole branch since the foundation."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "RESOLVED, no longer open: the manifest pre-image and snapshot sequence questions from FND-01-01. Neither was genuinely open. docs/SNAPSHOTS.md:13 already defined the pre-image and docs/SNAPSHOTS.md:16 already required identical-retry idempotency; I escalated them without finding the existing rules. Coordinator clarification 01 is now incorporated into docs/SNAPSHOTS.md and docs/CONTRACTS.md, implemented once in packages/contracts/src/snapshot.ts, and the provisional companion note is corrected in place where it wrongly called the pre-image unspecified, proposed rejecting every duplicate, and claimed an epoch change resets the sequence.",
+    "STILL OPEN, unchanged from FND-01-01: specs/openapi.json documents 400/401/403/409/429 per operation, but the Error enum contains codes with no mapped HTTP status. apps/server/src/errors.ts maps NOT_FOUND->404, CAPABILITY_MISSING->501, SETUP_REQUIRED->503, OFFLINE->503, INTERNAL->500. Proposed change: add those statuses to the per-operation responses in openapi.json, or record the mapping table in docs/CONTRACTS.md. Example: an unimplemented operation returns 501 with {\"operation\":\"define\",\"requestId\":\"req.1\",\"ok\":false,\"revision\":0,\"data\":{},\"error\":{\"code\":\"CAPABILITY_MISSING\",...}}. Consumer impact: adapter and companion authors should key off error.code rather than the status until settled. openapi.json still deliberately unedited. Required check: a status-mapping parity test once agreed.",
+    "RECORDED, DELIBERATELY NOT ADOPTED: Aditya Jee's limitations and deletion-mode requests. Adopting them needs one complete proposal covering the reason enum, path validation, canonical ordering and eligibility, migrating schema, examples, generated types and consumers together with the designated lead's approval. I did not mix a limitations wire format into this correction and did not import any companion code. If limitations later becomes an approved required Snapshot field it enters the same manifest hash, which docs/SNAPSHOTS.md now states.",
+    "FYI for the coordinator, no action needed from me: cherry-picking 34048787 conflicted because its parent c525557 also rewrote the adjacent machineGroup line in the same function. Any agent branched from 460da925 who cherry-picks it will hit the same conflict and must keep their own machineGroup line, since a five-agent STATE.json has no aditya-2 key and the six-session variant raises KeyError."
+  ],
+  "remaining": [
+    "FND-01 acceptance not met: 'shared interfaces are reviewed'. Satyam, Priyanshu, Aayush and Aditya 2 have reviewed nothing. Every interface in packages/contracts, including the new snapshot helpers and SNAPSHOT_FIXTURE, is PROVISIONAL and is not frozen.",
+    "FND-01 scope open: publish fixtures for define/context/spec approval/events/candidate status. Only the snapshot manifest fixture now exists as a shared reviewable vector; the rest are still embedded test fixtures.",
+    "FND-01 scope open: auth/session skeleton. No device credential store, membership resolution or session model. The server requires a bearer token to be PRESENT but cannot verify one, and never treats a present token as authenticated. Nothing in this correction changed that.",
+    "FND-01 scope open: the remaining fixed module interfaces from docs/CONTRACTS.md (ContextService.validateProposal/buildContext/computeImpact, SnapshotService.capture, AnalysisService.classify, RunnerService.verify, adapter operation gateway) are not yet declared as narrow TypeScript interfaces.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema. Only 0001_projects.sql exists; members/devices, invites, spec_proposals, spec_revisions, graph_nodes/edges, approvals, sessions/intents, scope_leases, snapshots, blobs, candidates/attempts, findings, events/outbox and idempotency must land as NEW append-only migration files. This correction added no tables, as instructed.",
+    "Snapshot ADMISSION is not implemented and is not claimed. The required cases from clarification 01 (N then N+2, exact duplicate without a second event, same sequence with different manifest conflicting, lower unseen sequence not current, older retained identical retry never replacing latest, crash between acceptance and acknowledgement, stale epoch refusal, sequence continuing across an epoch transition) belong to the admission and companion milestones. /v1/snapshots still answers CAPABILITY_MISSING.",
+    "Root README with the exact bootstrap commands, required of FND-01 by docs/ENGINEERING.md. README.md remains outside the editable paths and this correction explicitly forbids expanding it; the commands stay in docs/ENGINEERING.md.",
+    "Retention defaults (events 7 days, superseded blobs 24h, candidate metadata 7 days) still not proposed.",
+    "infra/compose.yaml still covers only the per-worktree development database; API, runner, blob volume, image digests and the Windows/WSL2 host stack remain FND-03.",
+    "No SSE, event cursor replay, outbox, pg-boss wiring or idempotency store; /v1/events, /v1/snapshots and /v1/sessions/heartbeat all answer CAPABILITY_MISSING.",
+    "FND-02 not started, by dispatch."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0 in the shared repository at outputs/cocurrent-aditya. History since the foundation: e4e289c3 (first milestone implementation), 41e2059 (report only), ad7a348 (cherry-picked coordinator validator fix 34048787, conflict resolved to the single intended line), e28398ea (this correction's implementation), plus a following report-only commit. The coordinator can read all of it directly on this laptop since the worktrees share one object store: git diff 41e2059..e28398ea, or git log agent/aditya/w0. No push, no remote, no bundle; none is authorised and none is needed while review stays on this machine.",
+  "nextAction": "Wait for coordinator acceptance of FND-01-02. Do not start FND-02, do not integrate or rebase another agent's branch, do not push. One contract question remains open (HTTP statuses for the unmapped error codes) and Aditya Jee's limitations/deletion-mode requests still need a separate complete proposal with lead approval before any schema change."
+}
