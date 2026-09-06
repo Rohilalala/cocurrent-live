@@ -1,0 +1,170 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "e832f507d5dcc3d6637f4135b8b330865258acc4",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Aditya 3 - local capture scheduler - READY_FOR_REVIEW. Executor is Aditya 3 continuing the owned aditya-jee assignment; the machine-readable ID stays aditya-jee because the approved AgentReport schema enumerates it and has no aditya-3 entry. Adds apps/companion/proof/lib/scheduler.mjs, a small state machine that decides WHEN to ask for a capture and owns nothing else: no filesystem access, no snapshot construction, no network. Timing follows docs/SNAPSHOTS.md exactly: a 300ms quiet debounce, a 2s maximum delay measured from the FIRST event of a burst, one capture at a time, and reconciliation on start, on explicit reconnect, on a HEAD or branch transition notification, and every 30s while bound. Deliberate non-responsibilities, each of which would be a defect if added: no Chokidar is installed or wrapped and notifySaved is an explicit call, so every event in the tests is SYNTHETIC and watcher-side filtering belongs before this module; no sequence is allocated, because a process-local counter would create a second session authority and sequence stays at the caller's existing buildSnapshot boundary; no baseline is ever chosen, so a transition reconciles against the SAME B and a baseline_mismatch keeps being reported until an explicit authorized rebind; and nothing here claims server acceptance or native-agent delivery. Events are DIRTY HINTS ONLY: every capture asks the callback for a FULL overlay, hints are carried for diagnostics, de-duplicated, sorted, and bounded at 1000 paths with an explicit dirtyOverflow flag rather than an unbounded queue. Concurrency: exactly one capture at a time, with at most ONE retained pending reconciliation held as a boolean; the 2s deadline bounds when work is REQUESTED, not when a capture STARTS, and the module documents that a 2s start cannot be promised while a slower capture is in flight. A failed capture reports an honest local error and deliberately does NOT drain the pending flag, since a failing callback plus arriving events would otherwise retry back-to-back; the dirty state is retained and the next explicit trigger or the 30s sweep drives the retry. A capture that is about to start DOES consume the pending flag, because it computes a full overlay covering it. An in-flight capture is not cancellable: on stop or rebind it is awaited and its result is dropped by a generation check, so no consumer is ever called for an obsolete binding. Stop clears every timer, is repeatable, and no late timer revives a stopped scheduler. All state is per scheduler instance; nothing is global and nothing is written to a common .git directory. Suite is now 110 (88 preserved + 22 new); both emitted snapshot manifest hashes are byte-identical to the accepted run, and every prior capture assertion and participant-state protection passes unchanged.",
+  "changedPaths": [
+    "apps/companion/proof/lib/scheduler.mjs",
+    "apps/companion/proof/test/scheduler.test.mjs",
+    "apps/companion/proof/run-proof.sh",
+    "apps/companion/proof/README.md",
+    "apps/companion/proof/AGENTS.md",
+    "coordination/agents/aditya-jee/MEMORY.md",
+    "coordination/agents/aditya-jee/JOURNAL.md",
+    "coordination/agents/aditya-jee/STATUS.json",
+    "coordination/reports/aditya-jee/CMP-01-06.md",
+    "coordination/reports/aditya-jee/CMP-01-06.json"
+  ],
+  "tests": [
+    {
+      "command": "TMPDIR=\"$(mktemp -d)\" apps/companion/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single proof entrypoint at implementation HEAD e832f50. tests 110, suites 28, pass 110, fail 0, skipped 0, todo 0. Validator allPassed true, negativeControlRejected true. session.a manifestHash 014bd3b79b412be9f469bd27a215cefff2eb56b2f285fb4067f552d510e450e1, session.b daac3e32b6c32946c78205a3366113cd5bf0325e253053348f514a9ddfdf24dd - byte-identical to the accepted runs, so no capture behaviour changed."
+    },
+    {
+      "command": "node --test apps/companion/proof/test/scheduler.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The 22 new scheduler tests in isolation: tests 22, pass 22, fail 0. Seven suites: quiet debounce and maximum delay (3), one-capture-at-a-time with a single pending slot (4), reconciliation triggers (4), failure handling without a busy-spin (5), lifecycle stop/rebind/late results (4), instance independence and bounded hints (2), real capture bridge (1). No wall-clock waiting: an injected timer boundary makes the 30s sweep cost one advance() call."
+    },
+    {
+      "command": "the 88 previously accepted tests (capture, safety, eligibility, recapture, consistency suites, inside the run above)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All 88 pass unchanged. Every R1-R4, Unicode ordering, capture-interval consistency and participant-state preservation control is intact. No existing test was edited, weakened or deleted, and lib/capture.mjs was not modified by this dispatch."
+    },
+    {
+      "command": "REAL CAPTURE BRIDGE: node --test test/scheduler.test.mjs -> 'an explicit saved-file notification drives a real full capture of a Git fixture'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A fresh temporary Git fixture, a real captureOverlay as the capture callback, and an explicit notifySaved. start() reconciles to an empty overlay (the worktree equals B); a saved edit plus one notification produces a new FULL overlay containing src/alpha.ts as an upsert with eligible true; then a descendant COMMIT with NO event delivered at all is still recovered by the 30s periodic reconciliation, whose dirtyHints are empty, and that sweep still carries the earlier saved edit because the manifest is relative to B. Stop leaves zero timers in the clock and zero errors. The event is SYNTHETIC by construction: this is not Chokidar coverage."
+    },
+    {
+      "command": "MUTATION CONTROL 1: drain the pending flag after a FAILED capture, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Run TWICE, and the first run is the honest part. On the first attempt this mutation was NOT caught (exit 0, 20/20 pass): my busy-spin test never had pending work set while a failing capture was in flight, so draining on failure was a no-op for it. I added a test where an event lands DURING a failing capture, and re-ran the identical mutation: exit 1, pass 21 / fail 1, failing exactly 'a failure holding pending work does NOT retry immediately; the next trigger does'. AGENT-REPORTED, not independently rerun."
+    },
+    {
+      "command": "MUTATION CONTROL 2: remove the busy guard so captures may overlap, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: exit 1, pass 15 / fail 7. Failures are exactly the coalescing, 2s-deadline-while-busy, pending-consumption, failure-holding and both rebind tests. AGENT-REPORTED."
+    },
+    {
+      "command": "MUTATION CONTROL 3: remove the generation check so obsolete results are delivered, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: exit 1, pass 20 / fail 2. Failures are exactly 'a capture in flight when stop is called does not call any consumer afterwards' and \"a rebind suppresses the old binding's in-flight result\". AGENT-REPORTED."
+    },
+    {
+      "command": "MUTATION CONTROL 4: make stop() skip clearing timers, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: exit 1, pass 20 / fail 2. Failures are exactly the stop test's leaked-timer assertion and the real capture bridge's leaked-timer assertion. AGENT-REPORTED."
+    },
+    {
+      "command": "MUTATION CONTROL 5: re-arm the max-delay timer on every event so the 2s bound is extended, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: exit 1, pass 21 / fail 1, failing exactly 'continuous events still capture at the 2s maximum delay'. AGENT-REPORTED."
+    },
+    {
+      "command": "MUTATION CONTROL 6: stop the periodic sweep from re-arming and requesting work, then node --test test/scheduler.test.mjs on a scratch copy",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Negative control behaved as required: exit 1, pass 18 / fail 4. Failures are exactly the periodic-repeat test, the failure-retry-by-sweep test, the instance-independence test and the real capture bridge's missed-event recovery. AGENT-REPORTED."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning pack structure check at implementation HEAD e832f50, exit 0."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Graph simulation at implementation HEAD e832f50, exit 0."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Full schema validation at implementation HEAD e832f50, exit 0. Python 3.14.7 with jsonschema 4.26.0 from this worktree's .venv-planning."
+    },
+    {
+      "command": "git diff --check  AND  git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both exit 0 at implementation HEAD e832f50. The foundation-to-final-report-HEAD recheck runs after this report is committed; its result is recorded in coordination/agents/aditya-jee/MEMORY.md and in the handoff, because the final HEAD does not exist while this file is written."
+    },
+    {
+      "command": "AgentReport validation: Draft202012Validator({**schema, '$ref': '#/$defs/AgentReport'}, format_checker=FormatChecker()).validate(CMP-01-06.json)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Validates against the real specs/protocol.schema.json#/$defs/AgentReport with a FormatChecker attached."
+    },
+    {
+      "command": "Node invocation and environment record",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "node v24.20.0 at /Users/adityarohilla/.nvm/versions/node/v24.20.0/bin/node, invoked as `node --test`. git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0. Isolated TMPDIR from mktemp -d for every run. No dependency added, no network, no borrowed node_modules, no foreign branch consumed."
+    },
+    {
+      "command": "pnpm typecheck / pnpm build / TypeScript compilation / Vitest",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No pnpm workspace, root manifest, lockfile or TypeScript build exists on this branch, and root manifests are Aditya's ownership. Running .mjs under node --test is NOT a TypeScript or workspace gate and is not offered as one."
+    },
+    {
+      "command": "Chokidar v5 watcher: real filesystem event delivery, atomic-save settling, watcher-side path filtering, real elapsed-time debounce against an editor",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No watcher is installed or wrapped, by dispatch scope. Every event in these tests is an explicit notifySaved call and time is an injected fake. The scheduler half of save coalescing and missed-event reconciliation is proven; that a real watcher DELIVERS and FILTERS correctly, and that the timings hold against real elapsed time, is not."
+    },
+    {
+      "command": "Sequence persistence and wire sequencing: monotonic per-session allocation, duplicate idempotence, same-sequence conflict, epoch reset",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately out of scope: this scheduler allocates no sequence and creates no session authority. Server rules per docs/SNAPSHOTS.md. No persistence of any kind exists in this proof."
+    },
+    {
+      "command": "Transport, server admission, blob upload, real network reconnect, durable cursor, SQLite cache, IPC handshake, native client, UI, end-to-end product gates",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None exists in this worktree. notifyReconnect is an explicit local signal, NOT a real network reconnect, and onResult is a local capture outcome that claims nothing about server acceptance or native-agent delivery. Timing tests prove no UI or network integration."
+    },
+    {
+      "command": "Coordinator R1-R3 and R4 diagnostic scripts",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Still not present in this worktree and still never run by me. The coordinator ran them at the CMP-01-04 review and reported both passing; that remains coordinator evidence. The in-repo controls they target stay preserved and green inside the 110-test run."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "CMP-01-03-CONTRACT-REQUEST.md (revision 3): split Snapshot omissions by scope into excluded / unsupported / refusals, in manifest identity, with explicit consumer eligibility rules. PENDING and unapproved; unchanged by this dispatch.",
+    "CMP-01-01-CONTRACT-REQUEST.md request 2: deletion `mode` should be the baseline B mode. PENDING and unapproved; unchanged.",
+    "Baseline-unrepresentability evidence from CMP-01-05 stands unchanged: an unchanged committed binary or oversize blob in B, as well as a committed symlink or gitlink, keeps every capture permanently ineligible under fixed B. No new request is opened here, and nothing in the scheduler works around it: a rescan cannot clear it and the scheduler does not try."
+  ],
+  "remaining": [
+    "Full CMP-01 is NOT complete. This dispatch adds scheduling only; there is still no production companion.",
+    "No Chokidar adapter exists. Real event delivery, atomic-save settling, watcher-side filtering and real elapsed-time behaviour are all unproven. Every event in these tests is synthetic and time is injected.",
+    "No persistence of any kind: no sequence allocation, no local cache, no durable cursor, no reserve-before-send.",
+    "No transport, admission, blob upload, IPC, native client or UI. notifyReconnect is a local signal, not a network reconnect.",
+    "A manifest remains NOT an atomic filesystem snapshot: per entry exact, across entries an interval. The scheduler does not change this and re-running a capture does not repair it.",
+    "The ancestor directory-replacement race remains narrowed, not eliminated.",
+    "Baseline-unrepresentable source still permanently blocks eligibility under fixed B; only an approved epoch transition, scope rule or omission contract resolves it.",
+    "No accepted consumer-baseline dispatch exists, and nothing was adopted, imported or waited on. TypeScript, pnpm and Vitest gates remain genuinely unavailable on this branch.",
+    "All mutation experiments in this report and in CMP-01-04 and CMP-01-05 are agent-reported and have not been independently rerun by the coordinator."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya-jee/w0 in the worktree /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/cocurrent-aditya-jee, pushed to the verified remote origin https://github.com/Rohilalala/cocurrent-live.git. Implementation and tests were committed first at e832f507d5dcc3d6637f4135b8b330865258acc4; reports and memory follow in a separate metadata commit containing no companion source. Only assigned paths under apps/companion/**, coordination/agents/aditya-jee/** and coordination/reports/aditya-jee/** were staged. The push is force-free, targets refs/heads/agent/aditya-jee/w0 only, and touches no other branch, no peer file, no root manifest and no coordinator state. Remote equality is verified with git ls-remote against the final local HEAD before upload is reported. No message was sent to the other Codex session. Upload is source transport, NOT acceptance.",
+  "nextAction": "Stop at completion; do not wait for another prompt and do not poll. The Chokidar v5 adapter is the natural next step and needs its own dispatch, because it introduces a dependency this assignment may not add. Separately, the next shared-code step still requires an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces and file ownership; none exists, so nothing was adopted. Do not start CMP-02, the cache, transport, blob upload, IPC, native integration or the TypeScript port before such a dispatch. The revision-3 omission/coverage and deletion-mode contract requests remain pending, so the conservative unsupported-source wire refusal stays exactly as it is. Aditya Jee may not resume writes without a new dispatch; ownership is sequential, not concurrent."
+}

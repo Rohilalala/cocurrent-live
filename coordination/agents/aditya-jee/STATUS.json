@@ -1,12 +1,12 @@
 {
   "agent": "aditya-jee",
-  "status": "NOT_STARTED",
+  "status": "READY_FOR_REVIEW",
   "ticket": "CMP-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "e832f507d5dcc3d6637f4135b8b330865258acc4",
+  "branch": "agent/aditya-jee/w0",
+  "lastCheckpoint": "2026-09-06 local capture scheduler COMPLETE, submitted for review by Aditya 3 continuing the aditya-jee assignment. Tested implementation e832f507d5dcc3d6637f4135b8b330865258acc4; reports CMP-01-06.md/.json. Suite is now 110 (88 preserved + 22 new); both emitted snapshot manifest hashes unchanged (014bd3b7... / daac3e32...); lib/capture.mjs NOT modified. New lib/scheduler.mjs decides WHEN to ask for a capture: 300ms quiet debounce, 2s maximum delay armed on the burst's first event, one capture at a time, and reconciliation on start, explicit reconnect, HEAD/branch transition and every 30s while bound. Enforced structurally: no Chokidar (notifySaved is explicit, every test event synthetic), no sequence allocation (a process-local counter would be a second session authority; sequence stays at the caller's buildSnapshot boundary), no baseline selection (a transition reconciles against the SAME B and baseline_mismatch keeps refusing until an authorized rebind), and no server-acceptance or native-agent delivery claim. Events are dirty hints only; every capture asks for a FULL overlay, hints bounded at 1000 with an explicit overflow flag. At most ONE pending reconciliation held as a boolean, never a queue. The 2s deadline bounds the REQUEST, not the START. A failed capture reports an honest local error and does NOT drain pending; a starting capture DOES consume it. An in-flight capture is not cancellable: on stop or rebind it is awaited and dropped by a generation check. Stop clears every timer, is repeatable, and no late timer revives it. All state is per instance. Six mutation controls run, all agent-reported and not independently rerun; the first was NOT caught initially because a test did not construct the case its name implied, and was strengthened until the mutation failed. Checks: run-proof 0, validate_pack 0, simulate_graph 0, validate_schemas 0, git diff --check 0 and git diff --check 460da925 e832f50 0, CMP-01-06.json valid against the real AgentReport with FormatChecker. Node v24.20.0 via node --test.",
+  "nextAction": "STOP AT COMPLETION; do not poll or wait for another prompt. The Chokidar v5 adapter is the natural next step and needs its OWN dispatch, because it introduces a dependency this assignment may not add. Separately, the next shared-code step still requires an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces and file ownership; none exists, so nothing was adopted, imported or waited on. Do NOT start CMP-02, the local cache, transport, blob upload, IPC, native integration or the TypeScript port before such a dispatch. Sequence persistence stays out of scope: this scheduler creates no session authority. Revision-3 omission/coverage and deletion-mode contract requests remain pending, so the conservative unsupported-source wire refusal stays exactly as is. Aditya Jee may not resume writes without a new dispatch; ownership is sequential, not concurrent.",
   "uncommittedPaths": [],
   "blockers": []
 }
