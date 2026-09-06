@@ -16,6 +16,7 @@ PostgreSQL is the authoritative store. Aditya owns migrations. Use explicit fore
 | snapshots | project+session+sequence, epoch, manifestHash, revisions | Complete immutable overlay; sequence conflict rejected. |
 | blobs | project+sha256, size, storageKey, references | Project isolation; referenced blobs retained. |
 | candidates/attempts | candidate hash; attemptId, status, inputs, profile/image digests | Evidence identity independent of retry identity. |
+| attempts + project_attempt_cursor (migration 0002) | attemptId, projectId, candidateDigest, ordinal, requestId, requestDigest; per-project counter and current-attempt pointer | Server-assigned ordering, allocated in one transaction before dispatch. Ordinals are positive, monotonic for committed allocations per project, and bounded by the JavaScript safe-integer ceiling in the schema. Gaps are harmless; there is no contiguity guarantee. A retry of the same candidate digest is a NEW attempt; a redelivered dispatch request id with identical resolved input returns the SAME attempt, and the same id with different input is refused. Ordering is not a clock and a runner-supplied ordinal is not authority. |
 | findings | project+stableKey, candidate/revision, status, severity, evidence | Newer relevant evidence controls current state. |
 | events/outbox | project+sequence, type, payloadRef, delivery state | Commit domain change and outbox together. |
 | idempotency | actor+requestId, bodyHash, result, expiresAt | Same ID never accepts different body. |

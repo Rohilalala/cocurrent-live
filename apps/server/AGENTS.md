@@ -16,6 +16,15 @@ From the repository root:
   database was configured, exit 1 means a migration failed.
 - Local database: `docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml up -d`
 
+## Attempt ordering
+`src/attempts.ts` is the internal store behind `AttemptOrdering`. It is NOT wired to any
+route. Ordinals are allocated per project inside one transaction that locks
+`project_attempt_cursor` with `SELECT ... FOR UPDATE`; the attempt row and the
+current-attempt pointer are written together. A redelivered dispatch (same request id, same
+resolved input) returns the same attempt; a retry of the same candidate is a new dispatch and
+a new ordinal. Gaps are expected: a losing race discards the ordinal it reserved, and only
+monotonicity of committed allocations is guaranteed.
+
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).
@@ -33,6 +42,14 @@ From the repository root:
 - Readiness details are deliberately coarse (`error code XXXXX`); never widen them to
   include a connection string, host or query.
 - Nothing here may log a request body, header or connection string (docs/SECURITY.md).
+- Integration test FILES share one database and several reset the schema, so they run with
+  `fileParallelism: false` and each suite resets to a known state. A new suite that assumes
+  it starts clean will pass alone and fail beside another.
+- Never assert a fixed migration list in a test. Derive it from `readMigrations()`; three
+  tests hard-coded `["0001"]` and broke the moment 0002 was appended.
+- node-postgres returns BIGINT as a STRING because the range exceeds a double. Parse it and
+  check `Number.isSafeInteger`; `Number("9007199254740993")` silently becomes ...992 and
+  compares equal to its neighbour.
 
 # Last updated
 2026-09-06

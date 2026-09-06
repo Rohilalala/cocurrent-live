@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "258536d9114a8c83a35c5418c785b9640e3a2d7f",
+  "branch": "agent/aditya/w0",
+  "summary": "Internal PostgreSQL-backed attempt allocator and current-attempt store, so AttemptOrdering can come from persisted server authority instead of a caller-invented value. Not wired to any route. Migration 0002_attempts.sql is appended; 0001 is untouched and still checksums 84f02c39f3d422fd120a1aae5a318fc584a62c6a060d4c08e175d64cff455a95. TABLES. attempts(attempt_id PK CHECK att.<32hex>, project_id FK projects, candidate_digest CHECK 64 hex, ordinal BIGINT CHECK >0 AND <=9007199254740991, request_id, request_digest, created_at) with UNIQUE (project_id, ordinal) and UNIQUE (project_id, request_id) plus an index on (project_id, candidate_digest); project_attempt_cursor(project_id PK, last_ordinal BIGINT, current_attempt_id FK attempts, updated_at) with CHECK ((last_ordinal = 0) = (current_attempt_id IS NULL)). The JavaScript safe-integer ceiling is a database CHECK, not only a repository rule, so it survives a caller that never goes through this module. API. allocateAttempt(pool, {projectId, requestId, candidateDigest, input}) -> {ok:false,problems} | {ok:true,attempt,replayed}; readAttemptOrdering(pool, projectId, attemptId) -> {ok:true, ordering:{attemptId,ordinal,currentOrdinal}|null}; isCurrentAttempt(pool, {projectId,candidateDigest,attemptId,ordinal}) -> {ok:true,current,reasons}; plus allocateRequestProblems(unknown), newAttemptId() and MAX_ATTEMPT_ORDINAL. readAttemptOrdering returns exactly the shape decideFailureClearing consumes. input is hashed with the shared canonicalHash, so the replay digest is structural rather than key-order dependent. ALLOCATION. One transaction: create the cursor row if the project has never allocated (SELECT ... FOR UPDATE on a nonexistent row locks nothing and would let two first allocations race), lock it, re-read the request id UNDER that lock, insert the attempt, then move the pointer. Concurrent allocations serialize on that row. No JavaScript counter, no clock and no process-local mutex anywhere, since none of those survives a second server process. RETRY VS TRANSPORT REPLAY. A redelivery carries the same request id and identical resolved input and returns the SAME attempt; a retry of the same candidate digest is a different dispatch with its own request id and gets a NEW attempt and ordinal; the same request id with different input is refused with REQUEST_ID_REUSED. When two redeliveries race the loser's insert violates the unique index, rolls back and reads back the winner's row, discarding the ordinal it had reserved, which is why gaps are expected and only monotonicity of COMMITTED allocations is guaranteed. TWO HARNESS DEFECTS EXPOSED, not caused, by appending the first-ever second migration: the integration project ran its files concurrently against one shared database while both suites reset the schema, so one dropped tables the other was using (20 of my tests failed with relation \"attempts\" does not exist plus a spurious projects_pkey duplicate); and three migration tests asserted a world where 0001 was the only file, two expecting the ledger to equal [\"0001\"] and two fixtures literally named 0002_* that now collide with 0002_attempts.sql. Fixed with fileParallelism:false plus a reset in the new suite so file ORDER cannot matter either, and by deriving the expectations from readMigrations() and a nextVersion() helper. API SAFETY UNTOUCHED: server.ts, index.ts, errors.ts, readiness.ts, config.ts, pool.ts, migrate.ts and migrate-cli.ts are byte-identical, attempts.ts is not re-exported, and a probe against the built server shows CAPABILITY_MISSING/NOT_FOUND with no ok:true anywhere. No public wire field or enum added; specs/ untouched; contracts golden identity helpers and clearance semantics unchanged.",
+  "changedPaths": [
+    "apps/server/migrations/0002_attempts.sql",
+    "apps/server/src/attempts.ts",
+    "apps/server/test/attempts.test.ts",
+    "apps/server/test/attempts.integration.ts",
+    "apps/server/test/migrate.integration.ts",
+    "apps/server/vitest.config.ts",
+    "apps/server/AGENTS.md",
+    "docs/DATA-MODEL.md"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at 8a2565aa25f4a8b9c8113a7747af6c4707df55d4. Nothing reset, no newer or dirty work discarded, reports 01-09 preserved. C1's matcher fix was not redone and the complete-failed policy is not reopened."
+    },
+    {
+      "command": "pnpm test:integration (concurrency)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "REAL PostgreSQL 17.6 on a newly created disposable database. 24 parallel distinct dispatches produced exactly the ordinals 1..24 with no duplicates, the committed rows matched, and the cursor ended at 24. 12 parallel redeliveries of ONE dispatch produced a single attempt id, a single row, and a cursor still at 1 even though eleven transactions had reserved an ordinal and rolled it back. Mixed load of 8 distinct plus 8 redeliveries of one left the pointer naming the highest committed attempt with exactly 9 distinct request ids."
+    },
+    {
+      "command": "pnpm test:integration (retry vs transport replay)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Redelivering the same dispatch returned the identical attempt with replayed true and left one row. A retry of the SAME candidate digest under a new request id produced a new attempt id at ordinal +1. A request id replayed with different resolved input was refused with REQUEST_ID_REUSED and still left one row. Input is hashed structurally: the same object with reordered keys replays rather than allocating."
+    },
+    {
+      "command": "pnpm test:integration (project isolation)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The same request id with identical input in two projects produced two separate attempts, each starting at ordinal 1. Four allocations in one project left the other still starting at 1. A foreign attempt reads back as ordering null and is reported ATTEMPT_NOT_FOUND rather than current."
+    },
+    {
+      "command": "pnpm test:integration (durability and rollback)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A hand-written allocation rolled back left one row and an unchanged cursor: no partial attempt and no partial pointer. A brand-new pool read the persisted ordering back and continued at ordinal 2 rather than restarting at 1, so nothing lived in process memory. An allocation for a nonexistent project is refused with PROJECT_NOT_FOUND."
+    },
+    {
+      "command": "pnpm test:integration (currentness)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The exact project, candidate, attempt and ordinal is current with no reasons. Allocating a newer attempt makes the older one STALE_ATTEMPT. A mismatched ordinal yields ORDINAL_MISMATCH and a mismatched candidate digest CANDIDATE_MISMATCH even for the current attempt. A project that has allocated nothing yields PROJECT_NOT_FOUND. Five malformed references yield typed problems rather than throwing."
+    },
+    {
+      "command": "pnpm test:integration (whole suite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "52 tests passed across 2 files: 30 new attempt tests plus the 22 pre-existing migration and readiness tests. Run against a newly created disposable database on the existing local container; the development database was not used, nothing was reset or deleted, and no volume was touched."
+    },
+    {
+      "command": "node <direct constraint probe against the disposable database>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Ordinal 9007199254740991 ACCEPTED and 9007199254740992 REFUSED by the check constraint; 0 and -5 REFUSED; proj.a ordinal 1 twice REFUSED by attempts_project_ordinal_key while proj.b ordinal 1 was ACCEPTED, proving per-project scope; proj.a request id r1 twice REFUSED by attempts_project_request_key; a malformed attempt id REFUSED; a cursor row with last_ordinal>0 and a NULL pointer REFUSED. CORRECTION: my first version of this probe reported the duplicate ordinal as refused by attempts_pkey, because its throwaway id generator varied only one hex character; the table above is the corrected re-run. The suite's own test always used newAttemptId() and was never affected."
+    },
+    {
+      "command": "node <migration and readiness regression on a second clean database>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "/readyz 503 before migrating; migrate applied 0001_projects.sql and 0002_attempts.sql with latest 0002 and the ledger matching; /readyz 200 ready afterwards; a second migrate applied nothing, so the append is idempotent."
+    },
+    {
+      "command": "node <route safety probe against the built server>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "POST /v1/snapshots answers 501 CAPABILITY_MISSING; /v1/candidates, /v1/context and /v1/findings answer 404 NOT_FOUND. No route returns ok:true. server.ts, index.ts, errors.ts, readiness.ts, config.ts, pool.ts, migrate.ts and migrate-cli.ts are byte-identical to 8a2565a and attempts.ts is not re-exported from the package index."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, pnpm 10.11.0, own node_modules. Lockfile unchanged; pg 8.23.0 was already a dependency, so no root dependency change was needed."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prettier clean."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "425 offline tests, up from 401: 364 in @cocurrent/contracts, unchanged, and 61 in @cocurrent/server, up from 37. The offline half covers identity generation, request shape validation, the ordinal ceiling and migration append-only history; everything transactional is in the integration file, because a mocked pool would only prove that the mock serializes."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No schema file changed and no public wire field or enum added."
+    },
+    {
+      "command": "node --input-type=module <validateAgentReport on this report>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report's JSON validates against specs/agent-report.schema.json via the built validateAgentReport export."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to HEAD."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "apps/server/**, docs/DATA-MODEL.md and coordination/{reports,agents}/aditya/** only. No packages/ change, no specs/ change, no peer path, no coordinator state, no primary checkout, no root dependency or behaviour change."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "NEW INTERNAL SERVER MODULE, no public wire change: apps/server/src/attempts.ts exporting allocateAttempt, readAttemptOrdering, isCurrentAttempt, allocateRequestProblems, newAttemptId and MAX_ATTEMPT_ORDINAL. It is deliberately NOT re-exported from the server package index and NOT wired to any route.",
+    "NEW MIGRATION 0002_attempts.sql adds the attempts and project_attempt_cursor tables. It is an append; 0001 is untouched and its checksum is pinned by a test. Any environment adopting this needs the migration applied before the module is callable.",
+    "readAttemptOrdering returns exactly the {attemptId, ordinal, currentOrdinal} shape that contracts' AttemptOrdering declares, so a future dispatcher can hand it straight to decideFailureClearing without inventing a value. Nothing consumes it yet.",
+    "TEST HARNESS CHANGE affecting anyone adding integration suites: the integration vitest project now runs files with fileParallelism:false, because they share one database and several reset the schema. A new suite must also reset to a known state rather than assuming it starts clean.",
+    "CARRIED FORWARD unchanged: the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "Nothing consumes this store yet. No dispatcher calls allocateAttempt, and decideFailureClearing is still handed caller-supplied ordering; wiring is a later slice.",
+    "The apply transaction does not exist. isCurrentAttempt answers for the instant it ran; the writing transaction must re-resolve the current source and attempt and re-read each persisted failure's version, and abandon any decision whose facts moved.",
+    "Source revision, intent and check-profile resolution remain upstream requirements and are not implemented; the allocation input is hashed opaquely and this module does not know what a valid one contains.",
+    "Execution provenance, authentication, HTTP routes, the queue worker and evidence ingestion are untouched and unimplemented; every operation still answers CAPABILITY_MISSING.",
+    "Clearance persistence and Finding mutation are not started, and no public Finding field was added.",
+    "Retention and cleanup for the attempts table are unproposed; rows accumulate, and the FND-01 retention defaults are still outstanding.",
+    "Two disposable test databases were created for this run and deliberately left in place, since dropping them is a destructive action not authorized here.",
+    "Owner acceptance of the contracts interfaces from Aayush, Priyanshu, Satyam, Aditya 2 and Aditya 3 remains outstanding; nothing is frozen and no consumer has adopted anything.",
+    "FND-01 scope still open: shared fixtures for define/context/spec approval/events/candidate status; the rest of the docs/DATA-MODEL.md schema; snapshot admission; candidate persistence, scheduling, assembly, execution, outbox, SSE and idempotency; root README; FND-03 infra.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. Tested implementation 258536d9114a8c83a35c5418c785b9640e3a2d7f; a following documentation commit and a report-only commit carry the guide, data-model note, this report and the checkpoint. No main push, no force push, no new branch, no cross-agent merge, no peer edit, no deletion or reset.",
+  "nextAction": "Await Coordinator 1's review. No open approval question. The natural next slice is a dispatcher that calls allocateAttempt and hands readAttemptOrdering's result to decideFailureClearing, followed by the apply transaction; neither is started."
+}
