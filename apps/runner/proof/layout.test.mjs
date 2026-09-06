@@ -57,7 +57,7 @@ function snapshotOf(sessionId, baseCommit, files) {
   const s = {
     protocolVersion: '0.2.0', ...IDS, sessionId, baseCommit,
     sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '',
-    files: [...files].sort((x, y) => comparePathsByCodePoint(x.path, y.path)),
+    files: [...files].toSorted((x, y) => comparePathsByCodePoint(x.path, y.path)),
   };
   s.manifestHash = manifestHash(s);
   return s;
@@ -154,12 +154,12 @@ describe('milestone 2 case 1: the baseline is imported from a real linked worktr
 });
 
 // ---------------------------------------------------------------------------
-describe('milestone 2 case 2: participant state survives the runner interval', () => {
-  /** Fingerprint every participant plus the primary source repository. */
-  const observe = (s) => ({
-    a: participantState(s.a), b: participantState(s.b), primary: participantState(s.primary.repoPath),
-  });
+/** Fingerprint every participant plus the primary source repository. */
+const observe = (s) => ({
+  a: participantState(s.a), b: participantState(s.b), primary: participantState(s.primary.repoPath),
+});
 
+describe('milestone 2 case 2: participant state survives the runner interval', () => {
   test('import, admission and assembly leave both linked worktrees and the primary untouched', () => {
     const s = scenario();
     try {

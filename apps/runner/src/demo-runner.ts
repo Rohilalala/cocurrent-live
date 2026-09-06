@@ -12,7 +12,7 @@
  * projection and criterion coverage belong to C1 and Priyanshu, not here.
  */
 import { createHash } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createPrivateStore, importBaseline, assemble, writeSnapshotCommit, comparePathsByCodePoint } from '../proof/assembly.mjs';
@@ -100,7 +100,7 @@ function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
+    return `{${Object.keys(record).toSorted().map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported canonical type: ${typeof value}`);
 }
@@ -115,7 +115,7 @@ const sha256Hex = (bytes: Buffer): string => createHash('sha256').update(bytes).
  */
 export function demoCandidateDigest(job: Record<string, unknown>): string {
   const participants = ([...(job.participants as Record<string, unknown>[] ?? [])])
-    .sort((a, b) => String(a.sessionId) < String(b.sessionId) ? -1 : String(a.sessionId) > String(b.sessionId) ? 1 : 0)
+    .toSorted((a, b) => String(a.sessionId) < String(b.sessionId) ? -1 : String(a.sessionId) > String(b.sessionId) ? 1 : 0)
     .map((p) => ({ sessionId: p.sessionId, manifestHash: p.manifestHash, sequence: p.sequence }));
   return sha256Hex(Buffer.from(canonicalJson({
     policyVersion: job.policyVersion,
@@ -147,7 +147,7 @@ export function demoCheckProfilePreImage(profile: Record<string, unknown>): stri
     argv: [...(c.argv as string[])],
     cwd: c.cwd,
     acceptanceIds: [...(c.acceptanceIds as string[])]
-      .sort((a, b) => comparePathsByCodePoint(a, b)),
+      .toSorted((a, b) => comparePathsByCodePoint(a, b)),
   }));
   return canonicalJson({
     schemaVersion: profile.schemaVersion,
@@ -228,7 +228,7 @@ function demoProfileViolation(profile: Record<string, unknown>): string | null {
 
 /** The demo-local aggregate fixture digest, bound to the profile. */
 export function demoFixtureDigest(files: readonly { path: string; sha256: string }[]): string {
-  const ordered = [...files].sort((a, b) =>
+  const ordered = [...files].toSorted((a, b) =>
     Buffer.compare(Buffer.from(a.path, 'utf8'), Buffer.from(b.path, 'utf8')));
   return sha256Hex(Buffer.from(canonicalJson({
     version: 'demo-trusted-inventory-1',
@@ -334,6 +334,21 @@ function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20): Promise
 }
 
 /**
+ * Whether cancellation has been requested. This is read through a function
+ * because the flag is mutated externally, by the caller, at any time: a
+ * control-flow narrowing from an earlier check would otherwise convince the
+ * compiler that a later read cannot possibly be true, and delete the very
+ * re-checks that make mid-run cancellation work.
+ */
+const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
+
+/** The outcome reported when cancellation lands before any container exists. */
+const cancelledBeforeStart = (): ContainerOutcome => ({
+  started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
+  truncated: false, containerId: null, cleanupFailed: false,
+});
+
+/**
  * Run one container to completion under a deadline, an output cap and an
  * optional mid-run cancellation.
  *
@@ -347,14 +362,9 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   // container exists. An abort can land while the candidate is still being
   // assembled, or while `docker create` is in flight; in both cases a listener
   // registered later would never fire, so a flag is armed up front.
-  let aborted = signal?.aborted === true;
+  let aborted = isAborted(signal);
   const markAborted = (): void => { aborted = true; };
   signal?.addEventListener('abort', markAborted, { once: true });
-
-  const cancelledBeforeStart = (): ContainerOutcome => ({
-    started: false, exitCode: null, stdout: '', stderr: '', termination: 'cancelled',
-    truncated: false, containerId: null, cleanupFailed: false,
-  });
 
   if (aborted) {
     signal?.removeEventListener('abort', markAborted);
@@ -424,6 +434,13 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
 }
 
 /**
+ * The identity of one selected participant. NUL joins the parts so no value can
+ * spell another tuple by containing the separator.
+ */
+const tupleKey = (sessionId: unknown, manifestHash: unknown, sequence: unknown): string =>
+  `${String(sessionId)}\u0000${String(manifestHash)}\u0000${String(sequence)}`;
+
+/**
  * Execute one demo candidate end to end.
  *
  * Every verification happens BEFORE execution: manifests, blob digests and
@@ -446,7 +463,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
       return refuse('setup_required', `${label} must be an absolute path`);
     }
   }
-  if (signal?.aborted === true) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+  if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
 
   // The profile must be the one the job pins, and its fixture digest must match
   // the trusted inventory actually presented.
@@ -510,9 +527,6 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   // somewhere admits an omitted participant, a duplicate, or a snapshot whose
   // session or sequence contradicts the selection. Invalid input is refused; it
   // is never repaired by inventing or dropping a participant.
-  const tupleKey = (sessionId: unknown, manifestHash: unknown, sequence: unknown): string =>
-    `${String(sessionId)}\u0000${String(manifestHash)}\u0000${String(sequence)}`;
-
   const jobParticipants = (job.participants as Record<string, unknown>[] ?? []);
   if (jobParticipants.length === 0) return refuse('setup_required', 'the job selects no participants');
   const outstanding = new Map<string, number>();
@@ -570,7 +584,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
-      logs: assembled.messages.map((m: { message: string }) => m.message).join('\n'),
+      logs: assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n'),
     };
   }
 
@@ -585,7 +599,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     return refuse('setup_required', `materialization refused: ${detail}`);
   }
 
-  if (signal?.aborted === true) {
+  if (isAborted(signal)) {
     return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
   }
 
@@ -615,7 +629,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     return { candidateDigest, attemptId, status: 'setup_required', checks: [], logs,
       assembledTree: assembled.tree, setupReason: `container could not be created: ${outcome.stderr.slice(0, 300)}` };
   }
-  if (signal?.aborted === true || outcome.termination === 'cancelled') {
+  if (isAborted(signal) || outcome.termination === 'cancelled') {
     return { candidateDigest, attemptId, status: 'cancelled', assembledTree: assembled.tree, logs,
       checks: [{ checkId: String(command.checkId), result: 'cancelled', exitCode: outcome.exitCode,
         termination: outcome.termination ?? 'cancelled' }] };

@@ -18,7 +18,7 @@ export function canonicalJson(value) {
   if (typeof value === 'string') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort();
+    const keys = Object.keys(value).toSorted();
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported type in canonical hashing: ${typeof value}`);
@@ -61,7 +61,7 @@ export function candidateIdentity(inputs) {
     epochId: inputs.epochId,
     specRevision: inputs.specRevision,
     // Arrays intended as sets are sorted by stable ID before hashing.
-    snapshotHashes: [...inputs.snapshotHashes].sort(),
+    snapshotHashes: [...inputs.snapshotHashes].toSorted(),
     checkProfileDigest: inputs.checkProfileDigest,
     runnerImageDigest: inputs.runnerImageDigest,
     policyVersion: inputs.policyVersion,

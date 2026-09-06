@@ -76,7 +76,7 @@ function matchesType(value, expected) {
 function identityKey(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'undefined';
   if (Array.isArray(value)) return `[${value.map(identityKey).join(',')}]`;
-  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${identityKey(value[k])}`).join(',')}}`;
+  return `{${Object.keys(value).toSorted().map((k) => `${JSON.stringify(k)}:${identityKey(value[k])}`).join(',')}}`;
 }
 
 /**

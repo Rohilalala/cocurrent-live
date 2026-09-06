@@ -55,7 +55,7 @@ function assembleCandidate(s) {
     protocolVersion: '0.2.0', ...IDS, sessionId: 'session.a', baseCommit: s.baseCommit,
     sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '',
     files: [{ path: 'src/plain.ts', operation: 'upsert', sha256: sha256Hex(edited), size: edited.byteLength, mode: '100644' }]
-      .sort((a, b) => comparePathsByCodePoint(a.path, b.path)),
+      .toSorted((a, b) => comparePathsByCodePoint(a.path, b.path)),
   };
   snapshot.manifestHash = manifestHash(snapshot);
   const commit = writeSnapshotCommit(s.store, snapshot, new Map([[sha256Hex(edited), edited]]),
@@ -90,7 +90,7 @@ describe('a successful preparation', () => {
 
       // Candidate bytes are on disk.
       assert.ok(existsSync(prepared.candidateDirectory));
-      assert.deepEqual(prepared.candidateFiles.map((f) => f.path).sort(), ['docs/note.md', 'src/plain.ts']);
+      assert.deepEqual(prepared.candidateFiles.map((f) => f.path).toSorted(), ['docs/note.md', 'src/plain.ts']);
 
       // Per-file trusted digests are carried verbatim; there is no rollup.
       assert.deepEqual([...prepared.trustedFiles], s.trustedInventory);

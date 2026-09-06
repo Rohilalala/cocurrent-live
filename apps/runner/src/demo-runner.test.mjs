@@ -6,8 +6,7 @@
 // coordinator-prepared demo inputs, read only.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -125,6 +124,11 @@ const run = (s, snapshots, over = {}) => runDemoCandidate({
 });
 
 // ---------------------------------------------------------------------------
+/** Fails the test if a container is ever planned for a candidate that must be refused. */
+const forbidden = () => { throw new Error('no container may be created for a refused candidate'); };
+/** The same guard for a profile that must be refused. */
+const forbiddenProfile = () => { throw new Error('no container may be created for a refused profile'); };
+
 describe('demo runner: real container execution', { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
   test('two submitted manifests assemble and the trusted check PASSES', async () => {
     const s = scenario();
@@ -198,8 +202,6 @@ describe('demo runner: real container execution', { skip: dockerReady() ? false 
 
 // ---------------------------------------------------------------------------
 describe('demo runner: refusals happen before any container is created', () => {
-  /** Fails the test if a container is ever planned. */
-  const forbidden = () => { throw new Error('no container may be created for a refused candidate'); };
 
   test('a wrong blob digest is refused before execution', async () => {
     const s = scenario();
@@ -316,7 +318,7 @@ describe('demo runner: refusals happen before any container is created', () => {
       const a = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
       const b = submitSnapshot(s, 'session.ui', { 'src/consumer.ts': CONSUMER });
       const job = jobFor(s, [a, b]);
-      const reordered = { ...job, participants: [...job.participants].reverse() };
+      const reordered = { ...job, participants: [...job.participants].toReversed() };
       assert.equal(demoCandidateDigest(job), demoCandidateDigest(reordered),
         'participant submission order must not change identity');
       assert.notEqual(demoCandidateDigest(job),
@@ -338,7 +340,6 @@ describe('demo runner: refusals happen before any container is created', () => {
 
 // ---------------------------------------------------------------------------
 describe('exact selected inputs: a bijection, not a membership test', () => {
-  const forbidden = () => { throw new Error('no container may be created for a refused candidate'); };
 
   /** A job selecting BOTH sessions, as the demo does. */
   function bothSelected(s) {
@@ -435,10 +436,9 @@ describe('exact selected inputs: a bijection, not a membership test', () => {
 
 // ---------------------------------------------------------------------------
 describe('actual profile binding', () => {
-  const forbidden = () => { throw new Error('no container may be created for a refused profile'); };
   const runWith = (s, over) => run(s,
     [submitSnapshot(s, 'session.api', { 'src/producer.ts': BROKEN_PRODUCER })],
-    { containerRunner: forbidden, ...over });
+    { containerRunner: forbiddenProfile, ...over });
 
   test('the supplied profile must hash to the digest the job pins', async () => {
     const s = scenario();
@@ -516,14 +516,32 @@ describe('nonblocking execution and real mid-run cancellation',
       const spinner = submitSnapshot(s, 'session.api', {
         'src/producer.ts': 'export function updateEmail() { while (true) {} }\n',
       });
+      // A unique attempt id so the container probe and the survivor check below
+      // cannot be confused by a container belonging to a test running in parallel.
+      const attemptId = `cancel-${process.pid}-${counter += 1}`;
       const controller = new AbortController();
       let heartbeats = 0;
       const beat = setInterval(() => { heartbeats += 1; }, 20);
-      setTimeout(() => controller.abort(), 300);
 
-      // A unique attempt id so the survivor check below cannot be confused by a
-      // container belonging to another test running in parallel.
-      const attemptId = `cancel-${process.pid}-${counter += 1}`;
+      // The abort fires only once the owned container actually exists, so this
+      // is a real mid-run cancellation rather than a refusal before creation.
+      // The probe is asynchronous: a blocking one would corrupt the very
+      // responsiveness it is running alongside to measure.
+      let sawContainer = false;
+      let cancelled = false;
+      const cancel = () => { if (!cancelled) { cancelled = true; controller.abort(); } };
+      const watch = setInterval(() => {
+        if (cancelled) return;
+        const probe = spawn('docker', ['ps', '-q', '--filter', `name=cc-demo-${attemptId}`]);
+        let out = '';
+        probe.stdout.on('data', (chunk) => { out += chunk; });
+        probe.on('error', () => {});
+        probe.on('close', () => { if (out.trim() !== '') { sawContainer = true; cancel(); } });
+      }, 25);
+      // A backstop, so a container that never appears fails this test rather
+      // than silently letting it run to the container deadline.
+      const backstop = setTimeout(cancel, 6000);
+
       const startedAt = Date.now();
       const result = await runDemoCandidate({
         job: jobFor(s, [spinner]), attemptId, snapshots: [spinner],
@@ -532,14 +550,15 @@ describe('nonblocking execution and real mid-run cancellation',
         trustedInventory: TRUSTED_INVENTORY, signal: controller.signal,
       });
       const elapsed = Date.now() - startedAt;
-      clearInterval(beat);
+      clearInterval(beat); clearInterval(watch); clearTimeout(backstop);
 
       // The defect: spawnSync held the loop, so the timer never fired and the
       // run took the full container deadline.
       assert.ok(heartbeats > 3, `the event loop must stay responsive; only ${heartbeats} heartbeats`);
+      assert.ok(sawContainer, 'the container must have been created, or nothing mid-run was cancelled');
       assert.ok(elapsed < 9000, `cancellation must not wait for the deadline, took ${elapsed}ms`);
       assert.ok(['cancelled', 'incomplete'].includes(result.status), `unexpected status ${result.status}`);
-      assert.equal(result.checks[0].result === 'passed', false, 'a cancelled run is never a pass');
+      assert.ok(!result.checks.some((c) => c.result === 'passed'), 'a cancelled run is never a pass');
 
       // No owned container survives.
       const survivors = spawnSync('docker', ['ps', '-aq', '--filter', `name=cc-demo-${attemptId}`],

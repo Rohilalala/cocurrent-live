@@ -119,19 +119,20 @@ describe('verifying the real three-file trusted inventory', () => {
   });
 });
 
-describe('byte-exactness, including binary and multibyte content', () => {
-  function tree(files) {
-    const root = mkdtempSync(path.join(tmpdir(), 'inv-'));
-    const inventory = [];
-    for (const [rel, bytes] of Object.entries(files)) {
-      const target = path.join(root, rel);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, bytes);
-      inventory.push({ path: rel, sha256: createHash('sha256').update(bytes).digest('hex') });
-    }
-    return { root, inventory };
+/** Materialize a fixture tree and its matching declared inventory. */
+function tree(files) {
+  const root = mkdtempSync(path.join(tmpdir(), 'inv-'));
+  const inventory = [];
+  for (const [rel, bytes] of Object.entries(files)) {
+    const target = path.join(root, rel);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+    inventory.push({ path: rel, sha256: createHash('sha256').update(bytes).digest('hex') });
   }
+  return { root, inventory };
+}
 
+describe('byte-exactness, including binary and multibyte content', () => {
   test('binary bytes, NUL bytes and multibyte text all verify exactly', () => {
     const { root, inventory } = tree({
       'bin/blob.dat': Buffer.from([0x00, 0xff, 0x10, 0x00, 0x7f, 0x80]),
@@ -163,9 +164,10 @@ describe('byte-exactness, including binary and multibyte content', () => {
   });
 });
 
-describe('refusals: paths, digests and non-regular files', () => {
-  function emptyRoot() { return mkdtempSync(path.join(tmpdir(), 'inv-empty-')); }
+/** A directory with no declared files, used by the refusal cases. */
+function emptyRoot() { return mkdtempSync(path.join(tmpdir(), 'inv-empty-')); }
 
+describe('refusals: paths, digests and non-regular files', () => {
   test('unsafe declared paths are refused without touching the filesystem', () => {
     const root = emptyRoot();
     try {
