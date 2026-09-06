@@ -117,3 +117,41 @@ created disposable database; unmodified coordinator diagnostic still 6/6, so F1-
 are retained. Planning pack/graph/schema checks pass.
 
 Next: Coordinator 1 acceptance before any consumer adopts. FND-02 still blocked.
+
+## 2026-09-06 — FND-01 milestone 2 correction (F5-F8)
+
+Resumed at 46834de, clean. Implementation ce4a4a14. Reproduced all four defects with the
+coordinator's own inputs BEFORE fixing, and re-ran the same script after.
+
+The through-line in F5 and F6 is the same mistake twice: I let a self-reported label stand in
+for an authority. Coverage trusted the acceptance IDs a runner echoed rather than the approved
+profile, and clearing trusted `status === 'passed'` plus a source position rather than the
+validation I had already written two functions away. `mayClearFailure` returned true for
+evidence `executionEvidenceProblems` rejected in the same breath — a helper that contradicted
+its own module. Removed it rather than commenting it.
+
+F7 was the same shape in the other direction: the mapper produced a current-looking wire
+object out of stale content, which is worse than refusing because everything downstream reads
+healthy. Now a union that refuses.
+
+F8 was under-validation of a boundary I had described as internal. Internal is not
+validation-free once a queue or process sits in the middle; a TypeScript annotation checks
+nothing at runtime. Also fixed the accepted-but-wrong direction: I had been accepting
+sequences that canonical hashing would later refuse.
+
+Corrected two of my own false claims, both of which I had propagated into docs and a report:
+a revert does not reproduce an earlier manifest hash (the pre-image contains sessionId and
+sequence), and a registry index digest is immutable rather than mutable — it just needs
+platform resolution.
+
+Withdrew adoption-plan advice to Priyanshu. His verificationEligibility/evidenceProblems are
+more complete than my helpers in the overlapping area; revision 1 told him to replace them,
+which was wrong. decideFailureClearing supplies the attempt/coverage identity his input
+explicitly says it lacks, as a layer above his check, not a replacement.
+
+Evidence: frozen install, build, typecheck, lint, format:check exit 0; 228 offline tests (191
+contracts + 37 server, up from 205); unmodified coordinator diagnostic passes its three non-DB
+checks. No new DB run — apps/server/src, migrations, infra and the lockfile are byte-identical
+to the accepted correction, so the accepted 22 DB checks stand.
+
+Next: Coordinator 1 acceptance. No adoption, no auth/session, no FND-02.

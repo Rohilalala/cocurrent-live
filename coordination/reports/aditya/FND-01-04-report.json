@@ -1,0 +1,188 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "ce4a4a14e6a828b18eaa2b67a48015514763fb37",
+  "branch": "agent/aditya/w0",
+  "summary": "FND-01 MILESTONE 2 CORRECTION: F5-F8 closed. Not full FND-01 acceptance, no interface freeze, no owner review, no consumer adoption, no auth/session work and no FND-02. Every defect was REPRODUCED with the coordinator's supplied inputs before being fixed and re-run after. apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml are byte-identical to the accepted FIX-01 correction e28398ea, so no new database execution was performed and the accepted 22 PostgreSQL checks stand as the DB evidence. F5: coverage was taken from whatever acceptance IDs a runner report echoed, so a check reporting 'acc.never-approved' validated cleanly and earned coverage. Coverage now derives from an ApprovedCheckMapping built FROM the approved profile, whose digest is computed over the same content, so an unrelated mapping object cannot accompany a matching digest string. A report may narrow what it claims but never widen it, so an invented acceptance ID and a real one assigned to the wrong check are both rejected with ACCEPTANCE_MAPPING_MISMATCH. acceptanceCoverage now takes (evidence, job, mapping), validates first and returns a discriminated union, so a passed label with a nonzero or null exit earns nothing. A failed candidate's legitimate passed check still covers its own approved criteria. F6: mayClearFailure decided from status and source position alone and returned true both for evidence its own validator rejected and for evidence describing a different candidate. It is REMOVED, not commented. evidenceCurrency is renamed compareSourcePosition and documented as a partial relation that cannot see epoch, profile, image, policy or excluded participants and cannot order two attempts of one candidate. decideFailureClearing is the checked decision: validated evidence matching the current job, exact current candidate identity, re-proof of the failure's checks, coverage no narrower than the failure, no newly excluded participant, and a SERVER-ASSIGNED attempt ordinal rather than any wall clock. A missing fact yields a non-clearing decision with a visible reason. It decides current-evidence bookkeeping only; execution provenance is upstream and is neither implemented nor simulated. F7: toWireContextBundle stamped the approved specRevision onto a bundle built from an older revision, emitting a current-looking object carrying stale text and hash, and accepted a session from another project. It now returns a WireProjection union and refuses both, plus mandatory/included/deferred violations and blocked/reasons contradictions. The prior test that expected the mismatch to succeed is replaced by refusal regressions with a genuine matching positive control retained. DomainContextBundle regains the domain results Aayush's accepted 6c4e17d produces (prerequisiteTaskIds, contractBoundaries, renderedBytes, budgetBytes, blockedReasons with IDs) because the server needs them even though the wire object omits them, and decideCanStart now represents prerequisite completion, intent ambiguity and scope eligibility. F8: runnerJobProblems accepted an invented imageIdentityKind, an unsafe-integer sequence and one manifest hash shared by two sessions (which produced a snapshotHashes list violating Candidate.uniqueItems), and snapshotAgreesWithJob never compared specRevision. runnerJobProblems now accepts unknown and validates shape at runtime, enforces safe integers so nothing is accepted that canonical hashing later refuses, rejects duplicate manifest hashes and unknown/unresolved image identity kinds; snapshotAgreesWithJob compares specRevision; and snapshotSelectionProblems validates the whole selection because a per-snapshot predicate cannot notice a MISSING snapshot. ResolvedSnapshotIdentity carries intentRevision with the comparison's owner documented as the server at participant selection, since the job deliberately has no single shared intent revision. Two false claims of mine are corrected in code, docs and the adoption plan: a revert does NOT reproduce an earlier manifest hash and identical files in two sessions do NOT collide, because the manifest pre-image already contains sessionId and sequence; and a registry index digest is IMMUTABLE and merely needs platform resolution rather than being mutable.",
+  "changedPaths": [
+    "docs/CONTRACTS.md",
+    "docs/SNAPSHOTS.md",
+    "packages/contracts/src/boundaries.ts",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/src/fixtures.ts",
+    "packages/contracts/src/runnerjob.ts",
+    "packages/contracts/test/boundaries.test.ts",
+    "packages/contracts/test/evidence.test.ts",
+    "packages/contracts/test/runnerjob.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at 46834de9de06bf3ec90ab9c6b5c20eb5cda5a521, matching the reviewed uploaded HEAD. origin already https://github.com/Rohilalala/cocurrent-live.git."
+    },
+    {
+      "command": "git fetch origin '+refs/heads/*:refs/remotes/peer-review/*'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Peer checkpoints fetched READ-ONLY into a distinct review namespace; no merge, no reset, no peer path edited. All named SHAs now resolve: context 89df9bad (impl 6c4e17d), analysis c8cf2db (impl 2371c6c) and earlier accepted 9542388e. The object-store gap reported in FND-01-03 is closed."
+    },
+    {
+      "command": "node --input-type=module <coordinator reproduction script> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All four defects reproduced exactly as reported before any fix. F5: executionEvidenceProblems returned [] and acceptanceCoverage returned covered:['acc.never-approved'], uncovered:[]. F6: mayClearFailure returned true both for a passed record whose first check had exitCode 1 (which the same module's validator rejected with PASSED_WITHOUT_ZERO_EXIT) and for candidateDigest 'd'.repeat(64). F7: a revision-2 bundle with old text emitted specRevision 3 blocked:false, and approved.projectId proj.pilot with session.projectId proj.other was accepted. F8: snapshotAgreesWithJob returned [] for specRevision-1, runnerJobProblems returned [] for imageIdentityKind 'invented', for sequence Number.MAX_SAFE_INTEGER+1 and for two sessions sharing one manifestHash, and candidateSnapshotHashes emitted a duplicate list."
+    },
+    {
+      "command": "node --input-type=module <same script> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "F5 now ACCEPTANCE_MAPPING_MISMATCH with coverage.ok false. F6 cleared:false for the contradictory pass and for the wrong candidate, cleared:true for a genuine current validated pass, and mayClearFailure is undefined (removed). F7 refuses with BUNDLE_REVISION_MISMATCH and PROJECT_MISMATCH. F8 returns spec_revision_mismatch, UNKNOWN_IMAGE_IDENTITY_KIND, BAD_SEQUENCE and DUPLICATE_MANIFEST_HASH, while the golden job still validates clean."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node 24.20.0, pnpm 10.11.0. Lockfile unchanged; no dependency added."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors under strict/exactOptionalPropertyTypes/noUncheckedIndexedAccess."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings. It caught a real shadowing of the exported checkProfileDigest by a local in the new runtime validator, fixed rather than suppressed."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier over TypeScript/JSON/YAML source."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "228 offline tests, up from 205: 191 in @cocurrent/contracts (8 files) and 37 in @cocurrent/server (3 files). No network, database or containers."
+    },
+    {
+      "command": "pnpm test:contracts (F5 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Distinguishes: a genuine profile mapping covering the right criteria; an invented acceptance ID; a real acceptance ID falsely assigned to the wrong check; a passed check with a nonzero exit yielding coverage.ok false with PASSED_WITHOUT_ZERO_EXIT; a mapping derived from a different profile rejected as MAPPING_NOT_FOR_THIS_PROFILE; the valid mixed outcome where a failed candidate's passed check covers its own criteria while the failed check's stay uncovered; and criteria no passing check covered reported as uncovered."
+    },
+    {
+      "command": "pnpm test:contracts (F6 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "decideFailureClearing refuses a contradictory pass (EVIDENCE_INCONSISTENT), a wrong candidate (NOT_THE_CURRENT_CANDIDATE), epoch/profile/image changes with identical sequences, a delayed older attempt sharing the same revision and sequences (STALE_ATTEMPT), ordering describing another attempt or missing ordinals (MISSING_ORDERING), unre-proven failed checks, coverage narrower than the failure (COVERAGE_TOO_NARROW), a run dropping a participant the failure included (PARTICIPANTS_DROPPED), a moved source, and any non-pass status; and it clears a genuine current validated pass covering its matching older failure. compareSourcePosition is separately tested as a partial relation."
+    },
+    {
+      "command": "pnpm test:contracts (F7 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The prior expectation that revision 99 becomes 4 is REPLACED by refusal regressions for a stale bundle and a cross-project session, with a matching positive control retained. Also covers mandatory-not-included, deferred overlapping included, and blocked/reasons contradictions in both directions, plus retention of prerequisiteTaskIds, contractBoundaries, renderedBytes and budgetBytes. decideCanStart gains prerequisite-incomplete, ambiguous-intent and scope-eligibility controls."
+    },
+    {
+      "command": "pnpm test:contracts (F8 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Covers spec_revision_mismatch; whole-selection checks proving missing_snapshot, extra_snapshot and duplicate_resolved_session where each individual snapshot passes; unknown and unresolved image identity kinds; unsafe-integer sequence and specRevision with a paired assertion that candidateDigest throws on the same input, so validation and canonical hashing agree; a manifest hash shared by two sessions; and non-object/malformed input validated at runtime."
+    },
+    {
+      "command": "pnpm test:contracts (golden vectors preserved)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Candidate literals were recomputed independently in Python after the fixture was rebound to the real profile digest: canonical text reproduces exactly and the digest is 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, re-derived by python3. Profile digest 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49 and snapshot manifest digest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2 are unchanged and still pinned as literals with Python parity. Session-ID versus bare-hash ordering control retained."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "37 tests unchanged, including the documented HTTP status cases and the F1-F4 boundary regressions."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The coordinator's diagnostic run UNMODIFIED (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d) without --database: all three non-DB checks pass (malformed JSON, oversize body, sparse array canonical hash) and reportSchemaValid is true. The DB-dependent branch was deliberately not run; see the DB entry below."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NO NEW DATABASE EXECUTION in this correction, and none is required: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY, so server, migration and infrastructure behaviour is byte-identical to the accepted FIX-01 correction. The cited evidence is that correction's accepted 22 integration checks against a newly created disposable database. No test setup was pointed at the development database."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit in this correction."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: 4 schemas, 5 fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls. No schema file changed in this correction."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to the tested implementation."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Every changed path is inside the authorized set (packages/contracts, docs/CONTRACTS.md, docs/SNAPSHOTS.md, coordination/{agents,reports}/aditya). No scripts/ edit, no coordinator state edit, and nothing under packages/context, packages/analysis, apps/runner, apps/companion or packages/adapters."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "RECORDED coordinator decisions from this round, now reflected in code and docs: (1) RunnerJob stays an INTERNAL server-to-runner boundary and is not a public participant-writable request, and no Candidate field was added to duplicate persisted snapshot state; internal is not validation-free, so runnerJobProblems now validates unknown input at runtime for the queue/process case. (2) Pilot image identity resolves and pins a per-platform registry manifest with the platform explicit in the approved execution configuration; registry index, platform manifest and local image-config IDs are kept distinct and an index digest is documented as immutable-but-unresolved rather than mutable. (3) Attempts stay internal and separate from stable candidate identity, with the attempt/observation facts F6 needs made explicit as AttemptOrdering. (4) The public image-schema tightening remains a coordinated migration proposal; check-profile.schema.json and Candidate.runnerImageDigest still carry minLength:1 and the report does NOT claim the public schema enforces immutable identity.",
+    "OPEN, for Aayush and Coordinator 1: a proposed buildContext signature change, stated explicitly rather than described as keeping the signature. buildContext(approvedGraph, intent, limits) would become buildContext(approvedGraph, approved: ApprovedSpecRef, intent, limits) so bundle.revision provably originates in an approved revision rather than in graph.baseRevision. Aayush already knows baseRevision is not the approved revision and has not implemented that integration; until it lands the server does NOT paper over it, because toWireContextBundle refuses a revision mismatch instead of restamping. Required check once decided: a refusal regression plus a matching positive control, both of which already exist.",
+    "OPEN: where AttemptOrdering.ordinal is assigned. It must be a server-assigned monotonic value, never a clock. The server component that assigns it does not exist yet, so today a caller with no ordering gets a non-clearing decision with MISSING_ORDERING rather than an optimistic default.",
+    "OPEN: who compares each snapshot's intentRevision to that session's authoritative current intent. ResolvedSnapshotIdentity now carries the field so the check is not silently skipped; the proposed owner is the SERVER at participant selection, because the job deliberately carries no single shared intent revision and neither the helper nor the runner holds the session's current intent.",
+    "NOT PROPOSED, raised only: whether Candidate ever needs a visible attempt identity. Internal reconciliation does not require one.",
+    "STILL RECORDED, NOT ADOPTED: the companion limitations and deletion-mode requests, now owned by Aditya 3 on the existing agent/aditya-jee/w0 identity. They need one complete proposal with lead approval. No aditya-3 enum entry was added, as instructed.",
+    "DEPENDENCY DISPATCHES still needed before any consumer adopts: packages/context and packages/analysis via Coordinator 1; apps/runner, packages/adapters and apps/companion via Coordinator 2. Revision 2 of coordination/reports/aditya/FND-01-03-adoption-plan.md gives per-package signature, module-format, test-runner and root-reference steps, and lists the breaking API changes callers must adapt to."
+  ],
+  "remaining": [
+    "FND-01 acceptance not met: shared interfaces are still NOT reviewed by Satyam, Priyanshu, Aayush, Aditya 2 or Aditya 3. Everything in packages/contracts remains PROVISIONAL; there is no interface freeze and no peer approval.",
+    "Auth/session skeleton remains the next separate FND-01 step and was deliberately not started. There is still no device credential store, membership resolution or session model; the server requires a bearer token to be present but cannot verify one, and decideCanStart performs no authorization.",
+    "Execution provenance is not implemented and not simulated. decideFailureClearing decides current-evidence bookkeeping; nothing attests that the approved image ran or that a runner report is honest.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status. Snapshot, candidate, profile and acceptance-mapping vectors exist; the rest do not.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema. Only 0001_projects.sql exists and this correction added no tables.",
+    "Snapshot admission remains unimplemented and unclaimed; /v1/snapshots, /v1/events and /v1/sessions/heartbeat still answer CAPABILITY_MISSING.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store. The evidence helpers validate shapes and decide bookkeeping; they execute nothing.",
+    "Root README with the exact bootstrap commands, required by docs/ENGINEERING.md; README.md remains outside the editable paths.",
+    "Retention defaults (events 7 days, superseded blobs 24h, candidate metadata 7 days) still not proposed.",
+    "infra/compose.yaml still covers only the per-worktree development database; API, runner, blob volume and the Windows/WSL2 host stack remain FND-03.",
+    "computeImpact still has a declared role but no shared implementation or fixture; it stays with packages/context, where Aayush is now on isolated diff/impact work.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. History since the foundation: e4e289c3 (milestone 1), 41e2059 (report), ad7a348 (cherry-picked coordinator validator fix 34048787), e28398ea (ACCEPTED FIX-01), fc7e300 (report), 6889480d (milestone 2), 46834de (report), ce4a4a14 (THIS tested implementation), plus a following report-only commit. Peer branches were fetched read-only into refs/remotes/peer-review/* and never merged. No main push, no force push, no new per-iteration branch, no cross-agent merge.",
+  "nextAction": "Wait for Coordinator 1's acceptance of FND-01-04 before any consumer adopts this checkpoint, then route the five dependency dispatches in adoption plan revision 2. Three questions need a decision: the buildContext signature change, where the server assigns AttemptOrdering.ordinal, and confirmation that the server owns the per-session intentRevision comparison. Auth/session skeleton is the next separate FND-01 step; FND-02 remains blocked and no interface is frozen."
+}

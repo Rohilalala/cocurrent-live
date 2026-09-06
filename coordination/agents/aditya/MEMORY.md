@@ -1,8 +1,7 @@
 # Aditya durable memory
 
-Status: FND-01 milestone 1 ACCEPTED by Coordinator 1 (F1-F4 closed). Milestone 2
-(shared-interface checkpoint) implemented and locally committed; awaiting acceptance.
-Last updated: 2026-09-06.
+Status: milestone 1 ACCEPTED (F1-F4 closed). Milestone 2 needed correction; F5-F8 now
+closed in ce4a4a14. Awaiting coordinator acceptance. Last updated: 2026-09-06.
 
 ## Authority
 Agent ID: aditya. Ticket: FND-01 (wave 0), first milestone only — shared bootstrap and
@@ -124,6 +123,53 @@ the coordinator's own unmodified diagnostic:
 - Lesson: search the existing docs for the answer before escalating something as an open
   contract question.
 
+## Milestone 2 correction (ce4a4a14) — F5-F8, all reproduced before fixing
+- F5: coverage trusted whatever acceptance IDs a report echoed. Now derived from an
+  `ApprovedCheckMapping` built FROM the approved profile (digest computed over the same
+  content, so an unrelated mapping cannot accompany a matching string). Reports may narrow,
+  never widen. `acceptanceCoverage(evidence, job, mapping)` validates first and returns a
+  UNION, so a passed label with exit 1/null earns nothing.
+- F6: `mayClearFailure` returned true for evidence its own validator rejected and for a
+  different candidate. REMOVED, not commented. `evidenceCurrency` renamed
+  `compareSourcePosition` and documented as a PARTIAL relation (blind to epoch/profile/
+  image/policy/exclusions; cannot order two attempts of one candidate).
+  `decideFailureClearing` is the real gate: validated evidence + current candidate +
+  re-proven failed checks + coverage no narrower + no dropped participant + SERVER-ASSIGNED
+  attempt ordinal (never a clock). Missing fact => non-clearing with a visible reason.
+- F7: `toWireContextBundle` stamped the approved revision onto a stale bundle and accepted a
+  cross-project session. Now returns a `WireProjection` union and refuses.
+  `DomainContextBundle` regained Aayush's domain results (prerequisiteTaskIds,
+  contractBoundaries, renderedBytes, budgetBytes, blockedReasons[].ids). `decideCanStart`
+  gained satisfiedPrerequisiteTaskIds, ambiguousTaskIds, scopeEligibility.
+- F8: `runnerJobProblems` now takes `unknown` and validates at runtime (annotations are not
+  checks), enforces SAFE integers so nothing is accepted that canonical hashing later
+  refuses, rejects a manifest hash shared by two sessions (Candidate.uniqueItems), and
+  rejects unknown/unresolved imageIdentityKind. `snapshotAgreesWithJob` compares
+  specRevision; `snapshotSelectionProblems` proves the WHOLE selection (a per-snapshot
+  predicate cannot notice a MISSING snapshot).
+
+## Two claims of mine that were WRONG and are corrected
+- A revert does NOT reproduce an earlier manifest hash, and identical files in two sessions
+  do NOT collide: the manifest pre-image already contains sessionId and sequence.
+- A registry INDEX digest is immutable; it merely needs platform resolution. I had called it
+  mutable. Pilot policy pins a resolved per-platform registry manifest. `docker image ls
+  --digests` shows the repository digest separately from IMAGE ID; they differ.
+
+## Coordinator decisions recorded this round
+RunnerJob stays INTERNAL (still needs runtime validation across a queue/process boundary).
+Attempts stay internal, separate from candidate identity. Public image-schema tightening
+stays a coordinated migration proposal, so check-profile.schema.json and
+Candidate.runnerImageDigest keep minLength:1 — the INTERNAL validator, not the public schema,
+enforces immutable identity today. Preserve public Finding fields and snapshot omission policy.
+
+## Peer facts (read-only via refs/remotes/peer-review/*, no merge)
+Context accepted 89df9bad (impl 6c4e17d); Aayush now on isolated diff/impact work, later
+commits NOT assumed accepted. Analysis accepted c8cf2db (impl 2371c6c), earlier 9542388e also
+accepted; his `verificationEligibility` / `evidenceProblems` / `evidenceCurrency` safeguards
+are MORE complete than mine — adoption plan revision 1 wrongly told him to replace them, now
+withdrawn. Aditya 3 executes the companion assignment on the EXISTING agent/aditya-jee/w0
+identity; do NOT add an aditya-3 enum entry.
+
 ## Two coordinators (from the milestone 2 dispatch)
 Coordinator 1 owns MY review, shared contracts, Aayush and Priyanshu. Coordinator 2 owns
 Aditya Jee, Aditya 2 and Satyam. Route shared decisions through Coordinator 1. A peer's
@@ -186,7 +232,7 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Wait for Coordinator 1's acceptance of FND-01-03 before any consumer adopts the checkpoint.
+Wait for Coordinator 1's acceptance of FND-01-04 before any consumer adopts the checkpoint.
 Auth/session skeleton is the next separate FND-01 step; FND-02 stays blocked on full
 foundation acceptance. Do NOT merge main or another agent's code. On resume, re-verify
 branch/HEAD/status against STATUS.json first.

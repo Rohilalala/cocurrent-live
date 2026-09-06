@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "6889480dd5de69900be2ccbac548587b5aa7ddea",
+  "headCommit": "ce4a4a14e6a828b18eaa2b67a48015514763fb37",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 FND-01 milestone 2 shared-interface checkpoint",
-  "nextAction": "Await Coordinator 1 acceptance of FND-01-03 before consumers adopt. Auth/session skeleton is the next FND-01 step; FND-02 remains blocked.",
+  "lastCheckpoint": "2026-09-06 FND-01 milestone 2 correction (F5-F8)",
+  "nextAction": "Await Coordinator 1 acceptance of FND-01-04 before consumers adopt. Auth/session skeleton is the next FND-01 step; FND-02 remains blocked.",
   "uncommittedPaths": [],
   "blockers": []
 }
