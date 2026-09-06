@@ -478,3 +478,71 @@ Evidence: build/typecheck/lint/format 0; 445 offline; 89 integration (up from 82
 unchanged. No migration edited.
 
 Stopped before worker implementation, as instructed.
+
+## 2026-09-06 — demo runtime, and shipping a running thing
+
+Priority changed mid-turn to a 4h end-to-end demo. Finished D1 first rather than abandoning it
+half-done, then built the demo path.
+
+The design constraint that made this tractable: inject everything. runDemoCandidate,
+resolveDemoContext, projectDemoStatus are callbacks, loaded by module path from the bootstrap
+config. No peer import, no peer branch write, and every missing peer is an honest refusal —
+SETUP_REQUIRED for execution, CAPABILITY_MISSING for context. I deliberately did NOT write a
+stub runner: a fake success would have made the demo look finished while proving nothing, which
+is the exact failure this product exists to catch.
+
+Actually ran it. Started demo-cli against a real database, curled the endpoints, watched SSE
+deliver snapshot/candidate events, saw a new capture flip the previous candidate to stale. That is
+the difference between an interface document and a slice — and I nearly stopped at the document.
+
+Reused rather than rebuilt: candidate identity via prepareDispatch (so candidateDigest, no new
+hash), the existing allocator for ordinals, manifestHash/assertCanonicalManifest for admission.
+The requestId is derived from the candidate digest, which makes "same source replays, new source
+supersedes" fall out for free instead of needing its own bookkeeping.
+
+TWO MISTAKES. My prettier glob included docs/**/*.md and reformatted 24 files I do not own —
+caught it in git status before pushing further, reverted in its own commit. And I asserted a
+duplicate-manifest refusal that is unreachable: sequence lives inside the manifest pre-image, so
+identical files at a new sequence hash differently. Same class as the graph duplicate-set check I
+removed weeks ago — I keep writing assertions about paths that cannot execute.
+
+Also closed a gap I had written into my own API note as "next": blob byte verification. Admission
+now checks every upsert has its bytes staged and hashing to its declared sha256. Writing "known
+gap" and then leaving it would have been the wrong call when it is twenty lines.
+
+Evidence: build/typecheck/lint/format 0; 445 offline; 102 integration including fail -> new
+snapshot -> pass and a delayed stale result stored historically.
+
+Blocked only on peer module paths. Everything on my side runs.
+
+## 2026-09-06 — four orchestration defects C1 found in my demo runtime
+
+All four were real, and three share one root cause: I read "what is current NOW" where I needed
+"what this thing was dispatched against". The runner got latestSelection instead of the job's own
+participants. The projector got the latest sourcePosition instead of the result's. currentIdentity
+got the finished attempt instead of the actual current one. Same mistake, three places — I was
+reaching for the freshest fact when identity demanded the bound one.
+
+The concurrency defect was simpler and dumber: awaiting this.running and then letting every waiter
+start its own run. That is not a mutex, it is a starting gun. Chain + terminal-attempt check now.
+
+The duplicate-result defect is the one I should have caught myself: ON CONFLICT DO NOTHING with an
+ok:true return and an event built from the INCOMING payload. The database did the right thing and
+the method lied about it. Emitting the incoming rather than the persisted value is exactly the
+class of bug I have written reports about — reporting what you were handed instead of what is
+stored.
+
+Also fixed the context envelope: I was spreading {ok, taskId, bundle} straight into the response,
+which would have published `ok` as if it were bundle data and made a refusal look successful.
+
+And demo-cli never self-invoked: `file://${argv[1]}` is wrong for paths with spaces, and this
+project's path has spaces. It "worked" in my live test only because I ran the file directly and
+Node matched by luck of the comparison never mattering — worth remembering that an untested
+branch can look exercised.
+
+Mutation-checked every repair by reverting it. All four caught.
+
+Evidence: build/typecheck/lint/format 0; 445 offline; 127 integration on a NEW disposable database;
+relaunched live afterwards (401 / 200 / 501 / 0600 token).
+
+Still blocked only on peer module paths.

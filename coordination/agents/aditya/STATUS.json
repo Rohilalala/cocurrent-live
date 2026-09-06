@@ -3,10 +3,15 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "c0c8882f98d87a5525e8dbdb38ea07ff00f99600",
+  "headCommit": "5dea7151f61220bc7e60b4049926d67cbb9c0f4c",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 D1 current-dispatch single-snapshot read (c0c8882f); docs 5eb9005d",
-  "nextAction": "Await Coordinator 1's review of FND-01-12. No open approval question. Worker implementation deliberately not started.",
+  "lastCheckpoint": "2026-09-06 demo orchestration repairs 1-6 (5dea7151); 127 integration tests",
+  "nextAction": "Blocked only on peer capability module paths: C2 runDemoCandidate + image digest, Aayush resolveDemoContext, Priyanshu projectDemoStatus, C1 baseline B + approved digests.",
   "uncommittedPaths": [],
-  "blockers": []
+  "blockers": [
+    "C2 runDemoCandidate module path + resolved image digest",
+    "Aayush resolveDemoContext module path",
+    "Priyanshu projectDemoStatus module path",
+    "C1 baseline commit B, approved digests, two worktrees"
+  ]
 }
