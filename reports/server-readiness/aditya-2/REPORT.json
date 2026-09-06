@@ -1,0 +1,392 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "assignment": "server-readiness",
+  "status": "READY_FOR_REVIEW",
+  "candidateLabel": "explicitly labelled integration candidate; component evidence only, NOT server acceptance and not an approved release",
+  "worktree": ".cocurrent-local/server-check-aditya-2",
+  "branch": "codex/aditya-2-server-check-20260907",
+  "baseCommit": "b9fbde491f8927f135334353295c22719073d98d",
+  "baselineCleanAtAssignedCommit": true,
+  "testedCommit": "d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e",
+  "priorSessionUntouched": {
+    "worktree": "outputs/cocurrent-aditya-2",
+    "branch": "agent/aditya-2/w0",
+    "head": "54677b0611c3249c91bd65a661c4275083ce73f9",
+    "dirty": false
+  },
+  "toolchain": {
+    "node": "v24.20.0",
+    "pnpm": "10.11.0",
+    "docker": "29.5.2",
+    "git": "2.50.1 (Apple Git-155)"
+  },
+  "resources": {
+    "apiPort": {
+      "reserved": 4412,
+      "bound": false
+    },
+    "dbPort": {
+      "reserved": 15442,
+      "bound": false
+    },
+    "databasesCreated": [],
+    "dockerTagsCreated": [
+      "myrepo/sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb"
+    ],
+    "dockerTagsRemoved": [
+      "myrepo/sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb"
+    ],
+    "strayContainers": 0,
+    "preExistingContainersTouched": 0,
+    "syntheticFixtures": ".cocurrent-local/server-readiness/ (gitignored, not committed)"
+  },
+  "gates": [
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exit": 0,
+      "durationSec": 0.8,
+      "result": "passed"
+    },
+    {
+      "command": "pnpm build",
+      "exit": 0,
+      "durationSec": 2.7,
+      "result": "passed"
+    },
+    {
+      "command": "pnpm --filter @cocurrent/companion test",
+      "exit": 0,
+      "durationSec": 54,
+      "result": "passed",
+      "tests": 36,
+      "pass": 36,
+      "fail": 0,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner test (baseline b9fbde4)",
+      "exit": 0,
+      "durationSec": 12,
+      "result": "passed",
+      "tests": 234,
+      "pass": 234,
+      "fail": 0,
+      "skipped": 0,
+      "evidence": "real containers; 0 skipped proves the Docker cases actually ran"
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner test (tested commit d92eb38)",
+      "exit": 0,
+      "durationSec": 14,
+      "result": "passed",
+      "tests": 238,
+      "pass": 238,
+      "fail": 0,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner typecheck",
+      "exit": 0,
+      "durationSec": 1,
+      "result": "passed",
+      "errors": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/companion typecheck",
+      "exit": 0,
+      "durationSec": 0,
+      "result": "no_op",
+      "evidence": "literally node -e console.log(...); zero static checking. Never cite as verification."
+    },
+    {
+      "command": "pnpm typecheck (root)",
+      "exit": 0,
+      "durationSec": 1,
+      "result": "passed",
+      "errors": 0
+    },
+    {
+      "command": "pnpm test (root)",
+      "exit": 0,
+      "durationSec": 80,
+      "result": "passed",
+      "tests": 1113,
+      "perPackage": {
+        "contracts": 364,
+        "runner": 238,
+        "analysis": 167,
+        "server_unit": 106,
+        "context": 106,
+        "adapters": 96,
+        "companion": 36
+      }
+    },
+    {
+      "command": "pnpm lint (root)",
+      "exit": 1,
+      "durationSec": 1,
+      "result": "failed_preexisting",
+      "findings": 3,
+      "findingsInOwnedPaths": 0,
+      "evidence": "all in packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs; not my ownership"
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test:integration",
+      "exit": null,
+      "result": "not_run",
+      "evidence": "requires COCURRENT_TEST_DATABASE_URL and DROPs SCHEMA; no synthetic database was created, no port bound; server is outside my ownership"
+    }
+  ],
+  "dispatchAssumptionCorrections": [
+    {
+      "claim": "companion typecheck is a no-op",
+      "verdict": "CONFIRMED by reading the script"
+    },
+    {
+      "claim": "root pnpm test includes packages with Docker integration tests",
+      "verdict": "PARTLY CORRECTED",
+      "detail": "root test does reach real Docker, but through apps/runner's own demo-runner.test.mjs, NOT server integration. apps/server maps test to `vitest run --project unit`, which is offline by construction; integration is opt-in. The distinction matters: the runner suite SKIPS when Docker is absent, and a skip is not a pass."
+    }
+  ],
+  "repositoryScale": {
+    "method": "monotonic process.hrtime.bigint() around captureOverlay only; RSS via process.memoryUsage.rss() sampled at 20ms; idle sweep means an unchanged tree so the overlay is empty and the figure is pure overhead",
+    "fixtureCaveat": "generated SYNTHETIC repositories for infrastructure/load probing; NOT a realistic coding benchmark and NOT token-savings evidence",
+    "curve": [
+      {
+        "trackedFiles": 106,
+        "bytes": 8573,
+        "n": 5,
+        "idle_p50_ms": 1005.45,
+        "p95_ms": 1065.31,
+        "rssPeakMiB": 60.2
+      },
+      {
+        "trackedFiles": 206,
+        "bytes": 17373,
+        "n": 3,
+        "idle_p50_ms": 1996.6,
+        "max_ms": 2171,
+        "rssPeakMiB": 60.8
+      },
+      {
+        "trackedFiles": 306,
+        "bytes": 26173,
+        "n": 3,
+        "idle_p50_ms": 3027.3,
+        "max_ms": 3080,
+        "rssPeakMiB": 61.1,
+        "note": "crosses the PRD p95<=3s budget"
+      },
+      {
+        "trackedFiles": 506,
+        "bytes": 43773,
+        "n": 3,
+        "idle_p50_ms": 4956.2,
+        "max_ms": 5002.6,
+        "rssPeakMiB": 61.1
+      },
+      {
+        "trackedFiles": 1006,
+        "bytes": 87773,
+        "n": 5,
+        "idle_p50_ms": 9719.03,
+        "p95_ms": 9904.77,
+        "rssPeakMiB": 68.1
+      },
+      {
+        "trackedFiles": 10006,
+        "bytes": 915773,
+        "n": 2,
+        "idle_p50_ms": 93713.4,
+        "max_ms": 93713.4,
+        "rssPeakMiB": 74.9,
+        "note": "MEASURED, not extrapolated"
+      }
+    ],
+    "costPerTrackedFileMs": "~9.4-10.0, independent of bytes",
+    "firstLimitingFactor": "baselineBlobDigest in apps/companion/proof/lib/capture.mjs spawns ONE `git cat-file blob` subprocess PER SHARED PATH; a bare git invocation costs ~10ms on this host and accounts for the whole curve. The source already carries a `ponytail:` comment naming this bound and the fix (single `git cat-file --batch` stream).",
+    "budgetBreach": {
+      "declared": "docs/PRD.md: lightweight feedback p95 <= 3 seconds",
+      "crossoverTrackedFiles": 306,
+      "observedAtCrossoverMs": 3027.3
+    },
+    "ignoredDirsExcluded": {
+      "capturedIgnoredPaths": 0,
+      "evidence": "node_modules/, dist/, coverage/ are TRACKED in the fixtures (no .gitignore), so exclusion is proven at the capture layer rather than borrowed from Git"
+    },
+    "queueDelay": "not_applicable at this layer; the proof capture path is synchronous with no scheduler binding. A real figure needs the server."
+  },
+  "assemblyCases": {
+    "passed": 9,
+    "failed": 0,
+    "design": "three SEPARATE synthetic participant repositories, not linked worktrees, because `git show-ref` reads the SHARED ref store of a clone; for linked worktrees a sibling's refs move visibly and a whole-state comparison would be invalid",
+    "cases": [
+      "disjoint_overlay_composition",
+      "same_line_conflict",
+      "binary_content",
+      "rename_and_delete",
+      "baseline_mismatch",
+      "participant_omission",
+      "preserved_alpha/beta/gamma_staged_entry"
+    ],
+    "probeArtifactCorrected": "beta's staged entry initially read as a preservation failure; the baseline-mismatch case runs `git commit` on beta, which committed that file. My probe's own action, not capture/assembly touching the index. Assertion corrected rather than left as a misleading red.",
+    "limitExceedance": {
+      "treeEntries": 2500,
+      "limit": 2000,
+      "observed": "MaterializationError code=too_many_files :: tree holds 2500 entries, limit is 2000",
+      "destinationCreated": false,
+      "partialDirectory": null,
+      "verdict": "explicit refusal, no truncation, no false completeness. 10,000 files EXCEEDS the runner limit, so refusal is the correct and observed answer."
+    }
+  },
+  "containerEvidence": {
+    "observedDriverSettings": {
+      "source": "docker inspect on the REAL running container, not the argv builder",
+      "networkMode": "none",
+      "networks": [
+        "none"
+      ],
+      "ipAddress": "none",
+      "user": "1000:1000",
+      "readonlyRootfs": true,
+      "capDrop": [
+        "ALL"
+      ],
+      "capAddedBack": false,
+      "securityOpt": "no-new-privileges",
+      "privileged": false,
+      "memoryBytes": 268435456,
+      "pidsLimit": 64,
+      "mounts": 2,
+      "allMountsReadOnly": true,
+      "dockerSocketMounted": false,
+      "credentialShapedEnv": []
+    },
+    "sequential": true,
+    "strayContainers": 0
+  },
+  "defectsFound": [
+    {
+      "id": "SR-A2-01",
+      "severity": "high",
+      "area": "apps/runner/src/demo-runner.ts",
+      "status": "FIXED",
+      "title": "mutable image reference accepted as an immutable pin",
+      "detail": "The gate was `imageRef.includes(job.runnerImageDigest)`. Containment is not pinning: `myrepo/sha256:<hex>` is a repository plus a MUTABLE TAG (confirmed against the daemon) yet contains the pinned `sha256:<hex>` as a literal substring, so the gate admitted it. With `--pull never` the run would use whatever local image carried that tag.",
+      "repro": "pass imageRef 'myrepo/sha256:<pinned hex>' with a container-creation spy; before the fix the spy FIRES, so the reference was accepted and container creation reached",
+      "fix": "the reference must terminate in `@<pinned digest>`; a digest reference with or without a preceding tag still passes, so the demo path is unchanged",
+      "evidenceKind": "pre-execution spy (no container run on an unpinned image)"
+    }
+  ],
+  "selfInflictedCorrections": [
+    {
+      "what": "IPAddress assertion expected '' but Docker 29 omits it for a none-network container",
+      "kind": "my test bug, not a product defect; every substantive assertion before it had passed"
+    },
+    {
+      "what": "probe passed `destination` instead of destinationParent/destinationName to materializeTree, producing an unrelated refusal",
+      "kind": "my probe bug"
+    },
+    {
+      "what": "probe read createPrivateStore's return as an object; it returns the store PATH",
+      "kind": "my probe bug"
+    },
+    {
+      "what": "beta staged-entry preservation false red",
+      "kind": "my probe's own git commit"
+    }
+  ],
+  "notRun": [
+    {
+      "item": "superseded queued work",
+      "reason": "apps/runner has no queue, scheduler or supersession; that logic is in apps/server/src/dispatch.ts and packages/*, outside my ownership. Not simulated, because a fake queue proves nothing about the real one."
+    },
+    {
+      "item": "apps/server integration suite",
+      "reason": "needs COCURRENT_TEST_DATABASE_URL and DROPs SCHEMA; no synthetic DB created; server not my ownership"
+    },
+    {
+      "item": "HTTP / DB / SSE live-service evidence",
+      "reason": "out of this matrix; everything measured is in-process capture/assembly/execution"
+    },
+    {
+      "item": "registry resolution of image identity",
+      "reason": "--pull never means identity was verified against a LOCAL image"
+    }
+  ],
+  "admissionChecklist": {
+    "blocking": [
+      {
+        "item": "fixed demo assumptions",
+        "detail": "closed allow-list: one command, checkId check.email, executable /usr/local/bin/node, fixed argv, acceptanceIds ['ac.email'], platform linux/arm64, mounts /candidate + /checks read-only, limits maxFiles 2000 / 4MiB per file / 64MiB total. General-purpose check profiles are ABSENT, not merely unconfigured. The closure is correct (it stops a candidate selecting its own commands) but it admits exactly one shape."
+      },
+      {
+        "item": "fixtures outside the repository",
+        "detail": "three hardcoded absolute single-machine paths: .cocurrent-local/conductor-2-demo-container, and handoff/coordinator-2/{demo-check-profile.json,demo-trusted-preparation.json}. The latter two are read at MODULE LOAD, so elsewhere the suite THROWS at import rather than skipping."
+      },
+      {
+        "item": "no dependency installation",
+        "detail": "--network none plus read-only rootfs and no install step; a candidate with third-party dependencies cannot run. Prebuilt dependencies unavailable."
+      },
+      {
+        "item": "capture latency",
+        "detail": "exceeds the declared p95<=3s budget at ~306 tracked files"
+      }
+    ],
+    "missingReportedNotWorkedAround": [
+      "project databases/services for candidate code",
+      "general trusted check-profile support",
+      "runner-layer supersession and queueing"
+    ],
+    "alreadySatisfied": [
+      "private assembly with participant preservation",
+      "explicit refusal on limit exceedance, baseline mismatch and missing inputs",
+      "container isolation verified as APPLIED via docker inspect",
+      "immutable image identity as of the tested commit"
+    ],
+    "notDone": [
+      "no internet repository cloned or run",
+      "runner policy not expanded"
+    ]
+  },
+  "startupRecoveryVerdict": {
+    "probe": [
+      {
+        "case": "unpinned_store_refuses",
+        "observed": "AdmissionError no_runner_context",
+        "pass": true
+      },
+      {
+        "case": "restart_reimport_idempotent",
+        "observed": "same pin retained",
+        "pass": true
+      },
+      {
+        "case": "wrong_expected_baseline_refuses",
+        "observed": "AdmissionError baseline_mismatch",
+        "pass": true
+      }
+    ],
+    "verdict": "Recovery CORRECTNESS is sound: the runner refuses on missing or contradictory state everywhere probed and never manufactures a default. Recovery COST is the problem: there is no warm path, so a companion restart pays the full cold scan (~94s at 10k tracked files, already over budget at ~306). For repository-scale pilots this is a startup and reconnect concern, not only throughput."
+  },
+  "requests": [
+    {
+      "to": "packages/adapters owner",
+      "issue": "root `pnpm lint` exits 1 on 3 findings in proof/cap-01/fixture-mcp-server.test.mjs",
+      "repro": "pnpm lint",
+      "impact": "no green root lint gate until cleared"
+    },
+    {
+      "to": "coordinator / Aditya 3",
+      "issue": "ownership conflict: my dispatch grants apps/companion/**, but apps/companion/AGENTS.md assigns it to Aditya 3, who holds a server-check worktree at this same baseline",
+      "action": "I made NO companion edits and confined myself to measurement; the capture-batching change needs an owner decision"
+    },
+    {
+      "to": "apps/server owner",
+      "issue": "supersession/queue behaviour and a real queue-delay figure require the server"
+    }
+  ],
+  "nextIntegrationAction": "Decide the capture-batching change for apps/companion (single `git cat-file --batch` stream, or cache baseline blob digests per baseline commit) with an explicit owner, then re-measure the section-2 curve against the ~306-file crossover. That one change stands between current component evidence and a repository-scale pilot. The image-identity fix at d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e is independently reviewable and needs no call-site change.",
+  "reportPath": "reports/server-readiness/aditya-2/REPORT.md"
+}
