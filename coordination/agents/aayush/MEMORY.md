@@ -1,21 +1,33 @@
 # Aayush durable memory
 
-Status: NOT_STARTED. This is a template, not evidence of a running agent.
+Status: CTX-01 first milestone implemented and tested locally. Not integrated, not reviewed, not accepted.
 
 ## Authority
-Agent ID: aayush. Initial ticket: CTX-01. Read prompts/aayush-W0.md. Owned implementation: packages/context/**, fixtures/**. See coordinator dispatch for exact baseline and any changed ownership.
+Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
 
-## Verified repository state
-Base/head/branch: unassigned until launch. Machine topology: separate laptop clone/worktree.
+## Verified repository state (2026-09-06)
+- Base: `c525557a59b91c36652052776110afe033afdf37` = tag `launch-v0.2.1` (verified with `git rev-parse launch-v0.2.1^{commit}`).
+- Branch `agent/aayush/w0`, own laptop, worktree `cocurrent-aayush` created from the primary clone `cocurrent-live`. No other worktrees existed on this machine; nothing belonging to another agent was touched.
+- Implementation commit: see coordination/reports/aayush/CTX-01-001.json (`headCommit`). No push, no remote mutation, no PR.
+- Local-only, untracked and ignored: `.venv-planning/` (planning Python dependencies). Not shared with any other worktree.
 
-## Product facts to retain
-Approved graph context before execution; saved-source integration during execution; native user-owned reasoning only; command-driven pilot; one lead approves revisions; current evidence requires exact candidate inputs.
+## Verified facts about the toolchain
+- FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.
+- Local Node is v22.20.0 (target is Node 24 LTS). Node's built-in `--test` runner plus default TypeScript type stripping executes `packages/context/**/*.ts` with zero dependencies, so the algorithm is proven by real execution without creating a competing root manifest. Type stripping does NOT type-check; no type checker has run on this code.
+- Planning checks all pass at this head: `python3 scripts/validate_pack.py` (0), `python3 scripts/simulate_graph.py` (0), `git diff --check` (0), `.venv-planning/bin/python scripts/validate_schemas.py` (0).
 
-## Decisions and evidence
-Record only verified facts with paths, source commits and command exits. Keep proposals separate.
+## Decisions taken (mine, pending coordinator review)
+1. Shape validation (`src/shape.ts`) and semantic validation (`src/validate.ts`) are separate boundaries. Evidence: 7 of 8 malformed fixtures are Draft 2020-12 valid and still rejected semantically.
+2. Semantic diagnostic codes reuse the vocabulary already in `scripts/simulate_graph.py` (DUPLICATE_ID, DANGLING_EDGE, EDGE_KIND, MISSING_PROVIDER, MISSING_ACCEPTANCE, MISSING_CHECK, TASK_CYCLE, UNSAFE_PATH, SOURCE_*) so coordinator and Priyanshu read one vocabulary.
+3. Source hashes/anchors are verified against a caller-supplied prepared manifest, never against the proposal's own claim. Without a manifest the result reports `sourceVerification: 'skipped'` rather than implying verification.
+4. Mandatory closure takes components from the seed tasks' own `affects` edges only; a requirement's `affects` edges do not widen the bundle. This keeps the frontend from receiving the backend implementation plan. ASSUMPTION: docs/CONTEXT-ENGINE.md does not state this explicitly — flagged for the coordinator.
+5. `validateProposal(previous != null)` emits `UNIMPLEMENTED_UPDATE_VALIDATION` instead of silently ignoring the argument. `computeImpact` is declared on the interface but deliberately not implemented (CTX-02).
+6. `specs/**` stays read-only. No shared schema, root manifest or another package was edited.
 
-## Current work / blockers
-No implementation started. Await human-supplied exact foundation SHA.
+## Open contract requests to Aditya (not yet reviewed)
+- Freeze `ContextService` as `validateProposal(proposal, previous, sourceManifest) -> ValidationResult`, `buildContext(approvedGraph, intent, limits) -> ContextBundle`, `computeImpact(previous, next) -> ImpactResult`; exact shapes in `packages/context/src/types.ts`.
+- Generate Ajv Draft 2020-12 validators from `specs/requirements.schema.json` at FND-01 so the hand-written shape guard can be deleted.
+- Node/pnpm/Vitest bootstrap with the package name and test command for `packages/context`.
 
 ## Next action
-Verify clone/base and follow first-session procedure. Do not assume W1 is dispatched.
+Wait for coordinator review of report CTX-01-001. Do not start W1/CTX-02 before an accepted baseline and dispatch. On resume: verify branch/HEAD/status against this file before editing.

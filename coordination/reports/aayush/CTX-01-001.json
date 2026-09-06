@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "0abedd3b5eee4674fe4c51d71db65c7132a9a0e3",
+  "branch": "agent/aayush/w0",
+  "summary": "First milestone only: a pure transport-independent graph-validation boundary and the smallest deterministic mandatory context selection in packages/context, with account-email fixtures. Shape validation (parseProposal) and semantic graph validation (validateProposal) are separate checks; seven of eight malformed fixtures are Draft 2020-12 valid and still rejected with concrete diagnostics for duplicate IDs, dangling edges, wrong endpoint kinds, a task depends_on cycle, a consumed contract with no provider, a must requirement without acceptance and an unsafe path. Source hashes and anchors are verified against a caller-supplied prepared manifest, never the proposal's own claim. buildContext closes only explicit typed edges: task.ui receives ac.email, check.email, cmp.ui, con.lead, ctr.email, req.email and task.ui, plus a compact boundary naming cmp.api and task.api as provider, and never the backend component or task records; task.api receives the same contract identity. Output is sorted and hashed over canonical inputs with no wall-clock value, so reversing node and edge order yields a deep-equal bundle and identical hash; mandatory content over budget returns blocked with CONTEXT_TOO_LARGE and an untruncated rendering; constraints tagged global reach every bundle; unknown, non-task and out-of-closure intent IDs block with distinct codes. Update validation against a previous revision and computeImpact are declared and report their unimplemented state instead of pretending to run. This is not the full CTX-01 ticket, not integrated, and no unavailable owner has reviewed the proposed ContextService.",
+  "changedPaths": [
+    "fixtures/graphs/AGENTS.md",
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/invalid-dangling-edge.json",
+    "fixtures/graphs/invalid-duplicate-id.json",
+    "fixtures/graphs/invalid-edge-kind.json",
+    "fixtures/graphs/invalid-missing-provider.json",
+    "fixtures/graphs/invalid-must-without-acceptance.json",
+    "fixtures/graphs/invalid-shape-unknown-field.json",
+    "fixtures/graphs/invalid-task-cycle.json",
+    "fixtures/graphs/invalid-unsafe-path.json",
+    "fixtures/graphs/valid-account-global.json",
+    "packages/context/src/AGENTS.md",
+    "packages/context/src/canonical.ts",
+    "packages/context/src/index.ts",
+    "packages/context/src/relations.ts",
+    "packages/context/src/select.ts",
+    "packages/context/src/shape.ts",
+    "packages/context/src/types.ts",
+    "packages/context/src/validate.ts",
+    "packages/context/test/AGENTS.md",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "# tests 26 / # pass 26 / # fail 0. Covers the valid supplied graph, eight malformed fixtures with exact expected diagnostic codes, duplicate edge and self edge, tampered source hash and invented anchor, shape-versus-semantics separation, frontend and backend mandatory closures, order independence of bundle and hash, budget blocking without truncation, global constraints and prerequisites, and rejection of unknown or out-of-closure intent IDs. Node v22.20.0 built-in runner with type stripping; the pnpm/Vitest toolchain is an FND-01 deliverable."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"files\": 186, \"errors\": [], \"allPassed\": true. Structural pack check including the new directory guides."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference still passes; it is not the product implementation and was not modified."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true. Worktree-local virtual environment built from requirements-planning.txt with the same interpreter."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator; schema = json.loads(pathlib.Path('specs/requirements.schema.json').read_text()); index = json.loads(pathlib.Path('fixtures/graphs/INDEX.json').read_text()); v = Draft202012Validator(schema); [print(e['file'], not list(v.iter_errors(json.loads(pathlib.Path(e['file']).read_text())))) for e in index['valid'] + index['invalid']]\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "9 of 10 fixtures are Draft 2020-12 valid; only invalid-shape-unknown-field.json fails the schema. This is the evidence that passing JSON Schema does not establish correct dependencies."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: this baseline has no root manifest, lockfile, tsc or Vitest. FND-01 owns the bootstrap. Node type stripping executes TypeScript without type-checking it, so no type checker has run on this code."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "C1 Freeze ContextService in shared types: validateProposal(proposal: unknown, previous: RequirementsGraph | null, sourceManifest: SourceManifest | null) -> ValidationResult; buildContext(approvedGraph: RequirementsGraph, intent: Intent, limits?: ContextLimits) -> ContextBundle; computeImpact(previous, next) -> ImpactResult (declared, not implemented, CTX-02). Exact field shapes are implemented in packages/context/src/types.ts. Example: buildContext(specs/examples/requirements.json, {taskIds:['task.ui']}) returns mandatoryIds [ac.email, check.email, cmp.ui, con.lead, ctr.email, req.email, task.ui], blocked false, and a contract boundary naming cmp.api and task.api as provider. Consumer impact: apps/server and packages/adapters consume the pure core with no HTTP or SQL imports inside it. Required checks after the freeze: the 26 existing tests plus generated-type parity tests.",
+    "C2 Generate an Ajv Draft 2020-12 validator from specs/requirements.schema.json at FND-01 so the hand-written shape guard in packages/context/src/shape.ts can be deleted instead of maintained beside the schema.",
+    "C3 Supply the workspace package name, tsconfig and pnpm test command for packages/context. No root or package manifest was created here, to avoid a competing lockfile.",
+    "C4 Confirm one selection rule: mandatory components come from the seed tasks' own affects edges only, so a requirement's affects edges do not widen the bundle. This keeps the frontend from receiving the backend implementation plan, but docs/CONTEXT-ENGINE.md does not state it explicitly. A wider rule is a one-line change plus fixtures."
+  ],
+  "remaining": [
+    "Provenance and retirement validation against a previous approved revision; validateProposal currently returns UNIMPLEMENTED_UPDATE_VALIDATION when previous is non-null.",
+    "computeImpact: inverse revision impact and stale-bundle invalidation.",
+    "Update identity: added, changed and retired ID diff with baseRevision conflict handling.",
+    "Task-order prerequisites evaluated against accepted completion state; prerequisite task IDs are reported today and the caller must apply the approved rule.",
+    "Bounded optional context: deterministic relevance ranking and deferred IDs with retrieval hints. deferredIds is always empty in this revision.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2 (CTX-02). Reviewed contractText is prose, not an executable API test.",
+    "Run under the FND-01 toolchain: pnpm typecheck, pnpm lint, pnpm test, including a real type check."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Git bundle aayush-CTX-01.bundle containing branch agent/aayush/w0 with prerequisite launch-v0.2.1 (c525557a59b91c36652052776110afe033afdf37); handed to the human alongside this report. Verify with: git bundle verify aayush-CTX-01.bundle, then git fetch aayush-CTX-01.bundle agent/aayush/w0:review/aayush-w0. No push access was claimed or used; public clone access grants none.",
+  "nextAction": "Wait for coordinator review of this milestone and an accepted baseline before starting W1/CTX-02; answer contract requests C1 to C4 first."
+}

@@ -1,3 +1,14 @@
 # Aayush checkpoint journal
 
 Append dated checkpoints with ticket, source commit, actual evidence, decisions and next step. No work has started. Do not append to another agent's journal.
+
+## 2026-09-06 — CTX-01 first milestone
+Base `c525557a59b91c36652052776110afe033afdf37` (tag `launch-v0.2.1`), branch `agent/aayush/w0`, own laptop worktree from a fresh clone. No other worktree existed on this machine; none was reset.
+
+Implemented in `packages/context/`: a separate shape boundary (`parseProposal`) and semantic graph validation (`validateProposal`), canonical JSON hashing, and `buildContext` for the smallest mandatory closure. Added `fixtures/graphs/` with two valid graphs and eight malformed ones, indexed with their expected diagnostic codes.
+
+Evidence at implementation commit `0abedd3b5eee4674fe4c51d71db65c7132a9a0e3`: `node --test packages/context/test/context.test.ts` exit 0 (26/26), `python3 scripts/validate_pack.py` exit 0, `python3 scripts/simulate_graph.py` exit 0, `.venv-planning/bin/python scripts/validate_schemas.py` exit 0, `git diff --check` exit 0. `pnpm typecheck`/`pnpm test` are not_run: FND-01 has not landed, and Node type stripping does not type-check.
+
+Decisions: source facts are verified against a caller-supplied prepared manifest only; a non-null `previous` returns `UNIMPLEMENTED_UPDATE_VALIDATION` rather than being ignored; mandatory components come from the seed tasks' own `affects` edges (assumption C4, raised for review). Contract requests C1–C4 sent to Aditya through the coordinator.
+
+Next: wait for coordinator review and an accepted baseline. Full CTX-01 gates listed in the report remain open.
