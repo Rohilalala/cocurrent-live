@@ -227,3 +227,39 @@ real covered criteria at 'limited' authority (as implemented) or covered [] like
 satisfy the decision text; the implemented shape is the one a careless consumer could misread.
 
 Next: Coordinator 1's review and the next bounded task.
+
+## 2026-09-06 — evidence boundary validation (S1) and coverage authority (S2 + follow-up)
+
+Resumed at df4d453, clean. Implementation 9b48d80 then 7165fb65, one checkpoint, one report.
+
+S1 is the sharpest lesson so far. I added the `termination` record last round with a
+TypeScript annotation and no runtime validation, on a boundary that crosses a serialization
+gap from the runner — the exact mistake I had already corrected twice in this package under
+different names. A type on a boundary validates nothing. Every negative the coordinator sent
+reproduced, plus a raw TypeError on a null row.
+
+While fixing it I also stopped the attempt-level path from evaluating status rules over rows
+that failed shape validation. Reporting FAILED_WITHOUT_A_FAILURE because a garbage `result`
+string was not "failed" is a conclusion about nonsense, and worse than no conclusion.
+
+Caught one real hazard mid-implementation: Array.isArray on a readonly field widens its
+element type to any, which would have silently disabled type checking in the block below it.
+Narrowed a separate binding instead.
+
+S2 I got wrong last round and said so plainly in the report. I argued that returning `covered`
+for incomplete was needed to avoid losing the failures those observations sat beside. The
+failures live in evidence.checks and were never at risk; the argument was reasoning backwards
+from a conclusion I liked.
+
+The follow-up case is the same family: a `failed` label proves a check failed, not that the
+selection was complete. Authority had been computed from status alone, so a record excluding an
+expected participant read as current verification. Split status classification from
+whole-evidence eligibility. Deliberately did NOT infer completeness beyond the declared
+exclusions — an empty list is the record's claim, and inventing a universe to check it against
+would be exactly the kind of fabricated authority this whole module exists to prevent.
+
+Evidence: frozen install, build, typecheck, lint, format:check exit 0; 294 offline tests (257
+contracts + 37 server, up from 266); planning/graph/schema pass; unmodified diagnostic passes
+its three non-DB checks; F5/F6 probes still refuse and all three vectors match. No DB run.
+
+Next: Coordinator 1's verification. Graph work and per-failure clearance still not started.

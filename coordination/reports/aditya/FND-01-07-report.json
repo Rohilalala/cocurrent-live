@@ -1,0 +1,191 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "7165fb653312546df0f0b6adb5486eb09af32849",
+  "branch": "agent/aditya/w0",
+  "summary": "CONSOLIDATED CORRECTION S1 + S2 plus the follow-up exclusion case, bounded to the evidence boundary in packages/contracts plus docs/CONTRACTS.md and my own coordination files. Graph work, per-failure clearance and peer adoption were not started. apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml are unchanged, so no database run was needed. S1: the termination record added last round had a TypeScript type and NO runtime validation, on a boundary that crosses a serialization gap from the runner. Reproduced: checkOutcomeProblems returned [] for termination null, {}, {kind:'banana',detail:'x'}, a 100000-character detail, an empty detail, a non-string detail and extra fields; a mixed failed attempt carrying termination:null validated clean and earned current scoped coverage; exitCode 'oops', 1.25, -3, NaN, MAX_SAFE_INTEGER+1 and true were accepted; result 'PASSED', 'ok' and null were accepted; and a null row threw a raw TypeError. checkOutcomeProblems now accepts unknown and validates the whole row: exact result enum; exit status null or a non-negative safe integer with no coercion; termination a non-null object with exactly kind and detail, an allowed kind, and a non-empty well-formed detail bounded at 1024 UTF-8 bytes measured in BYTES not code units; unknown fields, bad checkId, bad acceptanceIds and bad evidenceRef refused. Malformed input yields typed problems, never a pass and never a TypeError. A failed row with a null exit and an INVALID termination record is not a valid started-interruption. executionEvidenceProblems now returns after shape validation fails instead of evaluating status rules over rows it could not read, because deriving FAILED_WITHOUT_A_FAILURE from a garbage result is a conclusion about nonsense. Real non-zero failures, genuine started-interruptions and never-started not_run rows are preserved. This is boundary validation, not provenance. S2, implementing the coordinator's decision: covered now means AUTHORITATIVE coverage only. incomplete returns authority 'limited' with covered [] and its real mapped subset successes in a new observedPassedAcceptanceIds field; failures remain in evidence.checks, where they always were. I withdraw the earlier claim that retaining covered was required to preserve failures: it was wrong, and the failures were never at risk. uncovered is computed from authoritative covered, so a criterion backed only by a non-authoritative observation is reported unverified rather than hidden by it. none keeps covered [] while still exposing its historical observations separately. A complete failed attempt keeps its correctly scoped passed-check coverage, and limited still cannot clear a failure. No public schema change. FOLLOW-UP (same checkpoint, implementation commit 7165fb65 on top of 9b48d80): valid golden mixed failed evidence with excludedSessions ['session.expected'] returned problems [], authority 'current' and covered ['acc.compiles']. A failed label proves a check failed, not that the selection was complete, so that record was being treated as current project verification. Authority is now a property of the RECORD rather than of its status alone: coverageAuthority(status) remains, documented explicitly as a status classification and not whole-evidence eligibility, and a new evidenceAuthority(evidence) combines it with what the record observed, so an authoritative status carrying known expected-participant exclusions yields 'limited' with covered [], the real observations preserved in observedPassedAcceptanceIds, and no clearing. passed with exclusions stays INCONSISTENT rather than merely limited, and a genuinely complete failed candidate keeps its correctly scoped passed-check coverage. Completeness beyond the declared exclusions is not inferred: an empty exclusion list is the record's own claim, and which participants were expected remains a server selection and provenance prerequisite rather than a universe this layer invents. No public schema or enum change.",
+  "changedPaths": [
+    "docs/CONTRACTS.md",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/test/evidence.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at df4d4534ebf94e3a7ae04b5da7befe5786b4cc59; nothing reset, no newer work discarded."
+    },
+    {
+      "command": "node --input-type=module <S1 negatives> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Every reported gap reproduced as []: termination null, {}, {kind:'banana',detail:'x'}, {kind:'timeout',detail:'x'.repeat(100000)}, empty detail, non-string detail and extra fields; exitCode 'oops', 1.25, -3, NaN, MAX_SAFE_INTEGER+1, true; result 'PASSED', 'ok', null. A null row threw TypeError rather than returning a problem."
+    },
+    {
+      "command": "node --input-type=module <S1 negatives> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "termination null/array/string -> BAD_TERMINATION; {} and a bad kind -> BAD_TERMINATION_KIND; empty, non-string, oversized and lone-surrogate details -> BAD_TERMINATION_DETAIL; extra fields -> BAD_TERMINATION; every invalid termination on a failed/null row also yields FAILED_NULL_WITHOUT_TERMINATION. All six bad exit codes -> BAD_EXIT_CODE; all bad results -> BAD_RESULT; null, 42, 'row', [] and true rows -> BAD_CHECK_OUTCOME with no throw. Valid controls unchanged: a real non-zero failure, a genuine started-interruption and a never-started not_run row all return []."
+    },
+    {
+      "command": "node --input-type=module <S2 semantics> (BEFORE/AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Before, incomplete returned covered ['acc.compiles'] and uncovered ['acc.alpha','acc.zeta']. After, incomplete returns authority 'limited', covered [], observedPassedAcceptanceIds ['acc.compiles'] and uncovered ['acc.alpha','acc.compiles','acc.zeta'] - the observed criterion is explicitly NOT hidden. passed and complete failed keep authority 'current' with covered ['acc.alpha','acc.compiles','acc.zeta'] and ['acc.compiles'] respectively. superseded keeps authority 'none' with covered [] while still reporting its historical observations. queued reports covered [] and observed []."
+    },
+    {
+      "command": "node --input-type=module <failed + expected-participant exclusion> (BEFORE/AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "BEFORE: executionEvidenceProblems returned [] and acceptanceCoverage returned authority 'current' with covered ['acc.compiles'] for a mixed failed record excluding session.expected. AFTER: the same record validates clean but reports authority 'limited', covered [], observedPassedAcceptanceIds ['acc.compiles'] and an authorityReason naming session.expected; the genuinely complete failed control still reports authority 'current' with covered ['acc.compiles']; passed with exclusions still yields PASSED_WITH_EXCLUDED_PARTICIPANTS; coverageAuthority('failed') still returns 'current' while evidenceAuthority of the excluding record returns 'limited'; and clearing from an excluding record returns false."
+    },
+    {
+      "command": "pnpm test:contracts (exclusion controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Five tests: a failed record with an expected-participant exclusion is coverage-limited with its observation preserved and every mapped criterion reported uncovered; a genuinely complete failed candidate keeps current scoped coverage; passed with exclusions remains inconsistent rather than limited; status classification is asserted separate from whole-evidence eligibility, including that an empty exclusion list is a claim rather than proof; and a record that itself excluded a participant cannot clear a failure while a complete record still clears an older narrower one."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pinned Node v24.20.0 and pnpm 10.11.0. Lockfile unchanged; root engines untouched."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors. Caught one real hazard while implementing: Array.isArray on a readonly field widens its element type to any, which would have silently disabled checking below it; narrowed a separate binding instead."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier over TypeScript/JSON/YAML source."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "294 offline tests, up from 266: 257 in @cocurrent/contracts (8 files) and 37 in @cocurrent/server (3 files)."
+    },
+    {
+      "command": "pnpm test:contracts (S1 termination table)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Eleven negative rows covering null, an array, a string, an empty record, an unknown kind, a non-string kind, an empty detail, a non-string detail, an oversized detail, an unpaired surrogate and extra fields, each asserting both the specific code and FAILED_NULL_WITHOUT_TERMINATION. A boundary test proves the limit is measured in UTF-8 BYTES: 256 four-byte code points are accepted at exactly 1024 bytes and 257 are refused. All three allowed kinds are accepted."
+    },
+    {
+      "command": "pnpm test:contracts (S1 exit/result/shape table)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven invalid exit codes refused with BAD_EXIT_CODE and four valid ones (1, 2, 127, 255) accepted; six invalid results refused with BAD_RESULT; five malformed rows asserted NOT to throw and to return exactly BAD_CHECK_OUTCOME; unknown fields, empty checkId, non-array and non-string acceptanceIds and a numeric evidenceRef each refused; the three valid controls preserved."
+    },
+    {
+      "command": "pnpm test:contracts (S1 whole-attempt entry points)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The reported case is covered directly: a mixed attempt with termination:null no longer validates and acceptanceCoverage returns ok:false. Four malformed-row codes propagate through executionEvidenceProblems. One test asserts that a garbage result does NOT additionally produce FAILED_WITHOUT_A_FAILURE or PASSED_WITHOUT_FULL_COVERAGE. A genuine started-interruption inside a mixed attempt still validates and yields authority 'current' with covered ['acc.compiles']."
+    },
+    {
+      "command": "pnpm test:contracts (S2 authority semantics)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "incomplete asserts covered [], observedPassedAcceptanceIds ['acc.compiles'], uncovered equal to every mapped criterion including acc.compiles, and that the failure is still present in evidence.checks. Non-authoritative states assert covered [] with observations still reported. Pre-execution asserts both empty. Complete failed keeps covered and observed ['acc.compiles']. Clearing tests still refuse limited with COVERAGE_LIMITED and non-authoritative with NOT_AUTHORITATIVE."
+    },
+    {
+      "command": "node --input-type=module <F5/F6 and vector preservation>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A raw ApprovedCheckMapping is still refused with NOT_AN_APPROVED_PROFILE; the two-to-one participant reduction is still refused with PARTICIPANTS_DROPPED; superseded still reports authority none with covered []; and the three literal vectors still match: candidate 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, profile 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49, snapshot manifest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "37 tests unchanged, including the F1-F4 boundary regressions. No server source changed."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unmodified coordinator diagnostic (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d) without --database: all three non-DB checks pass, allPassed true."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not required and not run: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY. The cited evidence remains the accepted FIX-01 correction's 22 integration checks against a newly created disposable database. The development database was not touched."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: 4 schemas, 5 fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls. No schema file changed and no public enum added."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to the tested implementation."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "packages/contracts, docs/CONTRACTS.md and coordination/{agents,reports}/aditya only. No peer package, no server source, no scripts/, no coordinator state."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "API CHANGES this round, internal to packages/contracts, no public schema change: checkOutcomeProblems now takes unknown instead of CheckOutcome and validates the row at runtime; new exports TERMINATION_KINDS, CHECK_RESULTS and MAX_TERMINATION_DETAIL_BYTES (1024, measured in UTF-8 bytes); new problem codes BAD_CHECK_OUTCOME, BAD_CHECK_ID, BAD_ACCEPTANCE_IDS, BAD_EVIDENCE_REF, BAD_EXIT_CODE, BAD_RESULT, BAD_CHECKS, BAD_TERMINATION, BAD_TERMINATION_KIND and BAD_TERMINATION_DETAIL; CoverageResult's success variant gains observedPassedAcceptanceIds and `covered` is now empty unless authority is 'current'; `uncovered` is computed from authoritative covered. Consumers reading `covered` for an incomplete record will now see [] and must read observedPassedAcceptanceIds instead, which is the point of the change.",
+    "ADDITIONAL API CHANGE from the follow-up: new export evidenceAuthority(evidence) giving whole-evidence eligibility; coverageAuthority(status) is retained but is now documented as a status classification only and must not be used as an eligibility decision. acceptanceCoverage and decideFailureClearing both use evidenceAuthority, so an authoritative status carrying expected-participant exclusions is coverage-limited and non-clearing. No public schema or enum change.",
+    "MY EARLIER CLAIM WITHDRAWN: I argued in FND-01-06 that returning covered for incomplete was needed to avoid losing the failures those observations sat beside. That was wrong; failures live in evidence.checks and were never at risk. The coordinator's decision is implemented as specified and documented in docs/CONTRACTS.md.",
+    "CARRIED FORWARD, untouched this round: per-failure clearance record, the context graph-hash decision, the buildContext signature owner-review gate with Aayush, the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "Graph work and the per-failure clearance record are the next assignments and were deliberately not started.",
+    "Shared interfaces remain UNREVIEWED and unadopted by Satyam, Priyanshu, Aayush, Aditya 2 and Aditya 3. Nothing is frozen.",
+    "Auth/session skeleton remains a separate FND-01 step; no device credential store, membership resolution or session model exists.",
+    "Execution provenance is not implemented and not simulated. Termination metadata records what the runner reported and attests nothing.",
+    "Attempt ordinal allocation and the atomic result-application transaction are pure inputs only; the server components do not exist.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema; only 0001_projects.sql exists.",
+    "Snapshot admission remains unimplemented; /v1/snapshots, /v1/events and /v1/sessions/heartbeat still answer CAPABILITY_MISSING.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store.",
+    "Root README with the exact bootstrap commands remains outside the editable paths.",
+    "Retention defaults still not proposed; infra/compose.yaml still covers only the development database.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. This tested implementation is 7165fb653312546df0f0b6adb5486eb09af32849, comprising 9b48d80 (S1+S2) and 7165fb65 (the follow-up exclusion case) on top of the reviewed df4d4534; a following report-only commit carries this report and the checkpoint. No main push, no force push, no new branch, no cross-agent merge.",
+  "nextAction": "Await Coordinator 1's verification and the next short assignment. No open input question remains: the incomplete-coverage question from FND-01-06 was answered and is implemented as decided. Graph work, per-failure clearance and peer adoption remain not started."
+}

@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "af75b5300c707386dd51cba3029fcd7d596e7069",
+  "headCommit": "7165fb653312546df0f0b6adb5486eb09af32849",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 evidence status/exit semantics (adoption decision v1)",
-  "nextAction": "Await Coordinator 1 review and the next bounded task. One input question open: whether incomplete should return covered criteria at authority 'limited' or covered [] like 'none'.",
+  "lastCheckpoint": "2026-09-06 evidence boundary validation (S1) and coverage authority (S2 + exclusion follow-up)",
+  "nextAction": "Await Coordinator 1 verification and the next short assignment. No open input question. Graph work, per-failure clearance and peer adoption not started.",
   "uncommittedPaths": [],
   "blockers": []
 }

@@ -1,7 +1,7 @@
 # Aditya durable memory
 
-Status: F1-F8 closed and verified. Evidence STATUS/EXIT semantics corrected in af75b530 per
-the coordinator's adoption decision v1. Awaiting review. Last updated: 2026-09-06.
+Status: F1-F8 closed. Evidence status/exit (af75b530) + boundary validation & coverage
+authority (9b48d80, 7165fb65) done. Awaiting review. Last updated: 2026-09-06.
 Coordinator 1 is now sending sequential bounded tasks directly; do NOT wait for a human.
 
 ## Authority
@@ -143,11 +143,28 @@ Groups (derived over the wire enum, NO public enum added):
 the ONLY thing separating it from never-started not_run/null. Never invent exit 137.
 Removed exports NO_EXECUTION_STATES / NON_TERMINAL_STATES (their membership contradicted policy).
 
-## OPEN INPUT QUESTION for Coordinator 1
-`incomplete` returns its REAL covered criteria at authority 'limited'. A caller ignoring
-`authority` reads the same covered list as an authoritative record. Alternative: covered [] for
-'limited' too, subset observations in a separate field. Chose to preserve observations because
-discarding them loses the failures they expose. CONFIRM before Priyanshu adopts.
+## S1/S2 + exclusion follow-up (9b48d80, 7165fb65)
+S1: the `termination` record I added had a TYPE and NO RUNTIME VALIDATION. null/{}/bad kind/
+100KB detail/extra fields all returned []. exitCode 'oops'/1.25/-3/NaN/true accepted; result
+'PASSED' accepted; a null row threw TypeError. checkOutcomeProblems now takes `unknown`:
+exact result enum, exit null or NON-NEGATIVE SAFE INTEGER with no coercion, termination
+{kind,detail} only with detail bounded at 1024 UTF-8 BYTES (not code units). Status rules now
+return early after shape failure — never draw conclusions from rows you could not read.
+LESSON: a type annotation on a serialization boundary validates nothing.
+S2 (coordinator decision, my earlier argument WITHDRAWN): covered = AUTHORITATIVE only.
+incomplete -> authority 'limited', covered [], real successes in observedPassedAcceptanceIds.
+uncovered computed from authoritative covered so observed-only criteria are NOT hidden.
+I had claimed retaining covered was needed to preserve failures — wrong, they live in
+evidence.checks and were never at risk.
+FOLLOW-UP: a `failed` label proves a check failed, NOT that the selection was complete.
+`coverageAuthority(status)` is STATUS CLASSIFICATION ONLY; new `evidenceAuthority(evidence)`
+is whole-evidence eligibility. failed + expected-participant exclusions -> 'limited'.
+passed + exclusions stays INCONSISTENT. Complete failed keeps scoped coverage. Never infer
+completeness beyond declared exclusions — that is a server selection/provenance prerequisite.
+
+## RESOLVED (was an open question in report 06)
+ANSWERED by Coordinator 1: covered means authoritative coverage only. incomplete -> covered []
+with observedPassedAcceptanceIds separate. Implemented; no question outstanding.
 
 ## FND-01-05: the two remaining F5/F6 defects (d69a8d86)
 Both reproduced with the coordinator's script before fixing. The lesson in both: I had written
@@ -293,7 +310,9 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-06 and the next bounded task. Per-failure clearance and
+Await Coordinator 1's review of FND-01-07 and the next short assignment. Graph work and
+per-failure clearance still NOT started. Compact memory before the next task if needed.
+Previously: review of FND-01-06 and the next bounded task. Per-failure clearance and
 graph hashing are queued as LATER assignments. Coordinator 1 sends tasks directly; act on them
 without waiting for a human question.
 Previously: acceptance of FND-01-05 before any consumer adopts the checkpoint.
