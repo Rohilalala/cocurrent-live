@@ -3,13 +3,13 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CAP-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "7ed4696584b4ea87628949578810117397d2eddc",
+  "headCommit": "ddd052d2ebc1011c5ec878f146301b981bbd5817",
   "branch": "agent/satyam/w0",
   "lastCheckpoint": "2026-09-06",
-  "nextAction": "Wait for coordinator review of CAP-01-01 and a decision on the OS target and Codex availability. Do not start W1 or install Codex.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-03. Do not start CAP-02, command packaging, hook/elicitation implementation, runtime IPC, or the second-client checkpoint.",
   "uncommittedPaths": [],
   "blockers": [
-    "Windows 11 without WSL: the docs/ADAPTERS.md Unix-domain-socket companion boundary cannot be tested on this laptop. Needs a coordinator decision.",
-    "Codex CLI not installed: the Codex half of CAP-01 is NOT_TESTED pending a decision on install source and authenticating account."
+    "Interactive macOS/Linux pilot host unavailable: blocks the real command-path gate, the disconnect cell and the Unix-domain-socket boundary. Run checklist and fresh-marker generator are committed for a human-provided host.",
+    "Codex CLI not installed and installing it is not authorized: the Codex half of CAP-01 stays NOT_TESTED."
   ]
 }

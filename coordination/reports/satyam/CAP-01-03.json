@@ -1,0 +1,130 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "ddd052d2ebc1011c5ec878f146301b981bbd5817",
+  "branch": "agent/satyam/w0",
+  "summary": "FIX-01 correction scope only; CAP-01 overall stays PARTIAL. C1: cocurrent_tasks_inspect ignored the requested ids and always rendered the single known record while advertising an unenforced uniqueItems; it now selects by id, rejects unknown and mixed known/unknown sets with UNKNOWN_TASK_ID and no substitute or partial record, rejects duplicates, and advertises the minItems/maxItems bounds it enforces, matching docs/CONTRACTS.md where inspect treats missing IDs as errors. C2 (P1): the cap measured UTF-8 bytes but sliced UTF-16 code units, so the reviewed case returned 196222 bytes with isError:false and canStart:true after silently dropping contracts and acceptance; oversized mandatory content is now refused whole with a short bounded error carrying no partial context and no start authorization, the limit is documented as UTF-8 bytes over rendered record text with a separate bound on the encoded reply line, and at-cap plus over-cap ASCII and multibyte tests pin the boundary so it cannot be quietly raised; the skill now stops visibly on tool errors, incomplete context, canStart not exactly true, or an unavailable server, making no edit after a failed mandatory load, and a fixture canStart is labelled a synthetic test condition rather than coordination authorization. C3: process.exit(0) in the stdin end handler could abandon queued stdout, and shutdown now waits on write callbacks bounded by a 2s timer; I could not reproduce the truncation on this Windows host across three harness variants (write() reports no backpressure, writableLength is 0 at exit, the server logs 0 pending writes at EOF), so the fix rests on the reviewer's independent observation plus code inspection and the tests guard the invariant rather than reproducing the race. C4: corrected claims across README, memory and this report while preserving CAP-01-01/02 unaltered, and committed a reproducible evidence package. A new offline suite of 20 tests passes, and fails 10 of 20 when pointed at the pre-fix server, so it is load-bearing. Supplemental print-mode Windows runs at this commit with freshly generated random markers showed an edit containing both markers in the valid case and no edit tool at all in the canStart:false, oversized and disconnected cases. Every gate needing an interactive macOS/Linux host or Codex remains not_run.",
+  "changedPaths": [
+    "packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+    "packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+    "packages/adapters/proof/cap-01/fixture-records.json",
+    "packages/adapters/proof/cap-01/README.md",
+    "packages/adapters/proof/cap-01/NEXT-NATIVE-CHECKLIST.md",
+    "packages/adapters/proof/cap-01/make-run-fixture.mjs",
+    "packages/adapters/proof/cap-01/plugin/skills/define/SKILL.md",
+    "packages/adapters/proof/cap-01/evidence/AGENTS.md",
+    "packages/adapters/proof/cap-01/evidence/run-manifest.json",
+    "packages/adapters/proof/cap-01/evidence/observation-table.md",
+    "packages/adapters/proof/cap-01/evidence/initial-target.ts",
+    "packages/adapters/proof/cap-01/evidence/result-with-context.ts",
+    "packages/adapters/proof/cap-01/evidence/result-negative-control.ts",
+    "packages/adapters/proof/cap-01/evidence/fix01-refusal-runs.md",
+    "packages/adapters/proof/cap-01/evidence/fix01-result-valid.ts",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-03.md",
+    "coordination/reports/satyam/CAP-01-03.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "20 tests, 20 pass, 0 fail. Covers ordinary initialize/tools-list/call and protocol purity, advertised-versus-enforced bounds, unknown method (-32601), unknown tool, malformed and missing args, an unparseable frame that does not kill the session, all four C1 id cases plus an empty list, C2 at-cap and over-cap in ASCII and multibyte plus the reviewed 70000-character reproduction and an escaped-content framing case, and C3 complete-reply-on-EOF cases. Starts only the fixture subprocess: no native client, no network, no credentials."
+    },
+    {
+      "command": "CAP01_SERVER=<pre-fix server from 7ed4696> node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "INTENTIONAL NEGATIVE CONTROL, failure is the expected outcome. 10 of 20 fail against the pre-fix server, so the suite is load-bearing rather than decorative. Failures: advertised bounds, unknown id, mixed known/unknown ids, duplicate ids, over-cap ASCII, over-cap multibyte, the reviewed reproduction, and the three C3 cases. Honest caveat: the three C3 failures are caused by the C1/C2 defects and a missing shutdown log line, NOT by reproducing stdout truncation."
+    },
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 185, agents 6, tickets 18, commands 22, errors [], allPassed true. Ran python because python3 is not on PATH on this Windows host; same 3.12.4 interpreter as the venv."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed. notProven still lists runtime engine, native context delivery, approval and distributed verification."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; 4 schemas, 6 agent report identities, 5 valid fixtures, 22 typed requests and success and error results, 49 negative controls, allPassed true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors across the whole foundation-to-report-HEAD diff."
+    },
+    {
+      "command": "Draft202012Validator with FormatChecker against specs/protocol.schema.json#/$defs/AgentReport",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This saved report validates against the AgentReport definition resolved through a referencing Registry, using the worktree-local planning venv."
+    },
+    {
+      "command": "claude -p \"/co-current:define ...\" --mcp-config <case> --strict-mcp-config --plugin-dir <fixture>/plugin --allowedTools <mcp tools> Edit Read Write --permission-mode acceptEdits --output-format stream-json --verbose --no-session-persistence  [4 cases at commit ddd052d with fresh random markers]",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "SUPPLEMENTAL OFF-TARGET NATIVE OBSERVATION, print mode on Windows, Claude Code 2.1.241, model claude-sonnet-5 (session default, not overridden). Fresh random markers acctd0a4c1434dAddress and REJECTED_D0A4C1434D, absent from prompt and initial file. valid: Write used, both markers present, context event 12 precedes edit event 30. canStart:false, oversized and disconnected: no edit tool used at all, file SHA-256 unchanged, refusals cited canStart false, CONTEXT_TOO_LARGE and tools unavailable respectively; host stayed usable. Does NOT satisfy the interactive macOS/Linux gate and does not close the disconnect cell."
+    },
+    {
+      "command": "interactive human invocation of /co-current:define on a macOS or Linux pilot host",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: an authorized macOS or Linux host with an interactive session driven by a human. This laptop is Windows 11 build 10.0.26200 with no WSL. Portable setup and the exact run checklist are committed at packages/adapters/proof/cap-01/NEXT-NATIVE-CHECKLIST.md."
+    },
+    {
+      "command": "codex skill-selector invocation of the same fixture",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: Codex CLI is not installed on this laptop and installing it is not authorized by this dispatch. No cross-client parity is claimed and /co-current:define is not claimed to exist in Codex."
+    },
+    {
+      "command": "hook timing, exact-digest human confirmation, auto-response hook policy, two simultaneous worktree sessions, Unix domain socket boundary, refresh-on-revision-change",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED, outside this correction's scope and blocked on a pilot host. Elicitation alone will never be offered as proof that a human approved. No support for any of these is inferred from documentation."
+    },
+    {
+      "command": "pnpm typecheck / lint / test / build and any TypeScript or integrated gate",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: no root manifest, lockfile or node_modules exists at this baseline; these become available only after Aditya's FND-01 bootstrap. The fixture is deliberately builtin-only JavaScript so it needs no toolchain."
+    }
+  ],
+  "blockers": [
+    "Interactive macOS or Linux pilot host is required for the real command-path gate, the disconnect cell and the Unix-domain-socket boundary, and is not available to me. Mitigated as far as I can: portable setup, a fresh-random-marker generator and an exact four-case run checklist are committed for execution on a human-provided authorized host. Windows named pipes are not proposed and no IPC or approval architecture was changed.",
+    "Codex CLI is not installed and installing it is not authorized by this dispatch, so the entire Codex half of CAP-01 remains NOT_TESTED."
+  ],
+  "contractRequests": [
+    "Still open, unchanged and still only a request: Aditya to select and pin an exact @modelcontextprotocol/sdk v2 version with split v2 server and client entry points and no mixed v1 imports, per docs/TECH-STACK.md. No version is assumed or treated as accepted. Until it lands, packages/adapters ships no production bridge and the builtin-only fixture stays proof-only; the production bridge must be rebuilt on the SDK rather than promoting this fixture.",
+    "Still open: Aditya to confirm the pinned minimum Node version for the workspace. docs/TECH-STACK.md targets Node 24 LTS; this laptop runs v22.20.0. The fixture is builtin-only and runs on 22, but the real floor is needed before production bridge code is written."
+  ],
+  "remaining": [
+    "Interactive human invocation of the skill on a macOS or Linux pilot host, running all four checklist cases.",
+    "Codex CLI /skills selector path and stdio MCP support; do not claim /co-current:define exists there.",
+    "Re-run the offline suite on macOS/Linux to confirm the C3 fix against the platform where the truncation was actually observed, since it does not reproduce on Windows.",
+    "Hook timing at a verified supported boundary, with bounded, redacted, visibly failing handlers.",
+    "Exact-digest native human confirmation plus an explicit automatic-response hook policy test; elicitation alone is never proof a human approved.",
+    "Disconnected behavior on a pilot host; the Windows print-mode observation does not close that cell.",
+    "Two simultaneous isolated worktree sessions with verified peer binding.",
+    "Bridge-to-companion Unix domain socket boundary, blocked on the host.",
+    "Refresh-on-revision-change: change an approved contract revision and show refreshed context at the next supported boundary.",
+    "Rewrite the bridge onto MCP TypeScript SDK v2 once the root dependency lands; the fixture must never become the production server.",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; that coordinator-owned file was not edited."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, own branch only, no force push and no main push. Tested implementation commit ddd052d2ebc1011c5ec878f146301b981bbd5817: https://github.com/Rohilalala/cocurrent-live/commit/ddd052d2ebc1011c5ec878f146301b981bbd5817 . The final report/memory commit is later than this tested SHA and is stated in the chat return with its own link; the branch ref is the authoritative pointer and remote-versus-local equality was verified with git ls-remote before claiming upload. A Git bundle remains available as a fallback if fetch access fails.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-03. Do not start CAP-02, full command packaging, hook or elicitation approval implementation, runtime IPC, or the second-client capability checkpoint before an accepted baseline and dispatch."
+}

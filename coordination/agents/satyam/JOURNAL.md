@@ -35,3 +35,36 @@ not install it without a decision on source and account.
 
 **Next.** Wait for coordinator review of CAP-01-01. Do not start W1, install Codex, or begin
 hook/approval/disconnect testing before an accepted baseline and dispatch.
+
+## 2026-09-06 — CAP-01 FIX-01 correction
+
+**Source.** Same worktree and branch `agent/satyam/w0`. Base `c525557a…`. Reviewed `7ed4696`,
+previous remote head `82e17e6`. Tested implementation this iteration
+`ddd052d2ebc1011c5ec878f146301b981bbd5817`; reports/memory committed separately afterwards.
+
+**Reproduced before fixing.** C1: `ids:["task.missing"]` and `ids:["task.ui","task.ui"]` both
+returned success with the `task.ui` record. C2: the `"界".repeat(70000)` case returned 196222 UTF-8
+bytes, `isError:false`, `canStart: true`, with contracts and acceptance dropped. C3: **could not
+reproduce** across three harness variants — writes complete synchronously on this Windows host
+(`write()` no backpressure, `writableLength` 0 at exit, server logs `0 pending write(s)` at EOF).
+
+**Fixed.** C1 selects by known id and refuses unknown/mixed/duplicate with no substitute record,
+and advertises the bounds it enforces. C2 refuses oversized mandatory content whole with a short
+bounded error, no partial context, no start authorization; limits documented in UTF-8 bytes over
+rendered text plus a separate encoded-reply bound; cap deliberately not raised. C3 drains write
+callbacks bounded by a 2 s timer. Skill now stops visibly on tool errors, incomplete context,
+`canStart` not true, or an unavailable server.
+
+**Tests.** New `fixture-mcp-server.test.mjs`, 20/20 pass; 10/20 fail against the pre-fix server via
+`CAP01_SERVER`, so it is load-bearing. Caveat recorded: the three C3 failures on the old server
+stem from C1/C2 defects and a missing log line, not from reproducing the truncation.
+
+**New supplemental evidence.** Four print-mode Windows runs at `ddd052d` with fresh random markers:
+valid produced an edit containing both markers; `canStart:false`, oversized and disconnected each
+produced **no edit tool call at all**. Still off-target; does not close any pilot-platform cell.
+
+**Decisions.** Kept the fixture builtin-only; SDK v2 stays a request, never an accepted version.
+Did not propose Windows named pipes and changed no IPC or approval architecture.
+
+**Next.** Wait for Coordinator 2 review of CAP-01-03. Do not start CAP-02, command packaging,
+hook/elicitation implementation, runtime IPC, or the second-client checkpoint.
