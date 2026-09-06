@@ -338,8 +338,15 @@ function readRegularFile(root, relPath, limits, ancestorChain) {
  * Capture the complete saved overlay of `root` relative to `baseCommit`.
  * Performs read-only Git plumbing and read-only filesystem access: never
  * touches HEAD, refs, the index or files.
+ *
+ * @param {(entry:{path:string, sha256:string, size:number, mode:string, bytes:Buffer}) => void} [options.onBytes]
+ *   Optional sink invoked once per INCLUDED upsert, with the exact bytes the
+ *   entry's digest was computed from. This exists so a publisher can persist a
+ *   blob that provably matches the manifest without re-reading the path, which
+ *   is the only way to guarantee the pair is coherent. Omitting it changes
+ *   nothing: the bytes are simply discarded as before.
  */
-export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
+export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBytes }) {
   const resolvedBase = gitText(root, ['rev-parse', `${baseCommit}^{commit}`]);
 
   // The current branch must descend from B, else the overlay is meaningless.
@@ -482,6 +489,11 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     }
     overlayBytes += read.bytes.length;
     files.push({ path: relPath, operation: 'upsert', sha256: digest, size: read.bytes.length, mode });
+    // Hand out the EXACT bytes this entry's digest was computed from, straight
+    // from the descriptor that fstat validated. A consumer that needs blob
+    // content must never re-read the path: a second read can observe different
+    // bytes and publish a blob that does not match the manifest it accompanies.
+    if (onBytes) onBytes({ path: relPath, sha256: digest, size: read.bytes.length, mode, bytes: read.bytes });
   }
 
   const bySortedPath = (a, b) => {
