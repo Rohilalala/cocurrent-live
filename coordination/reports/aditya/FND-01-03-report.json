@@ -1,0 +1,195 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "6889480dd5de69900be2ccbac548587b5aa7ddea",
+  "branch": "agent/aditya/w0",
+  "summary": "FND-01 MILESTONE 2 ONLY: a reviewable shared-interface checkpoint. Full FND-01 is still incomplete, nothing is frozen, no owner has reviewed this, and FND-02 was not started. Source history: foundation 460da925 -> milestone 1 e4e289c3 -> report 41e2059 -> cherry-picked coordinator validator fix ad7a348 -> ACCEPTED correction e28398ea -> report fc7e300 -> this checkpoint 6889480d. apps/server/src is UNCHANGED by this milestone. Published the internal boundaries docs/CONTRACTS.md lists 'to freeze' as types plus pure runtime checks in packages/contracts so the four consuming packages share one definition instead of four local approximations. Three separations carry the weight, because conflating either half of a pair produces a confident wrong answer rather than a compile error. (a) boundaries.ts separates an APPROVED revision from a proposal's baseRevision: approvedRefProblems rejects any value carrying baseRevision/proposalId so unapproved content cannot reach a context bundle (R11); toWireContextBundle projects a pure traversal result onto the wire ContextBundle with projectId/sessionId/intentRevision/eventCursor supplied by the server, never by the graph; and decideCanStart establishes that blocked===false is necessary but NOT sufficient, since staleness, intent revision and scope conflicts are server facts a traversal cannot see. (b) runnerjob.ts separates a server-resolved RunnerJob from a participant-declared Snapshot, answering aditya-2's RUN-01-02 requests J1-J4: candidate identity orders snapshot hashes by SESSION ID as docs/VERIFICATION.md requires rather than by bare hash, and includes sequence so a revert reproducing an earlier manifest hash is still a new candidate; checkProfileDigest keeps commands and argv order-preserving because they are sequences while sorting acceptanceIds because it is set-like; image identity must match ^sha256:[a-f0-9]{64}$ and a multi-platform index digest is refused because it selects a different per-platform manifest per architecture and does not pin the executed bytes. (c) evidence.ts establishes that a label is not a result: a passed check with a nonzero or null exit is refused, a non-terminal candidate cannot prove a check, a passed candidate requires every approved check to have passed while a failed candidate may legitimately contain passed checks, attempt identity stays distinct from candidate identity so a retry is not a second verification, and freshness is ordered by (specRevision, per-session sequence) with 'incomparable' as a real answer rather than by any wall clock. fixtures.ts carries LITERAL golden vectors computed independently in Python and re-derived by parity tests, using aditya-2's requested session.api->f000... / session.ui->0000... pair so session order and bare-hash order genuinely disagree. Also added launch-v0.2.1's aditya-2 AgentReport identity with regenerated types and all six identities validated, and documented the EXISTING apps/server/src/errors.ts status mapping in specs/openapi.json including parser 400/413/415 -- recording behaviour, changing no status and making no endpoint successful.",
+  "changedPaths": [
+    "apps/server/test/boundary.test.ts",
+    "coordination/reports/aditya/FND-01-03-adoption-plan.md",
+    "docs/CONTRACTS.md",
+    "docs/SNAPSHOTS.md",
+    "packages/contracts/src/boundaries.ts",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/src/fixtures.ts",
+    "packages/contracts/src/generated/protocol.ts",
+    "packages/contracts/src/index.ts",
+    "packages/contracts/src/runnerjob.ts",
+    "packages/contracts/test/boundaries.test.ts",
+    "packages/contracts/test/evidence.test.ts",
+    "packages/contracts/test/runnerjob.test.ts",
+    "packages/contracts/test/snapshot.test.ts",
+    "packages/contracts/test/validate.test.ts",
+    "specs/openapi.json",
+    "specs/protocol.schema.json"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at fc7e300195d804bfd04088cdd9494e731d56b084, matching the dispatch's expected HEAD. origin already pointed at https://github.com/Rohilalala/cocurrent-live.git; no remote was added or changed."
+    },
+    {
+      "command": "git cat-file -t 155cb5aa... / 1654d4f2... (Aayush refs named in the dispatch)",
+      "exitCode": 128,
+      "result": "failed",
+      "evidence": "DISCREPANCY, REPORTED NOT GUESSED: both Aayush SHAs named in the dispatch are ABSENT from this object store ('fatal: bad object'). Priyanshu's 9b40d1ed/fc736721 and the runner's 5fb5a7ec/4ede1e39 ARE present and were read read-only. I reconciled against refs/remotes/review-source/aayush-w0 at 5fc7674 (implementation 0abedd3) instead and said so in the adoption plan. If 155cb5aa changed the ContextBundle shape, the packages/context rows of the adoption plan need re-checking against it."
+    },
+    {
+      "command": "node -v && pnpm -v",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pinned Node v24.20.0 and pnpm 10.11.0, matching engines and packageManager."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Lockfile unchanged; no new dependency was added for this milestone."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages including the four new contracts modules."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors under strict/exactOptionalPropertyTypes/noUncheckedIndexedAccess."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and zero warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier over TypeScript/JSON/YAML source; foundation prose untouched."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "205 offline tests, up from 121: 168 in @cocurrent/contracts (8 files) and 37 in @cocurrent/server (3 files). No network, no database, no containers."
+    },
+    {
+      "command": "pnpm test:contracts (new boundary suites)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Negatives included: a proposal carrying baseRevision rejected as an approved reference, including when disguised with a plausible specRevision; canStart refused for stale spec revision, bundle/approved revision mismatch, superseded intent revision, blocking scope conflict and an unblocked bundle with zero mandatory records, while advisory warnings do not block and setup_required does not prevent a start (R13); every failing canStart condition reported, not only the first."
+    },
+    {
+      "command": "pnpm test:contracts (candidate and profile golden vectors)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "candidatePreImage/candidateDigest reproduce the LITERAL canonical text and digest 3fdc3774fb647eb0ecbfff056b5c65e6353f74861258c6e74860cebcdd2ab51a, computed independently in Python before the helper existed, and python3 re-derives the digest from the literal text. Ordering: candidateSnapshotHashes equals the session-ID order [f000...,0000...] and explicitly NOT the bare-hash order [0000...,f000...], which the fixture proves are different. Digest is invariant to participant discovery order and changes for epoch, baseline, spec revision, profile, image and sequence; a revert reproducing an earlier manifest hash at a new sequence is still a different candidate. Profile digest 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49 likewise reproduces its literal, preserves commands and argv order, and is invariant to acceptanceIds authoring order."
+    },
+    {
+      "command": "pnpm test:contracts (runner job producer/consumer obligations)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Rejects duplicate session selections, empty participants, mutable image references (node:22, latest, bare hex, short digest), a registry-index identity, bad baseline/profile/spec/policy fields and sequence < 1. Consumer side returns aditya-2's existing codes so his regressions keep their names: baseline_mismatch, project_mismatch, epoch_mismatch, session_not_selected, manifest_mismatch, sequence_mismatch."
+    },
+    {
+      "command": "pnpm test:contracts (execution evidence)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Refuses passed-with-nonzero/null exit, failed-with-zero/null exit, not_run carrying an exit, a missing evidence reference, candidate/profile/image/snapshot-set mismatch, attempt identity collapsed into candidate identity, an unapproved or duplicated check, a session both selected and excluded, a proven check while queued/checking, passed without full approved-check coverage, and failed with nothing failed. Positively allows a failed candidate containing a legitimate passed check. Coverage counts only criteria mapped to checks that PASSED and leaves unmapped criteria visible as gaps (R18). Freshness: older revision -> superseded_by_revision, behind on source -> superseded_by_source, divergent or unknown participant set -> incomparable, and mayClearFailure is false for stale, incomparable and non-passing evidence."
+    },
+    {
+      "command": "pnpm test:contracts (snapshot digest pinned independently)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "SNAPSHOT_FIXTURE.manifestHash asserted against the LITERAL 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2 recorded in docs/SNAPSHOTS.md, alongside the existing Python parity check. A separate test proves identity is not admission: a manifest can be canonically ordered and correctly hashed and still be rejected by the wire schema."
+    },
+    {
+      "command": "pnpm test:contracts (six agent identities)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All six launch-v0.2.1 identities validate as AgentReport agents, and the enum is asserted equal to that tag's ordering. Verified independently that specs/protocol.schema.json's enum now equals launch-v0.2.1's exactly. Generated types regenerated; the drift test still passes."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test (documented HTTP statuses)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "37 server tests. New cases exercise the documented failures against their own operation Result schema: 401 UNAUTHENTICATED, 400 INVALID_INPUT on malformed JSON, 404 NOT_FOUND on an unknown operation, 501 CAPABILITY_MISSING, plus 413 and an unsupported content type on spec.approve with the operation discriminator preserved. statusForErrorCode is asserted against the documented mapping so specs/openapi.json cannot drift away from errors.ts."
+    },
+    {
+      "command": "COCURRENT_TEST_DATABASE_URL=<fresh disposable db> pnpm test:integration",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "22 tests against a NEWLY created disposable database. apps/server/src is unchanged by this milestone, so this was not strictly required; it was run anyway because packages/contracts is a server dependency. The development database was never pointed at and no volume was deleted."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo> --database",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The coordinator's diagnostic, run UNMODIFIED (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d), still reports allPassed true 6/6, confirming the F1-F4 regressions are retained: malformed JSON, oversize body, sparse array canonical hash, readiness after checksum drift, applied migration absent from source, and new migration below applied head."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit was made in this milestone."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true after the enum widening and the openapi status documentation: 4 schemas, 5 valid fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors across the branch since the foundation."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Every changed path is inside the dispatch's authorized set. No scripts/ edit, and no file under packages/context, packages/analysis, apps/runner, apps/companion or packages/adapters was touched. Peer source was read read-only through exact refs only."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "APPLIED, needs ratification: specs/protocol.schema.json AgentReport agent enum now includes 'aditya-2', in launch-v0.2.1's exact position and ordering (verified equal to that tag). Authorized by this dispatch. Generated types regenerated; all six identities validated. No six-session coordinator state was imported and the tag's commit was not merged.",
+    "APPLIED, needs ratification: specs/openapi.json now documents the status mapping apps/server/src/errors.ts already implements (INVALID_INPUT 400, UNAUTHENTICATED 401, FORBIDDEN 403, NOT_FOUND 404, REVISION_CONFLICT/AMBIGUOUS_INTENT/SCOPE_CONFLICT/STALE_CONTEXT 409, RATE_LIMITED 429, INTERNAL 500, CAPABILITY_MISSING 501, SETUP_REQUIRED/OFFLINE 503) plus parser 400/413/415 with the operation discriminator preserved from the trusted route. This closes the open question from FND-01-01/02 by DOCUMENTING existing behaviour: no status changed, no endpoint became successful, and every operation still answers 501. Clients should key off error.code.",
+    "OPEN DECISION for Coordinator 1 -- image identity kind. runnerJobProblems currently refuses 'registry-index' and PROPOSED_IMAGE_IDENTITY_KIND is 'registry-manifest'. Options: (a) pin a registry manifest digest per supported platform [RECOMMENDED]; (b) permit an index digest plus a separately recorded resolved per-platform digest; (c) pin the local image config ID and accept it does not round-trip to a registry. This choice also decides whether check-profile.schema.json runnerImageDigest and Candidate.runnerImageDigest should tighten from minLength:1 to ^sha256:[a-f0-9]{64}$, as aditya-2 requested in J4. I did NOT tighten either: it is a wire change affecting him and Priyanshu and needs owner review. Required check once decided: a negative control rejecting 'node:22' in both schemas.",
+    "OPEN DECISION -- whether RunnerJob becomes a public wire object. It is an internal server-to-runner boundary today. Options: (a) keep internal for the pilot [RECOMMENDED]; (b) publish a schema now with examples and generated types. (a) avoids creating a second independently writable source of participant truth, which is the problem J1 set out to remove.",
+    "OPEN QUESTION -- Candidate carries no attempt identity. ExecutionEvidence.attemptId is internal, so a client cannot currently distinguish a retry from a second verification. Not proposed as a schema change; raising it so the coordinator can decide whether clients need it.",
+    "RECORDED, DELIBERATELY NOT ADOPTED: Aditya Jee's limitations and deletion-mode requests. They still need one complete proposal (reason enum, path validation, canonical ordering, eligibility) migrating schema, examples, generated types and consumers together with the designated lead's approval. Nothing of that kind was mixed into this milestone. docs/SNAPSHOTS.md records that if limitations becomes required it enters the manifest hash.",
+    "DEPENDENCY DISPATCHES NEEDED before any consumer adopts this checkpoint: packages/context (Aayush) and packages/analysis (Priyanshu) via Coordinator 1; apps/runner (Aditya 2), packages/adapters (Satyam) and apps/companion (Aditya Jee) via Coordinator 2. Exact per-package package.json, tsconfig reference and deletion steps are in coordination/reports/aditya/FND-01-03-adoption-plan.md. Each package adds its own dependency; the root tsconfig project reference is mine and should reach me as a one-line request rather than an edit."
+  ],
+  "remaining": [
+    "FND-01 acceptance not met: shared interfaces are NOT reviewed. Satyam, Priyanshu, Aayush and Aditya 2 have reviewed none of this. Everything published in this milestone is PROVISIONAL; there is no interface freeze and no peer approval.",
+    "FND-01 scope open, and the next separate step: auth/session skeleton. There is still no device credential store, membership resolution or session model. The server requires a bearer token to be PRESENT but cannot verify one and never treats a present token as authenticated. decideCanStart performs no authorization and must never be the only gate.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status. Snapshot, candidate and check-profile vectors now exist; the define/context/spec-approval/event vectors do not.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema. Only 0001_projects.sql exists; the remaining tables must land as NEW append-only migrations. This milestone added none, as instructed.",
+    "Snapshot ADMISSION remains unimplemented and unclaimed. /v1/snapshots, /v1/events and /v1/sessions/heartbeat all still answer CAPABILITY_MISSING. The admission cases from clarification 01 belong to later milestones.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store. The evidence checks in this milestone validate a shape; they execute nothing.",
+    "Root README with the exact bootstrap commands, required of FND-01 by docs/ENGINEERING.md. README.md is still outside the editable paths and this dispatch again forbids expanding it.",
+    "Retention defaults (events 7 days, superseded blobs 24h, candidate metadata 7 days) still not proposed.",
+    "infra/compose.yaml still covers only the per-worktree development database; API, runner, blob volume and the Windows/WSL2 host stack remain FND-03.",
+    "computeImpact has a declared role but no shared implementation or fixture; it stays with packages/context.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0 as authorized by this dispatch. History since the foundation: e4e289c3 (milestone 1), 41e2059 (report), ad7a348 (cherry-picked coordinator validator fix 34048787), e28398ea (ACCEPTED FIX-01 correction), fc7e300 (report), 6889480d (this tested implementation), plus a following report-only commit. The tested implementation for THIS report is 6889480d; the final pushed HEAD is given in the chat return. No main push, no force push, no cross-agent merge.",
+  "nextAction": "Wait for Coordinator 1's acceptance of FND-01-03 before any consumer adopts this checkpoint, and route the five dependency dispatches in the adoption plan. Three product choices are isolated in contractRequests and need a decision: image identity kind (which also decides the schema tightening aditya-2 asked for), whether RunnerJob becomes a wire object, and whether Candidate needs a visible attempt identity. Auth/session skeleton is the next separate FND-01 step; FND-02 remains blocked."
+}

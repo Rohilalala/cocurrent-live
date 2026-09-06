@@ -78,3 +78,42 @@ Not done, by dispatch: FND-02, authentication, snapshot admission, new data-mode
 root README. Aditya Jee's limitations/deletion-mode requests recorded, not adopted.
 
 Next: wait for coordinator acceptance. Do not start FND-02.
+
+## 2026-09-06 — FND-01 milestone 2: shared-interface checkpoint
+
+Resumed at `fc7e300`, clean, matching the dispatch. Milestone 1 accepted (F1-F4 closed).
+Implementation commit `6889480d`. `apps/server/src` deliberately untouched.
+
+Published the internal boundaries as types plus pure runtime checks in packages/contracts,
+so four packages stop maintaining local approximations. The three separations are the whole
+point, because each conflation yields a confident wrong answer rather than a compile error:
+approved revision vs proposal baseRevision; bundle `blocked` vs server `canStart`;
+server-resolved RunnerJob vs participant-declared Snapshot.
+
+Golden vectors are LITERALS computed in Python first and then asserted from TypeScript. A
+fixture whose expected value is produced by the helper under test cannot fail — it only
+proves the helper agrees with itself. The candidate vector uses aditya-2's requested
+session.api/f000… + session.ui/0000… pair so session order and bare-hash order genuinely
+disagree; his `candidate.mjs` sorts bare hashes and will differ, which is now detectable
+rather than a coincidence waiting to break.
+
+Answered aditya-2's J1-J4 as proposals. Deliberately did NOT tighten
+`check-profile.schema.json` or `Candidate.runnerImageDigest` from `minLength: 1` to the digest
+pattern: that is a wire change affecting him and Priyanshu and needs owner review. Isolated it
+as an open choice with options instead.
+
+Added launch-v0.2.1's `aditya-2` AgentReport identity (enum verified equal to that tag),
+regenerated types, validated all six identities. Documented the EXISTING errors.ts status
+mapping in openapi.json including parser 400/413/415 — recording behaviour, changing nothing.
+
+Discrepancy reported rather than guessed: the two Aayush SHAs the dispatch names
+(`155cb5aa…`, `1654d4f2…`) are absent from this object store; `git cat-file -t` fails for
+both. Reconciled against `review-source/aayush-w0` at `5fc7674` instead and said so.
+Priyanshu's and the runner's named SHAs were present and were read read-only.
+
+Evidence: frozen-lockfile install, build, typecheck, lint, format:check all exit 0; 205
+offline tests (168 contracts + 37 server, up from 121); 22 integration tests against a NEWLY
+created disposable database; unmodified coordinator diagnostic still 6/6, so F1-F4 regressions
+are retained. Planning pack/graph/schema checks pass.
+
+Next: Coordinator 1 acceptance before any consumer adopts. FND-02 still blocked.

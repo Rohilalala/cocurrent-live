@@ -1,7 +1,8 @@
 # Aditya durable memory
 
-Status: FND-01 milestone 1 CORRECTION (FIX-01) implemented and locally committed.
-Awaiting coordinator acceptance. Last updated: 2026-09-06.
+Status: FND-01 milestone 1 ACCEPTED by Coordinator 1 (F1-F4 closed). Milestone 2
+(shared-interface checkpoint) implemented and locally committed; awaiting acceptance.
+Last updated: 2026-09-06.
 
 ## Authority
 Agent ID: aditya. Ticket: FND-01 (wave 0), first milestone only — shared bootstrap and
@@ -19,8 +20,11 @@ reported.
 - Worktree: `outputs/cocurrent-aditya`, branch `agent/aditya/w0`.
 - Base commit: `460da9252808ad564384b509b48eef2218b08c5c` (verified clean at session start;
   all three worktrees were at this commit).
-- Implementation commits: `e4e289c3` (first milestone), `e28398ea` (FIX-01 correction).
-  `ad7a348` is the cherry-picked coordinator validator fix. See STATUS.json `headCommit`.
+- Implementation commits: `e4e289c3` (milestone 1), `e28398ea` (FIX-01, ACCEPTED),
+  `6889480d` (milestone 2 shared interfaces). `ad7a348` is the cherry-picked coordinator
+  validator fix. See STATUS.json `headCommit`.
+- `origin` = https://github.com/Rohilalala/cocurrent-live.git, already configured. Own-branch
+  push is authorized from this dispatch onward, superseding the earlier no-push rule.
 - Sibling worktrees: `cocurrent-live` (main), `cocurrent-aditya-jee` (agent/aditya-jee/w0).
   Shared Git objects, separate indexes. Never touch either.
 
@@ -120,6 +124,39 @@ the coordinator's own unmodified diagnostic:
 - Lesson: search the existing docs for the answer before escalating something as an open
   contract question.
 
+## Two coordinators (from the milestone 2 dispatch)
+Coordinator 1 owns MY review, shared contracts, Aayush and Priyanshu. Coordinator 2 owns
+Aditya Jee, Aditya 2 and Satyam. Route shared decisions through Coordinator 1. A peer's
+proposal is NOT an approved contract.
+
+## Milestone 2: shared-interface checkpoint (6889480d)
+New in packages/contracts, all PROVISIONAL and all pure (no I/O, clock or database):
+- `boundaries.ts` — ApprovedSpecRef vs ProposalRef (rejects baseRevision-as-approved);
+  DomainContextBundle -> wire via toWireContextBundle (server supplies projectId/sessionId/
+  intentRevision/eventCursor); decideCanStart (blocked===false is necessary NOT sufficient).
+- `runnerjob.ts` — RunnerJob (answers aditya-2 J1-J4), candidate identity ordered by SESSION
+  ID not bare hash, checkProfileDigest (commands/argv order-preserving, acceptanceIds sorted),
+  image identity ^sha256:[a-f0-9]{64}$ and registry-index refused.
+- `evidence.ts` — a label is not a result; state legality; attempt vs candidate identity;
+  freshness by (specRevision, sequence) with `incomparable` as a real answer, never a clock.
+- `fixtures.ts` — LITERAL golden vectors computed in Python first, then asserted from TS.
+
+Key numbers to keep: candidate digest
+`3fdc3774fb647eb0ecbfff056b5c65e6353f74861258c6e74860cebcdd2ab51a`; profile digest
+`7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49`; snapshot manifest digest
+`67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2`.
+
+Also: added launch-v0.2.1's `aditya-2` AgentReport identity (enum now matches that tag
+exactly, verified by comparison), regenerated types, validated all six identities. Documented
+the EXISTING errors.ts status mapping in specs/openapi.json including parser 400/413/415 —
+recording behaviour, not changing statuses. apps/server/src was NOT modified.
+
+## Aayush SHAs named in the dispatch are ABSENT from this object store
+`155cb5aa24aeeffd556b08dd55da27ef409a5536` and `1654d4f22837f82f92678e88ed87bc51315f192d`
+both fail `git cat-file -t`. Reconciled against `review-source/aayush-w0` at `5fc7674`
+(implementation `0abedd3`) instead and said so in the report. Priyanshu's `9b40d1ed`/`fc736721`
+and the runner's `5fb5a7ec`/`4ede1e39` ARE present and were read.
+
 ## Baseline drift observed at end of session (inspected read-only, changed nothing)
 Main moved 460da925 -> c525557 during this session; my base is an ancestor, so it is a
 fast-forward. A SIXTH agent `aditya-2` now owns apps/runner (RUN-01); Priyanshu keeps
@@ -137,14 +174,22 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    apps/server/src/errors.ts; openapi.json deliberately NOT edited.
 3. All shared interfaces remain PROVISIONAL. Satyam, Priyanshu, Aayush and Aditya 2 have
    reviewed nothing. Never present those reviews as done, and never claim interface freeze.
-4. Aditya Jee's `limitations` / deletion-mode requests are RECORDED, NOT ADOPTED. They need
+4. Milestone 2 open product choices, isolated in the report rather than decided: image
+   identity kind (recommend registry-manifest per platform; this also decides whether
+   check-profile.schema.json and Candidate.runnerImageDigest tighten from minLength:1 to the
+   digest pattern -- I did NOT tighten either, it is a wire change needing owner review);
+   whether RunnerJob becomes a wire object (recommend keeping it internal for the pilot);
+   whether Candidate needs a visible attempt identity (not proposed).
+5. Aditya Jee's `limitations` / deletion-mode requests are RECORDED, NOT ADOPTED. They need
    a complete contract proposal (reason enum, path validation, canonical ordering,
    eligibility) with schema, examples, generated types and consumers migrated together plus
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Wait for coordinator acceptance of FND-01-02. Do NOT start FND-02, do not integrate another
-branch, do not push. On resume, re-verify branch/HEAD/status against STATUS.json first.
+Wait for Coordinator 1's acceptance of FND-01-03 before any consumer adopts the checkpoint.
+Auth/session skeleton is the next separate FND-01 step; FND-02 stays blocked on full
+foundation acceptance. Do NOT merge main or another agent's code. On resume, re-verify
+branch/HEAD/status against STATUS.json first.
 
 Local dev database container is still running and was NOT reset; the correction created its
 own disposable databases (cc_fix01_*, cc_fix01f_*) and the coordinator diagnostic creates
