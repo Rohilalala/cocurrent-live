@@ -68,3 +68,39 @@ Did not propose Windows named pipes and changed no IPC or approval architecture.
 
 **Next.** Wait for Coordinator 2 review of CAP-01-03. Do not start CAP-02, command packaging,
 hook/elicitation implementation, runtime IPC, or the second-client checkpoint.
+
+## 2026-09-06 — CAP-01 FIX-02 correction
+
+**Source.** Same worktree and branch. Base `c525557a…`. Reviewed `ddd052d`, previous report HEAD
+`4201a2a`. Tested implementation this iteration `b9f0224d8f98106cf8cf18b3732a14d29e0509bf`;
+reports/memory committed separately afterwards.
+
+**Reproduced before fixing.** C2b: the `'x'.repeat(140000)` string id produced a 140171-byte reply,
+over the 131072 cap, echoing all 140000 characters — matching the reviewer's figure exactly. C3b:
+**not reproducible on this host**; 16 context requests with stdout unread for 2400 ms still
+delivered all 983,671 bytes with `pendingWritesAtEof: 0`, because Windows Node writes large pipe
+payloads synchronously.
+
+**Fixed.** C2b: pre-dispatch request-id admission (`MAX_REQUEST_ID_BYTES` 1024, JSON-RPC-legal
+types), bounded Invalid Request with null correlation for anything else, never echoing, logging or
+truncating an id; `boundedLine()` re-checks the fallback once with a fixed minimal last resort and
+no recursion. Neither cap raised. C3b: exit decision extracted to `shutdown-policy.mjs`; exit 3 on
+timeout with pending writes, exit 4 on write error, exit 0 only when every write completed.
+
+**Found a defect in my own FIX-01 change while testing.** The drain deadline timer was `unref()`'d,
+so with a stalled write and an otherwise empty event loop Node exited 0 by itself at 371 ms, before
+any decision — exactly the failure C3b describes. Timer is no longer unref'd and is cleared on every
+exit path. After: stall → exit 3 at 2162 ms, error → exit 4 at 79 ms, control → exit 0 at 73 ms.
+
+**Tests.** 38/38 pass (was 20). Against `ddd052d`: 6 fail — 3 behaviour on ordinary frames, 2
+seam-dependent, 1 wording only. Classified explicitly rather than counted as six regressions.
+
+**Portable setup.** Checklist expansions quoted; config generation moved to `make-run-config.mjs`
+using `JSON.stringify`. Verified offline under `…/cocurrent live/work dir`. Codex setup left
+explicitly pending its real mechanism.
+
+**Evidence wording.** Fresh markers no longer described as making guessing or leakage impossible;
+out-of-cwd placement described as hygiene, not an enforced boundary.
+
+**Next.** Wait for Coordinator 2 review of CAP-01-04. No CAP-02, packaging, runtime IPC, shared
+dependency adoption or native runs.

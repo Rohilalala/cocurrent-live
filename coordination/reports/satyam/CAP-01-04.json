@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "b9f0224d8f98106cf8cf18b3732a14d29e0509bf",
+  "branch": "agent/satyam/w0",
+  "summary": "FIX-02 offline correction only; CAP-01 overall stays PARTIAL. C2b reproduced exactly: send() size-checked the normal line but its fallback rebuilt the envelope around the original id without rechecking, so a 140000-character string id produced a 140171-byte reply over MAX_REPLY_BYTES echoing the whole id, and the null/undefined-id guard meant the cap was not a universal final guard. Fixed with a bounded request-id admission policy applied before dispatch: JSON-RPC-legal types only, strings bounded by MAX_REQUEST_ID_BYTES 1024, inadmissible ids answered with a bounded Invalid Request carrying null correlation and never echoed, logged or truncated into a different id, while admissible ids including escape-heavy ones round-trip exactly; boundedLine checks the fallback once and falls back to a fixed minimal null-id error with no recursion; the 140000-char case now emits 141 bytes and record text under the text cap whose JSON escaping alone exceeds the reply cap is refused at 218 bytes with correlation preserved, no partial context and no start authorization. Neither cap was raised. C3b: the drain deadline called process.exit(0), reporting success after abandoning undelivered output; the decision moved to shutdown-policy.mjs as a pure function where success requires every write to have completed, a timeout with pending writes exits 3 and a write error exits 4, each with a bounded stderr diagnostic and no fabricated trailing reply. Fixing that exposed a second defect in my own FIX-01 change: the deadline timer was unref'd, so with a stalled write and an otherwise empty event loop Node exited 0 on its own after 371ms before any decision was made; the timer is no longer unref'd and is cleared on every exit path, giving stall exit 3 at 2162ms, error exit 4 at 79ms and control exit 0 at 73ms. Neither defect reproduces through a real stalled reader on this Windows host because Node writes large pipe payloads synchronously here, so pure host-independent policy tests plus a failure-only CAP01_FAULT seam that cannot manufacture success cover the branches; no log assertion is claimed to reproduce backpressure. The portable checklist now quotes every path expansion and generates config via make-run-config.mjs using JSON.stringify, verified offline under a directory named 'cocurrent live'. Codex setup is explicitly pending its real mechanism. Evidence wording corrected so fresh markers are not described as making guessing or leakage impossible and out-of-cwd placement is described as hygiene rather than an enforced boundary.",
+  "changedPaths": [
+    "packages/adapters/proof/cap-01/fixture-mcp-server.mjs",
+    "packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+    "packages/adapters/proof/cap-01/shutdown-policy.mjs",
+    "packages/adapters/proof/cap-01/make-run-config.mjs",
+    "packages/adapters/proof/cap-01/make-run-fixture.mjs",
+    "packages/adapters/proof/cap-01/README.md",
+    "packages/adapters/proof/cap-01/NEXT-NATIVE-CHECKLIST.md",
+    "packages/adapters/proof/cap-01/evidence/observation-table.md",
+    "packages/adapters/proof/cap-01/evidence/fix01-refusal-runs.md",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-04.md",
+    "coordination/reports/satyam/CAP-01-04.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "38 tests, 38 pass, 0 fail on Node v22.20.0 Windows. Preserves the previous 20 and adds 18: six C2b cases (ordinary numeric/string/1000-char ids correlated untruncated, the 140000-character id refused with null correlation and neither echoed nor logged, escape-heavy id within and over the bound, structured id refused before dispatch, record text under the text cap whose escaping alone exceeds the reply cap, notification produces no reply), five pure shutdown-policy decision tests, four shutdown wiring tests, and two portable-setup tests under a path containing spaces. Offline only: starts the fixture subprocess and the two generator scripts, no native client, no network, no credentials."
+    },
+    {
+      "command": "CAP01_SERVER=<ddd052d server> node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "INTENTIONAL NEGATIVE CONTROL, failure expected. 6 of 38 fail against the previously reviewed server, classified as instructed. Behaviour on ordinary frames with no seam involved (3): the 140000-character id, the over-bound escape-heavy id, the structured id. Behaviour but seam-dependent (2): stalled writer and write error, which the old server cannot express because it has no CAP01_FAULT seam, so these show the new classification exists but do not isolate old-source behaviour on this host. Wording only (1): the seam-inert test asserts stderr 'all writes completed' whereas ddd052d logs 'stdout drained, exiting'. The five pure shutdown-policy tests pass against both by design, since they test the decision module rather than server wiring."
+    },
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 191, agents 6, tickets 18, commands 22, errors [], allPassed true. python is used because python3 is not on PATH on this Windows host; same 3.12.4 interpreter as the venv."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed; notProven still lists runtime engine, native context delivery, approval and distributed verification."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; 4 schemas, 6 agent report identities, 5 valid fixtures, 22 typed requests and success and error results, 49 negative controls, allPassed true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors across the whole foundation-to-final-report-HEAD diff, re-checked after the report commit."
+    },
+    {
+      "command": "Draft202012Validator with FormatChecker against specs/protocol.schema.json#/$defs/AgentReport",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This saved report validates against the AgentReport definition resolved through a referencing Registry, using the worktree-local planning venv. CAP-01-01/02/03 remain valid and unmodified."
+    },
+    {
+      "command": "offline portable setup under a directory named 'cocurrent live'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "make-run-fixture.mjs and make-run-config.mjs both succeeded under a path containing spaces; the three generated configs parsed as valid JSON, every args path resolved on disk, the --broken config correctly pointed at a missing server, and the fixture served a complete bundle from a records path containing spaces. No native session, auth-file read or install involved."
+    },
+    {
+      "command": "real stalled-reader reproduction of C3b on this host (16 context requests, stdin EOF, stdout unread 2400ms)",
+      "exitCode": 0,
+      "result": "not_run",
+      "evidence": "NOT REPRODUCIBLE HERE, reported rather than claimed. Both the 250ms and 2400ms variants delivered all 983671 bytes with pendingWritesAtEof 0, because Node writes large pipe payloads synchronously on Windows. The timeout branch is therefore unreachable on this host with a real subprocess, which is why the pure policy tests and the failure-only fault seam were used. Coordinator's macOS pipe case remains the real check and can be repeated against b9f0224."
+    },
+    {
+      "command": "interactive human invocation on a macOS or Linux pilot host, and Codex selector invocation",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisites: an authorized macOS or Linux host with a human-driven interactive session, and a Codex CLI installation whose skill and MCP configuration mechanism has been verified. This laptop is Windows 11 without WSL and Codex is not installed; installing it is not authorized by this dispatch. The space-safe run checklist is committed for execution elsewhere."
+    },
+    {
+      "command": "hook timing, exact-digest human confirmation, auto-response hook policy, two simultaneous worktree sessions, Unix domain socket IPC, refresh-on-revision-change",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED, outside this offline correction and blocked on a pilot host. Elicitation alone will never be offered as proof that a human approved. No support is inferred from documentation."
+    },
+    {
+      "command": "pnpm typecheck / lint / test / build, MCP SDK v2 integration, any TypeScript or integrated gate",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: no root manifest, lockfile or node_modules exists at this baseline; these arrive with Aditya's FND-01 bootstrap under Coordinator 1. The fixture is deliberately builtin-only JavaScript so it needs no toolchain, and no SDK version is assumed or adopted here."
+    }
+  ],
+  "blockers": [
+    "Interactive macOS or Linux pilot host remains unavailable to me, blocking the real command-path gate, the disconnect cell, the Unix-domain-socket boundary, and a real-pipe re-check of the C3/C3b shutdown paths. Mitigated as far as possible: the run checklist and generators are now space-safe and committed for execution on a human-provided authorized host.",
+    "Codex CLI is not installed and its skill and MCP configuration mechanism is unverified by anyone on this ticket, so the Codex column stays NOT_TESTED and its setup section is deliberately left pending rather than guessed from Claude flags."
+  ],
+  "contractRequests": [
+    "Still open and still only a request, not an assumed version: Coordinator 1 and Aditya to select and pin an exact @modelcontextprotocol/sdk v2 with split v2 server and client entry points and no mixed v1 imports, per docs/TECH-STACK.md. This dispatch explicitly does not approve a version or a handwritten production MCP implementation. Until it lands, packages/adapters ships no production bridge and the builtin-only fixture stays proof-only; the production bridge must be rebuilt on the SDK rather than promoting this fixture.",
+    "Still open: confirmation of the pinned minimum Node version for the workspace. docs/TECH-STACK.md targets Node 24 LTS; this host runs v22.20.0 and the coordinator's review host runs 24.20.0. The fixture is builtin-only and runs on both, but the real floor is needed before production bridge code is written."
+  ],
+  "remaining": [
+    "Interactive human invocation of the skill on a macOS or Linux pilot host, running all four checklist cases.",
+    "Codex CLI skill and MCP mechanism verification, then filling in its checklist section; /co-current:define is not claimed to exist there.",
+    "Re-run this suite and the real stalled-reader pipe case on macOS/Linux, where the C3/C3b race actually occurs.",
+    "Hook timing at a verified supported boundary, with bounded, redacted, visibly failing handlers.",
+    "Exact-digest native human confirmation plus an explicit automatic-response hook policy test; elicitation alone is never proof a human approved.",
+    "Disconnected behavior on a pilot host; the Windows print-mode observation does not close that cell.",
+    "Two simultaneous isolated worktree sessions with verified peer binding.",
+    "Bridge-to-companion Unix domain socket boundary, blocked on the host.",
+    "Refresh-on-revision-change at the next supported boundary.",
+    "Rewrite onto MCP TypeScript SDK v2 once Coordinator 1 lands the dependency; the fixture must never become the production server.",
+    "Coordinator acceptance of the proposed docs/CLIENT-CAPABILITIES.md matrix update; that coordinator-owned file was not edited."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, own branch only, no force push, no main push, no per-iteration branch and no history rewrite. Tested implementation commit b9f0224d8f98106cf8cf18b3732a14d29e0509bf: https://github.com/Rohilalala/cocurrent-live/commit/b9f0224d8f98106cf8cf18b3732a14d29e0509bf . The report and memory commit follows this tested SHA and is stated with its link in the chat return, which avoids a circular hash inside this file; the branch ref is the authoritative pointer and remote-versus-local equality was verified with git ls-remote before claiming upload. A Git bundle remains available as a fallback if fetch access fails.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-04. Do not start CAP-02, command packaging, hook or elicitation approval implementation, runtime IPC, shared dependency adoption, or any native run before an accepted baseline and dispatch."
+}
