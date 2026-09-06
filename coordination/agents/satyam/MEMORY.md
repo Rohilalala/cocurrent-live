@@ -1,6 +1,6 @@
 # Satyam durable memory
 
-Status: CAP-01 FIX-02 correction complete and pushed; awaiting Coordinator 2 review.
+Status: CAP-01 FIX-03 correction complete and pushed; awaiting Coordinator 2 review.
 CAP-01 itself remains PARTIAL. Evidence is real, not simulated.
 
 ## Authority
@@ -41,9 +41,11 @@ Aditya owns shared schemas, root manifests/lockfile, migrations. Coordinator own
   comparison is supporting evidence, not causation proof.
 
 ## Test facts to retain
-- Suite: `node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs` — **38/38 pass**
-  (20 from FIX-01 plus 18 added in FIX-02). Offline only; no native client, network or credentials.
-- Load-bearing against `ddd052d` via `CAP01_SERVER`: **6 of 38 fail**, classified honestly —
+- Suite: `node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs` — **42/42 pass**
+  (20 FIX-01 + 18 FIX-02 + 4 FIX-03 real closed-pipe cases). Offline; no native client or network.
+- Load-bearing against `b9f0224` via `CAP01_SERVER`: **exactly 2 of 42 fail**, both the C3c
+  closed-reader cases — no wording or export noise, so coverage is scoped to that defect.
+- Earlier FIX-02 comparison against `ddd052d`: **6 of 38 fail**, classified honestly —
   3 behaviour on ordinary frames (C2b ids), 2 seam-dependent (old server has no `CAP01_FAULT`, so
   they do not isolate old-source behaviour), 1 wording only (`all writes completed` vs
   `stdout drained, exiting`). The 5 pure policy tests pass against both by design.
@@ -69,12 +71,31 @@ Aditya owns shared schemas, root manifests/lockfile, migrations. Coordinator own
   `unref()`'d, so with a stalled write and an empty event loop Node exited **0** on its own at 371 ms
   before any decision. Timer is no longer unref'd and is cleared on every exit path.
 
+## FIX-03 correction (implementation commit ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a)
+- **Accepted by Coordinator 2:** C2b (140000-char id → 141-byte null-id refusal); C3b timeout on the
+  real macOS pipe **without** the seam (250 ms → 16 ids, 983,670 bytes, exit 0; 2.4 s → 65,536 bytes,
+  **exit 3**, 15 pending, transport diagnostic); plus C1, mandatory-text refusal, ordinary drain,
+  reporting qualification and portable setup.
+- **C3c** a real reader closing the pipe signals the break **twice**: the write callback gets EPIPE
+  *and* `process.stdout` emits an `error` event. No listener existed, so it was fatal — unhandled
+  stack, **exit 1**, bypassing the published exit-4 decision. The `CAP01_FAULT=error` seam never
+  caught it because it invokes the callback without emitting a stream error.
+- Fixed with one latch `noteOutputFailure`: counted once, no further replies queued or frames
+  accepted, shutdown starts immediately (a dead channel must not wait for stdin EOF), exit **4**
+  with a short reason, 2 s deadline preserved and cleared on the controlled path.
+- Severity stated accurately: exit 1 was already correctly **nonzero**. This was never a
+  false-success or accepted-context bug — do not re-describe it as one.
+
 ## Platform facts that keep recurring (do not forget)
 Windows Node writes large pipe payloads **synchronously**. Neither the C3 truncation nor the C3b
 timeout reproduces here with a real subprocess: `pendingWritesAtEof` is 0 even with stdout unread
 for 2400 ms and 983,671 bytes delivered. That is why the suite uses pure policy tests plus a
 **failure-only** `CAP01_FAULT=stall|error` seam (inert unless set; cannot fake success). Never claim
 a log assertion reproduces backpressure. The macOS pipe case is the real check.
+
+**But C3c DOES reproduce on Windows** — a closed reader (`stdout.destroy()`, or Python
+`p.stdout.close()`) gives real EPIPE plus the stream `error` event on this host. So keep the three
+evidence classes distinct and never conflate them: actual pipe evidence, callback seam, stall seam.
 
 ## Blockers / open questions
 1. **macOS/Linux host** needed for the real interactive gate and the Unix-socket boundary. Windows
@@ -83,7 +104,7 @@ a log assertion reproduces backpressure. The macOS pipe case is the real check.
 3. MCP SDK v2 remains an owner-selected dependency **request** to Aditya, never an accepted version.
 
 ## Next action
-Wait for Coordinator 2 review of CAP-01-04. Do not start CAP-02, command packaging,
+Wait for Coordinator 2 review of CAP-01-05. Do not start CAP-02, command packaging,
 hook/elicitation implementation, runtime IPC, shared dependency adoption, or any native run
 before an accepted baseline and dispatch. Coordinator 2 owns my review; Coordinator 1 keeps
 shared contracts and toolchain through Aditya. Aditya 3 (technical id aditya-jee) is the

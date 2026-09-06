@@ -104,3 +104,35 @@ out-of-cwd placement described as hygiene, not an enforced boundary.
 
 **Next.** Wait for Coordinator 2 review of CAP-01-04. No CAP-02, packaging, runtime IPC, shared
 dependency adoption or native runs.
+
+## 2026-09-06 — CAP-01 FIX-03 correction
+
+**Source.** Same worktree and branch. Base `c525557a…`. Reviewed `b9f0224`, previous report HEAD
+`266038f` (published with a BOM in its subject; preserved unamended). Tested implementation this
+iteration `ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a`; reports/memory committed separately.
+
+**Reproduced before fixing**, with the supplied Python probe, `CAP01_FAULT` unset. Both the
+stdin-open and stdin-closed cases: **exit 1**, `Unhandled 'error' event`, stack trace,
+`Error: EPIPE: broken pipe, write`, no transport diagnostic. Unlike C3 and C3b, this one **does**
+reproduce on Windows, so it was fixed against actual pipe evidence rather than injection.
+
+**Cause.** A real reader closing the pipe signals the break twice — write callback EPIPE plus a
+`process.stdout` `error` event. No listener existed, so the event was fatal and bypassed the
+published exit-4 decision. The `CAP01_FAULT=error` seam never caught it because it invokes the
+callback without emitting a stream error.
+
+**Fixed.** One latch `noteOutputFailure` consumes both signals: counted once, no further replies
+queued and no new frames accepted, shutdown starts immediately rather than awaiting a stdin EOF that
+may never arrive, exit 4 with a short reason, no stack, no fabricated reply, 2 s deadline preserved
+and cleared on the controlled path. After: exit 4 at 79 ms and 85 ms, one counted signal, transport
+diagnostic present. Seam controls unchanged (stall 3, error 4, control 0).
+
+**Tests.** 42/42 pass (was 38); 4 real closed-pipe cases added with no injection, bounded harness
+that kills its own child and drains stderr independently. Against `b9f0224` exactly those 2 fail —
+no wording or export noise this time.
+
+**Severity kept accurate.** Exit 1 was already correctly nonzero; this was never a false-success or
+accepted-context bug and must not be described as one.
+
+**Next.** Wait for Coordinator 2 review of CAP-01-05. No CAP-02, packaging, hooks, runtime IPC,
+shared dependency adoption or native runs.

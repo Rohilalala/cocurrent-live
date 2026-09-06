@@ -3,13 +3,13 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CAP-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "b9f0224d8f98106cf8cf18b3732a14d29e0509bf",
+  "headCommit": "ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a",
   "branch": "agent/satyam/w0",
   "lastCheckpoint": "2026-09-06",
-  "nextAction": "Wait for Coordinator 2 review of CAP-01-04. Do not start CAP-02, packaging, runtime IPC, shared dependency adoption or any native run.",
+  "nextAction": "Wait for Coordinator 2 review of CAP-01-05. Do not start CAP-02, packaging, hooks, runtime IPC, shared dependency adoption or any native run.",
   "uncommittedPaths": [],
   "blockers": [
-    "Interactive macOS/Linux pilot host unavailable: blocks the command-path gate, the disconnect cell, the Unix-socket boundary, and a real-pipe re-check of the shutdown paths. Space-safe checklist and generators are committed for a human-provided host.",
-    "Codex CLI not installed and its skill/MCP mechanism unverified by anyone on this ticket; its checklist section is deliberately left pending."
+    "Interactive macOS/Linux pilot host unavailable: blocks the command-path gate, the disconnect cell, the Unix-socket boundary, and a real-pipe re-check of C3/C3b. Space-safe checklist and generators are committed for a human-provided host.",
+    "Codex CLI not installed and its skill/MCP mechanism unverified by anyone on this ticket; its checklist section stays deliberately pending."
   ]
 }
