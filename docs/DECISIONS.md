@@ -1,28 +1,22 @@
-# Architecture decisions
-Baseline 0.1.0 · all implementation changes require a recorded decision
+# Approved foundation decisions and open engineering gates
 
-| ID | Decision | Reason / consequence |
+This v0.2 foundation supersedes earlier planning wherever it differs. It preserves Git history; earlier web-first roles or assumptions are not active dispatch instructions.
+
+| ID | Decision | Basis |
 |---|---|---|
-| ADR-01 | Native interactive sessions own AI execution | Preserves user prompting and existing allowances; no custom reasoning runtime |
-| ADR-02 | Separate live-routing and verification paths | A build must not delay context delivery |
-| ADR-03 | Fixed collaboration epoch with shared base | A bounded 48-hour scope avoids arbitrary history and rebase reconciliation |
-| ADR-04 | Full saved-tree overlay relative to epoch base | Includes descendant commits plus uncommitted changes without altering user index |
-| ADR-05 | Explicit contract subscriptions first | Reliable routing is possible before broad symbol analysis; static imports enhance it |
-| ADR-06 | PostgreSQL plus pg-boss and durable outbox | One persistence dependency; retries are idempotent, never assume exactly-once side effects |
-| ADR-07 | HTTP uploads and SSE events | Simple write semantics and replay; browser stream uses authenticated fetch, not URL tokens |
-| ADR-08 | SQLite companion cache and private local IPC | Hooks work from a bounded local read even if backend is offline |
-| ADR-09 | Synthetic immutable candidate trees and isolated checks | User worktrees remain untouched; checks identify exact source/config |
-| ADR-10 | Team-controlled runner in pilot | Hosted hostile multi-tenant execution needs stronger isolation and more work |
-| ADR-11 | Structured observed/proposed/approved/verified states | An agent suggestion cannot silently become shared authority |
-| ADR-12 | Manual coordinator with immutable agent reports | User transports output; agents do not invent cross-session messaging or scheduler access |
-| ADR-13 | Node 24 LTS + pnpm 10 targets; exact patches frozen in FND-01 | Use a stable supported runtime; local Node 26 observation is not the target version |
-| ADR-14 | No mandatory shared preview in 48 hours | Preserve time for the live capture/delivery/verification loop |
-| ADR-15 | Warn by default; bounded native deny only for configured severe conditions | Hook context may be read on a later model request and cannot repair a planned call retroactively |
+| D01 | Both shared context and live integration are first-pilot requirements | User's repeated clarification |
+| D02 | Manual native-AI PRD conversion -> strict JSON -> deterministic typed graph | User-approved import approach |
+| D03 | Command-driven workflow; automatic integration after binding | User's explicit scope |
+| D04 | Define prepares context and starts if unambiguous | User's selected answer |
+| D05 | One designated project lead approves shared specs/contracts | User's selected answer |
+| D06 | Claude Code + Codex CLI on macOS/Linux first | User's selected answer |
+| D07 | Plugin/skills + MCP + local companion + shared service | Architecture supporting both halves |
+| D08 | Existing Windows/WSL2 16GB PC hosts product, not development agents | User hardware clarification |
+| D09 | Aditya and Aditya Jee share one laptop using separate worktrees; other three separate laptops | Latest user correction |
+| D10 | No remote creation/push in this foundation handoff | Latest user request |
+| D11 | No runtime inference API; native context/reasoning still consumes user allowance | User budget model, corrected wording |
+| D12 | Aayush owns graph/context and fixtures; web/voice deferred | Required focus on first-pilot critical path |
 
-## Revisions to earlier conversational recommendations
-The full general-purpose architecture is the longer-term design. The pilot uses a pinned epoch, explicit subscriptions, a pre-approved check profile, and a team runner. It does not promise arbitrary repository support.
-The billing rationale was corrected in [SOURCE-AUDIT](SOURCE-AUDIT.md): the announced Claude SDK change was paused. ADR-01 is justified by product fit, not a claim that SDK billing necessarily differs.
-A pre-tool context response alone does not guarantee that the current tool call changes. ADR-15 and ADAPTERS define accurate behavior.
+Engineering gates before W1: exact dependency versions and typed response/interface freeze (FND-01); actual native command/hook/approval capabilities (CAP-01); synthetic source capture and private assembly proofs (CMP-01/RUN-01); graph closure/validation proof (CTX-01). These are assigned work, not unresolved questions the user must answer before receiving the foundation.
 
-## Change protocol
-Submit coordination/templates/CONTRACT-CHANGE.md with affected PRD IDs, wire schemas, owners, migration and tests. No agent edits another owner's shared definition while waiting. Coordinator records acceptance in coordination/DECISIONS.md, then aditya increments the protocol or adds a compatible field with all consumers updated. A chat preference becomes binding only when recorded in the dispatch or decision ledger.
+Any unsupported native human-approval path requires a specific user scope decision; no silent model approval or web fallback. No open-source license is chosen by this planning package. Before public publication, the owner decides licensing; public visibility alone does not grant an open-source license.

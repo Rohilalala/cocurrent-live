@@ -1,0 +1,12 @@
+{
+  "agent": "satyam",
+  "status": "NOT_STARTED",
+  "ticket": "CAP-01",
+  "baseCommit": null,
+  "headCommit": null,
+  "branch": null,
+  "lastCheckpoint": null,
+  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "uncommittedPaths": [],
+  "blockers": []
+}

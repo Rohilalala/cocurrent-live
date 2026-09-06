@@ -1,59 +1,27 @@
-# Continuous combined verification
+# Live integration pipeline
 
-## Ownership
-priyanshu owns assembly, analysis and runner code. aditya owns candidate persistence/scheduling API. aayush owns integration fixtures. Shared internal types are frozen by aditya.
+## Three levels of evidence
+1. Coordination risk: task/path overlap, out-of-scope saves, stale context or a touched approved contract. Cheap and immediate; overlap is a warning/risk, not proof of a Git conflict.
+2. Text assembly: private Git assembly of complete participant snapshots against the same baseline. A conflict is evidence that that selected assembly cannot be produced automatically. A clean assembly says nothing about API behavior.
+3. Configured correctness checks: TypeScript compilation, approved contract assertions and deterministic integration tests over the assembled tree. These catch different-file incompatibilities which Git cannot see. They prove only the executed acceptance coverage.
 
-## Baseline and candidate
-Runner holds a private enrolled repository at B. Each accepted stable snapshot is a complete overlay relative to B.
-For each participant, reconstruct tree S by applying its full overlay to B in the private repository and create a synthetic commit with parent B. All synthetic objects stay in the private repository.
-Fold selected snapshots in stable sessionId order. Merge accumulated commit with next synthetic commit using git merge-tree --write-tree. On success create an internal merge commit whose parents preserve the accumulated ancestry. On conflict report merge_conflict and do not run checks on conflicted output.
-No generated commits enter participant repositories or GitHub. A dirty patch is never blindly applied to another dirty directory.
-Base files not enrolled as source must not appear through unchecked paths. No repository filters, smudge processes, hooks or credential helpers are imported.
+## Candidate selection
+Use latest acknowledged snapshots for active, fresh sessions on the same epoch and approved context revision. The two-session demo requires both designated participants; if either is missing, return incomplete. For five sessions, show included and excluded identities with reasons and never display an unqualified project-wide green when an expected participant is absent. Snapshot hashes sorted by session ID, epoch, spec revision, immutable check-profile digest, runner-image digest and policy version define the candidate identity.
 
-## Candidate identity
-Canonical JSON with key order: protocolVersion, projectId, epochId, baseSha, snapshots, contractRevisions, checkProfileHash, toolchainHash, runnerImageDigest.
-snapshots: sorted sessionId ascending; each entry sessionId, revision, snapshotId.
-contractRevisions: sorted contractId ascending; each entry contractId, revision.
-Use UTF-8 JSON without whitespace, numeric revisions as bounded JSON integers, lowercase SHA-256 of bytes. Do not hash timestamps, worker IDs or mutable display text.
-An immutable candidate also stores groupId and groupRevision as provenance. The candidateKey hashes the content identity; current projection compares group revision and desired key.
+Each accepted relevant snapshot supersedes queued older candidates; cancel a running obsolete job when supported, otherwise let it finish as historical and schedule the latest. Debounce to avoid starting a full pipeline on every keystroke. Keep one expensive job active on the 16GB host and bounded queue length (latest candidate plus one in-flight). A database uniqueness constraint deduplicates identities; a worker retry has a separate attempt ID.
 
-## Checks
-Profile created by lead/operator outside source snapshots; includes fixed executable/argument arrays, timeout, resource limits, environment allowlist, working directory and expected output contract. No arbitrary shell command from an MCP call or uploaded manifest.
-Pilot profile: fixed Node/TypeScript test image, frozen pnpm lockfile, pre-provisioned dependencies, tsc noEmit plus explicitly selected fixture tests. Acceptance tests are supplied as an immutable lead-approved bundle mounted read-only; its hash is part of checkProfileHash. Participant snapshots cannot alter that bundle. Ordinary repository tests may also run but are labeled as source-revision tests. Dependency setup is a separate approved step with network access; actual unit checks run network-off. Network integration tests must be explicitly named and use synthetic local services.
-Code still executes arbitrary logic during tests, so isolate even “typecheck” workflows that can load configuration/plugins.
+## Private assembly algorithm
+Prepare a private bare Git object store containing B. For each overlay create a private index from B, write validated blobs/deletions/modes and form a synthetic commit parented by B. Assemble in stable session-ID order using merge-tree or equivalent private-tree operations; aggregate commits preserve ancestry to B. Never write a synthetic ref/index into a participant's checkout. If two overlays contain identical changes, deduplicate naturally; different changes to the same lines create a conflict finding. Three-way tests must prove that independent cumulative changes survive the chosen ancestry construction. Do not claim all pairwise compatibility from one arbitrary ordering.
 
-## Runner security
-Dedicated team-controlled Linux host; rootless containers where supported. Non-root execution, no privileged flag, no host Docker socket mounted into jobs, no user home or credentials, no production DB, network disabled for normal checks, CPU/memory/pid/time/output limits, read-only baseline/dependency mounts, bounded writable temporary work area.
-A runner process may control its local engine but jobs never inherit that capability. Authenticate runner with separately scoped project principal.
-This pilot does not claim hostile multi-tenant isolation; hosted public execution later requires dedicated VM/microVM design and review.
+## Check profile
+The project lead approves a profile containing an immutable runner image digest, fixed executable plus argv arrays, relative working directories, check IDs/acceptance mappings, timeouts, CPU/memory/PID limits and test fixture digest. No shell strings from a graph/model request. Install dependencies during an operator-controlled image build; runtime checks use offline preinstalled dependencies and disabled network. A lockfile/profile mismatch yields setup_required, not an automatic internet-enabled install.
 
-## State machine
-Candidate: queued -> assembling -> checking -> passed | failed | merge_conflict | infrastructure_error | cancelled.
-Superseded is a freshness property, not destruction of historical result.
-Attempt has unique attemptId and leaseToken. Completion must present current unexpired token. Lease expiry permits retry; stale worker completions become non-authoritative evidence or are rejected.
-Skipped, unsupported and not-run checks cannot be counted as passed. Missing required check makes candidate incomplete.
+Initial TS profile: `pnpm typecheck`, `pnpm test:contracts`, `pnpm test:integration` after the fixture project implements those scripts. This is a contract for the fixture, not a claim those commands currently exist. Preserve trusted acceptance tests outside participant overlays and mount them read-only; developer tests may supplement but cannot silently replace lead-approved acceptance checks. Any intentional acceptance/profile change requires new approval and invalidates prior evidence.
 
-## Failure attribution
-A compiler failure in combined code is verified for that candidate. It does not prove an interaction caused it.
-For a claimed interaction, verify baseline B, each involved individual candidate and combined candidate under same profile/environment. If baseline fails: baseline_failure. If an individual fails: individual_failure. If only combined fails: interaction_failure. Otherwise: unattributed_failure.
-Run controls on demand and cache them; do not multiply every ordinary check fourfold.
-No automatic AI explanation. Deterministic diagnostic extraction supplies paths, errors and test IDs. Existing human agent may interpret the evidence.
+## Status and findings
+queued -> assembling -> conflict OR checking -> passed/failed; any active state can become cancelled/superseded; missing prerequisites yield incomplete/setup_required. Store candidate inputs, attempt, actual exits, durations, bounded logs, coverage and excluded participants. Never clear a current failure using an older pass. Events may arrive out of order; consumers compare revisions and candidate identities.
 
-## Scheduling and backpressure
-One running and one newest pending candidate/group. Limit overall runner concurrency to two in pilot. Coalesce every five seconds for checks; merge checks can be faster. Maximum check timeout 60 seconds/profile default. Prevent starvation: at least one selected candidate is allowed to finish every 30-second scheduling interval; a long required test may extend that.
-A newer candidate marks previous result stale immediately. Late green results cannot mark newer candidate current.
-Global config/lockfile changes broaden selection or trigger setup_required. Do not reuse cache across mismatched image, environment, toolchain or checks.
-Run selected group as primary; investigate dependency-linked smaller combinations only on failure. No exhaustive power-set search.
+A useful finding says: `ctr.email: frontend expects email; assembled backend response omits email. account-integration failed for candidate X (sessions A:7, B:9), spec 3. Update implementation or propose a contract revision.` It must not say a requirement is violated unless an actual mapped check or explicit declaration supports the claim.
 
-## Analysis scope
-P0 routing compares hashes of explicit contract files and explicit subscriptions; label interface_changed, not a semantic breaking-change guarantee.
-P1 uses TypeScript import resolution and normalized exported declarations to narrow affected consumers. Removed symbols use old+new dependency edges. Dynamic imports, generated code and unresolved aliases produce unknown coverage and broaden to explicit subscriptions.
-Parser/type errors while editing are expected provisional state, not proof all consumers are unaffected.
-
-## Evidence
-Result includes candidateId/key, attemptId, baseSha, snapshot set, started/finished timestamps, image digest, check profile hash, each command/exit/duration, bounded redacted diagnostics, artifact hashes and attribution class.
-Do not log environment values. Persistent logs capped at 256 KiB/check; preserve truncation metadata and exact reproduction profile.
-Metrics: queue wait, assembly duration, check duration, stale result count, cancelled work, cache hit, missing coverage and confirmed interactions.
-
-## Tests
-Disjoint overlays, same-line conflict, deletion/update conflict, committed-plus-dirty input, 3-way interaction, deterministic order, invalid path, missing blob, expired lease, duplicate completion, configuration cache invalidation, isolated timeout, baseline failure classification and stale passing result.
+## Trusted check entrypoint invariant
+Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.

@@ -1,16 +1,16 @@
 # Checkpoint
-- agentId / ticketId / attempt:
-- generated UTC timestamp:
-- repository / branch / base SHA / current SHA:
-- git status:
-- completed and verified:
-- exact tests / exits:
-- uncommitted files:
-- failing or unrun gates:
-- active subprocesses and safe stop method:
-- unresolved decision:
-- next concrete action:
-- takeover command or artifact:
-- usage status: available / limited / unknown; reset time only if user supplied
 
-Preserve source. Do not clear state or hide a failing test to make the handoff cleaner.
+- Timestamp and agent/ticket:
+- Actual base/head/branch/worktree:
+- Implementation HEAD tested:
+- Committed changes:
+- Uncommitted files and purpose:
+- Verified facts and evidence:
+- Approved decisions and authority:
+- Proposed assumptions, not yet approved:
+- Tests: command / exit / result / log reference:
+- Blockers and contract requests:
+- Exact next command/action:
+- Source transport needed:
+
+Update only your own MEMORY/STATUS/JOURNAL. Preserve source before limit. On resume compare this checkpoint with actual Git state before editing.

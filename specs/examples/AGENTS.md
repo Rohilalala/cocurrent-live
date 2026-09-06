@@ -1,15 +1,22 @@
 # Purpose
-Synthetic protocol fixtures. They contain no user data and must validate against the canonical schemas.
+Owns specs/examples artifacts; consult the repository ownership map.
+
+# Ownership
+Coordinator until dispatch. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
 
 # Run / test
-From repository root run `python3 scripts/validate_pack.py` and `git diff --check`.
-Product commands are specified in docs/ENGINEERING.md and become executable after FND-01. Do not claim they exist before bootstrap.
+From repository root: `python3 scripts/validate_pack.py` and `git diff --check`.
+Full schema checks: `python3 scripts/validate_schemas.py` after installing requirements-planning.txt in a virtual environment.
+Runtime package commands are targets in docs/ENGINEERING.md; they become available after FND-01.
 
 # Debug
-Read evidence/STATUS.md and the owning agent's latest report. Product failures must retain exact commands, exits and candidate versions.
+Read evidence/STATUS.md, your own coordination/agents memory, and the exact failing command output.
+Keep source, credentials, local paths, and native transcripts out of committed diagnostics.
 
 # Landmines
-Read root AGENTS.md. Stay inside assigned paths. New subdirectories require a local AGENTS.md before source edits. No secrets, guessed capabilities, silent contract changes or fabricated verification.
+Only edit dispatched paths. Never treat examples, simulated results, or a plan as implemented behavior.
+Do not publish, push, deploy remotely, delete data, or merge a PR without the authorization described in your dispatch.
+Create a directory guide before adding source in a new directory. Keep per-agent reports separate.
 
 # Last updated
 2026-09-06

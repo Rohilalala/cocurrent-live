@@ -1,12 +1,13 @@
-# User usage-limit report
-Paste this in the coordinating conversation when an agent pauses.
+# Native limit report
 
-Agent:
-Ticket, if known:
-Latest report or checkpoint:
-Current branch/head, if known:
-What the provider actually said:
-Reset time, if shown; otherwise unknown:
-Other agents currently available:
+- Agent ID / ticket:
+- User-observed provider limit message (redacted):
+- User-supplied reset time and timezone, or unknown:
+- Last verified implementation commit:
+- Checkpoint/report files:
+- Uncommitted state preserved:
+- Source transport available:
+- Ownership currently held:
+- Smallest transferable remaining work:
 
-The coordinator can adapt from partial information; it must not invent missing commits or reset times.
+Do not estimate unseen account limits, pool credentials or restart under another person's native account. Coordinator decides any reassignment after exact source handoff.

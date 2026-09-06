@@ -1,40 +1,23 @@
-# Operations and eventual publication
+# Hosting and development operations
 
-## Deployments in this task
-None. This packet creates a local Git repository only. No GitHub remote, hosted service, scheduled run or agent dispatch has been created.
+## Physical topology
+The Windows Legion Go hosts the PRODUCT API, PostgreSQL, blob volume and single runner through Docker/WSL2. It does not host the five AI agents. Each developer's own laptop runs their native client and worktree companion. Aditya and Aditya Jee share a laptop but have isolated worktrees and runtime bindings. Three other laptops host Satyam, Priyanshu and Aayush independently.
 
-## Pilot topology
-One API process, PostgreSQL, persistent project blob storage, one team-controlled runner host and local companions. API and dashboard can share an origin through a production reverse proxy. Local dev ports are specified in ENGINEERING.
-Operator creates project/epoch, source policy, principals and allowed check profile. Participants enroll their selected repository after source disclosure. Runner receives a synthetic or authorized base repository at the same B.
+## Windows host preparation
+Confirm 16GB RAM, SSD free space, supported Windows build, virtualization enabled, WSL2 and Docker Desktop Linux containers. Keep the machine plugged in and disable sleep during the demo. Store working container data and runner repositories in the WSL2 Linux filesystem rather than a Windows-mounted source directory for more predictable filesystem behavior. Set a reviewed WSL memory budget, leaving Windows headroom, and reboot WSL after changing its settings. The planning package does not modify this PC.
 
-## Readiness
-API health means process responsiveness only. Readiness additionally checks DB, writable blob directory and outbox backlog. Runner readiness requires exact Git/runtime/image/profile and base availability. Adapter doctor exposes supported modes without printing provider configuration.
-Do not use a provider command that prints credentials merely to check liveness.
+Initial allocation target: 8GB total WSL budget; PostgreSQL 1GB, API 512MB, runner control 512MB, one test job 2GB/2 CPU, remaining space for Docker/OS/cache. These are starting budgets, not measured capacity. Runner command timeouts default 120 seconds; log cap 2MB/attempt; PID cap 256. Compose must set real resource limits, not comments. Measure memory pressure and lower concurrency/fixture cost rather than allowing unlimited jobs.
 
-## Metrics
-Stable-save-to-server, server-to-UI, local preflight duration, queued context age, source bytes, dropped/replayed events, capture retries, epoch mismatch, outbox age, job wait, assembly/check duration, current-candidate lag, unsupported coverage, false alerts and process crashes.
-Record distributions and sample counts. Fixture timings are not customer-scale SLO evidence.
+## Deployment deliverable
+Aditya provides infra/compose.yaml, .env.example with variable names only, healthchecks, migrations, named volumes, image digests and local setup instructions. Priyanshu supplies a constrained runner image/profile and validates isolation. The operator configures local secrets outside Git. API listens only on the private interface; TLS certificate trust must be installed on clients. No model API key field is needed.
 
-## Incident handling
-API down: keep local outbox, mark stale, avoid blocking ordinary coding.
-Disk full: reject new acceptance, retain existing source; do not silently discard current blobs.
-Bad candidate: preserve exact inputs/evidence; rerun in new attempt.
-Companion corruption: preserve local DB, start new session binding after explicit recovery; never reset participant Git state.
-Provider updates: disable unproven adapter modes; rerun native capability suite.
-Credential exposure: revoke affected Cocurrent principal, redact future logs, preserve audit record without copying credential.
-Retention/purging needs explicit operator authorization in pilot.
+Required operator commands after implementation: `docker compose -f infra/compose.yaml config`, `docker compose -f infra/compose.yaml up -d`, and the shipped local health/doctor command. These commands are implementation targets; infra/compose.yaml does not exist until the assigned work lands. Do not instruct the user to run nonexistent infrastructure as if ready now.
 
-## Backups
-Back up DB and referenced blob manifests consistently. Restore to separate environment, verify every referenced hash and event cursor, then execute one synthetic candidate. A DB-only restore can produce missing source and must not be called complete.
+## Recovery and backup
+Before migrations take a PostgreSQL backup plus a reference-consistent blob backup. Test restore into a separate namespace, never overwrite the only copy. API startup checks migration version; runner waits for a healthy DB and profile. An API restart replays outbox; a worker restart retries leased jobs idempotently. On disk pressure refuse new snapshots with an actionable error and preserve referenced data. Cleanup defaults to dry-run; no automatic destructive pruning in pilot setup.
 
-## Future public GitHub publication
-When user explicitly says to publish:
-1. Confirm repository name, destination owner and public visibility.
-2. Run planning and implemented product gates; record actual status.
-3. Inspect complete staged tree and history for real source data, credentials, logs, private paths and runtime files.
-4. Decide license with user; public visibility alone gives no open-source license.
-5. Create public repository through authorized GitHub tooling and push an exact reviewed commit.
-6. Verify local and remote default-branch SHA match. Do not auto-merge implementation PRs.
-7. Record URL and publication commit in coordination/STATE.json.
+## Networking and local developer ports
+Runtime IPC uses per-worktree sockets, so two companions need not collide on a TCP port. For development servers use reserved ports: Aditya 4310/5433; Aditya Jee 4320/5434 if running an isolated stack; Satyam 4330/5435; Priyanshu 4340/5436; Aayush 4350/5437. Every Compose stack uses a unique project name cc-<agent>, including on the shared laptop. Named volumes must inherit that project namespace. Do not reuse another worktree's .env or DB just because it is reachable.
 
-No step above is authorized to execute merely because it is written here.
+## Release checks
+Record actual versions and resource peaks. Exercise two participants, then five sessions with one heavy job. Demonstrate offline/reconnect, stale pass invalidation, API restart and a failed check without a PR. If resource limits cause timeout, report incomplete/failed with exact reason; never increase host access or remove isolation silently to make the demo green.

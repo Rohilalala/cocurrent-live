@@ -1,44 +1,22 @@
-# Snapshot and synchronization specification
+# Source capture and snapshot protocol
 
-## Scope
-Owner: aditya-jee. Mandatory PRD-02, PRD-08, PRD-11; invariants INV-01, INV-03, INV-06.
-A snapshot is a full overlay of eligible saved source relative to one pinned epoch base B. It is not a stream of patch hunks and it is not merely the dirty diff from HEAD.
+## Identity and baseline
+A project epoch names a full Git baseline commit B shared by all participants. A snapshot represents the complete saved overlay of one participating worktree relative to B, including changes already committed on its descendant branch and changes still unstaged/staged/untracked. Comparing only `git diff HEAD` would silently lose committed branch work and is forbidden. The current branch must descend from B and the baseline objects must be available; otherwise return baseline_mismatch and request an explicit epoch transition.
 
-## Epoch preparation
-Lead supplies an ordinary Git repository at base B to the team runner and enrolls an explicit source allowlist. For a local pilot use a local clone or a Git bundle of the synthetic demo repository. Remote GitHub access is unnecessary.
-Runner imports through a private repository with its own config; never copy source .git/config, hooks or credential helpers. Verify B exists and the baseline source tree hash matches the enrolled epoch. The server stores B and the allowlist/config hash.
-Every participant has B locally. Require git merge-base --is-ancestor B HEAD to pass. A commit descendant of B is allowed. A checkout where B is not an ancestor is blocked until a lead starts a new epoch. Do not auto-rebase.
-Git objects needed to reconstruct B reside on the runner before accepting a project as ready. V1 supports SHA-1 Git repositories only; SHA-256 repository object format requires a contract revision. Snapshot manifests do not carry executable commands or arbitrary remote clone URLs.
+A worktree's .git can be a file, not a directory. Resolve roots with Git, canonicalize the filesystem path and distinguish worktree-private state from the shared common Git directory. Never put per-session state in a common .git directory. Store local SQLite/logs/socket under ignored .cocurrent-local in that worktree or a unique external runtime directory. This is critical for Aditya and Aditya Jee's shared laptop.
 
-## Capture algorithm
-Use watcher events as hints; periodically reconcile tracked and eligible untracked source with Git. Check Git after branch changes and reconnect. No assumption that watcher delivery is complete.
-Use a private temporary Git index initialized to B in a private capture repository sharing only required objects. Populate with actual eligible saved-file contents, not the participant index. Alternatively build the manifest directly by comparing eligible filesystem bytes with B; FND contracts do not depend on the mechanism.
-Reconstruct baseline file inventory, scan eligible source, and hash actual bytes. Include descendant committed changes, tracked unstaged/staged changes as currently saved on disk, eligible new files, executable-bit changes and deletions. The index's staged version is deliberately not a second working state.
-Record HEAD and generation before scan; compare after. Stat/hash touched files again. If changed during capture retry at most twice; then emit provisional snapshot and retry after quiet. A stat-only check is insufficient when size/timestamp can be unchanged.
-The backend accepts provisional observations for advisory UI; verification schedules stable captures. Continuous writes remain “changing / not yet checked.” Do not freeze the developer.
+## Capture
+Chokidar v5 reports saved-file events. Watch the actual repository root; filter .git, node_modules, .env variants, caches, build output, local state and source paths excluded by the lead's allowlist. Handle atomic saves and wait for writes to settle. Debounce target 300ms quiet period with 2s maximum delay. Reconcile on startup/reconnect, each HEAD or branch transition, and every 30 seconds so dropped events cannot permanently hide changes.
 
-## Manifest rules
-Paths use POSIX separators, are relative to enrolled root, sorted by UTF-8 byte order and unique. Preserve case; on case-insensitive hosts reject collisions and explain.
-Reject absolute paths, empty components, dot/dotdot, NUL/control characters, backslash, .git components, and out-of-root realpaths. V1 rejects symlinks, submodules, LFS pointers and unsupported binary artifacts with visible diagnostics. Never follow a symlink to collect external files.
-Source exclusions always include .claude/, .codex/, .agents/, .mcp.json, .cocurrent-local/, provider auth/config, .env and .env.*, private keys, .git, node_modules, runtime caches, coverage and build output. Default exclusion includes .env.example too; lead can explicitly enroll a reviewed sample later.
-Scan allowlisted files for likely credential material before upload, but do not claim scanning guarantees no secrets. Enrollment preview lists paths and content categories for the human. Do not upload arbitrary prompt text or a whole home directory.
-Limits: 2 MiB/file, 10 MiB changed bytes/snapshot, 2,000 entries, 256 KiB manifest, 240 UTF-8 bytes/path. Reject rather than truncate source.
+Read the baseline tree and bounded allowed text paths. Hash files with SHA-256 and collect executable mode. Verify size/mtime before and after reads; if changed during capture retry the affected file. This yields a best-effort stable saved snapshot, not an OS-wide atomic transaction; record capture sequence and reschedule after concurrent edits. Refuse symlinks, submodules, binary files and >1MB files in the pilot. Report unsupported files explicitly rather than claiming their absence is safe. Default overlay cap 20MB; enforce caps before and during reads.
 
-## Blob protocol
-SHA-256 lowercase hex of raw bytes. Immutable project-scoped store. Raw PUT endpoint capped at 2 MiB; server calculates hash and byte count itself. Replaying the same blob is safe. Knowing another project's hash gives no access.
-Write a temporary blob, verify and atomically promote. A manifest is accepted only when all referenced blobs exist and match project, size and hash.
-A deletion entry has no blob or size. An upsert has hash, size and executable bit. Empty files are valid upserts.
-No source content in normal event envelopes; alerts carry paths and IDs. Fetch detailed excerpts only with scoped authorization.
+Manifest files describe all differences from B, not just the latest event batch. Upserts include digest, byte size and 100644/100755 mode; deletions have sha256=null and size=0. Sorted normalized POSIX paths, no duplicates, no absolute/parent/NUL paths. Hash the canonical manifest excluding manifestHash itself using the canonicalization contract in CONTRACTS.md. Blob contents must match the declared hash/size, and upload must finish before snapshot acceptance. Example manifest hashes are illustrative only.
 
-## Local durability
-SQLite transaction: snapshot manifest + blob references + pending upload row + next session revision. Before publishing, local blobs are durable. Keep revision persistent across process restarts. A recreated session gets a new sessionId.
-After successful server acceptance, record acknowledgment transactionally. Crash recovery retries the same idempotency key.
-Coalesce unpublished snapshots to the newest complete state, preserving any referenced evidence. Never publish a partial series as if it were an atomic snapshot.
-For SSE apply event and cursor in one SQLite transaction. A duplicate sequence is harmless. Unknown schema version or missing sequence requires resync.
+## Network and sequencing
+Authenticated project-scoped blob PUT is idempotent by digest. A digest is not authorization to read another project's source. The snapshot submission has monotonic per-session sequence. Same sequence+same manifest is idempotent; same sequence+different content conflicts; lower sequences do not replace latest. Accept only current project epoch and authorized session. Spec/intent revisions are recorded for context correctness; stale captures may be retained historically but excluded from current verification until refreshed.
 
-## Retention
-Default keep current accepted snapshots, all candidate-referenced snapshots and latest local pending snapshot. Pilot automatic garbage collection is disabled until the lead confirms its retention policy. No destructive cleanup of participant files. Source/evidence removal is an explicit administrative action.
+## Epoch transition
+The lead/coordinator selects a new baseline after accepted Git integration. Pause candidate selection, confirm the new baseline's availability in the server's private Git store, mark old evidence historical and require each session to reconcile against the new epoch. Do not silently advance B because one developer pulled main. Multiple laptops may transition at different times; show which participants are still on the old epoch.
 
-## Tests
-New file, deletion, rename represented by remove/upsert, empty file, executable bit, descendant commit, staged-vs-saved distinction, base mismatch, capture race, atomic editor save, watcher missed event, denied symlink/path, oversized source, dropped upload, replay, hash mismatch and process restart.
-Before and after every capture compare participant HEAD, refs, index bytes and worktree bytes. The intentional developer change is the only permitted difference.
+## Local safety
+Use Git subprocess argument arrays with timeout/output limits and sanitized environment. Never execute source-controlled hooks or change the user's index/refs. Snapshot assembly uses private indexes and Git objects. Agent source transport for developing Cocurrent is distinct from this product's runtime blob transport; see coordination/WORKTREES.md for branches/bundles.

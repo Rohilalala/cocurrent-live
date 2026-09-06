@@ -1,20 +1,9 @@
 # Evidence status
-Planning baseline prepared 2026-09-06.
 
-| Area | Status |
-|---|---|
-| Product requirements / system design | Written; subject to implementation proof |
-| Official integration documentation | Re-read; corrections in docs/SOURCE-AUDIT.md |
-| Installed tool versions | Read-only observations recorded |
-| Local Git primitive proof | See git-probe.json after execution |
-| Pack consistency validation | Passed; see pack-validation.json |
-| Full Draft 2020-12 schemas | Passed: 2 schema documents and 13 fixture cases; see schema-validation.json |
-| Claude interactive delivery | NOT_RUN — CAP-01 |
-| Codex interactive delivery | NOT_RUN — CAP-01 |
-| Application implementation | NOT_STARTED |
-| Product tests and live pilot | NOT_RUN |
-| GitHub publication | NOT_REQUESTED_NOW |
-| Five external agent dispatches | NOT_DISPATCHED |
-| Deadline T0 | UNSET |
+Planning foundation v0.2. The repository contains specifications, examples, prompts, memory scaffolds and planning checks. No Cocurrent server, native plugin, companion or product runner has been implemented by this handoff.
 
-The local Git probe establishes a primitive on a synthetic temporary repository only. It does not prove distributed snapshot capture, native hook timing, container security or a running Cocurrent service.
+Generated planning reports identify their scope explicitly. validate_pack checks file links, JSON structure, role/ticket consistency and prompt completeness. validate_schemas runs full Draft 2020-12 validation of defined fixtures plus negative controls. simulate_graph checks a reference graph closure and selected semantic failures. probe_git exercises synthetic local Git primitives. None is a product end-to-end test.
+
+NOT_PROVEN: real Claude/Codex installation and hook/approval behavior; runtime response/schema parity; distributed source capture; production schema migrations/auth; Docker execution isolation; Windows host performance; two-client/five-session live loop; token savings. Each is assigned to an implementation gate in TEST-PLAN and BACKLOG.
+
+Sample commits, hashes and events under specs/examples are illustrative. Performance numbers in PRD/OPERATIONS are targets. Actual results must carry exact source/version/command/exit and cannot be inferred from these documents.

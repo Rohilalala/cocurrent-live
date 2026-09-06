@@ -1,8 +1,7 @@
-# Final output to paste back
+# Return to coordinator
 
-Start with your agent label and ticket. Give a short outcome and limitations, then a JSON block labeled COORDINATOR_REPORT.
-Use [the report schema](../../specs/agent-report.schema.json) and [synthetic example](../../specs/examples/agent-report.json).
-The example is deliberately NEEDS_DISPATCH with no commits/tests. Replace every field with your actual evidence; never copy its time or status as a real result.
+Begin with agent ID, ticket and status. State what changed, why and what is verified. Then include exact base/head SHA, branch, changed paths, test commands/exits and evidence references. Separate implementation HEAD from a later metadata-only report commit if necessary.
 
-Save identical JSON in coordination/reports using agentId-ticketId-aAttempt.json. Generate current UTC time; do not infer it. Include the actual baseline/head SHA and transfer source artifacts if the coordinator cannot access your filesystem.
-READY_FOR_REVIEW requires coherent committed work, required checks, and no hidden acceptance blocker. A quota interruption uses PAUSED_LIMIT with checkpoint and uncommitted paths.
+List blockers, contract-change requests, unrun checks, remaining acceptance items and the next action. Include source transport: authorized branch ref or Git bundle file available to the human. Text pasted into chat is not source transport.
+
+Attach a JSON object conforming to specs/agent-report.schema.json and save it under your own coordination/reports/<id>/TICKET-sequence.json. Use the companion .md for readable explanation. Do not fabricate a SHA, exit code, test output or approval. Examples under specs/examples are not your report.

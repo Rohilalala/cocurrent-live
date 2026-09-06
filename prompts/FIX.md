@@ -1,7 +1,7 @@
-# Review-fix prompt
-Coordinator fills exact review findings, ticket/attempt, baseline SHA, allowed paths and failing gates.
+# Bounded defect correction
 
-Read the current contract and source report. Reproduce each assigned finding where possible before editing. Fix only assigned behavior; no neighboring refactor or acceptance weakening.
-For each finding return: reproduction, root cause, changed files, validating command and remaining risk. Run owning-package checks and affected integration tests; keep first failure evidence.
-If the finding requires another owner's contract or a scope change, return NEEDS_DECISION and continue independent fixes.
-Checkpoint, commit the verified owned fix without AI trailers, and return the standard COORDINATOR_REPORT. Do not claim the whole product is done because your fixes pass.
+The coordinator must supply agent ID, ticket, exact base/head, owned files, reproducer, expected behavior, actual behavior, relevant product rule and acceptance check. If any essential source identity is missing, request it and continue only independent diagnosis.
+
+Read your own durable memory and the named contract files. Reproduce the defect before editing when feasible. Fix within ownership; request shared contract changes rather than changing another module. Add a meaningful regression case for the observable failure. Do not weaken the gate or broaden scope to unrelated refactoring.
+
+Run the affected tests and required integration checks, record exact commands/exits and source SHA, update your memory, and return the standard report. State whether the original reproducer now passes and which adjacent risks remain untested. Do not self-accept or dispatch further work.

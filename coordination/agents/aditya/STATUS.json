@@ -1,0 +1,12 @@
+{
+  "agent": "aditya",
+  "status": "NOT_STARTED",
+  "ticket": "FND-01",
+  "baseCommit": null,
+  "headCommit": null,
+  "branch": null,
+  "lastCheckpoint": null,
+  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "uncommittedPaths": [],
+  "blockers": []
+}

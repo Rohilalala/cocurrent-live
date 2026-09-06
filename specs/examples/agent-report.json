@@ -1,36 +1,20 @@
 {
-  "reportVersion": 1,
-  "agentId": "satyam",
-  "ticketId": "CAP-01",
-  "attempt": 1,
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
   "status": "NEEDS_DISPATCH",
-  "generatedAt": "2026-09-06T04:54:31Z",
-  "branch": "agent/satyam",
-  "baseCommit": null,
-  "headCommit": null,
-  "gitStatus": "Example only; no agent has run.",
-  "summary": "Synthetic report demonstrating the return shape, not actual evidence.",
-  "changedFiles": [],
-  "requirements": [
-    "PRD-05"
-  ],
-  "completed": [],
+  "baseCommit": "UNASSIGNED",
+  "headCommit": "UNASSIGNED",
+  "branch": "unassigned",
+  "summary": "Example only. No implementation has started.",
+  "changedPaths": [],
   "tests": [],
-  "evidencePaths": [],
-  "blockers": [
-    {
-      "code": "EXAMPLE_ONLY",
-      "detail": "No dispatch supplied in this synthetic example.",
-      "requiredAction": "Coordinator supplies exact baseline SHA and attempt."
-    }
+  "blockers": [],
+  "contractRequests": [],
+  "remaining": [
+    "Receive dispatch and freeze shared interfaces."
   ],
-  "contractChanges": [],
-  "dependencyRequests": [],
-  "nextAction": "Read actual dispatch before implementation.",
-  "handoff": {
-    "checkpointPath": null,
-    "uncommittedPaths": [],
-    "activeProcesses": [],
-    "resetAt": null
-  }
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Not applicable: example.",
+  "nextAction": "Read START-HERE.md."
 }

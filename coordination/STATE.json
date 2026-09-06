@@ -1,76 +1,36 @@
 {
-  "protocolVersion": "0.1.0",
-  "productState": "PLANNING_BASELINE",
-  "t0": null,
-  "deadline": null,
-  "github": {
-    "created": false,
-    "url": null,
-    "publicationAuthorizedNow": false
-  },
-  "acceptedBaseline": "initial planning commit; resolve with git rev-parse main before dispatch",
-  "agents": [
-    {
-      "id": "aditya",
-      "label": "aditya",
-      "role": "Foundation and control service",
-      "backup": "priyanshu",
-      "branch": "agent/aditya",
-      "worktree": "../wt-aditya",
-      "availability": "UNKNOWN",
-      "activeTicket": null,
-      "attempt": 0,
-      "resetAt": null
+  "schemaVersion": "0.2.0",
+  "phase": "FOUNDATION_READY_NOT_DISPATCHED",
+  "T0": null,
+  "baseline": "planning-v0.2.0; exact commit supplied at launch",
+  "agents": {
+    "aditya": {
+      "status": "NOT_STARTED",
+      "ticket": "FND-01",
+      "machineGroup": "shared-aditya-laptop"
     },
-    {
-      "id": "aditya-jee",
-      "label": "aditya jee",
-      "role": "Local companion and capture",
-      "backup": "satyam",
-      "branch": "agent/aditya-jee",
-      "worktree": "../wt-aditya-jee",
-      "availability": "UNKNOWN",
-      "activeTicket": null,
-      "attempt": 0,
-      "resetAt": null
+    "aditya-jee": {
+      "status": "NOT_STARTED",
+      "ticket": "CMP-01",
+      "machineGroup": "shared-aditya-laptop"
     },
-    {
-      "id": "satyam",
-      "label": "satyam",
-      "role": "Claude Code and Codex adapters",
-      "backup": "aditya-jee",
-      "branch": "agent/satyam",
-      "worktree": "../wt-satyam",
-      "availability": "UNKNOWN",
-      "activeTicket": null,
-      "attempt": 0,
-      "resetAt": null
+    "satyam": {
+      "status": "NOT_STARTED",
+      "ticket": "CAP-01",
+      "machineGroup": "laptop-satyam"
     },
-    {
-      "id": "priyanshu",
-      "label": "priyanshu",
-      "role": "Routing and verification runner",
-      "backup": "aditya",
-      "branch": "agent/priyanshu",
-      "worktree": "../wt-priyanshu",
-      "availability": "UNKNOWN",
-      "activeTicket": null,
-      "attempt": 0,
-      "resetAt": null
+    "priyanshu": {
+      "status": "NOT_STARTED",
+      "ticket": "RUN-01",
+      "machineGroup": "laptop-priyanshu"
     },
-    {
-      "id": "aayush",
-      "label": "aayush",
-      "role": "Dashboard, fixture and acceptance",
-      "backup": "aditya",
-      "branch": "agent/aayush",
-      "worktree": "../wt-aayush",
-      "availability": "UNKNOWN",
-      "activeTicket": null,
-      "attempt": 0,
-      "resetAt": null
+    "aayush": {
+      "status": "NOT_STARTED",
+      "ticket": "CTX-01",
+      "machineGroup": "laptop-aayush"
     }
-  ],
-  "decisions": [],
-  "dispatches": []
+  },
+  "remotePublished": false,
+  "pushAllowed": false,
+  "limits": "Human-reported only; no quota polling or automatic scheduler."
 }

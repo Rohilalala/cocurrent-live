@@ -1,51 +1,16 @@
-# 48-hour delivery plan
+# 48-hour execution plan
 
-## Commitment boundary
-Target a supervised pilot in 48 hours from explicit user T0. This is a plan, not a guarantee that unknown provider capabilities, environment setup or account interruptions will fit the window.
-T0 is currently unset. No wakeup/automation is installed. User supplies progress and usage-limit events in the coordinating conversation.
+T0 starts only when the human kicks off implementation; no timer is running from the planning file date. Five external native agents work in parallel within explicit ownership. The schedule is a target for a narrow pilot, not a guarantee of production readiness. Native limits, unavailable clients and host setup can move gates; preserve correctness instead of hiding omissions.
 
-## Work allocation
-aditya: foundation, contracts, server, DB, authentication, outbox/scheduling, root dependency ownership.
-aditya-jee: capture/companion, CLI, local cache, transport/recovery.
-satyam: native adapter proof, MCP, hooks, safe install and delivery.
-priyanshu: Git assembly, checks/isolation, routing/analysis, current result evidence.
-aayush: synthetic fixture, live dashboard, E2E and acceptance report.
-
-## Timeline and gates
-| Relative window | Work | Gate |
+| Window | Gate / work | Exit |
 |---|---|---|
-| H0–H4 | W0 feasibility and bootstrap in isolated worktrees | G1: contracts freeze + proofs or explicit blocker decision |
-| H4–H12 | W1 first implementations against frozen fixtures | API/source/event happy path; each owner unit/integration tests |
-| H12–H24 | Integrate W1, run first actual live two-session loop | G2: real vertical slice |
-| H24–H36 | W2 recovery, scope/auth checks, native edge cases | G3: critical correctness/security |
-| H36–H44 | Full demo, performance sampling, docs and defects | G4 candidate evidence |
-| H44–H48 | Buffer, rerun changed gates, pilot handoff | Release report and honest limitations |
+| H0–H4 | W0 orientation, native capability proof, shared contract freeze, graph/capture/Git proofs | FND-01 interface freeze and CAP-01 capability decision; all owners agree fixtures. |
+| H4–H14 | W1 graph/context + server approval/intent + companion capture + command adapters + private runner | A vertical slice can define a task and submit two snapshots. |
+| H14–H26 | W1 integration, approved profile and targeted findings | Compatible candidate passes, incompatible different-file candidate fails. |
+| H26–H38 | W2 revision invalidation, reconnect, same-laptop isolation, auth/approval checks | Required negative cases pass with real evidence. |
+| H38–H44 | Windows host deployment, two-native-client demo and five-session measurement | Repeatable demo with exact versions/digests/coverage. |
+| H44–H48 | Fix release-blocking defects, clean install docs, final handoff | Honest acceptance matrix, known limits, tagged reviewed source only if authorized. |
 
-Do not spend the first 24 hours only writing isolated subsystems. Prioritize the first end-to-end event at H12 and real combined execution by H24.
+Do not start all fifteen prompts at once. Each agent receives its W0 initial prompt, returns evidence and waits for an accepted baseline/next dispatch. W0 can include isolated prototypes in owned paths while Aditya freezes interfaces; those prototypes cannot invent production contracts. Native adapter incompatibility is the first risk to resolve because it can invalidate the command-only experience.
 
-## Dependency order
-FND-01 establishes root runtime and contract exports.
-SNAP-00/CAP-01/RUN-00/UX-00 can run independent standard-tool proofs in owned paths while bootstrap proceeds.
-W1 ticket dependencies are machine-readable in coordination/BACKLOG.json.
-Integrate FND before W1. Each agent updates from the accepted foundation SHA via controlled merge.
-W2 requires its own W1 accepted plus the first vertical slice; agents can fix owned failures while waiting but cannot bypass gate evidence.
-
-## Scope cuts in order
-1. Shared preview and ElevenLabs remain deferred.
-2. Deep symbol analysis -> explicit contracts/import-level routing.
-3. Ten sessions -> five verified sessions.
-4. Additional test adapters -> one approved TypeScript fixture profile.
-5. Additional OS -> macOS/Linux pilot only.
-Never cut real saved capture, live native delivery, actual combined checks, auth/path isolation or stale-result honesty while retaining the same product claim.
-If Codex proof fails, request a named Claude-only pilot scope revision; do not silently rebrand a manual context command as automatic live integration.
-
-## Quota interruptions
-Treat accounts' actual limits as external. At each completed ticket and at most 45 minutes of active coding, produce a durable checkpoint. When the user reports a pause, move ticket to PAUSED_LIMIT; preserve WIP; choose available qualified backup and assign only the remaining work from the last verified SHA.
-No account cycling, shared credentials, automated reset consumption or guessed reset time. Resuming original agent needs explicit reassignment to avoid two writers.
-
-## Integration owner
-Coordinator in this conversation reviews reports and issues precise integration prompts. A human executes/authorizes merge operations. For local work, controlled merges/cherry-picks are distinct from GitHub PR auto-merge, which is prohibited.
-No agent assumes another's branch is accepted because it exists. Source evidence is commit-addressed.
-
-## Completion
-All P0 gates pass or the user explicitly approves a narrower named pilot. The final report records remaining work and never calls an unimplemented feature complete.
+If time runs short, remove optional visual/voice work (already out of scope), reduce fixture scope and optimize the single vertical slice. Do not remove the shared-context half, the pre-PR integration half, both native client evidence, stale-result handling or basic runner isolation without the human's explicit scope decision. Report a blocked release instead of a misleading green demo.

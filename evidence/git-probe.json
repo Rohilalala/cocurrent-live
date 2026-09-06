@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-09-06T05:22:13.974020+00:00",
+  "generatedAt": "2026-09-06T07:01:59.402543+00:00",
   "classification": "LOCAL_PRIMITIVE_PROOF_ONLY",
   "gitVersion": "git version 2.50.1 (Apple Git-155)",
   "assertions": {
@@ -17,5 +17,5 @@
     "container isolation",
     "product execution"
   ],
-  "scratchRetained": "/var/folders/qx/jhvb6z4n1p1d_m825g4716440000gn/T/cocurrent-git-proof-2v5fmzv_"
+  "scratchRetained": "/var/folders/qx/jhvb6z4n1p1d_m825g4716440000gn/T/cocurrent-git-proof-rkk8so3w"
 }

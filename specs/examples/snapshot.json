@@ -1,25 +1,20 @@
 {
-  "protocolVersion": "0.1.0",
-  "snapshotId": "snap-aditya-1",
-  "sessionId": "session-aditya",
-  "epochId": "epoch-demo",
-  "revision": 1,
-  "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "sourcePolicyHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "stability": "stable",
-  "capturedAt": "2026-09-06T04:54:31Z",
-  "entries": [
+  "protocolVersion": "0.2.0",
+  "projectId": "example-account",
+  "sessionId": "session.ui",
+  "epochId": "epoch.1",
+  "baseCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sequence": 1,
+  "specRevision": 1,
+  "intentRevision": 1,
+  "manifestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "files": [
     {
-      "path": "apps/web/src/old.ts",
-      "action": "delete"
-    },
-    {
-      "path": "packages/contracts/src/user.ts",
-      "action": "upsert",
-      "blobHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "size": 40,
-      "executable": false
+      "path": "apps/frontend/account.ts",
+      "operation": "upsert",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "size": 128,
+      "mode": "100644"
     }
   ]
 }

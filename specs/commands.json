@@ -1,0 +1,1041 @@
+{
+  "schemaVersion": "0.2.0",
+  "surface": "Logical slash command catalog; see docs/COMMANDS.md for actual client invocation.",
+  "commands": [
+    {
+      "name": "project.create",
+      "mcpTool": "cocurrent_project_create",
+      "role": "member",
+      "effect": "write",
+      "description": "Create project; authenticated creator becomes designated lead. Requires interactive local pairing first.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "canonicalCommand": "/co-current project create"
+    },
+    {
+      "name": "project.join",
+      "mcpTool": "cocurrent_project_join",
+      "role": "member",
+      "effect": "write",
+      "description": "Bind an already paired member device to the selected project; invite redemption occurs in secure local setup.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "canonicalCommand": "/co-current project join"
+    },
+    {
+      "name": "project.inspect",
+      "mcpTool": "cocurrent_project_inspect",
+      "role": "member",
+      "effect": "read",
+      "description": "Read current binding, epoch, lead, capability and setup state.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "canonicalCommand": "/co-current project inspect"
+    },
+    {
+      "name": "project.leave",
+      "mcpTool": "cocurrent_project_leave",
+      "role": "member",
+      "effect": "write",
+      "description": "Pause the local session and clear binding; preserve local source.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "canonicalCommand": "/co-current project leave"
+    },
+    {
+      "name": "project.configure",
+      "mcpTool": "cocurrent_project_configure",
+      "role": "lead",
+      "effect": "interactive",
+      "description": "Review and human-confirm an existing server-side immutable verification profile plus baseline; create a new epoch after validating source availability.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "baselineCommit": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{40,64}$"
+          },
+          "profileId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "expectedConfigurationRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "baselineCommit",
+          "profileId",
+          "expectedConfigurationRevision"
+        ],
+        "additionalProperties": false
+      },
+      "canonicalCommand": "/co-current project configure"
+    },
+    {
+      "name": "spec.prepare",
+      "mcpTool": "cocurrent_spec_prepare",
+      "role": "member",
+      "effect": "read",
+      "description": "Return import schema, template, conversion instructions and current approved revision.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "canonicalCommand": "/co-current spec prepare"
+    },
+    {
+      "name": "spec.validate",
+      "mcpTool": "cocurrent_spec_validate",
+      "role": "member",
+      "effect": "read",
+      "description": "Validate shape, graph semantics and source manifest; no approval or persistence as active context.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposal": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Cocurrent approved specification proposal v0.2",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {
+                "const": "0.2.0"
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "path",
+                    "sha256"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "requirement",
+                        "constraint",
+                        "component",
+                        "contract",
+                        "task",
+                        "acceptance",
+                        "check",
+                        "decision"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sourceRefs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "paths": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": [
+                        "must",
+                        "should",
+                        "could"
+                      ]
+                    },
+                    "verification": {
+                      "type": "string",
+                      "enum": [
+                        "automated",
+                        "manual",
+                        "not_applicable"
+                      ]
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "contractText": {
+                          "type": "string"
+                        },
+                        "checkProfileId": {
+                          "type": "string"
+                        },
+                        "acceptanceText": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "contractText",
+                        "checkProfileId",
+                        "acceptanceText"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "title",
+                    "description",
+                    "sourceRefs",
+                    "paths",
+                    "tags",
+                    "priority",
+                    "verification",
+                    "details"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "implements",
+                        "affects",
+                        "depends_on",
+                        "provides",
+                        "consumes",
+                        "governed_by",
+                        "accepted_by",
+                        "verified_by"
+                      ]
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "rationale": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sourceRefs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "type",
+                    "to",
+                    "rationale",
+                    "sourceRefs"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "retiredIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                },
+                "uniqueItems": true
+              },
+              "openQuestions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "question": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "blocking": {
+                      "type": "boolean"
+                    },
+                    "affectedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "question",
+                    "blocking",
+                    "affectedIds"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "assumptions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "affectedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                      },
+                      "uniqueItems": true
+                    },
+                    "requiresLeadReview": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text",
+                    "affectedIds",
+                    "requiresLeadReview"
+                  ]
+                },
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "projectId",
+              "baseRevision",
+              "sources",
+              "nodes",
+              "edges",
+              "retiredIds",
+              "openQuestions",
+              "assumptions"
+            ]
+          }
+        },
+        "required": [
+          "proposal"
+        ]
+      },
+      "canonicalCommand": "/co-current spec validate"
+    },
+    {
+      "name": "spec.propose",
+      "mcpTool": "cocurrent_spec_propose",
+      "role": "member",
+      "effect": "write",
+      "description": "Store an immutable proposal and readable diff; active revision stays unchanged.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposal": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Cocurrent approved specification proposal v0.2",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "schemaVersion": {
+                "const": "0.2.0"
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "path",
+                    "sha256"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "requirement",
+                        "constraint",
+                        "component",
+                        "contract",
+                        "task",
+                        "acceptance",
+                        "check",
+                        "decision"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sourceRefs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "paths": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    },
+                    "priority": {
+                      "type": "string",
+                      "enum": [
+                        "must",
+                        "should",
+                        "could"
+                      ]
+                    },
+                    "verification": {
+                      "type": "string",
+                      "enum": [
+                        "automated",
+                        "manual",
+                        "not_applicable"
+                      ]
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "contractText": {
+                          "type": "string"
+                        },
+                        "checkProfileId": {
+                          "type": "string"
+                        },
+                        "acceptanceText": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "contractText",
+                        "checkProfileId",
+                        "acceptanceText"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "kind",
+                    "title",
+                    "description",
+                    "sourceRefs",
+                    "paths",
+                    "tags",
+                    "priority",
+                    "verification",
+                    "details"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "implements",
+                        "affects",
+                        "depends_on",
+                        "provides",
+                        "consumes",
+                        "governed_by",
+                        "accepted_by",
+                        "verified_by"
+                      ]
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "rationale": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sourceRefs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "type",
+                    "to",
+                    "rationale",
+                    "sourceRefs"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "retiredIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                },
+                "uniqueItems": true
+              },
+              "openQuestions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "question": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "blocking": {
+                      "type": "boolean"
+                    },
+                    "affectedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "question",
+                    "blocking",
+                    "affectedIds"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "assumptions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "affectedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                      },
+                      "uniqueItems": true
+                    },
+                    "requiresLeadReview": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "text",
+                    "affectedIds",
+                    "requiresLeadReview"
+                  ]
+                },
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "projectId",
+              "baseRevision",
+              "sources",
+              "nodes",
+              "edges",
+              "retiredIds",
+              "openQuestions",
+              "assumptions"
+            ]
+          }
+        },
+        "required": [
+          "proposal"
+        ]
+      },
+      "canonicalCommand": "/co-current spec propose"
+    },
+    {
+      "name": "spec.review",
+      "mcpTool": "cocurrent_spec_review",
+      "role": "lead",
+      "effect": "read",
+      "description": "Show exact proposal digest, changes, unresolved questions and impact.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "required": [
+          "proposalId"
+        ]
+      },
+      "canonicalCommand": "/co-current spec review"
+    },
+    {
+      "name": "spec.approve",
+      "mcpTool": "cocurrent_spec_approve",
+      "role": "lead",
+      "effect": "interactive",
+      "description": "Request native human confirmation tied to immutable proposal; fail closed when unsupported.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "proposalId",
+          "expectedRevision"
+        ]
+      },
+      "canonicalCommand": "/co-current spec approve"
+    },
+    {
+      "name": "spec.reject",
+      "mcpTool": "cocurrent_spec_reject",
+      "role": "lead",
+      "effect": "write",
+      "description": "Reject pending proposal; preserve audit history.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "proposalId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "proposalId",
+          "reason"
+        ]
+      },
+      "canonicalCommand": "/co-current spec reject"
+    },
+    {
+      "name": "tasks.list",
+      "mcpTool": "cocurrent_tasks_list",
+      "role": "member",
+      "effect": "read",
+      "description": "Return bounded task summaries for native intent interpretation.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "canonicalCommand": "/co-current tasks list"
+    },
+    {
+      "name": "tasks.inspect",
+      "mcpTool": "cocurrent_tasks_inspect",
+      "role": "member",
+      "effect": "read",
+      "description": "Read explicit graph records and relationships.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      },
+      "canonicalCommand": "/co-current tasks inspect"
+    },
+    {
+      "name": "define",
+      "mcpTool": "cocurrent_define",
+      "role": "member",
+      "effect": "write",
+      "description": "Validate and bind intent, acquire advisory scope lease, return mandatory context and canStart. Start only when canStart=true.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "$ref": "#/$defs/Intent"
+          }
+        },
+        "required": [
+          "intent"
+        ]
+      },
+      "canonicalCommand": "/co-current define"
+    },
+    {
+      "name": "context",
+      "mcpTool": "cocurrent_context",
+      "role": "member",
+      "effect": "read",
+      "description": "Get current mandatory context, pending relevant events and acknowledgement state.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "knownBundleHash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "knownBundleHash"
+        ]
+      },
+      "canonicalCommand": "/co-current context"
+    },
+    {
+      "name": "status",
+      "mcpTool": "cocurrent_status",
+      "role": "member",
+      "effect": "read",
+      "description": "Read participant freshness, tasks, candidate evidence, coverage, blockers and events.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "canonicalCommand": "/co-current status"
+    },
+    {
+      "name": "change",
+      "mcpTool": "cocurrent_change",
+      "role": "member",
+      "effect": "write",
+      "description": "Amend declared intent; spec edits instead use spec.propose. Recompute context and scope conflicts.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "$ref": "#/$defs/Intent"
+          }
+        },
+        "required": [
+          "intent"
+        ]
+      },
+      "canonicalCommand": "/co-current change"
+    },
+    {
+      "name": "pause",
+      "mcpTool": "cocurrent_pause",
+      "role": "member",
+      "effect": "write",
+      "description": "Pause session; no new candidate inclusion until resumed and fresh snapshot received.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "canonicalCommand": "/co-current pause"
+    },
+    {
+      "name": "resume",
+      "mcpTool": "cocurrent_resume",
+      "role": "member",
+      "effect": "write",
+      "description": "Reconcile source and refresh context before canStart=true.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedSpecRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "expectedSpecRevision"
+        ]
+      },
+      "canonicalCommand": "/co-current resume"
+    },
+    {
+      "name": "handoff",
+      "mcpTool": "cocurrent_handoff",
+      "role": "member",
+      "effect": "write",
+      "description": "Persist task checkpoint and release lease; does not launch another agent or transfer credentials.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "nextTaskIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "summary",
+          "nextTaskIds"
+        ]
+      },
+      "canonicalCommand": "/co-current handoff"
+    },
+    {
+      "name": "finish",
+      "mcpTool": "cocurrent_finish",
+      "role": "member",
+      "effect": "write",
+      "description": "Record agent completion only if candidate matches current inputs and required coverage; human acceptance remains separate.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "candidateId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "required": [
+          "candidateId"
+        ]
+      },
+      "canonicalCommand": "/co-current finish"
+    },
+    {
+      "name": "doctor",
+      "mcpTool": "cocurrent_doctor",
+      "role": "member",
+      "effect": "read",
+      "description": "Report safe capability and connectivity diagnostics with credential redaction.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "canonicalCommand": "/co-current doctor"
+    }
+  ]
+}

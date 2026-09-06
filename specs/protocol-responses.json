@@ -1,0 +1,194 @@
+{
+  "schemaVersion": "0.2.0",
+  "status": "Strict planning schemas supplied; FND-01 generates implementation types and tests parity.",
+  "operations": {
+    "project.create": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_project_create",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "project.join": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_project_join",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "project.inspect": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_project_inspect",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "project.leave": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_project_leave",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "spec.prepare": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_prepare",
+      "requiredData": [
+        "schemaVersion",
+        "activeRevision",
+        "schemaPath",
+        "templatePath",
+        "promptPath"
+      ]
+    },
+    "spec.validate": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_validate",
+      "requiredData": [
+        "valid",
+        "approvable",
+        "proposalHash",
+        "diagnostics"
+      ]
+    },
+    "spec.propose": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_propose",
+      "requiredData": [
+        "proposalId",
+        "proposalHash",
+        "baseRevision",
+        "diff",
+        "diagnostics"
+      ]
+    },
+    "spec.review": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_review",
+      "requiredData": [
+        "proposalId",
+        "proposalHash",
+        "baseRevision",
+        "diff",
+        "graph",
+        "diagnostics"
+      ]
+    },
+    "spec.approve": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_approve",
+      "requiredData": [
+        "proposalId",
+        "approvedHash",
+        "newRevision",
+        "auditId",
+        "eventCursor"
+      ]
+    },
+    "spec.reject": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_spec_reject",
+      "requiredData": [
+        "proposalId",
+        "state",
+        "reason",
+        "eventCursor"
+      ]
+    },
+    "tasks.list": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_tasks_list",
+      "requiredData": [
+        "items",
+        "nextCursor"
+      ]
+    },
+    "tasks.inspect": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_tasks_inspect",
+      "requiredData": [
+        "records",
+        "edges"
+      ]
+    },
+    "define": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_define",
+      "requiredData": [
+        "context",
+        "canStart",
+        "intentRevision",
+        "leaseId",
+        "conflicts"
+      ]
+    },
+    "change": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_change",
+      "requiredData": [
+        "context",
+        "canStart",
+        "intentRevision",
+        "leaseId",
+        "conflicts"
+      ]
+    },
+    "resume": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_resume",
+      "requiredData": [
+        "context",
+        "canStart",
+        "intentRevision",
+        "leaseId",
+        "conflicts"
+      ]
+    },
+    "context": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_context",
+      "requiredData": [
+        "bundle"
+      ]
+    },
+    "status": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_status",
+      "requiredData": [
+        "binding",
+        "taskIds",
+        "candidate",
+        "findings",
+        "participants",
+        "coverage",
+        "eventCursor"
+      ]
+    },
+    "pause": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_pause",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "handoff": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_handoff",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "finish": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_finish",
+      "requiredData": [
+        "binding",
+        "eventCursor"
+      ]
+    },
+    "doctor": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_doctor",
+      "requiredData": [
+        "checks",
+        "eventCursor"
+      ]
+    },
+    "project.configure": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_project_configure",
+      "requiredData": [
+        "epochId",
+        "configurationRevision",
+        "profileId",
+        "profileDigest",
+        "baselineCommit",
+        "eventCursor"
+      ]
+    }
+  }
+}

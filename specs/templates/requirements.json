@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "0.2.0",
+  "projectId": "example-account",
+  "baseRevision": 0,
+  "sources": [
+    {
+      "id": "src-account",
+      "path": "fixtures/sources/account-prd.md",
+      "sha256": "e4589e5dffdb2072a9d70fb0a9756a949fb95d6a5433479a12baabfbef6edd1c"
+    }
+  ],
+  "nodes": [],
+  "edges": [],
+  "retiredIds": [],
+  "openQuestions": [
+    {
+      "id": "q.scope",
+      "question": "Populate nodes and edges from the supplied sources before review.",
+      "blocking": true,
+      "affectedIds": []
+    }
+  ],
+  "assumptions": []
+}

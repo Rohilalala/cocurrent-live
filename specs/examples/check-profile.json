@@ -1,0 +1,27 @@
+{
+  "schemaVersion": "0.2.0",
+  "profileId": "account-integration",
+  "runnerImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "fixtureDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "commands": [
+    {
+      "checkId": "check.email",
+      "executable": "pnpm",
+      "argv": [
+        "test:integration"
+      ],
+      "cwd": ".",
+      "acceptanceIds": [
+        "ac.email"
+      ]
+    }
+  ],
+  "limits": {
+    "timeoutSeconds": 120,
+    "memoryMiB": 2048,
+    "cpus": 2,
+    "pids": 256,
+    "maxLogBytes": 2097152,
+    "network": "none"
+  }
+}

@@ -1,35 +1,13 @@
 # Cocurrent Live
 
-Live coordination and combined verification for people using their own Claude Code and Codex sessions.
+Cocurrent gives human-operated coding agents approved shared context before execution and verifies their combined saved work during execution. It uses the user's existing Claude Code or Codex CLI session for reasoning. The coordination service does not call a model.
 
-**Status: planning baseline. Product implementation has not started.** No GitHub repository or remote has been created. This directory is a local Git repository containing the build specification, contracts, work allocation and agent prompts.
+**This is the v0.2 planning foundation, not an implemented or verified product.** Start at [START-HERE.md](START-HERE.md). The earlier planning baseline is superseded by this version wherever requirements differ. No GitHub repository is created or updated by this handoff.
 
-Start with [START-HERE](START-HERE.md). The user transports prompts and final reports between the five agents and the coordinating conversation.
+The first pilot is a command-driven plugin/skills + MCP setup, a local file-watching companion, and a shared coordination/verification service. There is no required dashboard. Shared context and early integration are equally necessary for the pilot.
 
-## The product
-When one teammate changes a shared interface, affected teammates see it while their agents are still coding. Their agents receive relevant context at supported checkpoints. An isolated runner assembles their saved changes and checks the combination without waiting for a commit or PR.
+Available now: detailed PRD, system design, requirements import schema and sample, command/API contracts, reference graph simulation, acceptance plan, deployment design, five role-specific initial prompts, later-wave prompts, ownership and durable memory templates. Runtime packages are intentionally scaffolds until the implementation dispatch.
 
-## Build target
-A 48-hour supervised pilot, starting at a user-declared T0. Five unique agent labels: aditya, aditya jee, satyam, priyanshu, aayush. The second mention of satyam is treated as a duplicate, not a sixth agent.
+Run `python3 scripts/validate_pack.py` and `python3 scripts/simulate_graph.py` from this directory. See [evidence/STATUS.md](evidence/STATUS.md) for exactly what has and has not been verified.
 
-## Reading map
-- [PRD](docs/PRD.md): outcomes, scope and acceptance requirements.
-- [System design](docs/SYSTEM-DESIGN.md): architecture and invariants.
-- [Contracts](docs/CONTRACTS.md): canonical API, events and internal interfaces.
-- [Delivery plan](docs/DELIVERY-48H.md): gates and dependencies.
-- [Source audit](docs/SOURCE-AUDIT.md): verified facts, corrections and open proofs.
-- [Coordination protocol](coordination/PROTOCOL.md): dispatch, reports and quota interruptions.
-- [Evidence status](evidence/STATUS.md): what has actually been checked.
-
-## Available now
-Run python3 scripts/validate_pack.py from this directory.
-Run python3 scripts/probe_git.py to reproduce the bounded local Git proof.
-Product commands in [Engineering](docs/ENGINEERING.md) are implementation targets until FND-01 completes.
-
-Independent schema validation: install jsonschema==4.26.0 and rfc3339-validator==0.1.4 into a temporary environment, then run python3 scripts/validate_schemas.py. An optional --dependency-dir points to a task-local installation. No network is used while checks execute. See evidence/schema-validation.json for the preparation result.
-
-## Publication
-No remote is configured. Do not upload source or create GitHub resources yet. A later public release needs an explicit publication instruction and the [publication checklist](docs/OPERATIONS.md).
-
-## License
-No open-source license is selected yet. Do not claim this is open source merely because a future repository may be public.
+For a concrete example of the complete product loop, read [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md). Secure setup and verification configuration are specified in [docs/BOOTSTRAP.md](docs/BOOTSTRAP.md).

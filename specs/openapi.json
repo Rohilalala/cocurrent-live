@@ -1,47 +1,957 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Cocurrent Live pilot API",
-    "version": "0.1.0",
-    "description": "Design contract. No API implementation is present in the planning baseline."
+    "title": "Cocurrent Live coordination API",
+    "version": "0.2.0",
+    "description": "Planning contract v0.2 with strict per-operation request/response variants. Implementation and client behavior remain acceptance gates."
   },
-  "servers": [
+  "security": [
     {
-      "url": "http://127.0.0.1:4310",
-      "description": "Loopback development target only"
+      "deviceBearer": []
     }
   ],
   "components": {
     "securitySchemes": {
-      "projectBearer": {
+      "deviceBearer": {
         "type": "http",
         "scheme": "bearer"
       }
     }
   },
   "paths": {
-    "/health": {
+    "/v1/operations/project.create": {
+      "post": {
+        "operationId": "cocurrent_project_create",
+        "summary": "Create project; authenticated creator becomes designated lead. Requires interactive local pairing first.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_project_create"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for project.create. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_project_create"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/project.join": {
+      "post": {
+        "operationId": "cocurrent_project_join",
+        "summary": "Bind an already paired member device to the selected project; invite redemption occurs in secure local setup.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_project_join"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for project.join. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_project_join"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/project.inspect": {
+      "post": {
+        "operationId": "cocurrent_project_inspect",
+        "summary": "Read current binding, epoch, lead, capability and setup state.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_project_inspect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for project.inspect. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_project_inspect"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/project.leave": {
+      "post": {
+        "operationId": "cocurrent_project_leave",
+        "summary": "Pause the local session and clear binding; preserve local source.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_project_leave"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for project.leave. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_project_leave"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.prepare": {
+      "post": {
+        "operationId": "cocurrent_spec_prepare",
+        "summary": "Return import schema, template, conversion instructions and current approved revision.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_prepare"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.prepare. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_prepare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.validate": {
+      "post": {
+        "operationId": "cocurrent_spec_validate",
+        "summary": "Validate shape, graph semantics and source manifest; no approval or persistence as active context.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_validate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.validate. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_validate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.propose": {
+      "post": {
+        "operationId": "cocurrent_spec_propose",
+        "summary": "Store an immutable proposal and readable diff; active revision stays unchanged.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_propose"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.propose. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_propose"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.review": {
+      "post": {
+        "operationId": "cocurrent_spec_review",
+        "summary": "Show exact proposal digest, changes, unresolved questions and impact.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_review"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.review. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_review"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.approve": {
+      "post": {
+        "operationId": "cocurrent_spec_approve",
+        "summary": "Request native human confirmation tied to immutable proposal; fail closed when unsupported.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_approve"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.approve. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_approve"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/spec.reject": {
+      "post": {
+        "operationId": "cocurrent_spec_reject",
+        "summary": "Reject pending proposal; preserve audit history.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_spec_reject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for spec.reject. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_spec_reject"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/tasks.list": {
+      "post": {
+        "operationId": "cocurrent_tasks_list",
+        "summary": "Return bounded task summaries for native intent interpretation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_tasks_list"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for tasks.list. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_tasks_list"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/tasks.inspect": {
+      "post": {
+        "operationId": "cocurrent_tasks_inspect",
+        "summary": "Read explicit graph records and relationships.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_tasks_inspect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for tasks.inspect. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_tasks_inspect"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/define": {
+      "post": {
+        "operationId": "cocurrent_define",
+        "summary": "Validate and bind intent, acquire advisory scope lease, return mandatory context and canStart. Start only when canStart=true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_define"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for define. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_define"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/context": {
+      "post": {
+        "operationId": "cocurrent_context",
+        "summary": "Get current mandatory context, pending relevant events and acknowledgement state.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_context"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for context. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_context"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/status": {
+      "post": {
+        "operationId": "cocurrent_status",
+        "summary": "Read participant freshness, tasks, candidate evidence, coverage, blockers and events.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_status"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for status. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_status"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/change": {
+      "post": {
+        "operationId": "cocurrent_change",
+        "summary": "Amend declared intent; spec edits instead use spec.propose. Recompute context and scope conflicts.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_change"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for change. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_change"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/pause": {
+      "post": {
+        "operationId": "cocurrent_pause",
+        "summary": "Pause session; no new candidate inclusion until resumed and fresh snapshot received.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_pause"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for pause. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_pause"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/resume": {
+      "post": {
+        "operationId": "cocurrent_resume",
+        "summary": "Reconcile source and refresh context before canStart=true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_resume"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for resume. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_resume"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/handoff": {
+      "post": {
+        "operationId": "cocurrent_handoff",
+        "summary": "Persist task checkpoint and release lease; does not launch another agent or transfer credentials.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_handoff"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for handoff. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_handoff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/finish": {
+      "post": {
+        "operationId": "cocurrent_finish",
+        "summary": "Record agent completion only if candidate matches current inputs and required coverage; human acceptance remains separate.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_finish"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for finish. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_finish"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/operations/doctor": {
+      "post": {
+        "operationId": "cocurrent_doctor",
+        "summary": "Report safe capability and connectivity diagnostics with credential redaction.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_doctor"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for doctor. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_doctor"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          }
+        }
+      }
+    },
+    "/v1/events": {
       "get": {
-        "operationId": "get_health",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Health"
-                }
-              }
+        "operationId": "readEvents",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           },
-          "default": {
-            "description": "Error per documented HTTP status",
+          {
+            "name": "projectId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project-scoped paginated events; SSE when accepted; cursor replay with reset on retention gap.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
+                  "$ref": "./protocol.schema.json#/$defs/EventPage"
                 }
               }
             }
@@ -49,327 +959,43 @@
         }
       }
     },
-    "/v1/projects/{projectId}/sessions": {
+    "/v1/snapshots": {
       "post": {
-        "operationId": "post_v1_projects_projectId_sessions",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "201": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/SessionView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
+        "operationId": "submitSnapshot",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "./protocol.schema.json#/$defs/SessionCreate"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/sessions/{sessionId}/intent": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_sessions_sessionId_intent",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "sessionId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
+                "$ref": "./protocol.schema.json#/$defs/Snapshot"
               }
             }
           }
         },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/IntentRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/sessions/{sessionId}/heartbeat": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_sessions_sessionId_heartbeat",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "sessionId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
         "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
+          "202": {
+            "description": "Accepted after all blobs verified; monotonic sequence persisted."
           },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": false
-              }
-            }
+          "409": {
+            "description": "Epoch/sequence/hash mismatch"
           }
         }
       }
     },
-    "/v1/projects/{projectId}/sessions/{sessionId}/delivery": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_sessions_sessionId_delivery",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "sessionId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/DeliveryRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/blobs/{hash}": {
+    "/v1/blobs/{sha256}": {
       "put": {
-        "operationId": "put_v1_projects_projectId_blobs_hash",
+        "operationId": "uploadBlob",
         "parameters": [
           {
-            "name": "projectId",
+            "name": "sha256",
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "hash",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           }
         ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
         "requestBody": {
           "required": true,
           "content": {
@@ -380,763 +1006,79 @@
               }
             }
           }
-        }
-      },
-      "get": {
-        "operationId": "get_v1_projects_projectId_blobs_hash",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "hash",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
+        },
         "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
+          "201": {
+            "description": "Project-scoped blob stored after digest and bounds checks."
           },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
+          "413": {
+            "description": "Size limit exceeded"
           }
         }
       }
     },
-    "/v1/projects/{projectId}/snapshots": {
+    "/v1/operations/project.configure": {
       "post": {
-        "operationId": "post_v1_projects_projectId_snapshots",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/SnapshotAccepted"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
+        "operationId": "cocurrent_project_configure",
+        "summary": "Review and human-confirm an existing server-side immutable verification profile plus baseline; create a new epoch after validating source availability.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "./protocol.schema.json#/$defs/Snapshot"
+                "$ref": "./protocol.schema.json#/$defs/Input_project_configure"
               }
             }
           }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/snapshots/{snapshotId}": {
-      "get": {
-        "operationId": "get_v1_projects_projectId_snapshots_snapshotId",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "snapshotId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
+        },
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "Strict typed result for project.inspect. See docs/CONTRACTS.md for semantics.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Snapshot"
+                  "$ref": "./protocol.schema.json#/$defs/Result_project_configure"
                 }
               }
             }
           },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
+          "400": {
+            "description": "Malformed JSON or request"
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
           }
         }
       }
     },
-    "/v1/projects/{projectId}/state": {
-      "get": {
-        "operationId": "get_v1_projects_projectId_state",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/StateView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/events": {
-      "get": {
-        "operationId": "get_v1_projects_projectId_events",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "$ref": "./protocol.schema.json#/$defs/Cursor"
-            }
-          },
-          {
-            "name": "Last-Event-ID",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "$ref": "./protocol.schema.json#/$defs/Cursor"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "Each data frame is EventEnvelope; id is seq; see CONTRACTS."
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/sessions/{sessionId}/context": {
-      "get": {
-        "operationId": "get_v1_projects_projectId_sessions_sessionId_context",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "sessionId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/ContextView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/contracts/{contractId}/proposals": {
+    "/v1/sessions/heartbeat": {
       "post": {
-        "operationId": "post_v1_projects_projectId_contracts_contractId_proposals",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "contractId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
+        "operationId": "sessionHeartbeat",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "./protocol.schema.json#/$defs/ProposalRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/contracts/{contractId}/decisions": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_contracts_contractId_decisions",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "contractId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
+                "$ref": "./protocol.schema.json#/$defs/Heartbeat"
               }
             }
           }
         },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/DecisionRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/groups/{groupId}": {
-      "put": {
-        "operationId": "put_v1_projects_projectId_groups_groupId",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "groupId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
         "responses": {
           "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/GroupView"
-                }
-              }
-            }
+            "description": "Session lease refreshed for authenticated owner; current revisions returned."
           },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/GroupUpdate"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/candidates/{candidateId}": {
-      "get": {
-        "operationId": "get_v1_projects_projectId_candidates_candidateId",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "candidateId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/CandidateView"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/runner/claim": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_runner_claim",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/ClaimResponse"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/ClaimRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/runner/renew": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_runner_renew",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/LeaseRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/projects/{projectId}/runner/complete": {
-      "post": {
-        "operationId": "post_v1_projects_projectId_runner_complete",
-        "parameters": [
-          {
-            "name": "projectId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          }
-        ],
-        "security": [
-          {
-            "projectBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Ack"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error per documented HTTP status",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "./protocol.schema.json#/$defs/Error"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "./protocol.schema.json#/$defs/CompleteRequest"
-              }
-            }
+          "403": {
+            "description": "Not session owner"
           }
         }
       }

@@ -1,36 +1,22 @@
-# Repository ownership and implementation boundaries
+# Repository ownership and reading map
 
-| Area | Owner | Inputs | Outputs |
-|---|---|---|---|
-| apps/server | aditya | validated HTTP requests, worker results | scoped state/events/jobs |
-| apps/companion | aditya-jee | enrolled saved files, server state/events | snapshots, local context, native IPC |
-| packages/adapters | satyam | native hook input, companion responses | provider output and MCP tools |
-| packages/analysis | priyanshu | snapshot changes, declared contracts/subscriptions | targeted issues and coverage |
-| apps/runner | priyanshu | candidate input, approved profile, blobs | immutable check evidence |
-| apps/web | aayush | state/events and human actions | live views, lead decisions |
-| fixtures | aayush | DEMO specification | synthetic repeatable acceptance repository |
-| packages/contracts | aditya | specs schemas and accepted changes | runtime validators and browser-safe types |
-| infra | aditya | deployment/run constraints | local development setup, approved profiles |
-| docs/specs/root config | coordinator + aditya | accepted decisions | versioned shared contracts |
-| coordination/reports | individual report author | actual progress | immutable attempt report |
+| Path | Purpose | Implementation owner |
+|---|---|---|
+| README, START-HERE, root AGENTS/CLAUDE | Entry, authority and shared workflow | Coordinator |
+| docs/ | Product/system/operations decisions and evidence requirements | Coordinator; Aditya owns ENGINEERING/BOOTSTRAP/OPERATIONS updates within dispatch; others propose corrections |
+| specs/, packages/contracts/ | Wire schemas, command catalog, generated shared types | Aditya |
+| root manifests/lockfiles/config | Toolchain and dependencies | Aditya |
+| apps/server/, infra/ | API/DB/migrations/outbox/jobs/deployment | Aditya |
+| apps/companion/ | Per-worktree watcher/capture/cache/IPC | Aditya Jee |
+| packages/adapters/ | Native plugin/skills/hooks/MCP bridge | Satyam |
+| apps/runner/, packages/analysis/ | Private assembly/check execution/findings | Priyanshu |
+| packages/context/, fixtures/ | Graph/context/import logic and approved demo fixtures | Aayush |
+| apps/web/ | Deferred placeholder; no v1 implementation ticket | None |
+| prompts/, skills/ | Build prompts, PM conversion and reusable workflows | Coordinator |
+| coordination/STATE/BACKLOG/dispatches | Assignment and integration baseline | Coordinator |
+| coordination/agents/<id>/, reports/<id>/ | Agent's durable memory and evidence handoff | Named agent only |
+| scripts/, evidence/ | Planning validation and accepted evidence | Coordinator; agents attach proposed evidence in own reports |
 
-All package manifests are centrally owned even when inside another agent's package. Source ownership does not authorize dependency edits.
+New dependencies: send package, exact version/rationale and importing module to Aditya. Shared interface changes: use CONTRACT-CHANGE template. Do not edit another owner's package because a mock is easier to change than an agreed boundary. Agents can create tests within their own package; cross-package acceptance fixture changes are coordinated with Aayush and Priyanshu.
 
-The current directories contain AGENTS.md guides only. Executable product sources are assigned to the agents. Shared runtime contracts are a real implementation ticket, not assumed existing code.
-
-## Internal analysis contract
-AnalysisInput contains previous: Snapshot or null, next: Snapshot, contracts: list of {contractId, path, baselineBlobHash}, subscriptions: list of {taskId, sessionId, contractIds}, graph: DependencyGraph or null.
-DependencyGraph is {revision, edges: [{fromPath, toPath}], unresolvedPaths}. Edges mean fromPath imports/consumes toPath. Paths are source-relative. The router traverses reverse edges; union previous/new graphs when available.
-Compare effective old/new contract hashes by overlay lookup falling back to baselineBlobHash. Absence from a full overlay can mean “back to baseline,” not “deleted.” Explicit delete is a distinct entry.
-AnalysisResult is {issues: IssueDraft[], coverage: complete|incomplete|unknown}. IssueDraft has issueKey, kind, summary, affectedTaskIds, sourceSnapshotIds, paths, contractId and candidateId, using the corresponding IssueView field types. Backend upsert maps issueKey to persisted IssueView.issueId, revision and state. P0 graph may be null; explicit subscriptions still route changes. Pure analysis never fabricates persistence IDs or revision fields.
-aditya and priyanshu freeze concrete exported types in FND-01; this paragraph defines semantics they may not change silently.
-
-## Service boundaries
-CaptureService returns a complete validated manifest and immutable byte blobs. Transport does not recapture source while uploading.
-Adapter never reads remote files directly; it asks local Inbox.
-Runner obtains enrolled base from its operator configuration, not a URL/path in user source.
-UI never computes authoritative candidate freshness from arrival time.
-Backend computes permissions, event ordering and current projections, not the agent.
-
-## Runtime schema gap handling
-JSON Schema covers public wire shapes. FND-01 generates validated types and implements semantic predicates named in CONTRACTS. If a required internal type is missing, the owner adds it centrally before dependent source imports it; another package must not invent a subtly different local shape.
+The runtime folders begin with guidance only. Root runtime manifests and commands become real in FND-01. This avoids fake install/build claims. `specs/examples` values are illustrations, while `fixtures/sources` provides the reproducible planning graph input. Product acceptance fixtures will add real executable TS code under fixtures during CTX-02.

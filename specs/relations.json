@@ -1,0 +1,79 @@
+{
+  "version": "0.2.0",
+  "relations": {
+    "implements": {
+      "from": [
+        "task"
+      ],
+      "to": [
+        "requirement"
+      ]
+    },
+    "affects": {
+      "from": [
+        "task",
+        "requirement"
+      ],
+      "to": [
+        "component"
+      ]
+    },
+    "depends_on": {
+      "from": [
+        "task"
+      ],
+      "to": [
+        "task"
+      ]
+    },
+    "provides": {
+      "from": [
+        "component"
+      ],
+      "to": [
+        "contract"
+      ]
+    },
+    "consumes": {
+      "from": [
+        "component"
+      ],
+      "to": [
+        "contract"
+      ]
+    },
+    "governed_by": {
+      "from": [
+        "task",
+        "requirement",
+        "component",
+        "contract"
+      ],
+      "to": [
+        "constraint",
+        "decision"
+      ]
+    },
+    "accepted_by": {
+      "from": [
+        "requirement"
+      ],
+      "to": [
+        "acceptance"
+      ]
+    },
+    "verified_by": {
+      "from": [
+        "acceptance"
+      ],
+      "to": [
+        "check"
+      ]
+    }
+  },
+  "acyclicRelations": [
+    "depends_on"
+  ],
+  "direction": "from -> to",
+  "notes": "depends_on is task ordering only; consumes does not block frontend work against an approved contract."
+}

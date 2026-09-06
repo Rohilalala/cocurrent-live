@@ -1,11 +1,10 @@
 {
-  "protocolVersion": "0.1.0",
-  "projectId": "project-demo",
-  "seq": "12",
-  "type": "snapshot_accepted",
-  "occurredAt": "2026-09-06T04:54:31Z",
-  "refs": {
-    "sessionId": "session-aditya",
-    "snapshotId": "snap-aditya-1"
-  }
+  "protocolVersion": "0.2.0",
+  "projectId": "example-account",
+  "sequence": 1,
+  "type": "spec.approved",
+  "subjectId": "proposal.1",
+  "revision": 1,
+  "createdAt": "2026-09-06T00:00:00Z",
+  "summary": "Illustrative approval event; not execution evidence."
 }

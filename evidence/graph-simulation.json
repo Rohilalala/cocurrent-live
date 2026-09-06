@@ -1,0 +1,97 @@
+{
+  "scope": "PLANNING_REFERENCE_ONLY",
+  "positiveAssertions": 7,
+  "negativeCases": [
+    {
+      "case": "duplicate node",
+      "expectedDiagnostic": "DUPLICATE_ID",
+      "passed": true
+    },
+    {
+      "case": "dangling edge",
+      "expectedDiagnostic": "DANGLING_EDGE",
+      "passed": true
+    },
+    {
+      "case": "wrong edge kind",
+      "expectedDiagnostic": "EDGE_KIND",
+      "passed": true
+    },
+    {
+      "case": "missing provider",
+      "expectedDiagnostic": "MISSING_PROVIDER",
+      "passed": true
+    },
+    {
+      "case": "missing acceptance",
+      "expectedDiagnostic": "MISSING_ACCEPTANCE",
+      "passed": true
+    },
+    {
+      "case": "missing automated check",
+      "expectedDiagnostic": "MISSING_CHECK",
+      "passed": true
+    },
+    {
+      "case": "unsafe path",
+      "expectedDiagnostic": "UNSAFE_PATH",
+      "passed": true
+    },
+    {
+      "case": "backslash path",
+      "expectedDiagnostic": "UNSAFE_PATH",
+      "passed": true
+    },
+    {
+      "case": "NUL path",
+      "expectedDiagnostic": "UNSAFE_PATH",
+      "passed": true
+    },
+    {
+      "case": "source mismatch",
+      "expectedDiagnostic": "SOURCE_HASH_MISMATCH",
+      "passed": true
+    },
+    {
+      "case": "blocking question",
+      "expectedDiagnostic": "BLOCKING_QUESTION",
+      "passed": true
+    },
+    {
+      "case": "task ordering cycle",
+      "expectedDiagnostic": "TASK_CYCLE",
+      "passed": true
+    }
+  ],
+  "frontendMandatoryIds": [
+    "ac.email",
+    "check.email",
+    "cmp.ui",
+    "con.lead",
+    "ctr.email",
+    "req.email",
+    "task.ui"
+  ],
+  "backendMandatoryIds": [
+    "ac.email",
+    "check.email",
+    "cmp.api",
+    "con.lead",
+    "ctr.email",
+    "req.email",
+    "task.api"
+  ],
+  "contractChangeImpacts": [
+    "task.api",
+    "task.ui"
+  ],
+  "notProven": [
+    "runtime engine",
+    "native context delivery",
+    "approval",
+    "distributed verification"
+  ],
+  "generatedAt": "2026-09-06T07:03:03.980925+00:00",
+  "command": "python3.14 scripts/simulate_graph.py",
+  "exitCode": 0
+}

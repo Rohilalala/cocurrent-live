@@ -1,20 +1,17 @@
-# Dispatch template
-Fill every field before sending a staged prompt.
+# Dispatch template — coordinator fills before execution
 
-- agentId:
-- ticketId:
-- attempt:
-- baseCommit: exact 40-character commit SHA
-- branch:
-- worktree or clone:
-- accepted dependency commits:
-- allowed paths:
-- shared contract version: 0.1.0
-- user constraints / decision IDs:
-- timebox and checkpoint deadline:
-- acceptance / required T-IDs:
-- report path:
-- artifact transfer method:
-- forbidden changes:
+- Agent / ticket / wave:
+- Exact accepted base commit:
+- Branch/worktree identity:
+- Accepted dependency tickets and evidence:
+- Editable implementation paths:
+- Explicit ownership exceptions (none by default):
+- Concrete behavior / acceptance gates:
+- Required commands and prerequisite setup:
+- Known limitations / decisions:
+- Source transport method:
+- pushAllowed: false (change only with explicit human authorization)
+- Human-supplied limit/reset information, if any:
+- Next return format: specs/agent-report.schema.json
 
-Paste the full agent-wave prompt below this filled dispatch. No assumed acceptance from previous chats.
+No unset field is permission to guess a remote, baseline or interface. W0 first prompts already define their bounded ticket; this template controls later dispatch and any changed ownership.

@@ -1,70 +1,34 @@
-# Engineering implementation contract
+# Engineering workflow and executable commands
 
-## Current state
-This planning baseline has no product package.json, dependencies, application binaries, database migrations or passing product tests. The Python planning validators and Git proof are available now. FND-01 creates the executable workspace. Do not claim planned commands already work.
-
-## Target toolchain
-Node 24 LTS, pnpm 10, TypeScript strict ESM, Vitest for logic/integration tests, Playwright for the dashboard, PostgreSQL 17, Fastify, pg-boss, SQLite, official MCP TypeScript SDK, React/Vite, Chokidar.
-FND-01 resolves compatible exact patch versions from official package metadata, records them in evidence/toolchain.json, commits one pnpm-lock.yaml and pins the CI/runner image digest. No independent lockfiles. Other owners send dependency requests to aditya.
-Node 26.3.0 is installed on the planning machine; this observation does not validate Node 24 runtime behavior. Do not change the machine default to satisfy the plan.
-
-## Package map
-apps/server -> @cocurrent/server
-apps/companion -> @cocurrent/companion
-apps/runner -> @cocurrent/runner
-apps/web -> @cocurrent/web
-packages/contracts -> @cocurrent/contracts
-packages/adapters -> @cocurrent/adapters
-packages/analysis -> @cocurrent/analysis
-Root workspace includes all seven packages and fixtures.
-aditya owns all package.json files, tsconfig root, lint config, pnpm workspace/lock and migrations. Package source ownership stays with the assigned agent.
-
-## Required commands after FND-01
+## Available in this planning foundation
 From repository root:
-- pnpm install --frozen-lockfile
-- pnpm lint
-- pnpm typecheck
-- pnpm test:unit
-- pnpm test:integration
-- pnpm test:e2e
-- pnpm build
-- pnpm dev:server
-- pnpm dev:web
-- pnpm dev:companion
-- pnpm dev:runner
-- pnpm demo:setup
-- pnpm demo:verify
-- pnpm ccl --help
-- pnpm --filter @cocurrent/server admin:init
-Available now:
-- python3 scripts/validate_pack.py
-- python3 scripts/probe_git.py
-- git diff --check
+```sh
+python3 scripts/validate_pack.py
+python3 scripts/simulate_graph.py
+git diff --check
+```
+Full JSON Schema validation requires a local virtual environment:
+```sh
+python3 -m venv .venv-planning
+.venv-planning/bin/python -m pip install -r requirements-planning.txt
+.venv-planning/bin/python scripts/validate_schemas.py
+```
+Installing dependencies uses the network; tests themselves are offline. Do not share this virtual environment between worktrees. The Git primitive probe runs only synthetic local source and reports its evidence separately: `python3 scripts/probe_git.py`. It is not a product end-to-end test.
 
-Root scripts must fail on zero discovered test files for required suites. No blanket --passWithNoTests. A package without tests is marked incomplete until its assigned work adds them. Integration/E2E are explicit network-capable local tests; unit tests have network blocked.
+## FND-01 bootstrap deliverables
+Aditya creates the pnpm workspace, exact Node/package-manager version files, root manifests/lockfile, packages/contracts generation, baseline tsconfig, formatting/lint configuration, isolated test configuration and migration harness. Publish a root README with the exact successful bootstrap commands and update this document with actual package names. All five owners review narrow interfaces before W1. Do not let four agents concurrently edit the lockfile to bootstrap their own conflicting versions.
 
-## Proposed CLI surface to implement
-pnpm ccl doctor: safe versions/capability report; never dump native provider config.
-pnpm ccl join --project project-demo --task task-web --workspace /absolute/enrolled/path: validate binding and start observation.
-pnpm ccl status: local freshness and latest snapshot.
-pnpm ccl sync: retry pending synchronization.
-pnpm ccl adapter install --provider claude-code --dry-run: display owned project-local changes.
-pnpm ccl adapter install --provider codex --dry-run: separate provider integration.
-pnpm ccl adapter uninstall --provider claude-code: restore only owned entries after explicit invocation.
-pnpm ccl checkpoint: write current non-secret diagnostic snapshot.
-admin:init reads reviewed local operator configuration from .cocurrent-local/operator.json and provisions project/tasks/epoch/contracts/group. Secrets are generated into a private 0600 credential file, never stdout; print only its path. Development source examples contain no credentials.
+Required scripts after bootstrap: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:contracts`, `pnpm test:integration`, `pnpm build`. tests must be offline by default; real Docker/native-host integration tests opt in explicitly and report prerequisite absence as not_run. A mock native host cannot satisfy client compatibility. Changes to command names require contract review and prompt/doc updates.
 
-## Development defaults
-API 127.0.0.1:4310, web 127.0.0.1:4311, Unix socket per local runtime root. Explicit port collision errors; never kill unrelated processes.
-Postgres local container is started explicitly by operator; each worktree's integration tests use a unique DB/schema and port where necessary.
-Runtime paths: .cocurrent-local/ excluded from Git; within it snapshots/, logs/, state.sqlite and tmp/. Never stage runtime directories.
-Logs use JSON with project/session/candidate IDs and durations; no code bodies, token values or environment dumps.
+## Implementation standards
+Use strict TypeScript and ESM. Parse unknown external input at boundaries using shared runtime schemas; do not silence errors with any or casts. Keep deterministic context/analysis functions independent of I/O. Use parameterized SQL and explicit transactions; argv subprocess execution with timeouts; injected clocks for meaningful expiry tests; bounded output and cancellation. Log correlation IDs instead of raw payloads.
 
-## Engineering rules
-Validate unknown inputs at each trust boundary; generated static types do not replace runtime checks. Keep browser types separate from Node modules. Use argument arrays with shell:false for subprocess execution. Bound process output and terminate the whole job container on timeout.
-Use dependency injection only where needed for clock/storage/process test seams. Avoid a generic orchestration framework.
-Each agent owns tests for its behavior. aayush owns the cross-component integration scenario, not all quality.
-Do not modify an acceptance test merely to make implementation pass; request a contract change if the test is wrong.
+Tests target observable invariants: stale results never become current, replay is idempotent, graph dependencies are complete, user Git state remains untouched, and unauthorized operations fail. Avoid tests that simply mirror private function implementation. Never leave fake success behavior on the production path. Document each not-yet-integrated boundary and return a real error until its owner lands.
 
-## Product build sequence
-FND-01 freezes contracts/tooling. W0 proofs operate in isolated assigned folders and can run with minimal standard tooling. W1 code consumes accepted interfaces. Integration follows accepted SHAs, not branch names that can move. W2 validates and hardens actual composition.
+## Shared-laptop discipline
+Each worktree has its own node_modules, .env, build output, logs and local state. pnpm's content-addressed cache may be shared through normal package-manager behavior; do not symlink writable package node_modules across worktrees. Git worktrees share repository objects and refs, so branch names must differ. Avoid concurrent maintenance/rebase/reset commands against the shared clone. Each agent may commit only its own branch and must not alter the other's worktree.
+
+## Review definition
+A ticket is ready for review when assigned behavior exists, tests show the required invariants, changed paths match ownership, schemas remain compatible, no secrets/generated runtime data are tracked, memory is current and an exact source commit is available. READY_FOR_REVIEW does not mean integrated, released, human accepted or production tested. See coordination/PROTOCOL.md.
+
+Planning dependency portability: install requirements with the same Python interpreter that runs the validator. Reusing a dependency directory built for a different Python ABI can fail on compiled dependencies even when jsonschema is present. The --dependency-dir option is for compatible preinstalled dependencies only.

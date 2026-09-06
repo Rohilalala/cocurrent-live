@@ -1,37 +1,19 @@
-# Live integration proof scenario
+# Mandatory end-to-end demonstration
 
-## Purpose
-Demonstrate a live issue that appears before commit or PR, reaches an affected agent, and clears only after the exact combination passes.
+## Scenario
+Use the small account-email fixture, one frontend task and one backend task, from an approved specification. No real customer credentials. One native session uses Claude Code and another Codex CLI, each in its own worktree; repeat on separate laptops. The remaining three sessions are a capacity extension, not a replacement for the two-client proof.
 
-## Synthetic repository
-aayush creates a small pnpm TypeScript ESM fixture with shared types, backend implementation, frontend consumer and executable assertions. Include an optional compatibility field in a shared type so a producer/consumer behavior mismatch can compile individually.
-Use a synthetic User contract with optional displayName and name during transition. Baseline backend returns both fields; baseline frontend uses name with displayName fallback.
-Producer task changes backend to return only displayName. On baseline frontend, individual tests pass.
-Consumer task changes frontend to read only name. On baseline backend, individual tests pass.
-Combined producer+consumer yields undefined display text and the fixed acceptance test fails.
-The same fixed tests and environment run against baseline, individual and combined trees. Do not change acceptance tests to manufacture the desired result.
+1. Lead runs spec prepare and uses PM-CONVERT with the fixture PRD. Validate the resulting JSON, show its connected contract graph as text, review and approve its digest. Capture approved revision 1.
+2. Frontend human invokes define for the email form. The native agent maps task.ui, receives ctr.email plus acceptance/constraints, and starts without a redundant start confirmation. Backend does the same for task.api. Show both declared scopes.
+3. Save disjoint compatible changes in both worktrees before any commit or PR. Show source sequences, assembled candidate, executed checks and exact covered acceptance. This establishes live integration.
+4. Change the backend response to omit email while frontend still consumes it. Git assembly remains clean; the integration/contract check must fail. Show the targeted frontend/backend finding at the next supported native checkpoint and through status.
+5. Save another change before the previous run finishes. The older result must stay historical; no stale green. Restore compatible response, rerun and show a current pass.
+6. Propose an intentional API revision. Member cannot approve; lead reviews consumer impact and approves exact digest. Affected agents get stale-context state and reload before coordinated continuation.
+7. Pause/disconnect one required participant; status becomes incomplete. Resume and reconcile; source captures include any committed and dirty work relative to the common epoch.
+8. Demonstrate two simultaneous worktrees on the Aditya/Aditya Jee laptop with separate caches and bindings. Save in one; no event appears under the other's identity.
 
-## Participants
-Task backend belongs to Developer A in Claude Code.
-Task frontend belongs to Developer B in Codex.
-An optional unrelated docs task tests narrow routing.
-Subscribe frontend to the declared shared user-response contract and backend producer scope. Keep the shared contract source path enrolled; an accompanying compatible type/contract edit may trigger observed-interface routing. Runtime mismatch remains independently proved by the combined test.
-Document exactly which source change triggers the alert versus which test proves incompatibility; do not imply static analysis proved a semantic failure.
+## What to record
+CLI/OS versions, fixture/base commit, approved graph/profile hashes, actual commands, event timestamps, candidate identities, coverage and resource measurements. Video is optional; bounded text evidence is required. Native allowance usage can be observed manually but no savings number is asserted without a comparison design.
 
-## Script
-1. Start API/DB, enroll base B and approved profile, register tasks/contracts/group.
-2. Join two separate worktrees without modifying either index. Open dashboard.
-3. Verify baseline and initial candidate pass.
-4. In A's existing interactive session, prompt the backend change.
-5. While A remains active, observe saved snapshot and targeted frontend alert; capture timing.
-6. Let B reach a supported checkpoint; record sentinel/update receipt without private transcript capture.
-7. Apply B's independent saved consumer change while no implementation commits/PRs occur.
-8. Verify baseline/A/B controls pass and combination fails; capture exact snapshots.
-9. User asks B's existing agent to adapt consumer to approved displayName behavior.
-10. New candidate passes; old failing and old passing candidates remain historical.
-11. Make another saved edit while a check runs. Deliver old pass late; UI must remain stale/pending.
-12. Disconnect/reconnect a companion; demonstrate honest freshness and replay.
-
-## Acceptance evidence
-Record exact fixture base and candidate keys, observed sources, check outputs, agent/provider versions, UI timestamps and video/screenshots if available. Mark every simulated network/worker event as injected test behavior.
-No real user code, production credentials or GitHub publication needed.
+## Honest failure handling
+If native hooks cannot deliver until a later prompt/tool boundary, show that latency explicitly. If approval cannot be made reliably human-confirmed under the installed policy, mark that client capability blocked. If the Windows host cannot meet target timings, report measured performance and next constraint. Never replace a failing live stage with a hardcoded success event or an already-passing recorded output.
