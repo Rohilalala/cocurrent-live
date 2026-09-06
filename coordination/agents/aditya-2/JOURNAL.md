@@ -272,3 +272,42 @@ RUN-02-PRE-01.json valid against the real AgentReport with FormatChecker. Typech
 pulled, no participant source run and no network used.
 
 Next: await Coordinator 2 review via Coordinator 1's UI dispatch.
+
+## 2026-09-06 — supervisor lifecycle correction — READY_FOR_REVIEW
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Reviewed
+implementation `a72c8c15`, pushed report HEAD `28a668e5`. Correction commit
+`6cb1b4b928f5e220785f7312a16a1476b903f826`; report commit follows. Node v24.20.0, git 2.50.1.
+
+Reproduced all three defects against the reviewed source before touching anything, which mattered
+because two of them are timing-shaped and easy to hand-wave: pending at 450ms and settling at 1551ms;
+`cleanup.failed=true` at 31ms with the group verifiably gone 150ms later; and `timeoutMs=2147483648`
+becoming a 2ms kill of an 80ms control with empty stdout.
+
+The design lesson I want to keep: termination has three independent facts — the signal was delivered,
+the owned group was confirmed gone, and the output stream actually closed. My first implementation
+collapsed them, and each defect was a different consequence of that. Waiting only on `close` hangs on
+a pipe holder outside the group; probing once after SIGKILL reports a false failure because delivery
+is not reaping. They are now `groupSignalled`, `confirmedGone` and `pipesSettled`, reported separately.
+
+Deliberate restraint on defect 1: the escaped holder is detached into its own group, so it is not mine
+to kill. I bounded settlement and detached my own handles instead, and recorded `pipesSettled: false`
+so incomplete output is stated rather than implied. Killing it would have been easy and wrong.
+
+On defect 3 I rejected rather than clamped. Clamping 2147483648 to the ceiling would have silently
+substituted a bound the caller never asked for and hidden the mistake, which is the same class of
+problem as the original coercion. Also caught that `Number.isInteger` accepts values above 2^53, so
+`maxOutputBytes` now requires a safe integer.
+
+Honest evidence separation: replaying the new suite against `a72c8c1` gives 9 failures, but only 2 are
+genuine behaviour reproductions; 1 is an error-code wording difference and 6 are field or export
+absences comparing against `undefined`. The behavioural proof is the direct reproduction script, and I
+reported both classes rather than the single headline number.
+
+Evidence: 143/143 (130 retained + 13 new); parity unchanged 39/38; validate_pack, simulate_graph,
+validate_schemas and `git diff --check c525557..HEAD` all exit 0; RUN-02-PRE-02.json valid against the
+real AgentReport with FormatChecker. Typecheck, lint and build stay `not_run` — type erasure is
+execution, not static checking. No Docker, participant scripts, native-client work, shared adoption or
+repeated preflight.
+
+Next: await Coordinator 2 review before further scope.

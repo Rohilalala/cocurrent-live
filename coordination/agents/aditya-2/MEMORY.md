@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-02 PREPARATORY process-supervisor slice complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4, milestone 2 AND milestone 3 ACCEPTED. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries or shared adoption.
+Status: RUN-02 PREPARATORY supervisor LIFECYCLE CORRECTION complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -15,7 +15,9 @@ Status: RUN-02 PREPARATORY process-supervisor slice complete, READY_FOR_REVIEW, 
 - `f4bb081fc8225dee8a0586b60066c38119539fcc` — MILESTONE 2 implementation. ACCEPTED.
 - `d204439a1f97d3d267415ebeedb87650c6daf4be` — milestone-2 report commit / milestone-3 continuation point.
 - `da24543f0bc3a350efa448dc16b1ce1b882f0fa5` — MILESTONE 3 implementation. ACCEPTED (pushed 879d1b50).
-- `a72c8c15fd3abb4780a2d5a6b824fc3b4422661f` — RUN-02 PREPARATORY supervisor HEAD. Tested on Node 24.20.0.
+- `a72c8c15fd3abb4780a2d5a6b824fc3b4422661f` — RUN-02 supervisor v1 (REVIEWED; 3 lifecycle defects found).
+- `28a668e5a82d4571f15f05682904d07f42a5fd67` — v1 report commit / correction continuation point.
+- `6cb1b4b928f5e220785f7312a16a1476b903f826` — supervisor LIFECYCLE CORRECTION HEAD. Tested Node 24.20.0.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -232,6 +234,23 @@ Node 24 runs it by TYPE ERASURE = execution only, NOT a typecheck. 130/130 total
 - NOT A SANDBOX. Bounding a host process != candidate isolation. If it later launches the Docker CLI,
   killing that CLI is NOT cancelling a container.
 
+## Supervisor lifecycle correction (verified 2026-09-06, Node 24.20.0) — 143/143
+Three defects, ALL reproduced against a72c8c1 before fixing.
+- D1 settlement waited on `close`, which waits for STDIO to end. An ESCAPED (detached, own-group)
+  child holding the inherited pipe kept the promise pending: 450ms pending, settled 1551ms. An
+  indefinite holder = infinite hang. FIX: track leader `exit` SEPARATELY; then give stdio a bounded
+  `pipeSettleMs`; on expiry destroy OUR OWN pipe handles and settle with `output.pipesSettled:false`
+  + detail. Now ~282ms, exit 0 retained. Escaped group NOT signalled, NOT claimed contained.
+- D2 `kill(-pid,0)` probed ONCE right after SIGKILL. Delivery != reaping. Reported
+  `cleanup.failed=true` at 31ms though group was gone 150ms later. FIX: bounded poll within
+  `cleanupConfirmMs`; record `confirmedGone` + `confirmMs`; ONLY an expired budget sets `failed`.
+- D3 `timeoutMs=2147483648` -> Node coerces to 1ms (TimeoutOverflowWarning) and killed an 80ms control
+  at 2ms with empty stdout. FIX: every timer must be a SAFE integer in [1, MAX_TIMER_MS=2147483647];
+  `maxOutputBytes` must be a positive SAFE integer (`Number.isInteger` accepts >2^53). REJECT, never
+  clamp — clamping substitutes a bound the caller never asked for.
+- TOTAL DEADLINE ~= timeoutMs + graceMs + pipeSettleMs + cleanupConfirmMs + slack. Node timers on one
+  event loop; NOT real-time. Confirmation resolution is coarse (~10ms polls). Documented in module.
+
 ## Hard-won facts from the supervisor slice
 - Node strip-only mode REJECTS non-erasable TS: `constructor(private readonly x)` fails with
   `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`. Use explicit fields. Same applies to enums.
@@ -242,6 +261,13 @@ Node 24 runs it by TYPE ERASURE = execution only, NOT a typecheck. 130/130 total
   Contract is now uniform: `runProcess` never throws sync; usage errors reject. Test with
   `assert.rejects`, not `assert.throws`.
 - Prove descendant death using pids the CHILD ITSELF wrote to the scratch dir. Never search by name.
+- THREE independent termination facts that must never collapse into one boolean: signal delivered
+  (`groupSignalled`), group confirmed gone (`confirmedGone`), output stream actually closed
+  (`pipesSettled`). Collapsing them either hangs on an escaped pipe holder or reports a false failure.
+- Old-SHA replay of a suite with new result FIELDS is mostly seam noise (`undefined` comparisons).
+  For behaviour evidence write a DIRECT reproduction script against the old SHA and report the two
+  classes separately. Here: 9 failures = 2 genuine + 1 error-code wording + 6 field/export absence.
+- Synthetic children for lifecycle tests must SELF-LIMIT, so nothing outlives a failing test.
 
 ## Evidence-label corrections applied (milestone 3, no rerun loop)
 - `validateDefinition` reads the REAL schema file but through the SAME proof interpreter as admission.
