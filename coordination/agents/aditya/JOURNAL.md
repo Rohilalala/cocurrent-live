@@ -263,3 +263,49 @@ contracts + 37 server, up from 266); planning/graph/schema pass; unmodified diag
 its three non-DB checks; F5/F6 probes still refuse and all three vectors match. No DB run.
 
 Next: Coordinator 1's verification. Graph work and per-failure clearance still not started.
+
+## 2026-09-06 — graph content identity, per-failure clearance, adoption revision 4
+
+Three phases in one unattended run. Implementation aa3bf6bd then 9793e39e; adb23fe1 is
+documentation only and leaves every source file byte-identical.
+
+Wrote the Python normalizer FIRST, from the decision text, before graphContentPreImage existed
+in any callable form. It reproduced 7331/ad12f39c and 6771/103a4a3e on the first run, and the
+UTF-16 control 1d1c3543 at the same 6771 bytes. That ordering is the whole point: a fixture
+whose expected value comes from the helper under test only proves the helper agrees with itself.
+The same-byte-count property is what makes the control good — a length check cannot catch it.
+
+Deleted my own DUPLICATE_SET_ITEM guard after realising the schema's uniqueItems runs first and
+makes it unreachable. Writing a check that looks like enforcement but can never fire is the
+exact pattern I logged against myself two rounds ago (a check validating a value the caller also
+supplies). Said so in the report rather than quietly leaving it in.
+
+THE MUTANT THAT SURVIVED. Sorting the input arrays in place passed all 297 tests. Both my
+immutability tests were broken: one snapshotted the shared fixture AFTER earlier tests had
+already hashed it, so it compared the damage against itself; the other used Object.freeze, which
+is shallow and leaves every nested array writable. Green tests are not evidence — running the
+mutants is. Fixed both to load a fresh graph and deep-freeze it. Fourteen mutants total, all
+caught after the fix.
+
+Phase 2: extended decideFailureClearing rather than writing a second algorithm. The subtle one
+was ACCEPTANCE_NOT_FULLY_REPROVEN. Allowing a `failed` candidate to clear opened a hole that
+does not exist for `passed`: acceptanceCoverage credits a criterion as soon as ONE approved
+check mapping to it passes, so a criterion mapped by two checks could have cleared a failure
+while its other check was failing in the very same evidence. Did not change acceptanceCoverage —
+its observed semantics are the coordinator's refinement and correct for reporting. The stronger
+requirement belongs in the clearing decision.
+
+Also: ResolvedFailureSelection needed attemptId, because a retry shares candidateDigest. Binding
+only the digest looked like binding and was not — same family as the mapping/digest defect.
+
+Evidence: frozen install, build, typecheck, lint, format:check exit 0; 380 offline tests (343
+contracts + 37 server, up from 294); planning/graph/schema pass; unmodified diagnostic passes
+its three non-DB checks; built-export smoke import from dist; report validated against the real
+AgentReport schema; three unrelated golden vectors preserved. No DB run — server, migrations,
+infra and lockfile byte-identical to the accepted e28398ea.
+
+One root file touched and flagged: .prettierignore, so Prettier cannot rewrite the byte-identical
+peer fixture copies whose sha256 the provenance table pins.
+
+Next: Coordinator 1's review. Open decision flagged with a proposed answer and a named safest
+revert.

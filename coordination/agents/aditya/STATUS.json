@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "7165fb653312546df0f0b6adb5486eb09af32849",
+  "headCommit": "9793e39e94d5bd7e68ed7e5f65896373d0be905c",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 evidence boundary validation (S1) and coverage authority (S2 + exclusion follow-up)",
-  "nextAction": "Await Coordinator 1 verification and the next short assignment. No open input question. Graph work, per-failure clearance and peer adoption not started.",
+  "lastCheckpoint": "2026-09-06 graph content identity (aa3bf6bd), per-persisted-failure clearance (9793e39e), adoption plan revision 4 (adb23fe1)",
+  "nextAction": "Await Coordinator 1's review of FND-01-08. One open decision, flagged with a proposed answer: whether a COMPLETE failed candidate may clear a fully re-proven prior failure. Persistence, provenance, auth and all consumer adoption not started.",
   "uncommittedPaths": [],
   "blockers": []
 }

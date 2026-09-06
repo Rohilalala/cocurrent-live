@@ -1,0 +1,244 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "9793e39e94d5bd7e68ed7e5f65896373d0be905c",
+  "branch": "agent/aditya/w0",
+  "summary": "Three phases, all complete. PHASE 1, graph content identity (commit aa3bf6bd): new packages/contracts/src/graph.ts exporting graphContentProblems, graphContentPreImage, graphContentHash, GraphContentError, GRAPH_CONTENT_EXCLUDED_FIELD, GRAPH_SET_FIELDS and the RequirementsGraph structural types, plus validateRequirementsGraph added to validate.ts. Lowercase SHA-256 over the shared canonicalJson of the normalized content, no wrapper, version prefix or trailing newline. The requirements schema is validated first on the existing strict Ajv instance with unknown properties refused rather than removed and nothing coerced, because the later rules read id/from/type/to and would otherwise conclude from fields whose types were never checked. Malformed scalar Unicode is refused BEFORE sorting: a lone surrogate satisfies minLength and pattern, Ajv never sees it, and it has no UTF-8 encoding and no place in a code-point ordering. Duplicate record ids and duplicate (from,type,to) edge triples are refused explicitly because uniqueItems compares whole objects. Sorting is by Unicode code point throughout, reusing the package's existing comparePaths; edges compare the actual tuple rather than a joined string; inputs are copied, never mutated. Only the top-level baseRevision is excluded, by delete on a copy rather than by listing the survivors, so a field added to requirements.schema.json later still reaches the digest instead of being silently dropped. I removed my own DUPLICATE_SET_ITEM guard after finding it unreachable: the schema declares uniqueItems on every set-semantics array and runs first, so those duplicates surface as SCHEMA_INVALID; shipping a branch no test can exercise is worse than relying on the gate that actually fires, and I say so rather than leaving dead code. All three literals reproduced: impact-base 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd, populated 6771 bytes / 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, and the UTF-16 misordering control 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f is NOT produced and is separately proven reachable. req.export.tags carries both U+FFFD and U+1F600; the pre-image is the same 6771 bytes under either ordering, so only the digest separates them. The expected values are literals from a Python normalizer written from the decision text before the TypeScript helper ran once, checked in as test/graph_hash.py and re-derived by a parity test. Aayush's two graph JSON inputs were copied byte-identically from 87c0c0479987dce1ccbd2e67bd4a14ef005e478f by read-only fetch/show with sha256 and source paths in PROVENANCE.md; his test-only graph-hash-reference.ts was deliberately NOT copied. PHASE 2, per-persisted-failure clearance (commit 9793e39e): new packages/contracts/src/clearance.ts with PersistedFailureIdentity, FailureClearanceCase, ClearanceRecord, ClearanceMatch, matchFailureClearances and failureClearanceCaseProblems. It reuses decideFailureClearing rather than building a parallel algorithm, decides each case on its own facts, and returns one record per case with every refusal reason attached plus the approved subset. Five changes to decideFailureClearing: ResolvedFailureSelection now binds attemptId as well as candidateDigest, because a retry of the same candidate produces the same digest; the status gate accepts any authoritative outcome rather than only passed, so a COMPLETE failed candidate may clear one prior failure it fully re-proves while still failing other checks of its own and staying failed (NOT_A_PASS is replaced by NOT_AN_AUTHORITATIVE_OUTCOME); new ACCEPTANCE_NOT_FULLY_REPROVEN, because coverage credits a criterion as soon as one approved check mapping to it passes, which is right for reporting and wrong for displacing a failure, and became load-bearing the moment a failed candidate could clear; attempt ordinals must now be POSITIVE safe integers via isOrdinal, since 0 and negatives are missing values not orderings; and FAILURE_VERSION_CHANGED in the matcher, because a finding ID is reusable across rewrites so a decision computed against one version must not apply to a later one. acceptanceCoverage was NOT changed: its observed semantics are the coordinator's refinement and correct for reporting, and the stronger requirement belongs in the clearing decision. PHASE 3, adoption packet (commit adb23fe1): adoption plan revision 4 around the final exports with exact signatures, five behavioural differences, the pinned peer SHA, local-versus-server authority, and per-package required changes; docs/CONTRACTS.md records both decisions; packages/contracts/AGENTS.md gained three landmines. Context adoption is buildContext(graph, approvedRef, intent, limits) with malformed approved refs as typed input errors refused before a bundle is constructed, valid PROJECT_MISMATCH/GRAPH_HASH_MISMATCH blocking before any graph text is rendered, bundle.revision from approvedRef.specRevision and never from graph.baseRevision, and Aayush owning the selector migration. No peer implementation was edited and no baseline merged. 380 offline tests, up from 294. Every new gate was mutation-checked; ONE mutant initially survived and exposed a real defect in my own tests, described below.",
+  "changedPaths": [
+    ".prettierignore",
+    "docs/CONTRACTS.md",
+    "coordination/reports/aditya/FND-01-03-adoption-plan.md",
+    "packages/contracts/AGENTS.md",
+    "packages/contracts/src/clearance.ts",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/src/fixtures.ts",
+    "packages/contracts/src/graph.ts",
+    "packages/contracts/src/index.ts",
+    "packages/contracts/src/validate.ts",
+    "packages/contracts/test/clearance.test.ts",
+    "packages/contracts/test/evidence.test.ts",
+    "packages/contracts/test/graph.test.ts",
+    "packages/contracts/test/graph_hash.py",
+    "packages/contracts/test/fixtures/graphs/PROVENANCE.md",
+    "packages/contracts/test/fixtures/graphs/impact-base.json",
+    "packages/contracts/test/fixtures/graphs/hash-vector-populated.json"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at the accepted fd85bab976a94ea903016472d9b9f5faf217fb08. Nothing reset, no newer or dirty work discarded, and the accepted 7165fb65 status/exit correction was neither repeated nor reverted."
+    },
+    {
+      "command": "git fetch origin 87c0c047 && git show 87c0c047:fixtures/graphs/*.json | shasum -a 256",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Read-only object fetch, no merge. Copies verified byte-identical to the source: impact-base 4d5522e906728e3d2d9122e36dd22f93b5ba5fbe9405009fea285e382c7eca9d, hash-vector-populated db359005e479e9b9fdcad2e336898747a2e4390845fe830bd2d4e98f2766193a. Recorded with source paths in test/fixtures/graphs/PROVENANCE.md. packages/context/test/graph-hash-reference.ts was NOT copied."
+    },
+    {
+      "command": "python3 <independent normalizer written from the decision text>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Written and run BEFORE graphContentPreImage existed in any callable form. Reproduced impact-base 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd and populated 6771 bytes / 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, matching the dispatch literals exactly. A separate run re-sorted the normalized per-node tags by UTF-16 code unit and encoded without renormalizing, reproducing 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f at the SAME 6771 bytes."
+    },
+    {
+      "command": "python3 packages/contracts/test/graph_hash.py < each fixture",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The checked-in Python reference prints 7331 ad12f39c... and 6771 103a4a3e.... A vitest parity case spawns it and asserts agreement with the TypeScript helper on both fixtures and on a permuted input."
+    },
+    {
+      "command": "pnpm test:contracts (graph literal vectors)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both byte counts and both digests match the literals in src/fixtures.ts. The pre-image starts with { and ends with }, contains no newline, and its top-level keys are exactly assumptions/edges/nodes/openQuestions/projectId/retiredIds/schemaVersion/sources - no wrapper, no version prefix. baseRevision is absent while requiresLeadReview, blocking true and false, rationale, source sha256 and free contract prose all survive."
+    },
+    {
+      "command": "pnpm test:contracts (graph ordering)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Digest stable across a fixed-seed permutation corpus of 64 seeds permuting sources, nodes, edges, retiredIds, openQuestions, assumptions and every nested set array. Stable when only edges are reversed and when only nested affectedIds are reversed. req.export tags normalize to account/export/U+FFFD/U+1F600, code-point order. The helper does not produce the UTF-16 control digest, and a second test proves that digest IS reachable by sorting the normalized tags with JavaScript's default comparator, so the control is real rather than merely unequal."
+    },
+    {
+      "command": "pnpm test:contracts (graph digest sensitivity)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "baseRevision 0, 1, 4 and MAX_SAFE_INTEGER all give the same digest. Eight meaningful content edits each change it: a node title, an added tag, an edge rationale, an added retired id, a flipped blocking flag, an added affectedIds member, the projectId and a source sha256."
+    },
+    {
+      "command": "pnpm test:contracts (graph refusals)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Non-objects, an unknown top-level field, an unknown node field, a missing required field and a duplicated tag all refuse with SCHEMA_INVALID and never default or deduplicate. Two nodes sharing an id but differing in title, and two edges sharing a triple but differing in rationale, refuse with DUPLICATE_IDENTITY - uniqueItems accepts both because it compares whole objects. A lone surrogate in a title and one inside a tag refuse with MALFORMED_STRING although minLength and pattern pass. Multiple problems are reported together, and GraphContentError carries them."
+    },
+    {
+      "command": "pnpm test:contracts (graph input handling)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Reads a FRESH graph from disk and compares against a clone taken immediately before, and deep-freezes a second fresh graph. Both were rewritten this round after a surviving mutant proved the originals could not fail; see the mutation row."
+    },
+    {
+      "command": "node <mutation harness>: 7 graph mutants",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Each gate deliberately broken and the suite re-run. Default sort instead of code-point comparison: 10 failures, including reaching the 1d1c3543 control. Keep baseRevision: 12. Leave edges in submitted order: 12. Skip the duplicate-id check: 2. Skip the malformed-string sweep: 3. Skip the schema gate: 6. IN-PLACE SORT OF THE INPUT INITIALLY SURVIVED ALL 297 TESTS - a real defect in my tests, not in the helper: the immutability test snapshotted the shared fixture AFTER earlier tests had already hashed it, so the snapshot was of the damage, and Object.freeze is shallow so every nested array stayed writable. Both tests were rewritten to load a fresh graph and deep-freeze it, and the mutant now fails 2 tests."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: legitimate progress)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A fully re-proven failure clears and the record carries both sides of the transition: findingId, failureVersion, previous candidate digest and attempt, current candidate digest and attempt, and the current ordinal. Records are returned one per case in the order supplied."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: two failures on the same check)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Two failures both naming check.contracts get opposite answers. The contained one clears; the one whose failing candidate included session.worker refuses with PARTICIPANTS_DROPPED. A clearedCheckIds list would have cleared both. A second pair differs only in record version: one clears, the other refuses with exactly FAILURE_VERSION_CHANGED. A selection carrying attempt.1.retry against a failure at attempt.1 refuses with FAILURE_SELECTION_UNBOUND, since a retry shares the candidate digest. A null selection refuses with MISSING_FAILURE_SELECTION rather than being read as an empty set. The same finding supplied twice refuses with DUPLICATE_FAILURE_CASE."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: complete failed candidate)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "check.typecheck passes while check.contracts fails. The typecheck failure clears; the contracts failure refuses with FAILED_CHECKS_NOT_REPROVEN; the evidence's own failed status and its failing row are unchanged. A failed row with a null exit and a genuine timeout termination does not re-prove its check - interrupted execution is never a semantic assertion pass."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: one passing check is not enough)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "With acc.shared mapped by BOTH approved commands and one still failing, clearing refuses with ACCEPTANCE_NOT_FULLY_REPROVEN even though coverage credits the criterion as an observation. Once both approved checks pass, it clears."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: ordering and refusal controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "ordinal 8 against currentOrdinal 9 refuses with STALE_ATTEMPT. Ordinals 0, -1, 1.5, NaN and MAX_SAFE_INTEGER+1 refuse with MISSING_ORDERING. Ordering for a different attempt refuses with ORDERING_NOT_FOR_THIS_ATTEMPT, a moved source with SOURCE_MOVED. All eight pre-execution, non-authoritative and coverage-limited statuses clear nothing; an excluded expected participant yields COVERAGE_LIMITED; a different candidate and a profile that is not the job's yield EVIDENCE_INCONSISTENT."
+    },
+    {
+      "command": "pnpm test:contracts (clearance: malformed boundary values)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Fifteen malformed rows - null, an array, a string, a missing or non-object identity, an empty findingId, a zero or fractional version, a string persistedVersion, a missing failure, a non-array or non-string check list, an array selection, a selection missing its attempt, and a lone-surrogate session id - each yield typed problems and none throw. A well-formed case, including one with a null selection, yields no problems. Malformed cases are reported by index and NO decisions are computed."
+    },
+    {
+      "command": "node <mutation harness>: 7 clearance mutants",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All caught. No failure-version recheck: 1 failure. Selection not bound to the prior attempt: 1. No full-reproof gate: 1. Revert to a passed-only status gate: 1. Ordinals need only be safe integers: 2. No duplicate-case refusal: 1. Case validation always passes: 8."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, pnpm 10.11.0, own node_modules. Lockfile unchanged, root engines untouched, no root dependency added."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prettier clean. The two copied graph fixtures are listed in .prettierignore so reformatting cannot change the bytes their provenance sha256 values pin; that is the ONE root-config line touched this round and it is flagged in the report."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "380 offline tests, up from 294: 343 in @cocurrent/contracts (10 files) and 37 in @cocurrent/server (3 files, unchanged)."
+    },
+    {
+      "command": "node --input-type=module <built-export smoke import from dist/>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Imported from packages/contracts/dist/index.js, not src. Every new export resolves. Both graph vectors match bytes and digest, the UTF-16 control is not reached, baseRevision is ignored, junk is refused and null throws GraphContentError, GRAPH_SET_FIELDS has 7 entries, validateRequirementsGraph accepts the fixture and rejects an unknown field, isOrdinal rejects 0/-1/1.5, and the clearance exports are callable. Unrelated golden vectors preserved: candidate 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, profile 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49, snapshot manifest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No schema file changed and no public enum or Finding field added."
+    },
+    {
+      "command": "node <coordinator diagnostic> <repo>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unmodified diagnostic, sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d, run without --database: all three non-DB checks pass, allPassed true."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not required and not run: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY, so no DB or server dependency changed. The cited evidence remains the accepted FIX-01 correction's 22 integration checks against a newly created disposable database. The development database was not touched."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to HEAD."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "packages/contracts/**, docs/CONTRACTS.md, coordination/reports/aditya/**, coordination/agents/aditya/**, plus one .prettierignore line. No peer package, no server source, no scripts/, no specs/, no coordinator state, no primary checkout."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "NEW EXPORTS, no public schema or enum change: graph module (graphContentPreImage, graphContentHash, graphContentProblems, GraphContentError, GRAPH_CONTENT_EXCLUDED_FIELD, GRAPH_SET_FIELDS, RequirementsGraph and its member types); clearance module (matchFailureClearances, failureClearanceCaseProblems, PersistedFailureIdentity, FailureClearanceCase, ClearanceRecord, ClearanceMatch, ClearanceMatchInputs); validateRequirementsGraph in validate; isOrdinal in evidence; and five graph golden constants in fixtures.",
+    "BREAKING FOR CONSUMERS: ResolvedFailureSelection now requires attemptId. decideFailureClearing replaces NOT_A_PASS with NOT_AN_AUTHORITATIVE_OUTCOME and accepts an authoritative failed status, requires POSITIVE safe-integer ordinals, and can return ACCEPTANCE_NOT_FULLY_REPROVEN. All four are documented in adoption plan revision 4 under Breaking changes.",
+    "A COMPLETE FAILED CANDIDATE MAY NOW CLEAR ONE FULLY RE-PROVEN PRIOR FAILURE while still failing other checks of its own; the candidate stays failed. This implements the dispatch and the evidence adoption decision. If Coordinator 1 intended clearing to remain passed-only, this is the one behavioural change to overrule, and it is isolated to the status gate plus ACCEPTANCE_NOT_FULLY_REPROVEN.",
+    "I REMOVED MY OWN DUPLICATE_SET_ITEM GUARD as unreachable: the schema declares uniqueItems on every set-semantics array and runs first, so duplicates surface as SCHEMA_INVALID. Say the word and I will restore it marked unreachable, but I would rather not ship a branch no test can exercise.",
+    "ONE ROOT-CONFIG LINE TOUCHED: .prettierignore gained packages/contracts/test/fixtures/graphs/ so Prettier cannot rewrite the byte-identical peer copies whose sha256 values the provenance table pins. Flagged because it is outside packages/contracts/**, though root config is mine under the root AGENTS.md.",
+    "acceptanceCoverage was deliberately NOT changed. Its observed semantics are the coordinator's refinement and are correct for reporting an observation; the stronger all-approved-checks-passed requirement lives in the clearing decision, which is where the decision document puts it.",
+    "CARRIED FORWARD: the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "Per-failure clearance PERSISTENCE and the apply transaction are not implemented. The transaction must re-resolve the current source and attempt and re-read each failure's version before writing; ClearanceRecord is computed from a read.",
+    "Owner acceptance is outstanding from Aayush (graphContentHash, the buildContext argument order and the selector migration he owns), Priyanshu (matchFailureClearances), Satyam, Aditya 2 and Aditya 3. Nothing is frozen and no consumer has adopted anything.",
+    "Execution provenance is not implemented and not simulated. Neither a graph digest nor a clearance record attests that anything ran.",
+    "Auth/session skeleton remains a separate FND-01 step; no device credential store, membership resolution or session model exists.",
+    "Graph SEMANTIC validation is out of scope here: graphContentProblems establishes that a graph is hashable, not that it is valid. Dangling edges, cycles, unsafe paths and missing providers stay with scripts/simulate_graph.py and the invalid-* fixtures.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema; only 0001_projects.sql exists.",
+    "Snapshot admission remains unimplemented; /v1/snapshots, /v1/events and /v1/sessions/heartbeat still answer CAPABILITY_MISSING.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store.",
+    "Root README with exact bootstrap commands remains outside the editable paths.",
+    "Retention defaults still not proposed; infra/compose.yaml still covers only the development database. FND-03 infra not started.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. Tested implementation 9793e39e94d5bd7e68ed7e5f65896373d0be905c (aa3bf6bd graph identity, then 9793e39e clearance) on top of the accepted fd85bab9; adb23fe1 adds documentation only and leaves every source file byte-identical, and a following report-only commit carries this report and the checkpoint. Aayush's 87c0c047 was fetched read-only for two fixture files; no branch was merged. No main push, no force push, no new branch, no cross-agent merge, no deletion or reset.",
+  "nextAction": "Await Coordinator 1's review. One decision is genuinely open and is flagged above with my proposed answer: whether a COMPLETE failed candidate may clear a fully re-proven prior failure. I implemented it as the dispatch and the evidence adoption decision both state, gated by ACCEPTANCE_NOT_FULLY_REPROVEN so a criterion backed by a still-failing approved check cannot clear. If that reading is wrong, the safest revert is to restore the passed-only status gate and keep the acceptance gate. Persistence, provenance, auth and all consumer adoption remain not started."
+}

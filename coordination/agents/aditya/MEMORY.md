@@ -310,8 +310,19 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-07 and the next short assignment. Graph work and
-per-failure clearance still NOT started. Compact memory before the next task if needed.
+Await Coordinator 1's review of FND-01-08. Graph content identity and per-persisted-failure
+clearance are now BUILT and self-checked (tested implementation 9793e39e; adb23fe1 adds docs
+only). ONE open decision is flagged in the report with a proposed answer: whether a COMPLETE
+failed candidate may clear a fully re-proven prior failure. I implemented it as the dispatch and
+the evidence adoption decision state, gated by ACCEPTANCE_NOT_FULLY_REPROVEN; the safest revert
+is to restore the passed-only status gate and keep the acceptance gate.
+
+Graph vectors are LITERALS in src/fixtures.ts: impact-base 7331/ad12f39c, populated 6771/103a4a3e,
+UTF-16 misordering control 1d1c3543 at the SAME 6771 bytes. test/graph_hash.py is the independent
+Python expression and must never be rewritten to call the TypeScript helper. The two graph JSON
+fixtures are byte-identical copies of 87c0c047 with sha256 in PROVENANCE.md and are
+prettier-ignored; do not reformat them. Aayush's graph-hash-reference.ts stays his and stays
+test-only. Compact memory before the next task if needed.
 Previously: review of FND-01-06 and the next bounded task. Per-failure clearance and
 graph hashing are queued as LATER assignments. Coordinator 1 sends tasks directly; act on them
 without waiting for a human question.
