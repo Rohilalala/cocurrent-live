@@ -349,3 +349,51 @@ AgentReport schema; all graph and unrelated golden vectors re-verified from dist
 server, migrations, infra and lockfile byte-identical to accepted e28398ea.
 
 The complete-failed clearance policy is DECIDED. Do not reopen it.
+
+## 2026-09-06 — attempt ordering, the first slice with real database authority
+
+Built the internal allocator so AttemptOrdering can stop being a value callers invent. Migration
+0002 appended; 0001 untouched.
+
+The design point I kept checking myself on: every shortcut here is a JavaScript counter in
+disguise. An in-process counter, a Date.now(), a mutex around the allocate function — each looks
+correct in a single-process test and is wrong the moment a second server starts. The counter is a
+row, concurrent allocations take SELECT ... FOR UPDATE on it, and the attempt insert plus the
+pointer move share the transaction. 24 parallel dispatches producing exactly 1..24 is the proof I
+wanted, and it is only meaningful because it ran against real PostgreSQL.
+
+One subtlety worth remembering: SELECT ... FOR UPDATE on a row that does not exist locks NOTHING.
+Two first-ever allocations for a project would both compute ordinal 1. Hence the INSERT ... ON
+CONFLICT DO NOTHING before the lock, purely to give the lock something to hold.
+
+Gaps are real and I made them explicit rather than papering over: a losing replay rolls back the
+ordinal it reserved. Monotonic for committed allocations, no contiguity.
+
+TWO HARNESS DEFECTS THE MIGRATION EXPOSED, not caused. Both were latent because 0001 had been the
+only migration since the foundation.
+
+First, the integration vitest project ran its FILES concurrently against one shared database while
+both suites reset the schema. Twenty of my tests failed with relation "attempts" does not exist
+plus a spurious projects_pkey duplicate, and my first instinct was to look for a bug in my
+transaction. The bug was that another file dropped the schema underneath it. fileParallelism false,
+plus a reset in my own beforeAll so file ORDER cannot matter either.
+
+Second, three migration tests asserted the applied ledger equals ["0001"] and built fixtures named
+0002_*. Frozen constants, correct when written, wrong the moment a second migration existed.
+Derived them from readMigrations() instead. Lesson recorded in the server guide: never hard-code a
+migration list in a test.
+
+Also caught myself reporting a bad probe: my first duplicate-ordinal check was refused by
+attempts_pkey rather than the ordinal index, because the throwaway id generator in the probe varied
+one hex character. Re-ran it properly. The suite's own test always used newAttemptId().
+
+node-postgres returns BIGINT as a STRING because the range exceeds a double. Parsed and checked
+Number.isSafeInteger; the ceiling is also a CHECK in the schema so it survives callers that never
+go through this module.
+
+Evidence: frozen install, build, typecheck, lint, format exit 0; 425 offline tests (364 contracts
+unchanged + 61 server, up from 37); 52 integration tests against a newly created disposable
+database; migration 503 -> 200 -> idempotent; route probe still CAPABILITY_MISSING/NOT_FOUND with
+no ok:true anywhere.
+
+Next: a dispatcher that actually calls allocateAttempt, then the apply transaction. Neither started.

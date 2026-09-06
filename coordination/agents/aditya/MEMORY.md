@@ -310,7 +310,19 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-09 (C1 matcher boundary correction, tested implementation
+Await Coordinator 1's review of FND-01-10 (persistent attempt ordering, tested implementation
+258536d9). Migration 0002_attempts.sql adds `attempts` + `project_attempt_cursor`; 0001 is
+untouched and its checksum 84f02c39... is pinned by a test. apps/server/src/attempts.ts is
+INTERNAL: not re-exported, not wired to a route, and every operation still answers
+CAPABILITY_MISSING. Ordinals are per-project, monotonic for COMMITTED allocations only, gaps
+harmless. Retry (new request id) allocates; redelivery (same request id + same input) replays;
+same id + different input is REQUEST_ID_REUSED.
+
+DB TEST HARNESS: integration files share ONE database and several reset the schema, so they now
+run with fileParallelism:false and each suite resets in beforeAll. Never hard-code a migration
+list in a test — derive from readMigrations(). node-postgres returns BIGINT as a STRING.
+
+Previously: FND-01-09. (C1 matcher boundary correction, tested implementation
 4c165122). DECIDED BY COORDINATOR 1, do not reopen: a current COMPLETE failed candidate MAY clear
 a specific fully re-proven old failure while an unrelated failure remains, keeping the stronger
 acceptance/participant/attempt gates. The removed duplicate-set check stays removed; do not
