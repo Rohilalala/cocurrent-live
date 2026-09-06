@@ -1,7 +1,7 @@
 import { readFile, mkdir, lstat } from 'node:fs/promises';
 import { resolve, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { canonicalJson, graphContentHash, checkProfileDigest, decideCanStart } from '../packages/contracts/dist/index.js';
+import { canonicalJson, graphContentHash, checkProfileDigest } from '../packages/contracts/dist/index.js';
 import { resolveDemoContext, validateProposal } from '../packages/context/dist/index.js';
 import { createPool } from '../apps/server/dist/pool.js';
 import { migrate } from '../apps/server/dist/migrate.js';
@@ -128,16 +128,19 @@ runtime = createDemoRuntime({
       result: { ...input.result, logs: `runner://${input.result.candidateDigest}/${input.attemptId}` },
     });
   },
-  resolveDemoContext: async input => {
-    const binding = config.bindings.find(binding => binding.taskId === input.taskId);
+  resolveDemoContext: input => resolveDemoContext(input),
+  getContextEligibility: ({ sessionId, taskId }) => {
+    const binding = config.bindings.find(binding => binding.sessionId === sessionId && binding.taskId === taskId);
+    if (!binding) return null;
+    return { expectedSpecRevision: binding.specRevision,
+      expectedIntentRevision: binding.intentRevision, currentIntentRevision: binding.intentRevision,
+      satisfiedPrerequisiteTaskIds: [], ambiguousTaskIds: [], scopeEligibility: 'granted',
+      scopeConflicts: [], verificationSetupComplete: true };
+  },
+  onContextReady: async ({ sessionId, taskId }) => {
+    const binding = config.bindings.find(binding => binding.sessionId === sessionId && binding.taskId === taskId);
     if (!binding) throw new Error('Task not bound.');
-    const resolution = resolveDemoContext(input);
-    if (!resolution.ok) throw new Error(JSON.stringify({ code: resolution.code, reasons: resolution.reasons }));
-    const decision = decideCanStart({ bundle: resolution.bundle, approved: approvedRef,
-      expectedSpecRevision: binding.specRevision, expectedIntentRevision: binding.intentRevision, currentIntentRevision: binding.intentRevision,
-      satisfiedPrerequisiteTaskIds: [], ambiguousTaskIds: [], scopeEligibility: 'granted', scopeConflicts: [], verificationSetupComplete: true });
-    if (decision.canStart) await activate(binding);
-    return { ...resolution.bundle, ...decision, projectId: config.projectId, sessionId: binding.sessionId, taskId: binding.taskId };
+    await activate(binding);
   },
 });
 // Capture loss invalidates verification visibility even before another manifest
