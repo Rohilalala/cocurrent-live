@@ -470,8 +470,14 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   if (String(profile.runnerImageDigest) !== String(job.runnerImageDigest)) {
     return refuse('setup_required', 'profile runnerImageDigest does not match the job');
   }
-  if (!imageRef.includes(String(job.runnerImageDigest))) {
-    return refuse('setup_required', `imageRef ${imageRef} does not carry the job's pinned image digest`);
+  // Containment is not pinning. `myrepo/sha256:<hex>` is a REPOSITORY plus a
+  // mutable TAG, yet it contains the pinned digest as a literal substring, so a
+  // substring test accepts it and `--pull never` then runs whatever local image
+  // holds that tag. Only a digest reference actually names the bytes, so the
+  // ref must TERMINATE in `@<pinned digest>`.
+  if (!imageRef.endsWith(`@${String(job.runnerImageDigest)}`)) {
+    return refuse('setup_required',
+      `imageRef ${imageRef} is not a digest reference pinning the job's image digest`);
   }
 
   // The SUPPLIED profile must be the one the job pins. Recomputing a digest over

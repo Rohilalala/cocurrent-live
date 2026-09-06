@@ -596,3 +596,140 @@ describe('nonblocking execution and real mid-run cancellation',
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Server-readiness additions. These cover container-boundary behaviour the
+// existing suite did not reach: what the DAEMON actually applied (not what the
+// argument builder requested), image-identity strength, the output cap and a
+// blob that is missing rather than merely wrong.
+// ---------------------------------------------------------------------------
+describe('observed container settings, not just the requested argv',
+  { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+  test('the daemon applies the isolation the profile asked for', async () => {
+    const s = scenario();
+    try {
+      const spinner = submitSnapshot(s, 'session.api', {
+        'src/producer.ts': 'export function updateEmail() { while (true) {} }\n',
+      });
+      const attemptId = `observed-${process.pid}-${counter += 1}`;
+      const controller = new AbortController();
+
+      // Inspect the REAL container while it runs. An argv assertion proves only
+      // what was requested; only inspect proves what the daemon applied.
+      let observed = null;
+      const watch = setInterval(() => {
+        if (observed) return;
+        const ids = spawnSync('docker', ['ps', '-q', '--filter', `name=cc-demo-${attemptId}`],
+          { encoding: 'utf8' }).stdout.trim().split('\n').filter(Boolean);
+        if (ids.length === 0) return;
+        const raw = spawnSync('docker', ['inspect', ids[0]], { encoding: 'utf8' }).stdout;
+        try { observed = JSON.parse(raw)[0]; } catch { /* mid-teardown */ }
+        if (observed) controller.abort();
+      }, 25);
+      const backstop = setTimeout(() => controller.abort(), 8000);
+
+      await runDemoCandidate({
+        job: jobFor(s, [spinner]), attemptId, snapshots: [spinner],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-${attemptId}`),
+        trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, signal: controller.signal,
+      });
+      clearInterval(watch); clearTimeout(backstop);
+
+      assert.ok(observed, 'the running container must have been observed');
+      const host = observed.HostConfig;
+      assert.equal(host.NetworkMode, 'none', 'no network may be attached');
+      assert.deepEqual(Object.keys(observed.NetworkSettings.Networks ?? {}), ['none']);
+      // Docker 29 omits IPAddress entirely for a none-network container rather
+      // than reporting an empty string; both mean no address.
+      const addr = observed.NetworkSettings.IPAddress;
+      assert.ok(addr === '' || addr == null, `a none-network container has no address, saw ${addr}`);
+      assert.equal(observed.Config.User, '1000:1000', 'must not run as root');
+      assert.equal(host.ReadonlyRootfs, true);
+      assert.deepEqual(host.CapDrop, ['ALL']);
+      assert.equal(host.CapAdd == null || host.CapAdd.length === 0, true, 'no capability may be added back');
+      assert.ok((host.SecurityOpt ?? []).includes('no-new-privileges'));
+      assert.equal(host.Privileged, false);
+      assert.equal(host.Memory, PROFILE.limits.memoryBytes);
+      assert.equal(host.PidsLimit, PROFILE.limits.pids);
+
+      // Neither mount is writable, and the Docker socket is never exposed.
+      const mounts = observed.Mounts ?? [];
+      assert.equal(mounts.length, 2, `expected exactly the candidate and trusted mounts, saw ${mounts.length}`);
+      for (const m of mounts) {
+        assert.equal(m.RW, false, `${m.Destination} must be mounted read-only`);
+      }
+      assert.equal(mounts.some((m) => `${m.Source}${m.Destination}`.includes('docker.sock')), false,
+        'the Docker socket must never be mounted into a candidate container');
+
+      // No credential-shaped variable is handed to candidate code.
+      const envKeys = (observed.Config.Env ?? []).map((e) => String(e).split('=')[0]);
+      const leaked = envKeys.filter((k) => /TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AWS_|GITHUB/i.test(k));
+      assert.deepEqual(leaked, [], `credential-shaped environment reached the container: ${leaked}`);
+
+      const survivors = spawnSync('docker', ['ps', '-aq', '--filter', `name=cc-demo-${attemptId}`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(survivors, '', `this invocation's containers survived: ${survivors}`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+describe('image identity must be immutable', () => {
+  test('a mutable TAG carrying the digest as a substring is refused', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // `myrepo/sha256:<hex>` is a REPOSITORY plus a mutable TAG, not a digest
+      // reference, yet it contains the pinned digest as a literal substring.
+      // With `--pull never` it resolves to whatever local image holds that tag.
+      const digest = String(PROFILE.runnerImageDigest);
+      const mutableRef = `myrepo/${digest.replace(':', ':')}`;
+      assert.ok(mutableRef.includes(digest), 'the crafted ref must contain the digest substring');
+      assert.ok(!mutableRef.includes('@'), 'the crafted ref must not be a digest reference');
+
+      const result = await run(s, [snap], { imageRef: mutableRef, containerRunner: forbidden });
+      assert.equal(result.status, 'setup_required',
+        'a mutable tag reference must never satisfy an immutable image pin');
+      assert.match(result.setupReason, /image/i);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+describe('output cap and missing inputs', () => {
+  test('output beyond the cap is truncated and marked, never silently dropped', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // A deliberately tiny cap, with the job digest recomputed so the pair
+      // stays consistent and the cap is what actually acts.
+      const profile = { ...PROFILE, limits: { ...PROFILE.limits, maxOutputBytes: 16 } };
+      let seen = null;
+      const spy = (plan) => {
+        seen = plan;
+        return { started: true, exitCode: 0, stdout: 'x'.repeat(4096), stderr: '',
+                 termination: null, truncated: true, containerId: 'spy', cleanupFailed: false };
+      };
+      const result = await runDemoCandidate({
+        job: { ...jobFor(s, [snap]), checkProfileDigest: demoCheckProfileDigest(profile) },
+        attemptId: `attempt-cap-${counter += 1}`, snapshots: [snap],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-cap-${counter}`),
+        trustedRoot: TRUSTED_ROOT, profile, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, containerRunner: spy,
+      });
+      assert.equal(seen?.maxOutputBytes, 16, 'the profile cap must reach the container plan');
+      assert.match(result.logs, /truncated/, 'truncation must be visible in the reported logs');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a blob that is missing entirely is refused before execution', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // Absent, not corrupted: an unreadable input must never be treated as empty.
+      rmSync(path.join(snap.blobsDir, snap.manifest.files[0].sha256));
+      const result = await run(s, [snap], { containerRunner: forbidden });
+      assert.equal(result.status, 'setup_required');
+      assert.ok(result.setupReason, 'a missing blob must name a reason');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
