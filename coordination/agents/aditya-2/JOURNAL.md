@@ -223,3 +223,52 @@ FND-01 `6889480d` remains unadopted pending F5-F8. RunnerJob/attempt and per-pla
 are coordination policy, not accepted source, and none was consumed.
 
 Next: wait for Coordinator 2. Both items I proposed after milestone 2 are now covered.
+
+## 2026-09-06 — RUN-02 preparatory process-supervisor slice — READY_FOR_REVIEW
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Milestone 3 accepted
+at `da24543f` / pushed `879d1b50`. Preparatory implementation commit
+`a72c8c15fd3abb4780a2d5a6b824fc3b4422661f`; report commit follows. Node v24.20.0, git 2.50.1.
+
+Built `apps/runner/src/process-supervisor.ts`: a bounded host-subprocess supervisor in strict TypeScript
+ESM with Node builtins only. Scope is deliberately narrow — no queueing, retries, identity, persistence,
+harness import, images or shared evidence mapping, and no adaptation of the existing assembly callers,
+which would have turned this into an unrelated async migration.
+
+The design decisions that actually mattered:
+- The child leads its own POSIX process group, so cleanup can stop a descendant and still only ever
+  signal processes this invocation created. Proving that required the child to write its own and its
+  descendant's pid into the scratch directory; searching by process name would have been both unsafe
+  and unfalsifiable.
+- Settlement is on `close`, not `exit` and certainly not on spawn success or SIGTERM delivery, because
+  only `close` guarantees the captured output is complete.
+- Termination reason stays strictly local lifecycle. Mapping it onto candidate passed/failed would have
+  been the easy thing and would have quietly manufactured verdicts, so a test deliberately makes a
+  child print "PASSED" while exiting 3 and asserts nothing is inferred from that text.
+- Output is retained as raw Buffers, which is what lets a multibyte character split across two writes
+  survive; decoding per chunk would have corrupted it silently.
+
+Three things I got wrong first and corrected rather than worked around:
+- Node's strip-only mode rejects TypeScript parameter properties. Explicit field instead.
+- macOS injects `__CF_USER_TEXT_ENCODING` into a child even with `env: {}`. I verified it appears with
+  an empty environment, which proves it is injected in the child rather than copied by this module, and
+  then narrowed the documented guarantee to "no ambient variable of the calling process reaches the
+  child" instead of asserting a byte-exact environment that is not true on this platform.
+- An `async` function cannot throw synchronously, so my validation errors were surfacing as unhandled
+  rejections while the test asserted a sync throw. The contract is now uniform and the test uses
+  `assert.rejects`.
+
+Also carried the two evidence-label corrections into `modes.test.mjs` in the same commit, with no rerun
+loop for wording: `validateDefinition` uses the real schema file but through the SAME proof interpreter
+as admission, so it corroborates the rule and not the interpreter, and Coordinator 2's independent
+Python run over all eight controls is recorded there; the footprint helper compares object IDs, refs and
+index filenames rather than index byte digests. RUN-01-05 preserved unchanged — case 1 has six tests,
+not seven.
+
+Evidence: 130/130 (115 retained + 15 new); parity unchanged at 39 compared and 38 agreements;
+validate_pack, simulate_graph, validate_schemas and `git diff --check c525557..HEAD` all exit 0;
+RUN-02-PRE-01.json valid against the real AgentReport with FormatChecker. Typecheck, lint and build stay
+`not_run` — type erasure is runtime execution, not static checking. No container was created, no image
+pulled, no participant source run and no network used.
+
+Next: await Coordinator 2 review via Coordinator 1's UI dispatch.

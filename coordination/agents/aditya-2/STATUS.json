@@ -1,12 +1,12 @@
 {
   "agent": "aditya-2",
   "status": "READY_FOR_REVIEW",
-  "ticket": "RUN-01",
+  "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "da24543f0bc3a350efa448dc16b1ce1b882f0fa5",
+  "headCommit": "a72c8c15fd3abb4780a2d5a6b824fc3b4422661f",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 RUN-01 milestone 3 complete on Node 24.20.0: unsupported wire modes 120000 and 160000 refused before any write for both upsert and delete with the real schema as an independent oracle, supported mode-only changes proved in both directions by tree mode and blob oid, mode composition across participants, genuine mode-involved conflicts, and preservation extended to executable bits. Case 1 needed no code change; the behaviour was already correct and was locked down by tests. 115/115 tests, parity 39/38. Milestone 2 and A1-A4 accepted. Pushed to origin agent/aditya-2/w0.",
-  "nextAction": "Wait for Coordinator 2 review. Do not start RUN-02, containers, approved-check execution, resource limits, cancellation, Findings integration, TypeScript migration or any shared adoption.",
+  "lastCheckpoint": "2026-09-06 RUN-02 PREPARATORY_PROCESS_PRIMITIVE_ONLY: bounded subprocess supervisor in apps/runner/src with owned POSIX process-group cleanup, SIGTERM-to-SIGKILL escalation, single settlement on close, actual exit/signal preservation across races, raw-Buffer bounded output and explicit truncation. 15 new executable tests with real controlled children; 130/130 total with the retained proof. Milestone 3 accepted at da24543. Two evidence-label corrections carried in the same commit. Pushed to origin agent/aditya-2/w0.",
+  "nextAction": "Await Coordinator 2 review. Do not start container execution, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.",
   "uncommittedPaths": [],
   "blockers": []
 }

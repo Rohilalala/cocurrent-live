@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-01 MILESTONE 3 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 AND milestone 2 ACCEPTED. Do not start RUN-02, containers, approved-check execution, resource limits, cancellation, findings integration, TypeScript port or any shared adoption.
+Status: RUN-02 PREPARATORY process-supervisor slice complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4, milestone 2 AND milestone 3 ACCEPTED. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -14,7 +14,8 @@ Status: RUN-01 MILESTONE 3 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A
 - `e258d5021ffffbed212dbd526f7f94a71c24a1c8` — FIX-02 report commit / milestone-2 continuation point.
 - `f4bb081fc8225dee8a0586b60066c38119539fcc` — MILESTONE 2 implementation. ACCEPTED.
 - `d204439a1f97d3d267415ebeedb87650c6daf4be` — milestone-2 report commit / milestone-3 continuation point.
-- `da24543f0bc3a350efa448dc16b1ce1b882f0fa5` — MILESTONE 3 implementation HEAD. Tested on Node 24.20.0.
+- `da24543f0bc3a350efa448dc16b1ce1b882f0fa5` — MILESTONE 3 implementation. ACCEPTED (pushed 879d1b50).
+- `a72c8c15fd3abb4780a2d5a6b824fc3b4422661f` — RUN-02 PREPARATORY supervisor HEAD. Tested on Node 24.20.0.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -213,9 +214,57 @@ reviewed implementations.
 - Fixture baseline entries now accept `{content, executable:true}`; `setExecutableBit()` is deliberate
   SETUP chmod only, never runner behaviour. Keep fixture edits before the preservation interval opens.
 
+## RUN-02 PREPARATORY: process supervisor (verified 2026-09-06, Node 24.20.0)
+`apps/runner/src/process-supervisor.ts` — strict TS ESM, Node builtins only, NO deps/manifest/tsconfig.
+Node 24 runs it by TYPE ERASURE = execution only, NOT a typecheck. 130/130 total (115 proof + 15 new).
+- `runProcess({executable, argv, cwd, env, timeoutMs, graceMs, maxOutputBytes, signal?})`.
+  Trusted-caller-only, NOT a participant command API. `shell:false` always. Ambient env never merged.
+- `detached:true` -> child leads its own POSIX group; signal ONLY `-pid` of that group. Never a
+  caller-supplied pid, never by process name. Escaped descendants are OUT of the guarantee.
+- Settles ONCE on `close` (after termination AND stdio teardown). Spawn success / stdout EOF /
+  SIGTERM delivered are NOT completion.
+- SIGTERM -> grace -> SIGKILL -> then PROVE group gone; else explicit `cleanup.failed` fact.
+  Never a clean completion, never a pending promise.
+- Actual exit/signal survive a cancel-vs-exit race. NEVER synthesise 137 from SIGKILL.
+- `TerminationReason` = LOCAL LIFECYCLE ONLY (exited|spawn_failed|not_started|cancelled|timeout|
+  output_limit). NEVER map to shared candidate passed/failed/incomplete/superseded.
+- Output kept as raw Buffers under a combined cap + observed/retained counts + `truncated`.
+- NOT A SANDBOX. Bounding a host process != candidate isolation. If it later launches the Docker CLI,
+  killing that CLI is NOT cancelling a container.
+
+## Hard-won facts from the supervisor slice
+- Node strip-only mode REJECTS non-erasable TS: `constructor(private readonly x)` fails with
+  `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`. Use explicit fields. Same applies to enums.
+- macOS injects `__CF_USER_TEXT_ENCODING` into a child EVEN WITH `env:{}`. It is injected in the child,
+  not copied by Node. So the honest guarantee is "no ambient variable of the CALLING process reaches
+  the child", NOT "child env is byte-exactly what was passed". `PLATFORM_INJECTED_ENV_KEYS` records it.
+- An `async` function CANNOT throw synchronously — validation errors became unhandled rejections.
+  Contract is now uniform: `runProcess` never throws sync; usage errors reject. Test with
+  `assert.rejects`, not `assert.throws`.
+- Prove descendant death using pids the CHILD ITSELF wrote to the scratch dir. Never search by name.
+
+## Evidence-label corrections applied (milestone 3, no rerun loop)
+- `validateDefinition` reads the REAL schema file but through the SAME proof interpreter as admission.
+  It corroborates the RULE, not the interpreter. Coordinator 2 independently ran all 8 operation/mode
+  controls through Python Draft202012Validator/FormatChecker: 4 unsupported fail only at
+  `/files/0/mode`, 4 supported pass. That is COORDINATOR evidence.
+- `storeFootprint` compares object IDs / refs / index FILENAMES, not index byte digests. Coordinator 2
+  separately verified the full private-file byte footprint.
+- Milestone 3 case 1 has SIX tests, not seven. 17 new / 115 total was correct. RUN-01-05 preserved.
+
+## Read-only preflight (facts only, NO container execution)
+Docker 29.5.2, daemon linux/arm64, containerd storage, cgroups v2. NO local Node image (harness needs
+Node >= 22.18). Trusted harness at `b151386` = 3 files, all sha256 verified: run-check.mjs +
+account/contract.ts + account/scenario.ts; harness imports them RELATIVELY so the trusted mount must
+preserve `packages/analysis/fixtures/{account,trusted-check/harness}` layout; reads only
+`<candidate>/src/{producer,consumer}.ts`. Image `.Id` on this containerd store is an OCI INDEX digest —
+do NOT assume it means image-config ID anywhere else; `docker image inspect --platform` resolves a
+per-platform digest offline.
+
 ## Next action
-Wait for Coordinator 2 review of milestone 3. Both items I proposed after milestone 2 are now done
-(unsupported-mode entries; executable-mode change/conflict controls). Remaining RUN-01 gates are listed
-in RUN-01-05.json. Do not start RUN-02, containers, approved-check execution, resource limits,
-cancellation, result-to-Finding integration, scheduler, TypeScript migration or any shared adoption;
-FND-01 6889480d stays unadopted pending F5-F8; do not advance the shared baseline before a new dispatch.
+Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No
+extra metadata-only acknowledgment round. Do NOT start container execution, image acquisition,
+trusted-harness invocation, scheduling/retries/persistence, adaptation of the assembly callers (that
+would become an unrelated async migration) or any shared adoption. Shared adoption still unavailable:
+Aditya 1 correcting evidence state/exit from `c3fe40d`; Aayush vectors `87c0c047` and Priyanshu review
+`0a37da7b` do NOT authorize importing branches. Preserve the foundation.
