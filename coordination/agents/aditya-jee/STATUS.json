@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CMP-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "c05a79eeddc78353f05011e2a00f6603de9123ff",
+  "headCommit": "611a850efbf759292bd2ca63ec61ab674d2bf001",
   "branch": "agent/aditya-jee/w0",
-  "lastCheckpoint": "2026-09-06 CMP-01 milestone 1 (baseline-relative capture and preservation) complete and committed.",
-  "nextAction": "Wait for coordinator review and the next accepted baseline. Do not start CMP-02 or import Aditya's commits without a dispatch.",
+  "lastCheckpoint": "2026-09-06 CMP-01 milestone 1 correction FIX-01 complete: R1 ancestor-symlink refusal, R2 error-vs-deletion classification, R3 changed-bytes budget. 47/47 tests, coordinator diagnostic exit 0.",
+  "nextAction": "Wait for coordinator acceptance and the next bounded dispatch. Do not start CMP-02, the watcher or transport work, and do not import Aditya's bootstrap.",
   "uncommittedPaths": [],
   "blockers": []
 }

@@ -59,5 +59,32 @@ CMP-01-01-CONTRACT-REQUEST.md: (1) required `limitations[]` on Snapshot; (2) doc
 ## Deferred to later CMP-01/CMP-02 checkpoints (still required, not removed)
 Chokidar events + debounce (300ms quiet / 2s max), atomic-save handling, dropped-event + 30s reconciliation, full unsupported matrix incl. submodule and baseline-symlink fixtures, overlay-cap enforcement during reads, capture-sequence rescheduling, SQLite cache + durable cursor under .cocurrent-local, blob upload, snapshot sequencing/idempotency, durable reconnect (G16), Unix-socket IPC handshake, epoch transition, TypeScript port after FND-01, `git cat-file --batch` upgrade.
 
+## Correction FIX-01 result (COMPLETE, submitted for review)
+Correction commit: `611a850efbf759292bd2ca63ec61ab674d2bf001` (parent: report commit `2026da1`, whose parent is reviewed implementation `c05a79e`). baseCommit stays the original foundation `460da92`.
+Coordinator found three real defects in the reviewed capture; all three corrected with regressions.
+- R1 ancestor symlinks were FOLLOWED (only the leaf was lstat'd). Now every ancestor dir is classified first, memoized; a refused ancestor blocks descendants as upsert AND as delete. Reads use `openSync(O_RDONLY|O_NOFOLLOW)` + `fstat` validation + post-read ancestor dev/ino re-check.
+- R2 every stat error became a delete. Now ONLY `ENOENT` is absence; EACCES/EPERM -> permission_denied, ELOOP -> ancestor_symlink, ENOTDIR -> ancestor_not_directory, else io_error. All refusals, never deletions.
+- R3 budget was charged before the baseline comparison, so an unchanged file exhausted it. Now charged only for included changed bytes, with the final total re-derived from emitted upserts.
+
+Verified commands and exits:
+- `node --test .../capture.test.mjs .../safety.test.mjs` -> exit 0, tests 47, pass 47, fail 0.
+- `apps/companion/proof/run-proof.sh` -> exit 0.
+- Unmodified coordinator diagnostic -> exit 0, allPassed true, all three cases pass.
+- New regressions replayed against reviewed SHA `c05a79e` in a temp `git archive` checkout -> 4 pass, 15 fail (11 genuine defect reproductions, 4 field renames NOT claimed as findings).
+- validate_pack / simulate_graph / validate_schemas -> exit 0. CMP-01-02.json validates against AgentReport.
+- `git diff --check 460da92 611a850` -> exit 2, pre-existing JOURNAL.md:37 EOF blank line from commit 2026da1; fixed in the following report commit, not by rewriting history.
+- `pnpm typecheck`/`pnpm test` -> still not_run, FND-01 absent.
+
+## Design facts to keep (verified)
+- A single flat "unsupported" list is WRONG. Two classes: `limitations` (deterministic policy refusal: binary, file_too_large, symlink, submodule, baseline_symlink, excluded_path) leave the capture complete+eligible; `refusals` (ancestor_symlink, ancestor_not_directory, io_error, permission_denied, read_error, changed_during_capture, unsafe_path, not_a_regular_file, directory_replaces_file) make it incomplete+ineligible. Never downgrade a refusal to a limitation.
+- `buildSnapshot` now takes the overlay and throws `overlay_ineligible`; an unsafe/incomplete capture can never become a wire snapshot. It still emits NO unapproved wire field.
+- Known remaining race, stated everywhere: Node has no portable `openat`/`O_RESOLVE_BENEATH`, so a directory swapped between the ancestor check and the open is narrowed, not eliminated; such a capture is `changed_during_capture` and never emitted.
+- `lib/faults.mjs` patches builtin `fs` + `syncBuiltinESMExports()` so bindings already imported by capture.mjs see the fault. Test-only; never import from capture code.
+- Regressions must assert read AVOIDANCE (spy on `openSync`), not just output omission — a test that reads then drops the entry would pass a manifest-only check.
+- Named-importing a NEW export from capture.mjs breaks linking when replaying tests against an older SHA. Assert on `error.code`, not class identity, for cross-revision regressions.
+
+## Open contract requests (pending Aditya)
+CMP-01-02-CONTRACT-REQUEST.md (revision 2, supersedes request 1): two arrays `limitations` + `refusals` on Snapshot, in manifest identity, with the five review points reconciled (baseline_symlink included; path validation; path-then-reason ordering; per-(path,reason) duplicates; explicit eligibility). Request 2 (deletion `mode` = baseline B mode) unchanged in CMP-01-01-CONTRACT-REQUEST.md. Nothing in `specs/**` edited.
+
 ## Next action
-Wait for coordinator review and the next accepted baseline. Do NOT start CMP-02 or import Aditya's commits without a dispatch.
+Wait for coordinator acceptance and the next bounded dispatch. Do NOT start CMP-02, the Chokidar watcher or transport work, and do not import Aditya's bootstrap.

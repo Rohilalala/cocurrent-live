@@ -1,0 +1,119 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "611a850efbf759292bd2ca63ec61ab674d2bf001",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Correction dispatch FIX-01 on CMP-01 milestone 1, continued from reviewed implementation c05a79eeddc78353f05011e2a00f6603de9123ff and report HEAD 2026da19b4a367bf3faf5ded85ead78202286614; baseCommit stays the original foundation. Verified branch, HEAD and clean status with optional index refresh disabled before editing; the shared clone had advanced on other branches (main c525557, agent/aditya/w0 41e2059, new aditya-2 and publish worktrees) and none of it was imported, reset or merged. READY_FOR_REVIEW applies to this corrected milestone only, not the full ticket. R1: ancestor directories are now classified before the leaf is touched, memoized per directory, so a symlinked or unreadable ancestor blocks descendants from becoming either upserts or deletions; reads go through an O_RDONLY|O_NOFOLLOW descriptor whose fstat is validated and take bytes from that descriptor rather than a re-resolved pathname, with the ancestor chain re-verified by dev and ino after the read. Node has no portable openat, so a directory swapped between the ancestor check and the open remains a narrowed rather than eliminated window; such a capture is classified changed_during_capture, which is a refusal, and is never emitted as source. R2: only ENOENT is verified absence; EACCES and EPERM map to permission_denied, ELOOP to ancestor_symlink, ENOTDIR to ancestor_not_directory and everything else to io_error, all refusals that make the capture ineligible and none of which can produce a deletion, at the stat and the read boundary alike, while genuine file and whole-subtree deletions stay correct and cannot bypass the ancestor check. R3: per-file bounded reading is separated from the aggregate budget, which is charged only for included changed bytes after the baseline comparison, with the final total re-derived from the emitted upserts and re-checked against the cap; the read allocates at most one byte past the per-file limit so the reordering did not permit an unbounded read. Skipped paths are split into limitations, which are deterministic policy refusals leaving the capture eligible so an excluded build artefact cannot condemn a usable project, and refusals, which mean the saved state is unknown and make it ineligible; buildSnapshot now takes the overlay and throws overlay_ineligible rather than presenting an unsafe or incomplete capture as a complete wire snapshot, while still emitting no unapproved wire field. Adds 19 regressions covering outside, inside and dangling ancestor symlinks with direct read-avoidance assertions on openSync, deterministic injected EIO and EACCES at the leaf, ancestor and read boundaries with no chmod or OS-user assumptions, preserved real-deletion behaviour, and the four budget cases including a large unchanged file sorted after every changed path at an exactly exhausted budget. All 28 prior assertions are preserved. The unmodified coordinator diagnostic now exits 0 with all three cases passing.",
+  "changedPaths": [
+    "apps/companion/proof/AGENTS.md",
+    "apps/companion/proof/README.md",
+    "apps/companion/proof/lib/capture.mjs",
+    "apps/companion/proof/lib/faults.mjs",
+    "apps/companion/proof/lib/fixture.mjs",
+    "apps/companion/proof/run-proof.sh",
+    "apps/companion/proof/test/capture.test.mjs",
+    "apps/companion/proof/test/safety.test.mjs"
+  ],
+  "tests": [
+    {
+      "command": "node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 47, pass 47, fail 0. 28 preserved capture and preservation assertions plus 19 new R1/R2/R3 regressions: three ancestor-symlink variants (outside, inside, dangling) each asserting no descendant upsert or deletion, all six baseline children refused as ancestor_symlink, complete and eligible false, and openSync never called beneath the refused ancestor; decoy digest absent; buildSnapshot refusing an ineligible overlay; leaf symlink still only a limitation; injected EIO and EACCES at leaf, ancestor and read boundaries producing refusals and never deletions; genuine ENOENT and whole-subtree deletions still correct; participant state unchanged across a refusing and a fault-hitting capture; pristine worktree under a 16-byte cap, exact-cap success with a later large unchanged file, one-byte-under-cap refusal, per-file bound independence, and reported total equal to the sum of emitted upserts."
+    },
+    {
+      "command": "apps/companion/proof/run-proof.sh",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single reproduction entry point, now running both suites: 47 tests pass, then both emitted snapshots validate against specs/protocol.schema.json#/$defs/Snapshot with allPassed true and negativeControlRejected true."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-jee-CMP-01-01-diagnostic.mjs $PWD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unmodified coordinator diagnostic, allPassed true. symlinked ancestor: outsideCaptured false, falseDeletesUnderSymlink empty, complete false. empty overlay budget: files 0, overlayBytes 0. stat error is not deletion: no delete entry, complete false. Refusals are recorded in the returned overlay rather than thrown, so no error was caught broadly to satisfy the external script and the diagnostic was not edited."
+    },
+    {
+      "command": "cd \"$(git archive c05a79eeddc78353f05011e2a00f6603de9123ff | tar -x -C tmpdir)\" && node --test apps/companion/proof/test/safety.test.mjs",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "Intentional reproduction against the reviewed SHA with only the new test file, lib/faults.mjs and the one new baseline fixture entry copied in: 4 pass, 15 fail. 11 are genuine defect reproductions (three ancestor-symlink cases failing on 'no descendant of a refused ancestor may be emitted', decoy bytes, ineligible-snapshot gate, four injected-fault cases, two budget cases). The other 4 fail only because that revision spells the field overlay.unsupported rather than overlay.refusals and overlay.limitations; they are guard tests for behaviour that already worked and are not claimed as findings."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on this deliberately older foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true; 4 schemas, 5 fixtures, 22 typed requests, 49 negative controls. Run with this worktree's own virtual environment and interpreter; no sibling worktree dependency directory was borrowed."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-jee/CMP-01-02.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport schema with no errors."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c 611a850efbf759292bd2ca63ec61ab674d2bf001",
+      "exitCode": 2,
+      "result": "failed",
+      "evidence": "Reports the pre-existing 'new blank line at EOF' at coordination/agents/aditya-jee/JOURNAL.md:37, introduced by the earlier report commit 2026da1 and flagged by the review. It is corrected in the report-only commit that follows this implementation commit, per the dispatch instruction not to rewrite the previous commit. Run at the final report commit, git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD is clean at exit 0; a report-only commit cannot cite its own SHA, so the range is given in runnable form. The intermediate range c05a79e..611a850 still reports it, because the offending report commit 2026da1 lies inside that range; only the foundation-to-final-HEAD range is clean."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite still absent: FND-01 has not landed, so there is no pnpm workspace, root manifest, lockfile or TypeScript configuration in this worktree. An absent command is not a pass."
+    },
+    {
+      "command": "Chokidar saved-event, atomic-save, dropped-event and 30s reconciliation timing tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Explicitly out of scope for this correction dispatch and not implemented. No watcher code exists in this commit."
+    },
+    {
+      "command": "Blob upload, snapshot submission sequencing, durable reconnect and IPC socket tests",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No transport, server or IPC code exists in this milestone. Deliberately not simulated: a mocked success response would prove nothing about capture."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Snapshot limitations and refusals arrays (revision 2, supersedes request 1; full text in coordination/reports/aditya-jee/CMP-01-02-CONTRACT-REQUEST.md). Implementing R1 and R2 showed a single flat list is wrong: deterministic policy refusals and undeterminable state have opposite consequences. Proposes two arrays on Snapshot, both included in manifest identity. limitations enum baseline_symlink, binary, excluded_path, file_too_large, submodule, symlink leaves a capture eligible so excluded build artefacts cannot condemn a usable project; refusals enum ancestor_not_directory, ancestor_symlink, changed_during_capture, directory_replaces_file, io_error, not_a_regular_file, permission_denied, read_error, unsafe_path makes it ineligible for candidate selection. Reconciles the five points the review required: baseline_symlink is now included and classified as a limitation; path validation matches files[].path rules; both arrays sort by path then reason; duplicates are constrained per (path, reason) pair; and eligibility is proposed explicitly for the consumer side, with the producer half already enforced because buildSnapshot throws overlay_ineligible.",
+    "Deletion mode semantics, unchanged and still pending from CMP-01-01-CONTRACT-REQUEST.md: files[].mode is required with enum 100644|100755 even when operation is delete and sha256 is null, but docs/SNAPSHOTS.md does not define its value, so two implementations can produce different manifestHash values for the same saved state. Proposes documenting it as the mode the path had in baseline B, which is what this implementation emits and what the coordinator review recorded as the recommended direction."
+  ],
+  "remaining": [
+    "Fully race-safe during-read ancestor enforcement: Node exposes no portable openat or O_RESOLVE_BENEATH, so a directory swapped between the ancestor check and the open is narrowed by an O_NOFOLLOW descriptor plus a post-read dev/ino re-check, not eliminated. Such a capture is classified changed_during_capture and never emitted, but the window itself remains.",
+    "Chokidar v5 saved-file event handling: watch the resolved worktree root, filter .git, node_modules, .env variants, caches, build output and lead allowlist exclusions.",
+    "Atomic-save handling and write-settling; 300ms quiet-period debounce with a 2s maximum delay.",
+    "Dropped-event recovery and full reconciliation on startup, reconnect, every HEAD or branch transition, and every 30 seconds.",
+    "Capture-sequence recording and rescheduling after a changed_during_capture refusal; the bounded read retry exists but no reschedule loop does.",
+    "Fixture coverage for submodules (gitlink 160000) and baseline symlinks (120000), which are implemented and classified as limitations but not yet exercised by a fixture.",
+    "Per-worktree local state: SQLite cache via better-sqlite3 under the ignored .cocurrent-local directory, durable event cursor persisted transactionally with cache changes.",
+    "Authenticated project-scoped blob upload, idempotent by digest, with upload completing before snapshot acceptance.",
+    "Snapshot submission sequencing: monotonic per-session sequence, same sequence plus same manifest idempotent, same sequence plus different content conflicting, lower sequences never replacing latest.",
+    "Durable reconnect and resume without duplicate state transitions, with reconciliation following every resume (PRD-09, gate G16).",
+    "Local IPC over a Unix domain socket with the shared operation envelope, local binding handshake, owner-only permissions, request deadlines and bounded messages; socket and cache binding still to be specified to Aditya and Satyam.",
+    "Epoch transition handling: refuse a stale epoch, mark old evidence historical, require reconciliation against the new baseline.",
+    "Port apps/companion/proof pure functions to strict TypeScript and ESM once FND-01 lands, and replace the one git cat-file blob spawn per shared path with a single git cat-file --batch stream.",
+    "Consume the limitations and refusals contract once a revision is approved; until then neither array is emitted on the wire.",
+    "Full gates G08 and G09 acceptance in docs/TEST-PLAN.md; this milestone covers only their capture, safety and isolation slices, not the atomic-save, dropped-event or reconnect scenarios."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local Git only. Correction implementation commit 611a850efbf759292bd2ca63ec61ab674d2bf001 on branch agent/aditya-jee/w0, in the object store shared with cocurrent-live and the other worktrees on this laptop, so the coordinator can read it directly. A report-only commit follows it and contains no implementation change. No remote exists, no push, merge, rebase or relocation was performed, and none is authorized. A git bundle can be produced on request if review moves to another machine.",
+  "nextAction": "Wait for coordinator acceptance and the next bounded dispatch. Do not start CMP-02, the Chokidar watcher or transport work, and do not import Aditya's bootstrap."
+}
