@@ -40,8 +40,27 @@ import { allocateWithin, type PersistedAttempt, type AllocateAttemptResult } fro
  * worker, and any pg-boss or outbox relay, is a later slice; nothing was
  * installed for this one.
  *
+ * WHAT THE DATABASE ENFORCES, AND WHAT IT DOES NOT. Be precise about these,
+ * because they are easy to overstate:
+ *   - `runner_jobs.attempt_id` as the primary key means one attempt cannot gain
+ *     a SECOND job row. It says nothing about the first row changing.
+ *   - `CHECK (job_digest = candidate_digest)` compares two digest COLUMNS. It
+ *     does NOT hash the JSONB payload and cannot notice a payload edit at all.
+ *   - The composite foreign key ties (attempt, project, candidate, ordinal) to
+ *     the attempt row, so those four columns cannot drift apart.
+ *   - Having no UPDATE method in this repository is an APPLICATION restriction,
+ *     not database-enforced immutability. A direct `UPDATE runner_jobs SET job
+ *     = ...` is accepted by PostgreSQL.
+ * The payload-integrity check is therefore the RECOMPUTATION: every read hashes
+ * the stored job with the shared `candidateDigest` and refuses a row whose
+ * payload no longer hashes to the candidate it was prepared under. That is the
+ * only gate that catches an in-place edit of `job`.
+ *
  * READING A CURRENT DISPATCH IS NOT A LEASE. `readCurrentDispatch` answers for
- * the instant it ran. Before executing, the worker must re-read the dispatch and
+ * ONE database snapshot: pending eligibility, current-attempt identity and the
+ * stored job all come from a single statement, so they can never describe
+ * different states. What it cannot do — and must not claim — is predict a change
+ * committed after that snapshot. Before executing, the worker must re-read the dispatch and
  * the current-attempt pointer inside its claiming transaction and abandon a row
  * that is no longer current. Before applying evidence, the apply transaction
  * must re-resolve the current source and attempt and re-read each persisted
@@ -59,8 +78,17 @@ export interface PreparedDispatch {
   readonly job: RunnerJob;
   /** candidateDigest recomputed from the stored job; equals attempt.candidateDigest. */
   readonly jobDigest: string;
-  /** True when this attempt is the project's current attempt right now. */
+  /**
+   * True when this attempt was the project's current attempt at the instant this
+   * row was read. Not a lease: see the module note.
+   */
   readonly current: boolean;
+  /**
+   * True when a pending-dispatch row still existed at that same instant. Read
+   * from the same statement as `current`, so the pair is always consistent.
+   * A consumed dispatch reads back with `pending: false`.
+   */
+  readonly pending: boolean;
   readonly preparedAt: string;
 }
 
@@ -92,7 +120,12 @@ export type ReadDispatchResult =
   | { readonly ok: false; readonly problems: readonly BoundaryProblem[] }
   | { readonly ok: true; readonly dispatch: PreparedDispatch | null };
 
-const SELECT_DISPATCH = `
+/**
+ * One statement, one snapshot. `pending`, `current_attempt_id` and the stored
+ * job all come from the same read, so they cannot describe different states of
+ * the database.
+ */
+const DISPATCH_SELECT = `
   SELECT r.attempt_id, r.project_id, r.candidate_digest, r.ordinal, r.job, r.job_digest,
          r.created_at AS prepared_at,
          a.request_id, a.request_digest, a.created_at AS attempt_created_at,
@@ -101,8 +134,25 @@ const SELECT_DISPATCH = `
     FROM runner_jobs r
     JOIN attempts a               ON a.attempt_id = r.attempt_id
     JOIN project_attempt_cursor c ON c.project_id = r.project_id
-    LEFT JOIN pending_dispatches p ON p.attempt_id = r.attempt_id
+    LEFT JOIN pending_dispatches p ON p.attempt_id = r.attempt_id`;
+
+/** One prepared dispatch by attempt, current or historical. */
+const SELECT_DISPATCH = `${DISPATCH_SELECT}
    WHERE r.project_id = $1 AND r.attempt_id = $2`;
+
+/**
+ * The project's current dispatch, if it is still pending.
+ *
+ * Both conditions are in the SAME statement as the row they qualify. An earlier
+ * revision selected the pending attempt id in one query and then re-read that
+ * attempt in a second: two snapshots, so a dispatch consumed between them was
+ * returned as current with its pending row already gone, and a concurrent
+ * pointer move could make the two reads describe different states outright.
+ */
+const SELECT_CURRENT_DISPATCH = `${DISPATCH_SELECT}
+   WHERE r.project_id = $1
+     AND p.attempt_id IS NOT NULL
+     AND c.current_attempt_id = r.attempt_id`;
 
 function rowToDispatch(
   row: Record<string, unknown>,
@@ -152,6 +202,9 @@ function rowToDispatch(
     job,
     jobDigest: recomputed,
     current: String(row["current_attempt_id"]) === String(row["attempt_id"]),
+    // The column exists precisely so callers do not have to issue a second read
+    // to learn it. An earlier revision computed it and then discarded it.
+    pending: row["pending"] === true,
     preparedAt: new Date(String(row["prepared_at"])).toISOString(),
   };
 }
@@ -357,15 +410,10 @@ export async function readCurrentDispatch(
       problems: [{ code: "BAD_PROJECT_ID", detail: "projectId must match the project id pattern" }],
     };
   }
-  const res = await pool.query<{ attempt_id: string }>(
-    `SELECT p.attempt_id
-       FROM pending_dispatches p
-       JOIN project_attempt_cursor c
-         ON c.project_id = p.project_id AND c.current_attempt_id = p.attempt_id
-      WHERE p.project_id = $1`,
-    [projectId],
-  );
+  const res = await pool.query<Record<string, unknown>>(SELECT_CURRENT_DISPATCH, [projectId]);
   const row = res.rows[0];
   if (row === undefined) return { ok: true, dispatch: null };
-  return readOne(pool, projectId, row.attempt_id);
+  const problems: BoundaryProblem[] = [];
+  const dispatch = rowToDispatch(row, problems);
+  return dispatch === null ? { ok: false, problems } : { ok: true, dispatch };
 }

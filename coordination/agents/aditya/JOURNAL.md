@@ -440,3 +440,41 @@ What this still is not: provenance. A syntactically perfect job describing snaps
 never captured would be persisted. Said so at the top of the module rather than burying it.
 
 Next: the claiming worker transaction. Not started.
+
+## 2026-09-06 — D1: two queries are two snapshots
+
+C1 found that readCurrentDispatch selected the pending attempt id in one query and re-read the
+attempt in a second. I had written the module note claiming it returns "the current prepared
+dispatch, if it is still pending" — and the code could not deliver the second half, because by the
+time it read the job the pending row might be gone. Worse, SELECT_DISPATCH already computed a
+`pending` boolean and rowToDispatch threw it away. The answer was right there and I dropped it.
+
+The pattern I keep hitting: a guarantee stated in prose that the code shape cannot provide. Same
+family as the matcher that validated then dereferenced before returning. Two statements are two
+snapshots; if two facts must agree, they have to come from one row.
+
+Fixed as one joined statement with both conditions in the WHERE, and surfaced `pending` on the
+returned shape so a consumed dispatch reads back as current/not-pending rather than vanishing.
+
+Reproduced C1's controlled-query scenario against the built export BEFORE touching anything, and
+kept that script as the after-evidence too. Four mutants, all caught — including restoring the
+split read, which fails the statement-count test AND makes C1's probe reproduce the defect again.
+That is the regression guard I actually wanted.
+
+THREE OF MY OWN TEST DEFECTS in the new tests. Object.assign(fn, pool) does not copy `query` —
+it is on Pool.prototype, not an own enumerable property — so my recording stand-in threw. My
+simulated supersession set current_attempt_id NULL with last_ordinal 2, which the cursor CHECK
+forbids; that constraint is exactly the guarantee I wrote in 0002, so my test was trying to create
+a state the schema exists to prevent. And that aborted transaction poisoned a pooled client and
+failed an unrelated test three describes away — a good reminder that a failing test can damage its
+neighbours through the pool.
+
+DOCUMENTATION: C1 was right that I overstated the schema. CHECK (job_digest = candidate_digest)
+compares two COLUMNS; it never hashes the JSONB. "No UPDATE method" is an application restriction,
+not immutability — the tampering test proves it, since its UPDATE succeeds and only the read
+refuses. The payload-integrity check is the recomputation, full stop. Corrected in three places.
+
+Evidence: build/typecheck/lint/format 0; 445 offline; 89 integration (up from 82); route probe
+unchanged. No migration edited.
+
+Stopped before worker implementation, as instructed.

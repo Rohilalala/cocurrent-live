@@ -535,6 +535,212 @@ describe.runIf(DATABASE_URL !== "")("durable dispatch preparation", () => {
 
   /* ---------------------------------------------------------------------- */
 
+  /**
+   * D1. readCurrentDispatch used to select the pending attempt id in one query
+   * and then re-read that attempt in a SECOND query. Two snapshots: a dispatch
+   * consumed between them came back as current with its pending row already
+   * gone, and a concurrent pointer move could make the two reads describe
+   * different states outright. It is now one joined statement.
+   *
+   * A result that was valid at its own snapshot is legitimate. These tests never
+   * ask a read to predict a change committed after it ran.
+   */
+  describe("D1: the current read comes from one snapshot", () => {
+    beforeEach(async () => {
+      await makeProject("proj.one");
+    });
+
+    /** Simulate consumption by deleting ONLY the row this test created. */
+    async function consume(attemptId: string): Promise<void> {
+      await pool.query("DELETE FROM pending_dispatches WHERE attempt_id = $1", [attemptId]);
+    }
+
+    it("issues a single statement", async () => {
+      await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job: jobFor("proj.one"),
+      });
+
+      // readCurrentDispatch only ever uses `.query`, so a recording stand-in is
+      // enough. Object.assign onto a function does NOT work here: Pool.query
+      // lives on the prototype, so it is not an own enumerable property.
+      const seen: string[] = [];
+      const recorder = {
+        query: (sql: string, params?: unknown[]) => {
+          seen.push(sql);
+          return pool.query(sql, params as never);
+        },
+      } as unknown as Pool;
+
+      const result = await readCurrentDispatch(recorder, "proj.one");
+      expect(result.ok).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("p.attempt_id IS NOT NULL");
+      expect(seen[0]).toContain("c.current_attempt_id = r.attempt_id");
+    });
+
+    it("returns a current pending dispatch", async () => {
+      const prepared = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job: jobFor("proj.one"),
+      });
+      if (!prepared.ok) throw new Error("preparation failed");
+      const current = await readCurrentDispatch(pool, "proj.one");
+      if (!current.ok || current.dispatch === null) throw new Error("expected a dispatch");
+      expect(current.dispatch.attempt.attemptId).toBe(prepared.dispatch.attempt.attemptId);
+      expect(current.dispatch.current).toBe(true);
+      expect(current.dispatch.pending).toBe(true);
+    });
+
+    it("omits a consumed dispatch from the current selection", async () => {
+      const prepared = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job: jobFor("proj.one"),
+      });
+      if (!prepared.ok) throw new Error("preparation failed");
+      await consume(prepared.dispatch.attempt.attemptId);
+
+      // This is the exact D1 shape: the pointer STILL names this attempt, and its
+      // job is still valid. Only the pending row is gone.
+      const cursor = await pool.query<{ current_attempt_id: string }>(
+        "SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1",
+        ["proj.one"],
+      );
+      expect(cursor.rows[0]?.current_attempt_id).toBe(prepared.dispatch.attempt.attemptId);
+
+      expect(await readCurrentDispatch(pool, "proj.one")).toEqual({ ok: true, dispatch: null });
+    });
+
+    it("omits a superseded pending dispatch from the current selection", async () => {
+      const job = jobFor("proj.one");
+      const older = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job,
+      });
+      const newer = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.2",
+        job,
+      });
+      if (!older.ok || !newer.ok) throw new Error("preparation failed");
+      // The older row is still pending; it is simply no longer current.
+      await consume(newer.dispatch.attempt.attemptId);
+      expect(await readCurrentDispatch(pool, "proj.one")).toEqual({ ok: true, dispatch: null });
+    });
+
+    it("keeps historical dispatches readable with accurate currentness and pending", async () => {
+      const job = jobFor("proj.one");
+      const older = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job,
+      });
+      const newer = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.2",
+        job,
+      });
+      if (!older.ok || !newer.ok) throw new Error("preparation failed");
+
+      const historical = await readDispatch(pool, "proj.one", older.dispatch.attempt.attemptId);
+      if (!historical.ok || historical.dispatch === null) throw new Error("expected the older row");
+      expect(historical.dispatch.current).toBe(false);
+      expect(historical.dispatch.pending).toBe(true);
+      expect(historical.dispatch.job).toEqual(job);
+
+      await consume(newer.dispatch.attempt.attemptId);
+      const consumed = await readDispatch(pool, "proj.one", newer.dispatch.attempt.attemptId);
+      if (!consumed.ok || consumed.dispatch === null) throw new Error("expected the newer row");
+      // Still current, no longer pending: both facts from the same row.
+      expect(consumed.dispatch.current).toBe(true);
+      expect(consumed.dispatch.pending).toBe(false);
+    });
+
+    it("cannot produce a hybrid while a consumption is in flight", async () => {
+      const prepared = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job: jobFor("proj.one"),
+      });
+      if (!prepared.ok) throw new Error("preparation failed");
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("DELETE FROM pending_dispatches WHERE attempt_id = $1", [
+          prepared.dispatch.attempt.attemptId,
+        ]);
+
+        // Uncommitted. The read sees the pre-delete snapshot, and BOTH facts come
+        // from it: still current, still pending. That is a legitimate answer for
+        // that snapshot, not a hybrid.
+        const during = await readCurrentDispatch(pool, "proj.one");
+        if (!during.ok || during.dispatch === null) throw new Error("expected a dispatch");
+        expect(during.dispatch.current).toBe(true);
+        expect(during.dispatch.pending).toBe(true);
+
+        await client.query("COMMIT");
+      } finally {
+        client.release();
+      }
+
+      // After the commit, the row no longer matches at all.
+      expect(await readCurrentDispatch(pool, "proj.one")).toEqual({ ok: true, dispatch: null });
+    });
+
+    it("cannot produce a hybrid while a supersession is in flight", async () => {
+      const job = jobFor("proj.one");
+      const older = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.1",
+        job,
+      });
+      const newer = await prepareDispatch(pool, {
+        projectId: "proj.one",
+        requestId: "dispatch.2",
+        job,
+      });
+      if (!older.ok || !newer.ok) throw new Error("preparation failed");
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        // Move the pointer back to the older attempt without committing. Both
+        // attempts are real, so the cursor's own CHECK stays satisfied — pointing
+        // at NULL with a non-zero ordinal is forbidden by the schema, which is
+        // itself the guarantee that no committed state has an ordinal without a
+        // pointer.
+        await client.query(
+          "UPDATE project_attempt_cursor SET current_attempt_id = $2 WHERE project_id = $1",
+          ["proj.one", older.dispatch.attempt.attemptId],
+        );
+
+        // The reader is on a different connection and sees the COMMITTED
+        // snapshot: the newer attempt, still current and still pending. Both
+        // facts from one row, so the in-flight change cannot leak into half of it.
+        const during = await readCurrentDispatch(pool, "proj.one");
+        if (!during.ok || during.dispatch === null) throw new Error("expected a dispatch");
+        expect(during.dispatch.attempt.attemptId).toBe(newer.dispatch.attempt.attemptId);
+        expect(during.dispatch.current).toBe(true);
+        expect(during.dispatch.pending).toBe(true);
+
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+
+      // And once a change actually commits, the read follows it.
+      await consume(newer.dispatch.attempt.attemptId);
+      expect(await readCurrentDispatch(pool, "proj.one")).toEqual({ ok: true, dispatch: null });
+    });
+  });
+
+  /* ---------------------------------------------------------------------- */
+
   describe("isolation and durability", () => {
     beforeEach(async () => {
       await makeProject("proj.one");

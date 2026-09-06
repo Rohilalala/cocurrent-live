@@ -36,6 +36,17 @@ that records the attempt as running. Currentness is derived from
 with no update to that table. Validation proves the job's shape, never its provenance: snapshot
 admission, membership resolution and approval storage remain unimplemented prerequisites.
 
+Be precise about what the schema guarantees. The primary key stops a SECOND job row for an
+attempt; `CHECK (job_digest = candidate_digest)` compares two digest COLUMNS and never hashes
+the JSONB; the composite foreign key stops those four columns drifting apart. Having no UPDATE
+method is an application restriction, not database-enforced immutability — a direct
+`UPDATE runner_jobs SET job = ...` is accepted by PostgreSQL. The payload-integrity check is the
+recomputation of `candidateDigest` from the stored job on every read.
+
+`readCurrentDispatch` must stay ONE statement. Pending eligibility, current-attempt identity and
+the stored job all come from the same snapshot; splitting it into a select-then-read pair was
+defect D1 and returned a dispatch whose pending row had already been consumed.
+
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).

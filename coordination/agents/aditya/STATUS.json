@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "0be8c3e9bcbda50c681bf6dcb6d191034ece143c",
+  "headCommit": "c0c8882f98d87a5525e8dbdb38ea07ff00f99600",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 durable dispatch preparation (0be8c3e9); docs 25c96469",
-  "nextAction": "Await Coordinator 1's review of FND-01-11. No open approval question. Next natural slice: the claiming worker transaction over pending_dispatches; provenance, auth and the apply transaction remain separate unstarted prerequisites.",
+  "lastCheckpoint": "2026-09-06 D1 current-dispatch single-snapshot read (c0c8882f); docs 5eb9005d",
+  "nextAction": "Await Coordinator 1's review of FND-01-12. No open approval question. Worker implementation deliberately not started.",
   "uncommittedPaths": [],
   "blockers": []
 }
