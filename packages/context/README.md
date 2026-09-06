@@ -298,6 +298,48 @@ conservative rather than precise:
 not a new wire operation. Any change to the shared boundary goes through a
 contract request rather than a silent extension.
 
+## Approved graph content identity
+
+Coordinator 1 decided this rule ("approved graph content identity, version 1")
+after the context-owner review; it is recorded here as consumed policy. **No
+production code implements it yet**, on either side, and nothing here claims a
+graph is human-approved.
+
+The digest is lowercase SHA-256 over UTF-8 canonical JSON of the normalized
+graph content, with no wrapper field, version prefix or trailing newline.
+`schemaVersion`, `projectId`, `sources`, `nodes`, `edges`, `retiredIds`,
+`openQuestions` and `assumptions` are all included; only the top-level
+`baseRevision` is excluded, because it is a proposal ancestor pointer rather
+than approved content. Sources, nodes, questions and assumptions sort by id and
+edges by the actual `(from, type, to)` tuple; node `paths`/`tags`/`sourceRefs`,
+edge `sourceRefs`, `retiredIds` and question/assumption `affectedIds` have set
+semantics and are sorted. Every string comparison is by Unicode code point.
+Duplicate identity keys, duplicate edge triples, duplicate set items and
+malformed surrogates are **refused**, never repaired by deduplication. Input is
+copied, never mutated, and nothing is trimmed, case-folded, Unicode-normalized
+or rewritten.
+
+Conformance vectors live in `fixtures/graphs/interface-compat.json`, with the
+graphs in `fixtures/graphs/`. The reference implementation is
+`packages/context/test/graph-hash-reference.ts` — **test only**, self-contained,
+and not for product consumption: the production helper and the shared
+canonicalizer belong to `@cocurrent/contracts`.
+
+Content identity is not approval, not proposal identity and not an approved
+revision. Identical content can recur at different approved revisions, so the
+approval transaction still binds proposal identity, expected base revision,
+actor and challenge separately, and the authoritative revision is compared on
+its own.
+
+When the shared baseline is dispatched, `buildContext(graph, approvedRef,
+intent, limits)` binds the graph to a server-resolved reference: a valid
+reference whose project or content hash disagrees produces blocked structured
+reasons before any graph text renders, while a malformed reference is refused as
+a typed input error rather than becoming a bundle with an invented revision.
+`computeImpact` and preview analysis keep inspecting unapproved proposals
+without manufacturing an approved reference, sharing the same private selection
+routine on an explicitly non-authoritative path.
+
 ## Provisional status
 
 The `ContextService` shapes in `src/types.ts` are provisional and local until

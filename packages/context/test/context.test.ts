@@ -29,6 +29,7 @@ import {
   validateProposal,
 } from '../src/index.ts';
 import type { ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.ts';
+import { GraphIdentityError, referenceGraphIdentity } from './graph-hash-reference.ts';
 
 const ROOT = join(import.meta.dirname, '../../..');
 
@@ -1475,7 +1476,10 @@ interface CompatRow {
 
 const COMPAT = readJson('fixtures/graphs/interface-compat.json') as {
   rows: CompatRow[];
-  proposedGraphHash: { vector: { graph: string; sha256: string; preImageBytes: number } };
+  graphIdentity: {
+    status: string;
+    vectors: { graph: string; sha256: string; preImageBytes: number }[];
+  };
 };
 
 test('every compatibility row is either executable here or explicitly pending', () => {
@@ -1540,82 +1544,196 @@ test('executable compatibility rows match the current core exactly', () => {
   );
 });
 
-test('the proposed graph-hash vector is reproducible from the committed fixture', () => {
-  const vector = COMPAT.proposedGraphHash.vector;
-  const graph = readJson(vector.graph) as RequirementsGraph;
-  const asSet = (values: string[]): string[] => [...new Set(values)].sort();
-  const byId = <T extends { id: string }>(items: readonly T[]): T[] =>
-    [...items].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+// Graph content identity, version 1 (Coordinator 1 decision). The reference
+// implementation lives in test/graph-hash-reference.ts and is TEST ONLY: the
+// production helper and shared canonicalizer are Aditya's.
+const IDENTITY = COMPAT.graphIdentity;
 
-  // Content only: baseRevision is a proposal ancestor pointer, never approved
-  // content, so it is deliberately absent from the pre-image.
-  const preImage = {
-    schemaVersion: graph.schemaVersion,
-    projectId: graph.projectId,
-    sources: byId(graph.sources),
-    nodes: byId(graph.nodes).map((node) => ({
-      id: node.id,
-      kind: node.kind,
-      title: node.title,
-      description: node.description,
-      sourceRefs: asSet(node.sourceRefs),
-      paths: asSet(node.paths),
-      tags: asSet(node.tags),
-      priority: node.priority,
-      verification: node.verification,
-      details: {
-        contractText: node.details.contractText,
-        checkProfileId: node.details.checkProfileId,
-        acceptanceText: node.details.acceptanceText,
-      },
-    })),
-    edges: [...graph.edges]
-      .map((edge) => ({
-        from: edge.from,
-        type: edge.type,
-        to: edge.to,
-        rationale: edge.rationale,
-        sourceRefs: asSet(edge.sourceRefs),
-      }))
-      .sort((a, b) => {
-        const left = `${a.from} ${a.type} ${a.to}`;
-        const right = `${b.from} ${b.type} ${b.to}`;
-        return left < right ? -1 : left > right ? 1 : 0;
-      }),
-    retiredIds: asSet(graph.retiredIds),
-    openQuestions: byId(graph.openQuestions),
-    assumptions: byId(graph.assumptions),
+test('both graph-identity vectors reproduce their literal byte length and digest', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    const identity = referenceGraphIdentity(graph as never);
+    assert.equal(identity.preImageBytes, vector.preImageBytes, `${vector.graph} pre-image bytes`);
+    assert.equal(identity.sha256, vector.sha256, `${vector.graph} digest`);
+    assert.match(identity.sha256, /^[a-f0-9]{64}$/);
+    // No wrapper field, version prefix or trailing newline, and baseRevision is
+    // the only excluded top-level field.
+    assert.ok(identity.preImage.startsWith('{"assumptions"'), 'canonical object, no wrapper');
+    assert.ok(!identity.preImage.endsWith('\n'));
+    assert.ok(!identity.preImage.includes('"baseRevision"'));
+    for (const field of ['schemaVersion', 'projectId', 'sources', 'nodes', 'edges', 'retiredIds', 'openQuestions']) {
+      assert.ok(identity.preImage.includes(`"${field}"`), `${field} is content and stays in the pre-image`);
+    }
+  }
+});
+
+test('the populated vector actually exercises the metadata and Unicode rules', () => {
+  const graph = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  assert.ok(graph.sources.length >= 3);
+  assert.ok(graph.retiredIds.length >= 2);
+  assert.equal(graph.openQuestions.length, 2);
+  assert.equal(graph.assumptions.length, 2);
+  for (const item of [...graph.openQuestions, ...graph.assumptions]) {
+    assert.ok(item.affectedIds.length >= 2, `${item.id} needs at least two affectedIds`);
+  }
+  assert.ok(graph.openQuestions.some((question) => question.blocking));
+  assert.ok(graph.assumptions.every((assumption) => assumption.requiresLeadReview === true));
+  const tags = graph.nodes.flatMap((node) => node.tags);
+  assert.ok(tags.includes('\u{1F600}'), 'astral tag present');
+  assert.ok(tags.includes('\uFFFD'), 'replacement-character tag present');
+  // U+FFFD sorts before U+1F600 by code point; a UTF-16 default sort would not
+  // be reliable here, which is why the decision names code-point order.
+  assert.ok('\uFFFD'.codePointAt(0)! < '\u{1F600}'.codePointAt(0)!);
+  assert.ok(graph.nodes.some((node) => node.paths.length >= 2 && node.sourceRefs.length >= 2));
+  assert.ok(graph.edges.some((edge) => edge.sourceRefs.length >= 2));
+  // Synthetic: no human approved it and its sources are not real documents.
+  assert.equal(graph.projectId, 'hash-vector-populated');
+});
+
+test('full re-normalization is order independent across every declared set array', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    // A complete second call on an independently modified object: every array
+    // the decision declares as a set is reversed, including nested affectedIds,
+    // and baseRevision is changed on its own.
+    const shuffled = structuredClone(graph);
+    shuffled.nodes.reverse();
+    shuffled.edges.reverse();
+    shuffled.sources.reverse();
+    shuffled.openQuestions.reverse();
+    shuffled.assumptions.reverse();
+    shuffled.retiredIds.reverse();
+    shuffled.baseRevision = graph.baseRevision + 11;
+    for (const node of shuffled.nodes) {
+      node.paths.reverse();
+      node.tags.reverse();
+      node.sourceRefs.reverse();
+    }
+    for (const edge of shuffled.edges) edge.sourceRefs.reverse();
+    for (const item of [...shuffled.openQuestions, ...shuffled.assumptions]) item.affectedIds.reverse();
+
+    const identity = referenceGraphIdentity(shuffled as never);
+    assert.equal(identity.sha256, vector.sha256, `${vector.graph} survives a full reordering`);
+    assert.equal(identity.preImageBytes, vector.preImageBytes);
+  }
+});
+
+test('duplicates and malformed strings are refused, never repaired into the original digest', () => {
+  const base = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const refuses = (mutate: (graph: RequirementsGraph) => void, code: string, label: string): void => {
+    const graph = structuredClone(base);
+    mutate(graph);
+    assert.throws(
+      () => referenceGraphIdentity(graph as never),
+      (error: unknown) => error instanceof GraphIdentityError && error.code === code,
+      label,
+    );
   };
-  const text = canonicalJson(preImage as never);
-  assert.equal(Buffer.byteLength(text, 'utf8'), vector.preImageBytes);
-  assert.equal(createHash('sha256').update(text, 'utf8').digest('hex'), vector.sha256);
 
-  // Order independence is the point: a re-serialized graph hashes the same.
-  const shuffled = structuredClone(graph);
-  shuffled.nodes.reverse();
-  shuffled.edges.reverse();
-  shuffled.baseRevision = graph.baseRevision + 3;
-  const shuffledPreImage = { ...preImage, nodes: byId(shuffled.nodes).map((node) => ({
-    id: node.id,
-    kind: node.kind,
-    title: node.title,
-    description: node.description,
-    sourceRefs: asSet(node.sourceRefs),
-    paths: asSet(node.paths),
-    tags: asSet(node.tags),
-    priority: node.priority,
-    verification: node.verification,
-    details: {
-      contractText: node.details.contractText,
-      checkProfileId: node.details.checkProfileId,
-      acceptanceText: node.details.acceptanceText,
-    },
-  })) };
-  assert.equal(
-    createHash('sha256').update(canonicalJson(shuffledPreImage as never), 'utf8').digest('hex'),
-    vector.sha256,
-    'record order and baseRevision do not change the proposed hash',
+  refuses((g) => g.nodes.push(structuredClone(g.nodes[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate node id');
+  refuses((g) => g.sources.push(structuredClone(g.sources[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate source id');
+  refuses((g) => g.openQuestions.push(structuredClone(g.openQuestions[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate question id');
+  refuses((g) => g.assumptions.push(structuredClone(g.assumptions[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate assumption id');
+  refuses((g) => g.edges.push(structuredClone(g.edges[0] as never)), 'DUPLICATE_IDENTITY', 'duplicate edge triple');
+  refuses((g) => {
+    const node = g.nodes.find((candidate) => candidate.tags.length > 0);
+    node?.tags.push(node.tags[0] as string);
+  }, 'DUPLICATE_SET_ITEM', 'duplicate tag');
+  refuses((g) => g.retiredIds.push(g.retiredIds[0] as string), 'DUPLICATE_SET_ITEM', 'duplicate retired id');
+  refuses((g) => {
+    const question = g.openQuestions[0];
+    question?.affectedIds.push(question.affectedIds[0] as string);
+  }, 'DUPLICATE_SET_ITEM', 'duplicate affectedId');
+  refuses((g) => {
+    const node = g.nodes[0];
+    if (node) node.description = `${node.description} \uD800`;
+  }, 'MALFORMED_STRING', 'lone surrogate');
+
+  // These are INPUT REFUSAL controls, not content-identity controls: a refused
+  // graph has no digest at all, so it can never collide with the vector.
+  const clean = referenceGraphIdentity(base as never);
+  assert.equal(clean.sha256, '3ad96ab59d75d6180b26eebee52564a3d14e3dedcd14b113cabab3df9caf500d');
+});
+
+test('every real content edit changes the digest', () => {
+  const base = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const baseline = referenceGraphIdentity(base as never).sha256;
+  const changes: [string, (graph: RequirementsGraph) => void][] = [
+    ['projectId', (g) => { g.projectId = 'hash-vector-populated-2'; }],
+    ['source hash', (g) => { (g.sources[0] as { sha256: string }).sha256 = 'b'.repeat(64); }],
+    ['source path', (g) => { (g.sources[0] as { path: string }).path = 'fixtures/sources/moved.md'; }],
+    ['node description', (g) => { const n = g.nodes[0]; if (n) n.description = `${n.description} Extra sentence.`; }],
+    ['node details', (g) => { const n = g.nodes.find((c) => c.kind === 'contract'); if (n) n.details.contractText = `${n.details.contractText} Extra clause.`; }],
+    ['check profile', (g) => { const n = g.nodes.find((c) => c.kind === 'check'); if (n) n.details.checkProfileId = 'export-integration-v2'; }],
+    ['node tag membership', (g) => { g.nodes[0]?.tags.push('added-tag'); }],
+    ['edge rationale', (g) => { const e = g.edges[0]; if (e) e.rationale = `${e.rationale} Restated.`; }],
+    ['edge provenance', (g) => { g.edges[0]?.sourceRefs.push('src-security#SEC-EXPORT'); }],
+    ['question blocking', (g) => { const q = g.openQuestions[0]; if (q) q.blocking = !q.blocking; }],
+    ['question text', (g) => { const q = g.openQuestions[0]; if (q) q.question = `${q.question} Please confirm.`; }],
+    ['question affectedIds', (g) => { g.openQuestions[1]?.affectedIds.push('req.export'); }],
+    ['assumption text', (g) => { const a = g.assumptions[0]; if (a) a.text = `${a.text} Reviewed.`; }],
+    ['assumption affectedIds', (g) => { g.assumptions[0]?.affectedIds.push('req.export'); }],
+    ['retirement membership', (g) => { g.retiredIds.push('ac.legacy.export'); }],
+  ];
+  const digests = new Map<string, string>();
+  for (const [label, mutate] of changes) {
+    const graph = structuredClone(base);
+    mutate(graph);
+    const digest = referenceGraphIdentity(graph as never).sha256;
+    assert.notEqual(digest, baseline, `${label} must change the digest`);
+    digests.set(label, digest);
+  }
+  assert.equal(new Set(digests.values()).size, changes.length, 'distinct edits give distinct digests');
+
+  // baseRevision alone is excluded content: same digest, deliberately.
+  const rebased = structuredClone(base);
+  rebased.baseRevision = base.baseRevision + 9;
+  assert.equal(referenceGraphIdentity(rebased as never).sha256, baseline);
+});
+
+test('normalization never mutates its input', () => {
+  for (const vector of IDENTITY.vectors) {
+    const graph = readJson(vector.graph) as RequirementsGraph;
+    const before = JSON.stringify(graph);
+    referenceGraphIdentity(graph as never);
+    assert.equal(JSON.stringify(graph), before, `${vector.graph} is untouched`);
+  }
+});
+
+test('graph identity is not approval, proposal identity or an approved revision', () => {
+  const graph = readJson('fixtures/graphs/hash-vector-populated.json') as RequirementsGraph;
+  const identity = referenceGraphIdentity(graph as never);
+
+  // Same content, different proposal base: identical content identity. The
+  // approved revision number and proposal identity are separate facts the
+  // server binds; graphHash never substitutes for either.
+  const rebased = structuredClone(graph);
+  rebased.baseRevision = graph.baseRevision + 1;
+  assert.equal(referenceGraphIdentity(rebased as never).sha256, identity.sha256);
+
+  // Hashability says nothing about semantic validity or approval: this graph
+  // has a blocking open question and unverified synthetic sources.
+  const result = validateProposal(graph);
+  assert.equal(result.approvable, false);
+  assert.ok(codes(result.diagnostics).includes('BLOCKING_QUESTION'));
+  assert.equal(result.sourceVerification, 'skipped');
+
+  // And the decided boundary still leaves updates unapprovable.
+  assert.deepEqual(
+    codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
   );
+});
+
+test('the status vocabulary is documented and every row uses it', () => {
+  const vocabulary = Object.keys(
+    (COMPAT as unknown as { statusVocabulary: Record<string, string> }).statusVocabulary,
+  );
+  assert.ok(vocabulary.includes('policy_decided_implementation_pending'));
+  for (const row of COMPAT.rows) {
+    assert.ok(vocabulary.includes(row.status), `${row.id} uses a documented status`);
+  }
+  assert.equal(IDENTITY.status, 'policy_decided_implementation_pending');
 });
 
 test('the domain bundle shape the shared boundary expects is present today', () => {

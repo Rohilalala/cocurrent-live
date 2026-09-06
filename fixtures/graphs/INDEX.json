@@ -93,5 +93,12 @@
   "interfaceCompatibility": {
     "file": "fixtures/graphs/interface-compat.json",
     "description": "Context-owner interface review rows (CTX-01-007): expectations that are executable against the current pure core, and expectations pending the proposed shared boundary. A pending row is documented, never asserted as passing."
+  },
+  "graphIdentityVectors": {
+    "files": [
+      "fixtures/graphs/impact-base.json",
+      "fixtures/graphs/hash-vector-populated.json"
+    ],
+    "description": "Conformance vectors for Coordinator 1's approved-graph-content-identity decision, version 1. Literal byte lengths and digests live in fixtures/graphs/interface-compat.json. hash-vector-populated.json is synthetic: its source hashes and documents do not exist and it is not approved by anyone; it exists to exercise questions, assumptions, retirement metadata, multi-entry set fields and Unicode ordering."
   }
 }
