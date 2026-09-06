@@ -310,7 +310,23 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-11 (durable dispatch preparation, tested implementation
+Await Coordinator 1's review of FND-01-12 (D1 correction, tested implementation c0c8882f).
+`readCurrentDispatch` is ONE joined statement and must stay that way — pending eligibility,
+current-attempt identity and the job come from a single snapshot. Splitting it was D1; a test
+counts the statements. `PreparedDispatch` carries `pending` alongside `current`, both from the
+same row.
+
+SCHEMA PRECISION (I had overstated this): the PK stops a SECOND job row; CHECK (job_digest =
+candidate_digest) compares two COLUMNS and never hashes the JSONB; no-UPDATE is an APPLICATION
+restriction, not database immutability. The payload-integrity check is recomputing candidateDigest
+on read.
+
+TEST GOTCHAS: `Object.assign(fn, pool)` does not copy `query` (it is on the prototype). A failing
+statement inside a transaction poisons the pooled client and can fail unrelated tests.
+
+Worker implementation deliberately NOT started.
+
+Previously: FND-01-11. (durable dispatch preparation, tested implementation
 0be8c3e9). Migration 0003_runner_jobs.sql adds `runner_jobs` + `pending_dispatches`; 0001 and 0002
 untouched. ONE ALLOCATOR: `allocateWithin(pool, request, hook?)` runs the hook inside the
 allocating transaction; `allocateAttempt` is that with no hook. Never copy the allocator.

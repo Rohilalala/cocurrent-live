@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "c0c8882f98d87a5525e8dbdb38ea07ff00f99600",
+  "branch": "agent/aditya/w0",
+  "summary": "D1 corrected. BEFORE: readCurrentDispatch issued TWO queries - one selecting the current pending attempt id, then readOne re-reading that attempt - so the two reads could describe different database states. SELECT_DISPATCH computed a `pending` boolean and rowToDispatch discarded it, so the caller could not have checked it either. Reproduced with the coordinator's method, CONTROLLED QUERY RESPONSES against the built export and NOT PostgreSQL, before changing anything: query 1 returned attempt A as current and pending, query 2 returned A's valid stored job with current_attempt_id=A and pending=false, and readCurrentDispatch returned ok:true with dispatch.current true and no pending field at all - a current dispatch whose pending row was already gone. AFTER: one joined statement. SELECT_CURRENT_DISPATCH carries both conditions, p.attempt_id IS NOT NULL and c.current_attempt_id = r.attempt_id, alongside the job columns, so pending eligibility, current-attempt identity and the returned job come from a single snapshot and cannot disagree. PreparedDispatch gains `pending`, read from that same row, so a consumed dispatch reads back through readDispatch as current true / pending false rather than being invisible. readDispatch is unchanged in scope: historical prepared jobs remain available with accurate currentness AND pending, and nothing globally hides historical records. Still a read and not a lease: the module note now says explicitly that the answer is scoped to one snapshot and cannot predict a change committed afterwards, and no worker claiming, queue state or execution was added. POSTGRESQL EVIDENCE with controlled transaction ordering, distinct from the controlled-query reproduction: seven new tests. A recording stand-in observes exactly ONE statement containing both conditions. A current pending dispatch returns. A consumed dispatch is absent from the current selection even though the pointer STILL names that attempt and its job is still valid - the exact D1 shape. A superseded pending dispatch is absent. Historical reads stay available and accurate. Two in-flight tests use uncommitted transactions on a second connection: during an uncommitted DELETE and during an uncommitted pointer move the reader sees the pre-change snapshot and reports current and pending consistently from THAT snapshot, which is legitimate, and once the change commits the read follows it. Consumption is simulated by deleting only the pending_dispatches row the test created; no production consumer was written and no existing data was touched. Four mutants all caught, including one that restores the two-query split read, which fails the single-statement test and makes the coordinator's controlled-query probe reproduce the defect again. DOCUMENTATION PRECISION, corrected because I had overstated the schema: the primary key stops a SECOND job row and says nothing about the first row changing; CHECK (job_digest = candidate_digest) compares two digest COLUMNS and never hashes the JSONB, so it cannot detect a payload edit; the composite foreign key stops those four columns drifting; and having no UPDATE method is an APPLICATION restriction rather than database-enforced immutability, since a direct UPDATE runner_jobs SET job = ... is accepted by PostgreSQL, which the existing tampering test demonstrates because its UPDATE succeeds and only the read refuses. The payload-integrity check is the RECOMPUTATION of candidateDigest from the stored job on every read. No migration was edited; 0001, 0002 and 0003 are byte-identical.",
+  "changedPaths": [
+    "apps/server/src/dispatch.ts",
+    "apps/server/test/dispatch.integration.ts",
+    "apps/server/AGENTS.md",
+    "docs/DATA-MODEL.md"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at eaf9bb6ed3f38f24721bf76e371046859a4811c1. Nothing reset, no newer or dirty work discarded, reports 01-11 preserved. Stopped before any worker implementation."
+    },
+    {
+      "command": "node <controlled-query reproduction against dist/dispatch.js> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Coordinator 1's method, controlled query responses and NOT PostgreSQL, run before any change. Two queries issued. Query 1 returned attempt A as current and pending; query 2 returned A's valid stored job with current_attempt_id=A and pending=false. Result ok:true, dispatch.current true, and the pending field absent from the returned shape entirely. Defect reproduced exactly as reported."
+    },
+    {
+      "command": "node <controlled-query probe against dist/dispatch.js> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "One query in every scenario. A consumed dispatch matches no row, so readCurrentDispatch returns dispatch null instead of a hybrid. A genuinely current and pending dispatch returns current true / pending true, and the single statement provably contains both p.attempt_id IS NOT NULL and c.current_attempt_id = r.attempt_id. readDispatch still returns historical rows: superseded reads current false / pending true, and consumed reads current true / pending false."
+    },
+    {
+      "command": "pnpm test:integration (single statement)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "REAL PostgreSQL. A recording stand-in over pool.query observes exactly one statement for readCurrentDispatch, and that statement contains both the pending and the current-attempt conditions."
+    },
+    {
+      "command": "pnpm test:integration (current selection)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A current pending dispatch returns with current true and pending true. A CONSUMED dispatch is absent from the current selection even though the cursor still names that attempt and its stored job is still valid - the exact D1 shape, asserted by reading the cursor back first. A superseded but still pending dispatch is also absent."
+    },
+    {
+      "command": "pnpm test:integration (historical reads)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "readDispatch still returns a superseded row with current false and pending true and its job intact, and a consumed row with current true and pending false. Both facts come from the same row, so historical records are neither hidden nor misreported."
+    },
+    {
+      "command": "pnpm test:integration (controlled transaction ordering)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "During an UNCOMMITTED DELETE of the pending row on a second connection, the reader sees the pre-delete snapshot and reports current true and pending true - both from that snapshot, which is a legitimate answer and not a hybrid; after COMMIT the row stops matching entirely. During an UNCOMMITTED pointer move on a second connection, the reader sees the committed snapshot consistently, and a genuinely committed change is then followed. Consumption is simulated by deleting only the pending_dispatches row that test created; no production consumer exists and no existing data was touched."
+    },
+    {
+      "command": "node <mutation harness>: 4 mutants",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All caught. Restoring the two-query split read, which is D1 itself: 1 failure, and the coordinator's controlled-query probe reproduces the defect again. Dropping p.attempt_id IS NOT NULL: 4. Dropping c.current_attempt_id = r.attempt_id: 5. Hardcoding pending true: 1."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, pnpm 10.11.0, own node_modules. Lockfile unchanged; no dependency added and no worker or queue library introduced."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prettier clean."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "445 offline tests: 364 in @cocurrent/contracts, unchanged, and 81 in @cocurrent/server."
+    },
+    {
+      "command": "pnpm test:integration (whole suite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "89 tests, up from 82, against a real disposable PostgreSQL database. The allocator's original 52 tests, atomic preparation, replay and retry, rollback, cross-project isolation and payload tampering are all preserved and passing."
+    },
+    {
+      "command": "node <route safety probe against the built server>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "POST /v1/snapshots answers 501 CAPABILITY_MISSING; /v1/dispatches and /v1/candidates answer 404 NOT_FOUND. No route returns ok:true. server.ts, index.ts, errors.ts, readiness.ts, config.ts, pool.ts, migrate.ts, attempts.ts, all three migrations, packages/ and specs/ are byte-identical to eaf9bb6."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No schema file changed and no public wire field or enum added."
+    },
+    {
+      "command": "node --input-type=module <validateAgentReport on this report>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report's JSON validates against specs/agent-report.schema.json via the built validateAgentReport export."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to HEAD."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "apps/server/src/dispatch.ts, apps/server/test/dispatch.integration.ts, apps/server/AGENTS.md, docs/DATA-MODEL.md and coordination/{reports,agents}/aditya/** only. No migration edited, no public schema change, no dependency change, no worker, no peer path."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "INTERNAL TYPE CHANGE, no public wire change: PreparedDispatch gains a `pending` boolean, read from the same row as `current`. A consumed dispatch now reads back through readDispatch as current true / pending false instead of the pending fact being unavailable.",
+    "readCurrentDispatch is now ONE joined statement and must stay that way. Splitting it into a select-then-read pair is defect D1 and is guarded by a test that counts statements.",
+    "DOCUMENTATION CORRECTION to my own earlier claims: CHECK (job_digest = candidate_digest) compares two digest columns and does NOT hash the JSONB; having no UPDATE method is an application restriction, not database-enforced immutability. The payload-integrity check is the recomputation of candidateDigest on read.",
+    "CARRIED FORWARD unchanged: the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "No worker exists. Nothing claims or executes a pending dispatch; stopped here as instructed.",
+    "No provenance. Validation proves the job's shape, never that its facts came from approved storage. Snapshot admission, membership resolution and approval storage are unimplemented.",
+    "No authentication or session model; a present bearer token is still not treated as authenticated.",
+    "The apply transaction does not exist, so clearance decisions have nowhere to be written and the documented rechecks are unenforced.",
+    "No evidence ingestion and no Finding mutation; no public Finding field was added.",
+    "Retention and cleanup for attempts, runner_jobs and pending_dispatches are unproposed; rows accumulate.",
+    "Disposable test databases from this and prior slices are left in place, because dropping them is a destructive action not authorized here.",
+    "Owner acceptance of the contracts interfaces from Aayush, Priyanshu, Satyam, Aditya 2 and Aditya 3 remains outstanding; nothing is frozen.",
+    "FND-01 scope still open: shared fixtures for define/context/spec approval/events/candidate status; the rest of the docs/DATA-MODEL.md schema; snapshot admission; scheduling, assembly, execution, outbox, SSE and idempotency; root README; FND-03 infra.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. Tested implementation c0c8882f98d87a5525e8dbdb38ea07ff00f99600; 5eb9005d85deb4c1c256ba73c74136ed2a1d67da is documentation only and leaves every source file byte-identical; a following report-only commit carries this report and the checkpoint. No main push, no force push, no cross-agent merge, no peer edit, no destructive cleanup.",
+  "nextAction": "Await Coordinator 1's review of FND-01-12. No open approval question. Worker implementation is deliberately not started."
+}
