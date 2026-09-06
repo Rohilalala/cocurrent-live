@@ -54,6 +54,14 @@ function withFixture(fn, options) {
 const entryFor = (overlay, p) => overlay.files.find((f) => f.path === p);
 
 /**
+ * A deliberately naive reconciler that trusts an event list and only reports the
+ * paths it was told about. This is the control the full scan has to beat; it is
+ * NOT part of the capture path.
+ */
+const reconcileFromEvents = (overlay, events) =>
+  overlay.files.filter((f) => events.includes(f.path));
+
+/**
  * Assert a sibling worktree is unaffected.
  *
  * `observeParticipantState().refs` is `git show-ref`, which reads the SHARED
@@ -183,7 +191,7 @@ describe('missed observations are recovered by an explicit full scan', () => {
 
       // One explicit full scan, after the fact.
       const recovered = session.take();
-      const seen = recovered.overlay.files.map((f) => `${f.operation} ${f.path}`).sort();
+      const seen = recovered.overlay.files.map((f) => `${f.operation} ${f.path}`).toSorted();
       assert.deepEqual(seen, [
         'delete docs/note.md',
         'upsert src/alpha.ts',
@@ -216,13 +224,6 @@ describe('missed observations are recovered by an explicit full scan', () => {
       rmSync(path.join(root, 'docs/note.md'));
 
       const full = session.take();
-
-      // A deliberately naive reconciler that trusts an event list and only
-      // reports the paths it was told about. This is the control the full scan
-      // has to beat; it is NOT part of the capture path. The list holds one of
-      // the three real changes, standing in for a stream that dropped the rest.
-      const reconcileFromEvents = (overlay, events) =>
-        overlay.files.filter((f) => events.includes(f.path));
 
       const eventDriven = reconcileFromEvents(full.overlay, ['src/alpha.ts']);
       assert.deepEqual(eventDriven.map((f) => f.path), ['src/alpha.ts']);

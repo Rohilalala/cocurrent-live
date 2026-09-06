@@ -486,23 +486,23 @@ describe('SCH1: a rejection is recognised by the FACT of throwing, not its value
   });
 });
 
-describe('SCH2: every entry path is serialized, reentrant consumer callbacks included', () => {
-  /** Tracks how many captures are simultaneously in flight. */
-  function concurrencyProbe() {
-    const probe = { active: 0, max: 0, calls: 0, releases: [] };
-    probe.capture = () => {
-      probe.calls += 1;
-      probe.active += 1;
-      probe.max = Math.max(probe.max, probe.active);
-      const n = probe.calls;
-      return new Promise((resolve) => {
-        probe.releases.push(() => { probe.active -= 1; resolve({ n }); });
-      });
-    };
-    probe.releaseAll = () => { while (probe.releases.length) probe.releases.shift()(); };
-    return probe;
-  }
+/** Tracks how many captures are simultaneously in flight. */
+function concurrencyProbe() {
+  const probe = { active: 0, max: 0, calls: 0, releases: [] };
+  probe.capture = () => {
+    probe.calls += 1;
+    probe.active += 1;
+    probe.max = Math.max(probe.max, probe.active);
+    const n = probe.calls;
+    return new Promise((resolve) => {
+      probe.releases.push(() => { probe.active -= 1; resolve({ n }); });
+    });
+  };
+  probe.releaseAll = () => { while (probe.releases.length) probe.releases.shift()(); };
+  return probe;
+}
 
+describe('SCH2: every entry path is serialized, reentrant consumer callbacks included', () => {
   test('the exact reproduced case: notifyReconnect then notifyTransition inside onResult', async () => {
     // Before the fix this started capture 2 from the consumer callback and then
     // capture 3 from the outer drainPending, with two captures active at once.

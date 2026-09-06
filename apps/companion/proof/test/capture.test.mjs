@@ -215,13 +215,13 @@ describe('baseline-relative overlay (gate G08, milestone scope)', () => {
 
   test('manifest paths are safe, sorted and unique', () => {
     const paths = overlayA.files.map((f) => f.path);
-    assert.deepEqual(paths, [...paths].sort());
+    assert.deepEqual(paths, paths.toSorted());
     assert.equal(new Set(paths).size, paths.length);
     for (const p of paths) assert.equal(isSafeRepoPath(p), true);
   });
 
   test('the overlay is exactly the expected case set', () => {
-    assert.deepEqual(overlayA.files.map((f) => `${f.operation} ${f.path} ${f.mode}`).sort(), [
+    assert.deepEqual(overlayA.files.map((f) => `${f.operation} ${f.path} ${f.mode}`).toSorted(), [
       'delete docs/note.md 100644',
       'delete src/removed.ts 100644',
       'upsert .env.example 100644',

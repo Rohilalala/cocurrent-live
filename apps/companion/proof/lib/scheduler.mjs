@@ -61,6 +61,14 @@ export const REASONS = Object.freeze([
 // keeps a stuck consumer from growing memory without bound.
 const MAX_DIRTY_HINTS = 1000;
 
+/** Render a non-Error rejection value for a message, without throwing on it. */
+function describeThrown(thrown) {
+  if (typeof thrown === 'string') return JSON.stringify(thrown);
+  if (typeof thrown === 'symbol') return thrown.toString();
+  if (typeof thrown === 'bigint') return `${thrown}n`;
+  return String(thrown);
+}
+
 /**
  * @param {object} options
  * @param {*} options.binding Opaque binding identity. Compared by reference.
@@ -125,7 +133,7 @@ export function createCaptureScheduler({
   }
 
   function takeDirty() {
-    const hints = [...dirty].sort();
+    const hints = [...dirty].toSorted();
     const overflow = dirtyOverflow;
     dirty = new Set();
     dirtyOverflow = false;
@@ -181,13 +189,6 @@ export function createCaptureScheduler({
     error.cause = thrown;
     error.thrown = thrown;
     return error;
-  }
-
-  function describeThrown(thrown) {
-    if (typeof thrown === 'string') return JSON.stringify(thrown);
-    if (typeof thrown === 'symbol') return thrown.toString();
-    if (typeof thrown === 'bigint') return `${thrown}n`;
-    return String(thrown);
   }
 
   /**

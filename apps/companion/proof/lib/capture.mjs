@@ -67,7 +67,7 @@ export const UNSUPPORTED_REASONS = Object.freeze([
 
 // Every known omission, excluded plus unsupported. Reported for diagnostics.
 export const LIMITATION_REASONS = Object.freeze(
-  [...EXCLUDED_REASONS, ...UNSUPPORTED_REASONS].sort(),
+  [...EXCLUDED_REASONS, ...UNSUPPORTED_REASONS].toSorted(),
 );
 
 // Safety refusals: the saved state could not be determined at all.
@@ -96,9 +96,11 @@ export class OverlayCapError extends Error {
   }
 }
 
+const describeOmissions = (list) => list.map((entry) => `${entry.path} (${entry.reason})`).join(', ');
+
 export class IneligibleOverlayError extends Error {
   constructor({ unsupported = [], refusals = [] }) {
-    const describe = (list) => list.map((entry) => `${entry.path} (${entry.reason})`).join(', ');
+    const describe = describeOmissions;
     const parts = [];
     if (unsupported.length) parts.push(`unsupported source: ${describe(unsupported)}`);
     if (refusals.length) parts.push(`refusals: ${describe(refusals)}`);
@@ -152,7 +154,7 @@ export function canonicalJson(value) {
     return `[${value.map(canonicalJson).join(',')}]`;
   }
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort(compareCodePoints);
+    const keys = Object.keys(value).toSorted(compareCodePoints);
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
   }
   throw new TypeError(`unsupported canonical type: ${typeof value}`);
@@ -370,7 +372,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
   };
   const refuse = (p, reason) => refusals.push({ path: p, reason });
 
-  for (const relPath of [...candidates].sort(compareCodePoints)) {
+  for (const relPath of [...candidates].toSorted(compareCodePoints)) {
     if (!isSafeRepoPath(relPath)) {
       refuse(relPath, 'unsafe_path');
       continue;
@@ -515,7 +517,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
     refusals,
     // Combined view of every known omission, for diagnostics only. Eligibility
     // is decided by `unsupported`/`refusals`, never by this list.
-    limitations: [...excluded, ...unsupported].sort(bySortedPath),
+    limitations: [...excluded, ...unsupported].toSorted(bySortedPath),
     overlayBytes: includedBytes,
     complete,
     eligible,
