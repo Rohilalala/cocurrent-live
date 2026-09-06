@@ -1,12 +1,12 @@
 {
   "agent": "aditya-2",
-  "status": "NOT_STARTED",
-  "ticket": "RUN-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Read complete first prompt and verify dispatched baseline.",
+  "status": "READY_FOR_REVIEW",
+  "ticket": "RUN-02",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "e599a361006cc102fefcb6566e6cf3dc7b94b421",
+  "branch": "agent/aditya-2/w0",
+  "lastCheckpoint": "2026-09-06 tree materialization, PREPARATORY_TREE_MATERIALIZATION_ONLY. materializeTree copies an assembled tree's raw blob bytes and modes from the private bare store into a new exclusively created private directory, requiring a full object id rather than a symbolic name, validating the complete entry inventory before the destination exists, enforcing caller-local file-count and byte limits, and throwing with partialDirectory on a mid-write failure without deleting anything. 14 new tests with real stores and participant fixtures; 184/184 total. Inventory and supervisor modules untouched. Pushed e599a36 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. No polling, no further task. Next dependent step is the container stage with a separate read-only trusted mount and in-container inventory verification.",
   "uncommittedPaths": [],
   "blockers": []
 }

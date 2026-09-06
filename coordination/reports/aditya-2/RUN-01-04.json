@@ -1,0 +1,125 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "f4bb081fc8225dee8a0586b60066c38119539fcc",
+  "branch": "agent/aditya-2/w0",
+  "summary": "RUN-01 milestone 2, continued from the accepted A1-A4 implementation 02393e3f79723653689377e88a5af46c8cbef388 and report HEAD e258d5021ffffbed212dbd526f7f94a71c24a1c8; baseCommit remains the original foundation and this correction is not relabelled as a new shared foundation. Branch, HEAD, clean status, worktrees and remotes were inspected before editing and seven sibling worktrees including two coordinator review worktrees were left untouched. All 80 previously accepted tests are retained and still pass, the original A1-A3 coordinator diagnostic still passes 6/6 unmodified, and schema parity remains 39 compared with 38 agreements and the one disclosed stricter-JS trailing-newline rejection, which was not altered. One implementation defect was reproduced before being fixed: participantState located the private index at root/.git/index, but a linked worktree's .git is a FILE containing a gitdir pointer so its index lives at commonDir/worktrees/name/index, and the old assumption threw ENOTDIR on every linked participant, meaning the preservation gate could never have run on the layout two developers actually share on one laptop; resolveGitDirs now asks Git for the private dir, common dir and toplevel and the fingerprint records which layout was observed. Eighteen cases were added across five groups. Linked-worktree baseline: a fresh primary repository at B plus two real git worktree add worktrees on their own branches, asserting .git is a file, private and common dirs differ, both worktrees share a common dir but have distinct private dirs, and the private index is not root/.git/index; the baseline is imported from a linked-worktree path and an overlay carrying both a committed descendant change and a saved dirty change assembles to exact bytes and modes with untouched baseline content preserved. A worktree branch advanced past B never enters the private store because the import names refs/heads/main explicitly, which is stronger than I first assumed and the test was corrected to the observed behaviour rather than the assumption, and such a snapshot is refused on the pin regardless; the ancestor-present wrong-baseline refusal is re-proved through this layout. Preservation fingerprints HEAD, refs, reflog, resolved private index bytes and every saved file for both linked participants and the primary repository immediately before and after import, admission and assembly, across success, refusal and conflict, with deliberate fixture commits taken before the interval, plus a dedicated test recording that deliberate participant commits legitimately move common refs while the runner interval moves nothing. Renames use the existing delete and upsert entries with no new wire operation and deterministic byte-identical content so Git rename detection has an exact match: rename with a disjoint edit assembles, an identical rename by both deduplicates, and different destinations produce a real CONFLICT rename/rename with no usable tree and all three involved paths reported, while a quoted, spaced and non-ASCII destination still round-trips exactly. File versus directory was first proved in a single overlay in both directions with exact trees and no sibling discarded, then across participants where it conflicts with no usable tree; Git relocates the loser to path~commitsha which is not stable across runs, so the test asserts the involved path prefix and the file/directory class instead of pinning that name, and a disjoint control assembles while an out-of-order manifest for the same entries is refused as invalid input, keeping input defects distinct from real conflicts. Determinism: reversing the participant list leaves session-ID order, tree and aggregate commit identical for a valid assembly and status, order, failedAt, mergedSoFar and conflicts identical for a conflicting one. All writes stay in runner-private storage; no scheduler, container, check execution, cancellation, new root toolchain or TypeScript port.",
+  "changedPaths": [
+    "apps/runner/proof/AGENTS.md",
+    "apps/runner/proof/fixtures.mjs",
+    "apps/runner/proof/layout.test.mjs",
+    "apps/runner/proof/run-proof.sh"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Recorded explicitly on Node v24.20.0, not carried over from the previous Node 26 run. tests 98, pass 98, fail 0: the 80 previously accepted tests retained unchanged plus 18 new milestone-2 cases, followed by the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Case 1 linked-worktree baseline, 4 tests: .git is a file, private dir differs from common dir and sits under worktrees, two worktrees share a common dir with distinct private dirs, private index is not root/.git/index, baseline imported from a linked-worktree path, overlay with a committed descendant change and a saved dirty change assembling to exact bytes with all five entries at mode 100644 and untouched baseline content still exactly B's, an advanced worktree tip never entering the store and being refused on the pin, and the ancestor-present wrong-baseline refusal re-proved through this layout. Case 2 preservation, 3 tests, covering successful assembly, refused admission and conflicting assembly for both linked participants and the primary repository, plus the deliberate-commit versus runner-interval distinction. Case 3 renames, 4 tests. Case 4 file versus directory, 5 tests. Case 5 determinism, 2 tests."
+    },
+    {
+      "command": "node --test apps/runner/proof/layout.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The 18 new milestone-2 cases in isolation: tests 18, pass 18, fail 0 on Node v24.20.0."
+    },
+    {
+      "command": "node <replay>.mjs with fixtures.mjs from e258d50 versus the corrected tree, same synthetic linked-worktree fixture",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Old-behaviour evidence for the one implementation defect. Reviewed e258d50: .git is a file true, participantState THREW ENOTDIR opening wt-a/.git/index. Corrected: participantState OK with indexSha256 resolved and isLinkedWorktree true. Replaying the whole new suite against e258d50 is not meaningful because layout.test.mjs named-imports createLinkedWorktreeScenario and resolveGitDirs, which that revision does not export, so the file fails to link; consistent with earlier reports, export and wording failures are not counted as implementation defects."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-2-RUN-01-01-diagnostic.mjs $PWD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The original A1-A3 coordinator diagnostic, unmodified, still passes 6/6 after this milestone: ancestor baseline refused, literal quoted path present with the unquoted decoy absent, all four malformed snapshots refused."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible virtual environment and interpreter. No dependency install and no network access occurred in the test run."
+    },
+    {
+      "command": ".venv-planning/bin/python apps/runner/proof/schema_parity.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "39 fixtures compared against the real Draft202012Validator over specs/protocol.schema.json#/$defs/Snapshot: 38 agreements and the one previously disclosed divergence where Python's re lets $ match before a trailing newline and JavaScript's does not, so the proof validator is the stricter side. That expectation was preserved and not edited. The interpreter remains proof-only and is not an accepted production validator."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-01-04.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 f4bb081fc8225dee8a0586b60066c38119539fcc",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit. Changed-path ownership over the same range stays within apps/runner, coordination/agents/aditya-2 and coordination/reports/aditya-2, with no secrets, caches, runtime state or local coordinator captures staged. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No pnpm workspace, root manifest, lockfile or TypeScript configuration exists in this worktree. FND-01 6889480dd5de69900be2ccbac548587b5aa7ddea is explicitly not adopted here because it needs F5-F8 corrections first, and no root manifest was changed. An absent command is not a pass, and a TypeScript result cannot be inferred from Node type stripping."
+    },
+    {
+      "command": "Docker container execution, runner image identity and digest enforcement, resource limits, job cancellation, trusted acceptance check execution",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "RUN-02 scope and explicitly outside this dispatch. No container was started, no image pulled and no network used. Container isolation cannot be inferred from synthetic Git fixtures."
+    },
+    {
+      "command": "Native client integration and end-to-end product verification across companion, server and runner",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No server, companion, native client or container participated in any test here. A clean assembly proves text assembly only; no passing check or semantic compatibility follows from it, and source, epoch, profile, image and revision identity plus stale and missing coverage remain separate requirements."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Carried forward unchanged with their recorded dispositions, and no package adoption is inferred from any of them: J1 a server-created resolved RunnerJob pinning project, epoch and baseline B, spec revision, one selected immutable snapshot per session, check profile and digest, runner image and policy version, resolving exact hashes, ordering by session identity and refusing duplicate, missing or inconsistent participants.",
+    "J2 publish the exact candidate identity pre-image with a golden fixture whose session ordering differs from hash ordering; candidateIdentity still sorts bare hashes while docs/VERIFICATION.md specifies session-ID order, and both it and canonicalJson remain marked PROVISIONAL in source. No correction to those helpers was assigned or attempted in this milestone.",
+    "J3 define checkProfileDigest as SHA-256 of the canonical schema-valid approved profile object, published with canonical text, digest and Python/JS parity.",
+    "J4 constrain the runner image identity and state which digest kind it is; Coordinator 1's selection of an explicitly targeted per-platform registry manifest is recorded as a coordination decision, not as a reviewed implementation, and is not consumed here.",
+    "J5 assembly result union with refusal as a third outcome distinct from a Git conflict, using the typed codes schema_invalid, baseline_mismatch, project_mismatch, epoch_mismatch, no_runner_context, baseline_missing and path_absent, with a conflict carrying no tree and bounded diagnostics stated in bytes.",
+    "Already handed to Coordinator 1 from A4 and still open: specify the manifest path comparator as Unicode code-point order with a discriminating BMP versus astral golden vector, and refuse unpaired surrogates at the shared path boundary.",
+    "New observation for whoever specifies conflict reporting: on a file versus directory conflict Git relocates the losing entry to path~commitsha. That name embeds a commit SHA and is therefore not stable across runs, so any shared conflict contract or fixture must key on the involved base path and the conflict class rather than on the relocated name.",
+    "New observation for the eventual shared preservation or companion contract: a linked worktree's private index is at commonDir/worktrees/name/index, never root/.git/index. Any component fingerprinting or reading a participant index must resolve it through Git, or it fails with ENOTDIR on exactly the shared-laptop layout the pilot targets."
+  ],
+  "remaining": [
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix beyond the cases proved so far; this milestone adds linked-worktree baseline, preservation through that layout, rename controls, file versus directory controls and assembly determinism to the previously accepted admission, disjoint, same-line, identical-change, delete-versus-modify, deletion-with-disjoint and three-participant cases.",
+    "Symlink and submodule entries in an overlay are still uncovered by the assembly proof; the pilot refuses them at capture, but the runner side has no explicit control.",
+    "Executable mode 100755 changes are exercised only incidentally; a dedicated mode-change and mode-conflict control is still missing.",
+    "Replace the proof-only schema.mjs interpreter and the provisional comparePathsByCodePoint comparator with the approved shared implementations through an explicit dependency dispatch; do not copy another owner's source.",
+    "Port the proof to strict TypeScript and ESM in the real apps/runner package after a shared bootstrap is accepted; FND-01 is not adopted yet and needs F5-F8 first.",
+    "Docker container execution, image pull and immutable digest enforcement, and verification that the runner executes the approved resolved image rather than a mutable tag.",
+    "Job cancellation and bounded retry with a new attempt ID, never manufacturing a pass from missing exit data.",
+    "Runner resource limits: command timeouts, log caps in bytes, PID caps, memory and CPU limits, and the gate G14 isolation checks including network, host and socket access attempts and package-script tampering.",
+    "Trusted-harness invariant: fixed entrypoint in the image with the candidate mounted separately.",
+    "Result-to-Finding handoff with Priyanshu, keeping deterministic classification in packages/analysis rather than in the runner.",
+    "Stale-evidence and freshness handling for gate G12: a pass completing after a newer snapshot must not turn current status green.",
+    "Offline or excluded participant visibility on every candidate for gate G13.",
+    "Scheduler and candidate selection remain entirely outside the runner proof."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit f4bb081fc8225dee8a0586b60066c38119539fcc was pushed to refs/heads/agent/aditya-2/w0 and confirmed, then the report-only commit that follows it. The branch is reused, not forked per iteration. Remote head equality against the final local HEAD is confirmed by git ls-remote and reported in the final chat message together with the GitHub commit link. No force push, no push to main, no cross-agent merge, no history rewrite and no deployment. Commits also remain readable locally from the shared object store on this laptop, and a git bundle can be produced on request.",
+  "nextAction": "Wait for Coordinator 2 review of this milestone. Do not start RUN-02, containers, trusted acceptance execution, cancellation, result-to-Finding integration, TypeScript migration or any dependency adoption, and do not advance the shared baseline."
+}

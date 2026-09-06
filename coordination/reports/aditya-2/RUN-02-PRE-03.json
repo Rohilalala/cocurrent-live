@@ -1,0 +1,118 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "c249955d07647139833adaeefa1c524dd36995a2",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_PROCESS_PRIMITIVE_AND_INTEGRITY_ONLY across three sequential phases; it is not RUN-02 acceptance, not container work and not shared adoption, and the ticket is RUN-02 only because AgentReport permits existing ticket IDs. Started from 78c4c9201b88389f89c77b6bbb13b83857720e13 with a clean tree; the accepted assembly implementation da24543f0bc3a350efa448dc16b1ce1b882f0fa5 and all historical reports are preserved untouched. Phase 1 audited the supervisor against its behavioural specification rather than re-running suites for activity. Bounded settlement with accurate pipesSettled, abort-before-spawn, output overflow, timer range validation and a later invocation surviving earlier timers were audited and found already correct, so were deliberately left unchanged. One reproducible defect was found and fixed: when a leader exited normally but left a same-group descendant alive, no shutdown signal had been sent during the run so post-settlement cleanup went straight to SIGKILL, denying the descendant any chance to clean up, and escalatedToKill was reported true although no SIGTERM had ever been sent. Leftover cleanup now sends SIGTERM, waits a bounded grace that exits early once the group is gone, then escalates only if the group is still present, and escalatedToKill now means a SIGKILL that actually followed a SIGTERM. Fixing that exposed a second problem in an existing test of mine: its TERM-resistant descendant installed the handler inline while the leader exited immediately, so SIGTERM usually arrived before the handler existed and the default action killed it, meaning the test passed only because the old code escalated unconditionally and had stopped exercising escalation at all; the descendant now declares readiness, the leader waits for it and the test asserts that precondition. A confirmMs equals zero assertion was also corrected because confirmMs is a real hrtime measurement. Phase 2 added apps/runner/src/trusted-inventory.ts, a byte-exact trusted-file inventory verifier using Node builtins only. It answers exactly one question: do the files at these relative paths under this root currently have these raw-byte SHA-256 digests. It is explicitly not an aggregate fixtureDigest pre-image, which remains an undecided shared contract and for which per-file digests are not the rollup, and not image identity, provenance, authorization, a wire schema or an execution engine. Bytes are compared and never normalized text. It refuses empty, absolute, parent-traversing, NUL-bearing, backslash-bearing and drive-qualified paths, duplicate inventory paths and malformed digests; every path component is lstat-ed so a symlinked intermediate directory is refused rather than followed, a symlinked entry is refused even when its target holds the right bytes, and a link out of the root is refused before its bytes are read; files are opened O_NOFOLLOW and hashed from that descriptor and only regular files qualify. A bad entry is an observation while a bad root throws. The atomicity limit is documented in source, guide and a dedicated test: a verification observes one moment and a pre/post pair detects a change between the two observations, but it is not a lock and not proof against transient tampering inside either window, and immutable or read-only storage supplies that boundary later. Verification targets Priyanshu's accepted implementation b151386125eb5c4b2a99a0dd05b659d653040fcd, read read-only out of Git without merging or checking out, with full digests recomputed from the raw bytes at that commit and cross-checked against the source index rather than transcribed from truncated report values. Phase 3 produced an integration readiness note tied to verified module exports, marking each stage as existing, partial or missing, and recording that host assembly and container mount are two stages of one pipeline rather than two fixture formats, that candidate stdout and candidate-written files are not trusted provenance, and that image .Id is not universally a config digest because the observed containerd-backed daemon returned an OCI index and platform resolution stays explicit.",
+  "changedPaths": [
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/fixtures/AGENTS.md",
+    "apps/runner/src/fixtures/trusted-inventory-source.json",
+    "apps/runner/src/process-supervisor.ts",
+    "apps/runner/src/supervisor-lifecycle.test.mjs",
+    "apps/runner/src/synthetic-children.mjs",
+    "apps/runner/src/trusted-inventory.test.mjs",
+    "apps/runner/src/trusted-inventory.ts"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 164, pass 164, fail 0: 143 previously accepted tests retained unchanged, plus 3 new phase-1 supervisor regressions and 18 new phase-2 inventory tests, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Run once after the final source change, with an isolated TMPDIR, offline, and no installs or network inside the run."
+    },
+    {
+      "command": "node --test apps/runner/src/supervisor-lifecycle.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "16/16. New in this phase: a leftover same-group descendant after a NORMAL leader exit receives SIGTERM before SIGKILL with escalatedToKill false and confirmedGone true, asserted against a descendant-ready precondition so the test observes cleanup policy rather than a race against Node startup; a clean run signals nothing at all; and the output cap boundary, where filling the cap exactly is a normal exit while one byte over is output_limit with explicit truncation. The pre-existing TERM-resistant case was strengthened to wait for handler readiness, so it now genuinely exercises escalation."
+    },
+    {
+      "command": "node --test apps/runner/src/trusted-inventory.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "18/18. Every recorded digest re-derives from the raw bytes at b151386125eb5c4b2a99a0dd05b659d653040fcd, so the copied fixture fails loudly if it drifts; the harness entry is asserted to import ../../account/contract.ts and ../../account/scenario.ts. The untouched three-file inventory verifies; a single appended byte is caught on that file while the other two still match and restoration clears it; a missing file reports missing rather than a mismatch; a flattened layout fails because the relative layout is load-bearing; binary, NUL, multibyte, astral and empty content verify exactly; a line-ending change is a mismatch while a mode-only change is not; every unsafe path shape, malformed digest, duplicate identity, symlinked entry, symlinked intermediate directory, root-escaping symlink and directory-declared-as-file is refused; root-level usage errors throw; and a pre/post pair records what it does and does not prove. Synthetic trees only, in fresh scratch directories, with no unrelated file read, no participant data touched and nothing executed."
+    },
+    {
+      "command": "node --test apps/runner/src/process-supervisor.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "15/15 previously accepted supervisor tests retained and still passing after the phase-1 cleanup change."
+    },
+    {
+      "command": "node <targeted phase-1 reproduction> against 78c4c9201b88389f89c77b6bbb13b83857720e13",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Old-behaviour evidence captured before the phase-1 change: a leader exiting normally with a same-group descendant produced groupSignalled true and escalatedToKill true with the descendant never receiving SIGTERM. After the fix the descendant writes its SIGTERM marker, escalatedToKill is false and confirmedGone is true. Also audited and found already correct, so not changed: output exactly at the cap exits normally while one byte over is output_limit, an empty-output child under a one-byte cap exits normally, and confirmMs is zero-ish when no signal is needed."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to these phases."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible planning virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-03.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields; the preparatory scope is carried in summary rather than an invented property."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 c249955d07647139833adaeefa1c524dd36995a2",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the final tested implementation commit, and changed-path ownership over the same range stays within apps/runner and this agent's own coordination paths, with no secrets, caches, runtime logs or unrelated source staged. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Shared toolchain adoption has not happened, so no pnpm workspace, root manifest, lockfile or tsconfig exists. Node type stripping executes the .ts modules at runtime and is explicitly not type checking; no static type check of process-supervisor.ts or trusted-inventory.ts exists. The approved local invocation actually used is node --test on Node v24.20.0, reported exactly."
+    },
+    {
+      "command": "Docker preflight repetition, image pull or build or run, container isolation, candidate execution on the host, native client work, deployed end-to-end verification",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None performed. No container was created, no image pulled, built or run, no arbitrary candidate code executed on the host, no substitute sandbox created and no network used. The only subprocesses launched are controlled trusted synthetic programs written by this repository. Bounding a host process is not candidate isolation and this primitive is not a sandbox; when it later launches the Docker CLI, killing that CLI is not cancellation of a container."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "No new shared contract request is raised by these phases, and shared status work remains with Coordinator 1. J1 through J5 and the Unicode and surrogate requests carry forward unchanged with their recorded dispositions; no package adoption is inferred from any request or dispatch.",
+    "Restated so it is not lost: the aggregate fixtureDigest pre-image is deliberately NOT defined here. Per-file raw-byte digests are not that rollup, and they are not image identity, provenance or authorization. The rollup, the candidate identity pre-image with its golden fixture, and the runner image identity remain Coordinator 1's to decide.",
+    "Recorded as an observation for whoever specifies trusted-tree mounting: the trusted layout is load-bearing because the harness entry imports ../../account/contract.ts and ../../account/scenario.ts, so a trusted tree that flattens those paths breaks it. A test asserts both the imports and the flattened-layout failure.",
+    "Recorded for whoever specifies integrity checks: per-file verification observes one moment. A pre/post pair detects a change between two observations but is not a lock and not proof against transient tampering inside either window, so a read-only or immutable mount is the boundary that must supply that property; a verifier must not be described as supplying it."
+  ],
+  "remaining": [
+    "Container execution and isolation, including gate G14; this host primitive provides none of it and must never be presented as a sandbox.",
+    "Materialising an assembled tree to a host directory for mounting; assembly returns a tree and commit id today but nothing writes a working copy.",
+    "Mounting the trusted tree separately and read-only, with read-only enforcement supplied by the container rather than by the verifier.",
+    "Approved-check execution inside a container and the trusted-harness invocation, including the fixed-entrypoint invariant with the candidate mounted separately.",
+    "Runner image identity, the undecided aggregate fixtureDigest pre-image, and the candidate identity pre-image with a golden fixture; candidateIdentity remains provisional because it sorts bare hashes while docs/VERIFICATION.md specifies session-ID order.",
+    "Container cancellation, which is not the same as killing a Docker CLI process and needs the Docker API or an explicit stop against the container id.",
+    "Server-resolved job, attempt identity, persistence, evidence ingestion with current-attempt checks, stale-evidence freshness for gate G12 and excluded-participant visibility for gate G13.",
+    "Queueing, concurrency scheduling and retries, and adapting the existing assembly callers to the supervisor, which would become an unrelated async migration.",
+    "Static typecheck, lint and build of apps/runner/src once a shared workspace is accepted; runtime type stripping is not a substitute.",
+    "Result-to-Finding mapping, which stays with Priyanshu; TerminationReason is local process lifecycle only and must never be mapped onto candidate passed, failed, incomplete or superseded.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; these phases are preparatory and assert neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed per completed iteration. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before each push. Phase 1 implementation d370543bb3452190cf829c7ee06cd3329025b4e3 and phase 2 implementation c249955d07647139833adaeefa1c524dd36995a2 were each pushed to refs/heads/agent/aditya-2/w0 and confirmed, followed by the report-only commit. The branch is reused, never forked per iteration. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message together with the GitHub commit links, so the saved report identifies the tested implementation and no circular report-commit loop is needed. No force push, no push to main, no new branch, no cross-agent merge, no history rewrite, no destructive cleanup, no deployment and no message to any other agent. Commits remain readable locally from the shared object store and a git bundle can be produced on request.",
+  "nextAction": "Stop and await Coordinator 2 review; no polling and no recurring task. The smallest useful next steps, in order, are materialising an assembled tree to a host directory, defining a runner-internal resolved-job type consumed by pinRunnerContext, then the container stage with separate candidate and read-only trusted mounts and inventory verification performed inside the container before execution."
+}

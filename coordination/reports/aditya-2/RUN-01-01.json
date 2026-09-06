@@ -1,0 +1,96 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "bc6537757640c2e5a9e2515c32de01d952dcb8b8",
+  "branch": "agent/aditya-2/w0",
+  "summary": "First milestone of RUN-01: the private Git assembly primitive. apps/runner/proof is a dependency-free Node stdlib proof (labelled a proof, not a second production architecture) with three modules that are the intended port boundaries: git.mjs is the only git subprocess boundary (argv arrays, explicit --git-dir, sanitized environment, core.hooksPath disabled, 20s timeout, 1MiB output cap); assembly.mjs validates snapshots against protocol.schema.json Snapshot, creates a private bare object store, imports the baseline through a single read-only local fetch, builds one synthetic commit per participant through a private GIT_INDEX_FILE, and assembles in ascending sessionId order with aggregate commits preserving ancestry back to B; candidate.mjs implements docs/CONTRACTS.md canonical hashing, snapshot manifestHash and candidate identity over epoch, sorted snapshot hashes, spec revision, check-profile digest, runner image digest and policy version. Proved: disjoint overlays assemble and the assembled tree's actual blob bytes contain BOTH participants' changes including one participant's committed descendant work and its separate saved-but-uncommitted file; same-line edits make git merge-tree exit 1 and return status conflict with the conflicting path, failedAt, mergedSoFar and bounded git messages, and explicitly no tree; participant HEAD, branch, refs, reflog, .git/index bytes and every working file are byte-identical across the interval covering baseline import, synthetic commit construction and assembly. Extended cases also done: identical-change deduplication, delete-vs-modify conflict, deletion surviving beside a disjoint change, three-participant aggregate ancestry, and a first-vs-last conflict not masked by ordering. A real bug was found and fixed: update-index --force-remove and --cacheinfo require a work tree and fail against a bare private store, so snapshot entries are now written as one batched update-index --index-info record set and validatePath rejects all control characters. Every assertion was mutation-tested. No Docker execution, trusted harness, cancellation or resource measurement exists; those are RUN-02/RUN-03 and are not claimed by this Git-only proof.",
+  "changedPaths": [
+    "apps/runner/README.md",
+    "apps/runner/proof/AGENTS.md",
+    "apps/runner/proof/assembly.mjs",
+    "apps/runner/proof/assembly.test.mjs",
+    "apps/runner/proof/candidate.mjs",
+    "apps/runner/proof/fixtures.mjs",
+    "apps/runner/proof/git.mjs",
+    "coordination/agents/aditya-2/JOURNAL.md",
+    "coordination/agents/aditya-2/MEMORY.md",
+    "coordination/agents/aditya-2/STATUS.json",
+    "coordination/reports/aditya-2/RUN-01-01-interface-note.md",
+    "coordination/reports/aditya-2/RUN-01-01.json",
+    "coordination/reports/aditya-2/RUN-01-01.md"
+  ],
+  "tests": [
+    {
+      "command": "node --test apps/runner/proof/assembly.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 10, pass 10, fail 0, duration_ms 4332. Cases: disjoint two-participant overlays assemble and contain BOTH changes; same-line edits produce a real assembly conflict with bounded evidence; assembly never touches participant HEAD, refs, reflog, index bytes or files; unsafe overlay input is rejected before any Git write; candidate identity binds every declared input; identical changes deduplicate into one clean tree; delete against modify is a real conflict; a deletion survives assembly with a disjoint change; three disjoint participants all survive the aggregate ancestry; a conflict between the first and last participant is not masked by ordering. git version 2.50.1 (Apple Git-155), node v26.3.0."
+    },
+    {
+      "command": "node --test <mutated copy of apps/runner/proof> (four mutations, run in a scratch copy, not committed)",
+      "exitCode": 1,
+      "result": "passed",
+      "evidence": "Non-vacuity check. Returning parsed.tree on the conflict path fails only the same-line conflict test. Assembling only the first participant fails only the disjoint and same-line tests. Adding an update-ref write into the participant repository inside importBaseline fails only the preservation test. Filtering delete records out of the index-info batch fails only the delete-vs-modify and deletion-survives tests. Exit 1 is the intended failing outcome for each mutation; the unmutated suite exits 0."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "{\"scope\":\"PLANNING_STRUCTURE_ONLY\",\"files\":165,\"agents\":6,\"tickets\":18,\"commands\":22,\"errors\":[],\"allPassed\":true} at base; rerun after the implementation commits with allPassed true."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "PLANNING_REFERENCE_ONLY, 7 positive assertions and 12 negative cases all passed. Unchanged by this work; run as the required offline planning check."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "{\"scope\":\"PLANNING_SCHEMA_ONLY\",\"schemas\":4,\"agentReportIdentities\":6,\"validFixtures\":5,\"typedRequests\":22,\"typedSuccessResults\":22,\"typedErrorResults\":22,\"negativeControls\":49,\"allPassed\":true}. Worktree-local .venv-planning created from requirements-planning.txt; .venv-planning/ is gitignored and not committed."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors; clean before and after both implementation commits."
+    },
+    {
+      "command": "pnpm typecheck / pnpm test:contracts / pnpm test:integration",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite absent: FND-01 has not landed, so there is no root package.json, lockfile, pnpm workspace or tsconfig. No pnpm script exists to run. This is a missing prerequisite, not a pass."
+    },
+    {
+      "command": "constrained Docker job execution, network isolation, cancellation and resource measurement",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately out of scope for this milestone and unimplemented. RUN-02/RUN-03 own them. Nothing in this Git-only proof supports any claim about container isolation or the trusted check entrypoint."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "R1 (blocking for RUN-02 wiring): Candidate.snapshotHashes is an unordered set of bare manifest hashes with no session identity, so the runner cannot derive the sessionId ordering that docs/VERIFICATION.md requires. Proposed: add a sibling participants array of {sessionId, manifestHash, sequence} whose manifestHash set must equal snapshotHashes, or introduce a separate resolved RunnerJob input. Detail and example in coordination/reports/aditya-2/RUN-01-01-interface-note.md.",
+    "R2: no baseline commit is reachable from a Candidate, but the runner must check each snapshot's baseCommit against the epoch baseline to return baseline_mismatch; participant-declared Snapshot.baseCommit is untrusted for that check. Proposed: add baseCommit to Candidate, or freeze an epoch record {epochId, baseCommit, createdAt} the runner reads.",
+    "R3: Candidate.checkProfileDigest has no defined preimage, so two implementations can produce different candidate identities for the same approved profile. Proposed: define it as sha256(canonicalJson(profile)) using the docs/CONTRACTS.md canonicalization, with a shared profile+digest fixture for Python/JS parity. candidate.mjs canonicalJson can serve as the JS reference.",
+    "R4: runnerImageDigest is minLength 1 in both Candidate and check-profile.schema.json, so a mutable tag can masquerade as an immutable image. Proposed: pattern ^sha256:[a-f0-9]{64}$ in both, with a negative control rejecting a tag such as node:22.",
+    "R5 (proposal, no schema edit requested yet): agree the runner's AssemblyResult shape before RUN-02 rather than retrofitting it. assembled carries {tree, commit, order}; conflict carries {order, failedAt, mergedSoFar, conflicts, messages} and deliberately no tree. Deterministic classification into Finding remains Priyanshu's and consumes this."
+  ],
+  "remaining": [
+    "RUN-01: assembly where the baseline source worktree's .git is a file rather than a directory (linked worktree).",
+    "RUN-01: rename/rename and directory-vs-file assembly cases.",
+    "RUN-01: a test for baseline_mismatch when a snapshot's baseCommit is not the epoch baseline; the check is implemented but uncovered.",
+    "RUN-01: port the proof modules into the TypeScript package once FND-01 lands, keeping the git.mjs / assembly.mjs / candidate.mjs boundaries.",
+    "RUN-02: constrained Docker job execution with the trusted immutable harness at the image root and candidate source mounted separately, no Docker socket or host credentials in the job container.",
+    "RUN-02: the required negative case where a participant rewrites its package.json test script and test configuration and the trusted failing assertion still fails.",
+    "RUN-03: cancellation, supersede ordering so a stale pass cannot become current green, network isolation, PID/CPU/memory/time/log limits and measured resource peaks on the 16GB host.",
+    "Cross-owner: consume Priyanshu's agreed finding and fixture interfaces for assembly findings rather than classifying inside the runner."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "Local review only. The worktree at outputs/cocurrent-aditya-2 shares the coordinator laptop's Git repository, so branch agent/aditya-2/w0 and commit bc6537757640c2e5a9e2515c32de01d952dcb8b8 are directly inspectable from the primary checkout with git show and git diff c525557a59b91c36652052776110afe033afdf37..bc6537757640c2e5a9e2515c32de01d952dcb8b8. Reviewable checkpoint 99edfac9c0dac1226394f2c559a90e112e74100b is the milestone gate; bc65377 adds the extended cases. Nothing was pushed and no remote was created. If review moves to another machine, say so and I will produce a git bundle of the branch.",
+  "nextAction": "Wait for coordinator review of bc6537757640c2e5a9e2515c32de01d952dcb8b8 and for Aditya's decision on contract requests R1-R4 before starting W1. While that is pending I can close the remaining RUN-01 assembly gates (linked-worktree baseline, rename cases, baseline_mismatch coverage) inside apps/runner without any shared-schema dependency."
+}

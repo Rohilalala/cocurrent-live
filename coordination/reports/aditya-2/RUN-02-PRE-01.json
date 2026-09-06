@@ -1,0 +1,101 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "a72c8c15fd3abb4780a2d5a6b824fc3b4422661f",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_PROCESS_PRIMITIVE_ONLY. This is not RUN-02 acceptance, not container work and not another private-assembly milestone; the ticket is RUN-02 only because AgentReport permits existing ticket IDs, and no schema field was invented. Milestone 3 is accepted at da24543f0bc3a350efa448dc16b1ce1b882f0fa5 pushed 879d1b50f2fe804b4cf1a25a9f9a9df005a33ba8, and the read-only Docker and trusted-harness preflight is complete and was not repeated. Adds apps/runner/src/process-supervisor.ts, a strict TypeScript ESM bounded host-subprocess supervisor using Node builtins only with no dependency, package manifest or tsconfig; Node 24 executes it by type erasure at runtime, which is execution and explicitly not a typecheck. runProcess takes an absolute executable, an argv array, an absolute existing cwd, a complete explicit environment, a timeout, a termination grace, a combined output byte cap and an optional AbortSignal, is trusted-caller-only and is not a participant command API, always uses shell false with no shell command string, and never merges ambient process.env into the child. The child is spawned detached so it leads its own POSIX process group and only that group is signalled as negative pid; no caller-supplied pid is signalled and no process is located by name, while a descendant deliberately escaping the group is outside the guarantee. Cleanup sends SIGTERM, escalates to SIGKILL after the grace when SIGTERM is ignored, then establishes the group is actually gone and otherwise returns an explicit failed-cleanup fact rather than a clean completion or a pending promise. The promise settles exactly once on close after termination and stdio teardown, since a successful spawn, a stdout EOF and a delivered SIGTERM are none of them completion, and every timer and listener is removed on every path so a stale grace timer cannot affect a later invocation. Facts are recorded rather than inferred: the actual exit code and delivering signal survive a cancellation or timeout racing a natural exit, 137 is never synthesised from a SIGKILL, a failed spawn or pre-abort reports started false with a null exit code and invents no completed check, TerminationReason covers local process lifecycle only and is deliberately not mapped onto shared candidate outcomes or derived from output text, and output is retained as raw Buffers within the combined cap with observed and retained byte counts and an explicit truncation flag so a multibyte sequence split across a chunk boundary cannot be corrupted. Three findings are documented rather than smoothed over: TypeScript parameter properties are not erasable and were replaced with an explicit field; macOS injects __CF_USER_TEXT_ENCODING into a child even with an empty supplied environment, so the guarantee is stated precisely as no propagation of the calling process's ambient variables rather than a byte-exact child environment, with PLATFORM_INJECTED_ENV_KEYS naming it and a test asserting it; and an async function cannot throw synchronously, so validation errors were surfacing as unhandled rejections and the contract is now uniformly promise-rejecting. Fifteen executable tests launch real controlled children through process.execPath in fresh scratch directories. Also carries the two evidence-label corrections into modes.test.mjs without a rerun loop for wording.",
+  "changedPaths": [
+    "apps/runner/proof/modes.test.mjs",
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/process-supervisor.test.mjs",
+    "apps/runner/src/process-supervisor.ts",
+    "apps/runner/src/synthetic-children.mjs"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 130, pass 130, fail 0: the 115 previously accepted proof tests retained unchanged plus the 15 new supervisor tests, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Run once after the final source change. Isolated TMPDIR, offline, no installs and no network inside the test run."
+    },
+    {
+      "command": "node --test apps/runner/src/process-supervisor.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "15/15 on Node v24.20.0, launching real controlled children via process.execPath, each test in its own fresh scratch directory. Case 1: exit 0 with exact stdout and stderr bytes and no signal, and a deliberate exit 3 whose output text says PASSED and ERROR yet the reason stays exited with no verdict inferred from text. Case 2: missing executable gives started false and spawn_failed with a real spawn error; bad cwd, relative executable and a zero bound reject with cwd_missing, executable_not_absolute and invalid_bound; an already-aborted signal gives started false, not_started and a null pid with the target-side leader.pid provably never written. Case 3: argv containing spaces, double and single quotes, dollar and brace expansion text, backticks, semicolon, pipe, glob and an embedded newline round-trips verbatim with no shell; an ambient marker set in the parent is absent in the child and present only when explicitly supplied. Case 4: a timeout stops a live leader and its controlled descendant with both pids read from files the child itself wrote, so they provably belong to this invocation; cancellation while running stops the group without waiting for the deadline; a SIGTERM-ignoring child escalates with escalatedToKill true, signal SIGKILL and a null exit code. Case 5: flooding both streams under an 8192-byte cap retains at most the cap with truncated true and terminates as output_limit rather than a clean success; a multibyte character split across writes is reassembled byte-identical. Case 6: twelve racing cancellations each settle exactly once with the real exit code 7 and stdout preserved whenever the child won the race; a stale grace timer from a killed run does not terminate the next run; five repeated invocations leave no lingering ChildProcess or Timeout handles."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this slice."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-01.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields; the preparatory scope is carried in summary rather than in an invented property."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 a72c8c15fd3abb4780a2d5a6b824fc3b4422661f",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit. Changed-path ownership over the same range stays within apps/runner, coordination/agents/aditya-2 and coordination/reports/aditya-2, with no secrets, caches, runtime logs or unrelated source staged. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The accepted shared workspace is not adopted, so no pnpm workspace, root manifest, lockfile or tsconfig exists. Node type erasure executes the module at runtime and is explicitly NOT a typecheck; no static type checking of process-supervisor.ts has been performed. Later adoption will use the reviewed Vitest and toolchain without discarding these process-boundary assertions."
+    },
+    {
+      "command": "Docker container execution, image acquisition, container isolation verification",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None assigned in this dispatch and none performed: no container created, no image pulled, no daemon change and no network. The separate preflight was read-only inspection only. Bounding a host process is not candidate isolation, and this primitive must never be presented as a sandbox; if it later launches the Docker CLI, killing that CLI is not cancellation of a container."
+    },
+    {
+      "command": "Trusted-harness invocation, check-profile and image integration, result-to-Finding mapping, end-to-end product verification",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of this slice by instruction. The b151386 trusted harness was only inspected and digest-verified during the earlier read-only preflight; it was not imported or executed. Queueing, concurrency, retries, attempt and candidate identity, persistence and shared evidence mapping are deliberately excluded from this module."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "No new shared contract request is raised by this slice, and no shared result or status field was added. J1 through J5 and the Unicode and surrogate requests carry forward unchanged with their recorded dispositions, and no package adoption is inferred from any request or dispatch.",
+    "Recorded for whoever specifies runner execution evidence, as an observation rather than a proposal: local process lifecycle facts and shared candidate outcomes must stay separate types. A process exiting 0 has satisfied no acceptance criterion, and a process killed for exceeding an output cap is not a failed check. This module keeps TerminationReason strictly local for that reason.",
+    "Recorded platform fact for any future execution contract: on darwin a child receives __CF_USER_TEXT_ENCODING even when spawned with an empty environment, so an environment-isolation requirement should be written as no propagation of the caller's ambient variables rather than as a byte-exact child environment.",
+    "Recorded toolchain fact for the eventual shared workspace: Node strip-only type erasure rejects non-erasable TypeScript such as parameter properties and enums, so runner source intended to run under Node without a build step must stay erasable until a real build is adopted."
+  ],
+  "remaining": [
+    "Container execution and isolation, including the gate G14 checks for network, host and socket access attempts and package-script tampering; this host primitive provides none of it.",
+    "Approved-check execution and the trusted-harness invocation, including the fixed-entrypoint trusted-harness invariant with the candidate mounted separately.",
+    "Runner image identity and the undefined whole-tree fixtureDigest pre-image, plus reconciling the sample pnpm command in the approved profile example with the actual node harness invocation.",
+    "Queueing, concurrency scheduling, retries, attempt and candidate identity, and persistence, all deliberately excluded from this module.",
+    "Adapting the existing assembly callers to this primitive, which would expand the change into an unrelated async migration and was deliberately not started.",
+    "Static typecheck, lint and build of apps/runner/src once the shared workspace is accepted; runtime type erasure is not a substitute.",
+    "Result-to-Finding handoff with Priyanshu, keeping deterministic classification in packages/analysis rather than in the runner.",
+    "Stale-evidence and freshness handling for gate G12, and offline or excluded participant visibility for gate G13.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; this slice is preparatory and asserts neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit a72c8c15fd3abb4780a2d5a6b824fc3b4422661f was pushed to refs/heads/agent/aditya-2/w0 and confirmed, then the report-only commit that follows it. The branch is reused, not forked per iteration. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message with the GitHub commit links, so the saved report identifies the tested implementation and no circular report-commit loop is needed. No force push, no push to main, no new branch, no cross-agent merge, no history rewrite and no deployment. Commits also remain readable locally from the shared object store on this laptop, and a git bundle can be produced on request.",
+  "nextAction": "Await Coordinator 2 review via Coordinator 1's UI dispatch. Do not start container execution, image acquisition, trusted-harness invocation, scheduling, retries or shared adoption, and do not advance the shared baseline."
+}

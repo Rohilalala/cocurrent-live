@@ -1,0 +1,112 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "6cb1b4b928f5e220785f7312a16a1476b903f826",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_PROCESS_PRIMITIVE_ONLY and covers this supervisor lifecycle correction only; the ticket is RUN-02 because AgentReport permits only existing ticket IDs and no schema field was invented. Continued from reviewed implementation a72c8c15fd3abb4780a2d5a6b824fc3b4422661f and pushed report HEAD 28a668e5a82d4571f15f05682904d07f42a5fd67, with a clean tree and origin verified before editing; RUN-01 milestones 1 to 3 remain accepted and all prior reports are preserved. All three defects were reproduced against the reviewed source before being corrected. First, settlement resolved on the child close event, which waits for stdio to end, so a process escaping the owned group could hold the inherited pipe indefinitely: a leader spawning a detached self-limiting 1500ms child with inherited stdout and stderr left the promise pending at 450ms under timeoutMs 120 and graceMs 50 and settled only at 1551ms, and an indefinite holder would have hung forever. The leader's own exit is now tracked separately from settlement, stdio then gets a bounded pipeSettleMs window, and when that elapses the invocation destroys its own pipe handles and settles with output.pipesSettled false plus an explicit detail string so incomplete output is stated rather than implied, while the actual leader exit code and signal are retained; the same case now settles in about 282ms with exit code 0, and the escaped group is neither signalled nor claimed to be contained. Second, cleanup probed kill of the negative pid with signal zero once immediately after the final SIGKILL, but a successful signal is delivery and not reaping, so a leader that started a same-group stdio-ignore unref child and exited first was reported as cleanup.failed true at 31ms although the group was verifiably gone 150ms later; disappearance is now confirmed by bounded polling within cleanupConfirmMs with confirmedGone and confirmMs recorded, only a genuinely expired budget sets cleanup.failed, and that failure is still retained and reported, with signal delivery never equated with completed cleanup and nothing ever killed by process name. Third, timer validation accepted any positive integer, so timeoutMs 2147483648 reached setTimeout which coerced it to 1ms with only a TimeoutOverflowWarning and killed an 80ms control at 2ms with empty stdout; every timer input including the two new cleanup timers must now be a safe integer within 1 to 2147483647, exported as MAX_TIMER_MS, and out-of-range input is rejected before spawning and never clamped because clamping would substitute a bound the caller did not ask for, while maxOutputBytes must be a positive safe integer since Number.isInteger alone accepted values above two to the fifty-third. The total worst-case deadline is approximately timeoutMs plus graceMs plus pipeSettleMs plus cleanupConfirmMs plus scheduling slack, documented in the module along with the limitation that these are Node timers on a single event loop rather than real-time guarantees and that the confirmation budget is consumed by coarse polls. Thirteen regressions were added using trusted self-limiting real children so nothing outlives a test even on failure, and all fifteen earlier supervisor tests plus the full assembly proof are retained.",
+  "changedPaths": [
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/process-supervisor.test.mjs",
+    "apps/runner/src/process-supervisor.ts",
+    "apps/runner/src/supervisor-lifecycle.test.mjs",
+    "apps/runner/src/synthetic-children.mjs"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning. tests 143, pass 143, fail 0: 130 previously accepted tests retained unchanged plus 13 new lifecycle regressions, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Isolated TMPDIR, offline, no installs and no network inside the test run."
+    },
+    {
+      "command": "node --test apps/runner/src/supervisor-lifecycle.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "13/13. Defect 1: an escaped detached pipe holder living 1500ms no longer keeps the invocation pending, settling under 900ms with leaderExited true, exit code 0 retained, output.pipesSettled false and an explicit detail, while cleanup.failed stays false because the escaped group is not owned; an ordinary child still settles naturally with pipesSettled true, a null detail and complete output. Defect 2: a group briefly outliving its leader is confirmed gone rather than reported as a failure, both with stdio ignored and with inherited pipes and bounded under 1200ms; a TERM-resistant descendant is escalated then confirmed; and a deliberately expired 1ms confirmation budget against a 700ms descendant still reports cleanup.failed with detail, settling once either way. Defect 3: MAX_TIMER_MS plus one is rejected as invalid_timer_range before spawning; all four timer fields are rejected across zero, negative, fractional, NaN, Infinity, above-range and unsafe values with the field named in the message; maxOutputBytes is rejected across the same shapes while MAX_SAFE_INTEGER is accepted; and the exact ceiling 2147483647 is accepted with an 80ms control exiting normally, so the boundary is proved without waiting days, alongside a tight 1ms timeout still producing a timeout. Controls: a child exiting before its deadline is recorded as exited and a later abort changes nothing; an abort racing a completed quick exit preserves exit code 7 and its output; and a following invocation deliberately running 800ms, longer than the previous 670ms of combined timer windows, completes as exited with groupSignalled false and no lingering child handles."
+    },
+    {
+      "command": "node --test apps/runner/src/process-supervisor.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "15/15 previously accepted supervisor tests retained and still passing after the lifecycle change; only the two new required option fields were added to their shared base options and one expected error code was updated from invalid_bound to invalid_timer_range for a zero timeout."
+    },
+    {
+      "command": "node <direct reproduction script> against a72c8c15fd3abb4780a2d5a6b824fc3b4422661f",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Behavioural old-source evidence, captured before any change. Defect 1: promise still pending at 450ms and settled at 1551ms with cleanup.failed false. Defect 2: cleanup.failed true at 31ms with detail 'process group still present after SIGKILL', while the group was verifiably gone 150ms later. Defect 3: timeoutMs 2147483648 produced a TimeoutOverflowWarning, settled at 2ms with reason timeout and empty stdout, killing an 80ms control immediately."
+    },
+    {
+      "command": "node --test apps/runner/src/supervisor-lifecycle.test.mjs  # replayed against reviewed a72c8c1 via git archive",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "4 pass, 9 fail, and the failures are deliberately separated rather than counted as one number. Two are genuine behaviour reproductions: the escaped pipe holder taking 1552ms, and maxOutputBytes 9007199254740992 being accepted. One is an error-code difference only, since the reviewed code does reject timeoutMs zero but as invalid_bound rather than invalid_timer_range. The remaining six fail because pipesSettled, confirmedGone and MAX_TIMER_MS do not exist on that revision, so the assertions compare against undefined; those are seam and export absences and prove nothing about old behaviour, so they are not claimed as defects. The suite uses a namespace import specifically so it links against both revisions and fails on assertions rather than module resolution."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this correction."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible planning virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-02.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields; the preparatory scope is carried in summary rather than an invented property."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 6cb1b4b928f5e220785f7312a16a1476b903f826",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit, and changed-path ownership over the same range stays within apps/runner and this agent's coordination paths, with no secrets, caches, runtime logs or unrelated source staged. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The accepted shared workspace is not adopted, so no pnpm workspace, root manifest, lockfile or tsconfig exists. Node type erasure executes the module at runtime and is explicitly not a typecheck; no static type checking of process-supervisor.ts has been performed."
+    },
+    {
+      "command": "Docker execution, image acquisition, container isolation, participant check scripts, native client work, preflight",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None assigned in this correction and none performed: no container created, no image pulled, no participant script executed, no native client driven, no network used and no repeated preflight. Bounding a host process is not candidate isolation and this primitive is not a sandbox."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "No new shared contract request is raised by this correction, and shared status work remains with Coordinator 1. J1 through J5 and the Unicode and surrogate requests carry forward unchanged with their recorded dispositions; no package adoption is inferred from any request or dispatch.",
+    "Recorded for any future execution contract, as an observation rather than a proposal: process termination has three distinct facts that must not be collapsed into one boolean. Signal delivery succeeded, the owned group was confirmed gone within a bounded budget, and the captured output stream actually closed are independent, and a design that reports only one of them will either hang on an escaped pipe holder or report a false cleanup failure. This module now reports cleanup.groupSignalled, cleanup.confirmedGone and output.pipesSettled separately for that reason.",
+    "Recorded platform and runtime fact for the eventual shared toolchain: Node coerces any setTimeout delay above 2147483647 to 1ms with only a warning, so a timeout field that is merely validated as a positive integer can silently become an immediate kill. Any shared profile or job contract carrying millisecond bounds should constrain them to a 32-bit signed range at the schema level rather than relying on producer discipline."
+  ],
+  "remaining": [
+    "Container execution and isolation, including the gate G14 checks; this host primitive provides none of it and must never be presented as a sandbox.",
+    "A process that escapes the owned group is outside this primitive's guarantee: it is never signalled and never claimed contained, and it may retain its own copy of an inherited descriptor after the invocation detaches its handles, which is reported as output.pipesSettled false and may mean incomplete captured output.",
+    "Approved-check execution and the trusted-harness invocation, including the fixed-entrypoint invariant with the candidate mounted separately.",
+    "Runner image identity and the undefined whole-tree fixtureDigest pre-image.",
+    "Queueing, concurrency scheduling, retries, attempt and candidate identity, and persistence, all deliberately excluded from this module.",
+    "Adapting the existing assembly callers to this primitive, which would expand the change into an unrelated async migration and was deliberately not started.",
+    "Static typecheck, lint and build of apps/runner/src once the shared workspace is accepted; runtime type erasure is not a substitute.",
+    "Result-to-Finding handoff with Priyanshu, stale-evidence and freshness handling for gate G12, and offline or excluded participant visibility for gate G13.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; this slice is preparatory and asserts neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit 6cb1b4b928f5e220785f7312a16a1476b903f826 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, then the report-only commit that follows it. The branch is reused, not forked per iteration. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message together with both GitHub commit links, so the saved report identifies the tested implementation and no circular report-commit loop is needed. No force push, no push to main, no new branch, no cross-agent merge, no history rewrite and no deployment. Commits remain readable locally from the shared object store, and a git bundle can be produced on request.",
+  "nextAction": "Await Coordinator 2 review of this correction before further scope. Do not start container execution, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption."
+}

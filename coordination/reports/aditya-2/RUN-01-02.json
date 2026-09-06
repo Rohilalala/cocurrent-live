@@ -1,0 +1,124 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "5fb5a7ecb7f8598f450dd302c09fda3cf79a6194",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Correction dispatch FIX-01 on RUN-01 milestone 1, continued from reviewed implementation bc6537757640c2e5a9e2515c32de01d952dcb8b8 and report HEAD 69f8de447350c180d101342c374f7862145f9492; baseCommit stays the original foundation. Branch, HEAD and clean status were verified with optional Git index refresh disabled before editing, and nothing was reset, rebased, relocated or imported. READY_FOR_REVIEW applies to the corrected assembly and admission boundary only, not the full ticket. The coordinator diagnostic was first run unmodified against the reviewed source and reproduced all six failures. A1: admission asked only whether snapshot.baseCommit was a commit in the private store, but fetching baseline B imports every ancestor with it, so a self-consistent snapshot declaring an older B0 assembled with B0 bytes; importBaseline now pins the commit it actually verified, plus optional projectId and epochId, into a runner-owned context file inside the private store, and writeSnapshotCommit compares every snapshot against that pin before any index or object write, refusing baseline_mismatch, project_mismatch, epoch_mismatch or no_runner_context, with the pinned value taken from the runner job input and never from a participant declaration, an unpinned store refusing everything and a failed import leaving no pin behind. A2: newline-delimited index-info records let Git apply pathname unquoting, so a valid upsert for the literal name with leading and trailing double quotes assembled under the unquoted name with the declared path absent; records are now Buffers with NUL terminators through update-index -z --index-info, verified empirically in a bare store against real tree paths and blob content before being relied on, and tree reads resolve through an exact NUL-delimited ls-tree lookup instead of tree-colon-path revision syntax which re-quotes as well, while the control-character, backslash and traversal refusals still run first. A3: the handwritten guard accepted a missing projectId, an unknown top-level property, a negative specRevision and a deletion with mode 120000, and skipped mode validation on delete entries entirely; admission now validates the complete Snapshot definition from the authoritative specs/protocol.schema.json before any Git write and then applies the semantics the schema cannot express, using a clearly labelled proof-only interpreter that throws on any JSON Schema keyword it does not implement rather than passing it, held to the real Draft 2020-12 validator by schema_parity.py over a 39-fixture corpus under this worktree's own .venv-planning. Candidate identity and canonicalization are now marked provisional in source, with a test proving session ordering and hash ordering genuinely disagree. All ten previous assembly tests are preserved; one assertion was adapted because readAssembled now raises a typed path_absent refusal instead of surfacing a raw git exit, documented inline and in the report.",
+  "changedPaths": [
+    "apps/runner/proof/AGENTS.md",
+    "apps/runner/proof/admission.test.mjs",
+    "apps/runner/proof/assembly.mjs",
+    "apps/runner/proof/assembly.test.mjs",
+    "apps/runner/proof/candidate.mjs",
+    "apps/runner/proof/emit_schema_fixtures.mjs",
+    "apps/runner/proof/fixtures-schema.mjs",
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/proof/schema.mjs",
+    "apps/runner/proof/schema_parity.py"
+  ],
+  "tests": [
+    {
+      "command": "node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 71, pass 71, fail 0. The 10 preserved assembly tests plus 61 new regressions. A1 (8): wrong baseline that is an ancestor already present in the store; wrong baseline that is another present commit on an unrelated branch; valid B still assembling with B1 bytes not B0 bytes; one valid participant not masking a second with a wrong baseline; pinned projectId and epochId mismatches; an unpinned store refusing everything; importBaseline refusing a non-job baseline and leaving no pin; participant repositories byte-identical across a refused admission. Refusal-before-writes is asserted by comparing the store's full loose-object set and index-file set before and after, and by asserting the index file was never created. A2 (8): upsert round-trip for leading double quote, embedded spaces, single quote, non-ASCII BMP, non-BMP astral and trailing quote, each asserting the declared path is present with exact bytes and no unquoted counterpart was created; deletion of a quoted path removing exactly that path and not its decoy; control-character, backslash and traversal refusals still firing first. A3 (41): the 39-fixture corpus driven through real admission with one defect each and re-hashed so hash validity cannot explain a refusal; the four coordinator fixtures asserted to fail with code schema_invalid; every schema-valid-but-semantically-refused fixture asserted to pass the schema and fail on something other than schema_invalid; a hash-valid schema-invalid snapshot producing zero private Git state; retained missing-blob, digest-mismatch and stale-manifest-hash checks. Plus a candidate-ordering test proving session order and hash order disagree."
+    },
+    {
+      "command": ".venv-planning/bin/python apps/runner/proof/schema_parity.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. 39 fixtures compared against the real Draft202012Validator over specs/protocol.schema.json#/$defs/Snapshot: 38 agree, 1 pre-declared divergence. The gate also asserts each fixture's declared expectation against the real validator, refuses any undeclared divergence, refuses any divergence in which the proof validator is MORE permissive than the real schema, refuses a knownDivergence marker whose validators actually agree, and refuses a corpus smaller than 20. The single recorded divergence: JSON Schema pattern is applied by the host regex engine, and Python's re lets $ match before a trailing newline while JavaScript's does not, so a baseCommit ending in a newline is accepted by the real Python validator and rejected by the proof. The proof is the stricter side, which is the safe direction, but this is a genuine cross-language parity hazard to resolve before the shared validator is frozen."
+    },
+    {
+      "command": "apps/runner/proof/run-proof.sh",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Single reproduction entry point: both Node suites then the schema parity gate, in order."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-2-RUN-01-01-diagnostic.mjs $PWD  # against the REVIEWED source, before correcting",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "Intentional pre-correction reproduction, matching the review exactly. snapshot uses ancestor instead of imported epoch baseline: accepted true, status assembled, assembledBaselineContent 'old baseline'. literal double quotes preserved in file path: accepted true, exactPresent false, wrongPathPresent true. missing project identity, unknown top-level property, negative specification revision and unsupported deletion mode: all accepted true. allPassed false."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-2-RUN-01-01-diagnostic.mjs $PWD  # after correcting",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unmodified coordinator diagnostic, allPassed true, 6/6. The ancestor baseline is now refused with an explicit baseline_mismatch naming both the declared and the pinned commit; the literal quoted filename shows exactPresent true and wrongPathPresent false; all four malformed snapshots show accepted false. The script was not edited and its four-argument writeSnapshotCommit call still links, because the pinned baseline lives in the store context rather than in the function signature."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on this foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. Run with this worktree's own virtual environment and interpreter; nothing was installed into a sibling worktree."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-01-02.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the real AgentReport schema with no errors."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 5fb5a7ecb7f8598f450dd302c09fda3cf79a6194",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the foundation to the correction implementation commit. Changed-path ownership over the same range is limited to apps/runner, coordination/agents/aditya-2 and coordination/reports/aditya-2."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite still absent: FND-01 has not landed, so there is no pnpm workspace, root manifest, lockfile or TypeScript configuration. An absent command is not a pass. The proof therefore stays dependency-free Node and is labelled as such."
+    },
+    {
+      "command": "Docker execution, image pull and digest enforcement, job cancellation, runner resource limits",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "RUN-02 scope and explicitly excluded from this correction dispatch. No container was started, no image pulled and no network used; nothing here should be read as evidence about isolation or check execution."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "J1 resolved RunnerJob, replacing revision 1's R1 and R2 (full text in coordination/reports/aditya-2/RUN-01-02-interface-note.md). I withdraw the request to widen public Candidate with participants and baseCommit, because each referenced persisted Snapshot already carries sessionId, sequence, epochId and baseCommit and duplicating them would create two independently writable sources of participant truth. Proposes a server-created internal job pinning projectId, candidateDigest, epochId, baseCommit, specRevision, one selected snapshot per session with sessionId/manifestHash/sequence, checkProfileDigest, runnerImageDigest and policyVersion, with the server resolving and cross-checking selected hashes and rejecting duplicate sessions, missing participants or inconsistent project/epoch/baseline/spec, and the runner refusing the same at its own boundary. A1 did not wait for this: the proof already receives B and now pins it.",
+    "J2 publish the exact candidate identity pre-image with a discriminating golden fixture. This is a correction request against my own helper. docs/VERIFICATION.md specifies snapshot hashes ordered by session ID; candidate.mjs sorts bare hash strings because Candidate exposes no session identity, and the two rules coincide only by luck. Both candidateIdentity and canonicalJson are now marked PROVISIONAL in source and are explicitly not accepted reference implementations, and neither is Aditya's shared canonicalizer while it is under correction. Requests a golden fixture using a pair such as session.api with hash f000...0 and session.ui with hash 0000...0, where session ordering is the reverse of hash ordering, plus expected canonical text and digest with Python/JS parity.",
+    "J3 define checkProfileDigest as SHA-256 of the canonical schema-valid approved profile object with no transport or credential metadata, order-preserving argv and check sequences, explicit ordering for any set-like array, published with canonical text and digest and Python/JS parity using the shared accepted canonicalizer.",
+    "J4 constrain runnerImageDigest to ^sha256:[a-f0-9]{64}$ in both Candidate and check-profile.schema.json with a negative control rejecting a mutable tag such as node:22, and state explicitly whether the value is a registry manifest digest, a local image or config ID, or a multi-platform index digest, since they are not interchangeable and the runner must execute the approved resolved image.",
+    "J5 assembly result union, with the triage's addition that refusal is a third outcome distinct from a Git conflict: admission failures surface as typed errors with codes schema_invalid, baseline_mismatch, project_mismatch, epoch_mismatch, no_runner_context, baseline_missing and path_absent, while a conflict result carries no tree and bounded diagnostics stated in bytes. Classification into Finding remains Priyanshu's.",
+    "Snapshot sufficiency is narrowed, not asserted. Revision 1 said Snapshot needed no change; that was scoped to assembly input only. Aditya Jee's pending limitations and deletion-mode requests are unresolved, so I make no claim that the current Snapshot is sufficient for runtime eligibility decisions, and a snapshot whose capture refused required source should not silently become an assembled green candidate. That interacts with candidate selection rather than the assembly primitive, and I am not proposing the field myself.",
+    "Recorded for the shared validator: JSON Schema pattern assertions are evaluated by the host regex engine, and Python's re allows $ to match before a trailing newline while JavaScript's does not. A cross-language validator pair will therefore disagree on trailing-newline inputs to anchored patterns such as ^[a-f0-9]{40,64}$ unless the shared implementation pins the behaviour explicitly."
+  ],
+  "remaining": [
+    "Linked-worktree baseline source: a participant whose .git is a FILE rather than a directory is not yet exercised by any fixture, so importBaseline is unproven against that layout.",
+    "Rename/rename and directory-versus-file assembly cases are still uncovered.",
+    "Shared golden candidate fixture review with Aditya, including the session-order versus hash-order pre-image and Python/JS canonicalization parity.",
+    "Replace the proof-only schema.mjs interpreter with the approved shared validator through an explicit dependency dispatch once FND-01 lands; do not copy another owner's source.",
+    "Port the proof to strict TypeScript and ESM in the real apps/runner package after the shared bootstrap is accepted.",
+    "Docker container execution, image pull and immutable digest enforcement, and verification that the runner executes the approved resolved image rather than a mutable tag.",
+    "Job cancellation and bounded retry with a new attempt ID, never manufacturing a pass from missing exit data.",
+    "Runner resource limits: command timeouts, log caps in bytes, PID caps, memory and CPU limits, and the isolation checks for gate G14 including network, host and socket access attempts and package-script tampering.",
+    "Trusted-harness invariant: fixed entrypoint in the image with the candidate mounted separately.",
+    "Result-to-Finding handoff with Priyanshu, keeping deterministic classification in packages/analysis rather than in the runner.",
+    "Stale-evidence and freshness handling (gate G12): a pass completing after a newer snapshot must not turn current status green.",
+    "Offline or excluded participant visibility on every candidate (gate G13).",
+    "Full RUN-01 acceptance including the G10 assembly matrix beyond the cases proved here; this correction covers the admission boundary and the disjoint, same-line, identical-change, delete-versus-modify, deletion-with-disjoint and three-participant cases only."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "Local Git only. Correction implementation commit 5fb5a7ecb7f8598f450dd302c09fda3cf79a6194 on branch agent/aditya-2/w0, in the object store shared with the coordinator's checkout on this laptop, so it can be read directly. A report-only commit follows it and contains no implementation change. No remote exists, no push, merge, rebase or relocation was performed, and none is authorized. A git bundle can be produced on request if review moves to another machine.",
+  "nextAction": "Wait for coordinator acceptance and a new bounded dispatch. Do not start RUN-02 or W1, do not import Aditya's FND-01 bootstrap, and do not advance the shared baseline."
+}
