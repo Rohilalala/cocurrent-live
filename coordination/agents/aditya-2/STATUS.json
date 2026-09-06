@@ -1,12 +1,12 @@
 {
   "agent": "aditya-2",
-  "status": "NOT_STARTED",
+  "status": "READY_FOR_REVIEW",
   "ticket": "RUN-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Read complete first prompt and verify dispatched baseline.",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "bc6537757640c2e5a9e2515c32de01d952dcb8b8",
+  "branch": "agent/aditya-2/w0",
+  "lastCheckpoint": "2026-09-06 RUN-01 first milestone: private two-participant assembly proved, extended cases added, reports written",
+  "nextAction": "Await coordinator review of bc65377 and Aditya's decision on contract requests R1-R4. Meanwhile close remaining RUN-01 assembly gates inside apps/runner (linked-worktree baseline, rename cases, baseline_mismatch coverage). Do not start W1 or RUN-02.",
   "uncommittedPaths": [],
   "blockers": []
 }
