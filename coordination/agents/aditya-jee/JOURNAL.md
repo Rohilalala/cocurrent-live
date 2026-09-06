@@ -330,3 +330,34 @@ manifest hashes were unchanged by the cleanup.
 Evidence: 131 + 17 tests; the pre-fix replay failing exactly the right 11; lint, format, planning, schema
 and whitespace checks all 0; report validates against the real AgentReport. Root lockfile adoption left
 uncommitted as a proposal; the candidate was never merged.
+
+## 2026-09-06 — demo capture wrapper: publishing snapshots with matching blobs (Aditya 3)
+
+Deadline work, so I picked the design that makes the guarantee impossible to violate rather than the one
+that would have been quickest to write.
+
+The obvious shortcut was to build the manifest, then walk the paths again and write blobs. That publishes a
+lie the moment a file changes between the two reads — a manifest and a blob that disagree, which is exactly
+the corruption the dispatch called out. Instead I added a small optional `onBytes` sink to captureOverlay
+so the publisher receives the exact bytes each digest was computed from, from the same descriptor. No
+second read exists to race. The sink is additive, and the two snapshot manifest hashes coming out
+unchanged is how I know I did not disturb the accepted capture core.
+
+The subtler trap was serialization. My own scheduler's consumer callbacks are synchronous and not awaited —
+I wrote that, and I nearly walked into it anyway by reaching for an async onResult. It would have looked
+fine and would have let publication escape the single serialized operation. Putting the async work inside
+the capture callback, which the scheduler already awaits, needed no lifecycle change at all.
+
+Three test bugs of mine, no code bugs: a helper returning the manifest instead of the pair, and an
+assumption that the first publication was the only empty one. start() and watcher-ready each reconcile, so
+an idle tree publishes twice. I considered deduplicating identical overlays and decided against it — on a
+quiet tree that would make the 30s sweep produce no callback at all, which for a demo reads as broken.
+Wrote the reasoning down rather than leaving it to be rediscovered.
+
+Pushed a runnable wrapper mid-way so C1 was not blocked, then finished the gates. One oxlint finding, from
+an `__internals` export nothing imported; deleted rather than configured around.
+
+Evidence: 131 proof (hashes unchanged) + 29 real-dependency tests; lint, format, planning, schema and
+whitespace all clean. Not proven and not claimed: transport, admission, sequence durability, blob retention,
+Linux. And publishing blobs alongside a manifest makes the pair coherent — it does not make the manifest an
+atomic filesystem snapshot, and I said so in the report rather than letting the demo imply it.

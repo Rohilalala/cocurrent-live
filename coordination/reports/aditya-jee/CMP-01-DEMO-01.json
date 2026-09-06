@@ -1,0 +1,165 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-jee",
+  "ticket": "CMP-01-DEMO",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "d65ff12a4d3289e483d87574dabf8e84afdf47ff",
+  "branch": "agent/aditya-jee/w0",
+  "summary": "Aditya 3 - demo capture wrapper publishing watched snapshots with matching blobs - READY_FOR_REVIEW. Executor is Aditya 3 continuing the owned aditya-jee assignment; the report ID stays aditya-jee because the approved AgentReport schema enumerates it. Adds apps/companion/demo/index.mjs exporting async startDemoCapture({binding:{projectId,sessionId,epochId,baseCommit,specRevision,intentRevision,worktree},stateDir,nextSequence,onSnapshot,onError}), which resolves only after real Chokidar readiness and returns {stop, state, blobsDir}. It reuses the accepted watcher, scheduler and full capture unchanged: start, real saves and the 30s sweep all produce callbacks automatically, and there is no manual capture command. THE CRITICAL LINK: onSnapshot({manifest,blobsDir}) fires only once every upsert in manifest.files already exists at blobsDir/<sha256> with bytes matching BOTH hash and length. That is structural, not hopeful. captureOverlay gains an optional onBytes sink that hands out the exact bytes each digest was computed from, taken from the same O_NOFOLLOW descriptor that fstat validated, so no path is ever re-read to produce a blob - a second read can observe different bytes and would publish a manifest and a blob that disagree. A gap between manifest entries and retained bytes triggers a bounded retry of the WHOLE capture (MAX_COHERENCE_ATTEMPTS = 3) and then a refusal; a mismatched pair is never published. Blobs are written exclusively and atomically into session-owned state: a private temp name with the wx flag, renamed into place. An existing blob is verified against its own digest before reuse, because a store entry that does not hash to its own name is corruption rather than a cache hit, and every published manifest is additionally checked against the bytes read back off disk. SERIALIZATION: the scheduler's consumer callbacks are synchronous and are not awaited, so all async publication work - blob writes, nextSequence() and onSnapshot - happens inside the CAPTURE callback, which the scheduler does await. Passing an async onResult to the existing void callback would not have been awaited, so publication would have escaped the single serialized operation; instead one capture at a time still means one publication at a time, with no scheduler lifecycle change. nextSequence() is injected and awaited with no process-local fallback, because a local counter would be a second session authority. All accepted safeguards are preserved: baseline mismatch and unsupported source still refuse conservatively and publish nothing, binding generations still suppress late publication, stop still awaits watcher close, and a failed or obsolete onSnapshot is reported and never counted as a publication with no retry spin. stateDir is refused outright if it lies inside the participant worktree or inside any git directory. Empty overlays and deletions publish too. No blob bytes and no local path ever enter a wire manifest, asserted by test. Verification: 131 proof tests with both snapshot manifest hashes byte-identical to every accepted run, plus 29 real-dependency package tests (17 watcher + 12 demo) driven by actual Chokidar events, plus lint, format, planning, schema and whitespace gates.",
+  "changedPaths": [
+    "apps/companion/demo/index.mjs",
+    "apps/companion/demo/test/demo.test.mjs",
+    "apps/companion/demo/AGENTS.md",
+    "apps/companion/package.json",
+    "apps/companion/proof/lib/capture.mjs",
+    "coordination/agents/aditya-jee/MEMORY.md",
+    "coordination/agents/aditya-jee/JOURNAL.md",
+    "coordination/agents/aditya-jee/STATUS.json",
+    "coordination/reports/aditya-jee/CMP-01-DEMO-01.md",
+    "coordination/reports/aditya-jee/CMP-01-DEMO-01.json"
+  ],
+  "tests": [
+    {
+      "command": "cd apps/companion && pnpm test:demo   (node --test demo/test/demo.test.mjs, composite worktree, real chokidar 5.0.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "12 tests, 12 pass, 0 fail. Every case drives an ACTUAL Chokidar watcher over actual writes in a fresh temporary Git fixture and awaits an OBSERVED publication with a bounded timeout. Each published pair is checked by assertBlobsMatchManifest: for every upsert the file at blobsDir/<sha256> is read back and its length and SHA-256 must equal the manifest entry; every deletion must carry sha256 null and size 0."
+    },
+    {
+      "command": "BLOB EQUALITY: 'a real save publishes a schema-shaped manifest whose blobs match byte for byte'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A real save of 'export const alpha = \"published-through-the-demo\";' is published with sha256 equal to sha256Hex of those literal bytes, and readFileSync(blobsDir/<sha256>) equals the literal saved string. The manifest carries protocolVersion 0.2.0, the fixture baseCommit, a 64-hex manifestHash and the injected sequence. Sequences across the run are strictly increasing."
+    },
+    {
+      "command": "BLOB EQUALITY: 'a temp-file-plus-rename atomic save publishes the FINAL bytes'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Written to src/.gamma.ts.swp then renamed over src/gamma.ts. The publication carries the FINAL bytes, the blob at that digest holds them literally, and the temp path never appears in any manifest."
+    },
+    {
+      "command": "COHERENCE SEAM: 'a forced between-read mutation retries and never publishes a mismatched pair'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A mutation is injected at the nextSequence() seam - after the capture that produced both the manifest and its bytes, before publication - replacing the file with content of a different length. Every publication in the run still satisfies assertBlobsMatchManifest, and the changed content is subsequently published coherently on its own terms. Labelled a SEAM, not a real filesystem race: it exists to prove that what is published is always the pair captured together, never a re-read."
+    },
+    {
+      "command": "REFUSAL: 'an ineligible capture refuses instead of publishing, and reports why'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A fixture whose baseline B contains a committed symlink and gitlink makes every capture unsupported. Zero publications, an onError carrying code overlay_ineligible with the unsupported entries named, and zero files written into the blob directory. Conservative unsupported-source refusal is preserved exactly."
+    },
+    {
+      "command": "LIFECYCLE: failed onSnapshot, two-binding isolation, startup and missed-event reconciliation, stop suppression, stateDir guards",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A rejecting onSnapshot is reported and counters.published stays 0, with at most one further capture over a 1.2s interval (no busy-spin). session.api and session.ui over two linked worktrees publish only their own work, own separate stateDirs and blobsDirs, and the sibling's HEAD, private index digest and files are unchanged. A file written BEFORE start is published by the startup reconcile, and a commit that produces no save event is still carried because the overlay is relative to B. After stop the watcher is closed and no further publication occurs; repeat stop is safe. stateDir inside the worktree or inside a .git directory is rejected at start, and omitting nextSequence is rejected - there is no local fallback."
+    },
+    {
+      "command": "cd apps/companion && pnpm test   (watcher + demo, composite, real chokidar)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "29 tests, 7 suites, 29 pass, 0 fail. 17 previously accepted real-watcher tests plus the 12 new demo tests, all against the real dependency."
+    },
+    {
+      "command": "TMPDIR=\"$(mktemp -d)\" apps/companion/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "131 tests, 131 pass at implementation HEAD d65ff12. Validator allPassed true, negativeControlRejected true. session.a manifestHash 014bd3b79b412be9f469bd27a215cefff2eb56b2f285fb4067f552d510e450e1 and session.b daac3e32b6c32946c78205a3366113cd5bf0325e253053348f514a9ddfdf24dd, byte-identical to every accepted run: the onBytes sink is additive and changed no capture behaviour."
+    },
+    {
+      "command": "oxlint --deny-warnings apps packages   (composite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean. One finding appeared during this work - a speculative __internals export nothing imported - and was deleted along with the two imports it alone needed."
+    },
+    {
+      "command": "prettier --check \"apps/companion/*.json\"   (composite)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All matched files use Prettier code style."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py ; python3 scripts/simulate_graph.py ; .venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All three exit 0 at implementation HEAD d65ff12."
+    },
+    {
+      "command": "git diff --check 460da9252808ad564384b509b48eef2218b08c5c HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Exit 0 at the implementation HEAD. The foundation-to-final-report-HEAD recheck runs after this report is committed and is recorded in MEMORY.md and in the handoff."
+    },
+    {
+      "command": "AgentReport validation: Draft202012Validator({**schema, '$ref': '#/$defs/AgentReport'}, format_checker=FormatChecker()).validate(CMP-01-DEMO-01.json)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Validates against the real specs/protocol.schema.json#/$defs/AgentReport with a FormatChecker attached."
+    },
+    {
+      "command": "Version and input record",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "node 24.20.0, pnpm 10.11.0, chokidar 5.0.0 with readdirp 5.1.1, git 2.50.1, Python 3.14.7 with jsonschema 4.26.0, macOS host. Composite worktree detached at shared candidate 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 with apps/companion overlaid; private pnpm store under .pnpm-private/. Only synthetic Git worktrees were used in tests."
+    },
+    {
+      "command": "OBSERVED-EVENT vs SEAM classification",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "OBSERVED real Chokidar events: real save, temp-file-plus-rename atomic save, deletion, startup reconcile of a pre-existing save, and the periodic sweep. SEAMS, injected and labelled as such: the between-read mutation at the nextSequence boundary, and the rejecting onSnapshot. No seam is presented as watcher behaviour."
+    },
+    {
+      "command": "Server transport, admission, real network, SSE endpoints, native/MCP client delivery",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None exists in this package and none was added. onSnapshot is a LOCAL handoff and claims nothing about server acceptance or native delivery; the HTTP endpoints in INTERFACES.md are C1's integration, not mine."
+    },
+    {
+      "command": "Sequence persistence and monotonicity across restarts",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Deliberately out of scope: nextSequence() is injected and the server owns the counter and its persistence. The tests inject a simple increasing counter, which proves the wrapper awaits and uses it, NOT that any counter is durable."
+    },
+    {
+      "command": "Blob upload, retention, garbage collection of the local blob store",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The wrapper only writes content-addressed blobs into session-owned state. Nothing uploads them, and nothing prunes them; the store grows for the life of the session directory."
+    },
+    {
+      "command": "Chokidar behaviour on Linux and Windows/WSL2",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Real-event coverage is macOS only (fsevents backend). Event coalescing and latency differ on other platforms."
+    },
+    {
+      "command": "TypeScript compilation / Vitest",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "The package has no TypeScript sources and does not adopt Vitest. Running .mjs under node --test does not establish a TypeScript check and none is claimed."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "CMP-01-03-CONTRACT-REQUEST.md (revision 3) and CMP-01-01-CONTRACT-REQUEST.md request 2 remain PENDING and unapproved; unchanged by this dispatch. The conservative unsupported-source wire refusal is what makes the demo publish nothing for an ineligible capture.",
+    "chokidar 5.0.0 package-local proposal in apps/companion/watcher/DEPENDENCY-PROPOSAL.md, with the observed 20-line root lockfile delta. Root adoption remains Coordinator 1's decision; the delta is left uncommitted in the composite worktree.",
+    "Reported previously and still not implemented: a full lead-controlled CAPTURE-SCOPE policy. The watcher's ignore predicate stays an event/resource filter only."
+  ],
+  "remaining": [
+    "This is demo publication, not product completion and not server integration. C1 owns the HTTP endpoints, SSE feed, bootstrap and probes.",
+    "No transport, admission, upload, IPC, native client or UI. onSnapshot is a local handoff.",
+    "The sequence counter is injected; nothing here persists it or proves it durable across restarts.",
+    "The blob store has no retention or garbage collection and grows for the life of the session state directory.",
+    "Real-event coverage is macOS only; Linux and Windows/WSL2 are unproven.",
+    "A manifest is still NOT an atomic filesystem snapshot: per entry exact, across entries an interval. Publishing blobs alongside it does not change that - it makes the pair coherent, which is a different and weaker claim.",
+    "The ancestor directory-replacement race remains narrowed, not eliminated.",
+    "Baseline-unrepresentable source still permanently blocks eligibility under fixed B, so such a project publishes nothing at all.",
+    "Start and watcher-ready each reconcile, so an unchanged worktree produces more than one empty publication, each consuming a server sequence. Deliberate: suppressing duplicates would make the 30s sweep silent on a quiet tree.",
+    "All mutation and old-source replay evidence in prior reports remains agent-reported and has not been independently rerun."
+  ],
+  "memoryPath": "coordination/agents/aditya-jee/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya-jee/w0 in the worktree /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/cocurrent-aditya-jee, pushed to the verified remote origin https://github.com/Rohilalala/cocurrent-live.git. A runnable wrapper was committed and pushed early at cbc94d00f7f5a44b3c21c2ea66b794f8b93954b6 so C1 could integrate immediately; the tested implementation after the lint cleanup is d65ff12a4d3289e483d87574dabf8e84afdf47ff, and reports and memory follow in a separate metadata commit with no companion source. Only apps/companion/**, coordination/agents/aditya-jee/** and coordination/reports/aditya-jee/** were staged: no root manifest, workspace file, lockfile, shared schema, peer file or coordinator state. The composite worktree at candidate 8a2565aa is a test bed only, with a private pnpm store; its lockfile change stays uncommitted as a proposal and the candidate was never merged. The push is force-free and targets refs/heads/agent/aditya-jee/w0 only. Remote equality is verified with git ls-remote against the final local HEAD. Upload is source transport, NOT acceptance.",
+  "nextAction": "Hand C1 the export and invocation for integration: startDemoCapture from apps/companion/demo/index.mjs, subpath export @cocurrent/companion/demo, dependency chokidar 5.0.0. C1 supplies binding, a stateDir outside the worktree, the server-owned nextSequence, and async onSnapshot/onError. Remaining companion-side work needs its own dispatch: Linux real-event coverage, blob store retention, and anything touching transport, persistence or the native client. Root lockfile adoption is Coordinator 1's decision. The revision-3 omission/coverage and deletion-mode contract requests remain pending, so the conservative unsupported-source refusal stays exactly as it is."
+}

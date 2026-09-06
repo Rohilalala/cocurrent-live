@@ -392,8 +392,58 @@ of the candidate is clean. One REAL error: `gitBuffer` destructured an `allowed`
 arrays -> toSorted; 4 helpers hoisted). All fixed, exit 0, 131 tests and both hashes unchanged.
 **Remember: adding a package.json anywhere pulls that tree into root lint/format/build scope.**
 
+## Demo capture wrapper — snapshots WITH matching blobs (COMPLETE) — by Aditya 3
+Implementation `d65ff12a4d3289e483d87574dabf8e84afdf47ff` (tested); runnable wrapper pushed early for C1 at
+`cbc94d00f7f5a44b3c21c2ea66b794f8b93954b6`. Reports `CMP-01-DEMO-01.md` / `.json`.
+131 proof tests (hashes STILL `014bd3b7...` / `daac3e32...`) + 29 real-dependency package tests (17 watcher
++ 12 demo). C2 had independently reran SCH1/SCH2 + 131 + 17 at a0a319d and ACCEPTED the scheduler/watcher
+milestone in macOS scope.
+
+### The export C1 integrates
+`startDemoCapture({binding{projectId,sessionId,epochId,baseCommit,specRevision,intentRevision,worktree},
+stateDir,nextSequence,onSnapshot,onError})` in `apps/companion/demo/index.mjs`; subpath export
+`@cocurrent/companion/demo`. Resolves AFTER real watcher readiness -> `{stop,state,blobsDir}`.
+
+### THE key design decision — how blobs are guaranteed to match
+`captureOverlay` gained an optional **`onBytes` sink** handing out the EXACT bytes each digest was computed
+from, from the SAME O_NOFOLLOW descriptor. **NEVER re-read a path to produce a blob** — a second read can
+observe different bytes and would publish a manifest and blob that disagree. Gap -> bounded retry of the
+WHOLE capture (3) -> refuse. Sink is additive; omitting it discards bytes as before, which is why the two
+snapshot hashes are unchanged.
+Blobs: exclusive `wx` temp + rename (atomic). An EXISTING blob is verified against its own digest before
+reuse — an entry that doesn't hash to its own name is corruption, not a cache hit. After buildSnapshot,
+every blob is read back off disk and rechecked before onSnapshot fires.
+
+### THE serialization trap (would have been easy to get wrong)
+The scheduler's consumer callbacks are SYNCHRONOUS and NOT awaited. Passing an async `onResult` would not
+be awaited and publication would escape the serialized operation. So ALL async work — blob writes,
+`nextSequence()`, `onSnapshot` — lives inside the CAPTURE callback, which the scheduler DOES await. One
+capture at a time therefore still means one publication at a time, with NO scheduler lifecycle change.
+
+### Preserved / refused
+`nextSequence` injected + awaited, NO process-local fallback (would be a second session authority).
+Baseline mismatch + unsupported source still refuse and publish nothing (0 blobs written). Generations
+suppress late publication. stop() awaits chokidar close. Failed/obsolete onSnapshot is reported and NEVER
+counted as published, no retry spin. `stateDir` REFUSED if inside the worktree or inside any `.git`.
+Empty overlays and deletions DO publish. No blob bytes / local paths in a wire manifest (asserted).
+
+### Deliberate, flag if questioned
+start() and watcher-ready EACH reconcile, so an unchanged tree produces >1 empty publication, each taking a
+server sequence. Not deduped on purpose: suppressing duplicates would make the 30s sweep silent on a quiet
+tree, which is worse for a demo.
+
+### Composite gotcha (cost me a cycle)
+Overlaying with `rm -rf apps/companion` + git archive DELETES node_modules. Use
+`rsync -a --delete --exclude node_modules apps/companion/ "$COMPOSITE/apps/companion/"` then reinstall
+`--offline` (~0.3s). Also: adding an export nothing imports (`__internals`) is an instant oxlint finding.
+
 ## Next action
-Wait for review of the SCH1/SCH2 corrections and the Chokidar adapter. Three decisions belong to others
+Hand C1 the export and invocation (done in chat + report). Remaining companion work needs its own dispatch:
+Linux real-event coverage, blob-store retention/GC, and anything touching transport, persistence, IPC or the
+native client. Root lockfile adoption of chokidar 5.0.0 stays Coordinator 1's decision (20-line delta,
+uncommitted in the composite). Revision-3 omission/coverage and deletion-mode requests remain PENDING —
+they are exactly what makes the demo publish nothing for an ineligible capture.
+Original note kept for context: wait for review of the SCH1/SCH2 corrections and the Chokidar adapter. Three decisions belong to others
 before more code: root adoption of the chokidar lockfile delta (Coordinator 1), whether a lead-controlled
 CAPTURE-SCOPE policy is wanted (Coordinator 1, reported not implemented), and an exact accepted-dependency
 adoption dispatch for the shared toolchain, which still does not exist. Linux real-event coverage is the
