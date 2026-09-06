@@ -29,9 +29,22 @@ const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 const MAX_LINE_BYTES = 1_048_576;
 const MAX_REPLY_BYTES = 1_048_576;
+/**
+ * A reply echoes the request id, so an unbounded id is an unbounded reply. Ids are admitted only
+ * within this bound and only as JSON-RPC-legal types; anything else is answered with a bounded
+ * Invalid Request carrying null correlation. Same policy as the CAP-01 fixture, reused rather than
+ * generalised into a framework.
+ */
+const MAX_REQUEST_ID_BYTES = 1_024;
+const EXIT_WRITE_FAILURE = 4;
+
+const clip = (value: string, max: number): string =>
+  value.length <= max ? value : `${value.slice(0, max)}...`;
 
 const log = (message: string): void => {
-  process.stderr.write(`[${new Date().toISOString()}] ${SERVER_NAME}: ${message}\n`);
+  // Diagnostics are bounded too: an attacker-supplied method or tool name must not be able to
+  // write an unbounded line to stderr.
+  process.stderr.write(`[${new Date().toISOString()}] ${SERVER_NAME}: ${clip(message, 400)}\n`);
 };
 
 interface Config {
@@ -149,24 +162,84 @@ function renderStatus(outcome: DemoStatusOutcome): { text: string; isError: bool
 
 // --- JSON-RPC over newline-delimited stdio -------------------------------------------------
 
-function send(message: unknown): void {
-  const line = `${JSON.stringify(message)}\n`;
-  if (Buffer.byteLength(line, "utf8") > MAX_REPLY_BYTES) {
-    log("reply exceeded the output cap and was replaced with a bounded refusal");
-    const id = (message as { id?: unknown }).id ?? null;
-    process.stdout.write(
-      `${JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          content: [{ type: "text", text: "COCURRENT DEMO REFUSED (OVERSIZED_REPLY)" }],
-          isError: true,
-        },
-      })}\n`,
-    );
-    return;
+let pendingWrites = 0;
+let outputFailed = false;
+let shuttingDown = false;
+
+/**
+ * One controlled path for "stdout is unusable". A real reader disconnect signals twice: the write
+ * callback receives EPIPE and process.stdout separately emits an 'error' event. Without a listener
+ * that event is fatal and the process dies with an unhandled stack, bypassing this decision. The
+ * latch counts it once, stops further writes and exits nonzero promptly.
+ */
+function failOutput(err: unknown): void {
+  if (outputFailed) return;
+  outputFailed = true;
+  const code = (err as { code?: unknown } | null)?.code;
+  log(`transport failure: stdout is unusable (${clip(String(code ?? err), 80)})`);
+  process.exit(EXIT_WRITE_FAILURE);
+}
+process.stdout.on("error", failOutput);
+
+function exitWhenDrained(): void {
+  if (shuttingDown && !outputFailed && pendingWrites === 0) {
+    log("stdout drained, exiting");
+    process.exit(0);
   }
-  process.stdout.write(line);
+}
+
+/** Serialise, then recheck the cap on whatever is actually about to be written — fallbacks too. */
+function encodeBounded(message: unknown): string {
+  const line = `${JSON.stringify(message)}\n`;
+  if (Buffer.byteLength(line, "utf8") <= MAX_REPLY_BYTES) return line;
+
+  // The replacement must not reuse a large id, or it overflows in turn.
+  const fallback = `${JSON.stringify({
+    jsonrpc: "2.0",
+    id: null,
+    result: {
+      content: [{ type: "text", text: "COCURRENT DEMO REFUSED (OVERSIZED_REPLY)" }],
+      isError: true,
+    },
+  })}\n`;
+  log("reply exceeded the output cap and was replaced with a bounded null-correlation refusal");
+  if (Buffer.byteLength(fallback, "utf8") <= MAX_REPLY_BYTES) return fallback;
+  return `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "OVERSIZED" } })}\n`;
+}
+
+function send(message: unknown): void {
+  if (outputFailed) return;
+  const line = encodeBounded(message);
+  pendingWrites += 1;
+  process.stdout.write(line, (err) => {
+    pendingWrites -= 1;
+    if (err) failOutput(err);
+    else exitWhenDrained();
+  });
+}
+
+/**
+ * Validate the request envelope and its id BEFORE dispatch. A bare `null` frame, a non-object
+ * frame, or an id of an illegal type or unbounded size is answered with a bounded Invalid Request
+ * at null correlation rather than dereferenced.
+ */
+function admissionProblem(msg: unknown): string | null {
+  if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+    return "request must be a JSON object";
+  }
+  const id = (msg as { id?: unknown }).id;
+  if (id === undefined || id === null) return null;
+  if (typeof id === "number") {
+    return Number.isFinite(id) ? null : "numeric id must be finite";
+  }
+  if (typeof id === "string") {
+    const bytes = Buffer.byteLength(id, "utf8");
+    // Size only. The id itself is never echoed or logged when inadmissible.
+    return bytes > MAX_REQUEST_ID_BYTES
+      ? `string id of ${bytes} UTF-8 bytes exceeds the ${MAX_REQUEST_ID_BYTES} byte limit`
+      : null;
+  }
+  return "id must be a string, number or null";
 }
 
 async function callTool(
@@ -197,10 +270,10 @@ async function callTool(
   } else {
     rendered = {
       isError: true,
-      text: `COCURRENT DEMO REFUSED (UNKNOWN_OPERATION): ${String(name).slice(0, 80)} is not a registered tool`,
+      text: `COCURRENT DEMO REFUSED (UNKNOWN_OPERATION): ${clip(String(name), 80)} is not a registered tool`,
     };
   }
-  log(`${String(name)} -> ${rendered.isError ? "refused" : "ok"}`);
+  log(`${clip(String(name), 80)} -> ${rendered.isError ? "refused" : "ok"}`);
   return { content: [{ type: "text", text: rendered.text }], isError: rendered.isError };
 }
 
@@ -236,14 +309,37 @@ function main(): void {
         log("dropped an oversized frame");
         continue;
       }
-      let msg: { id?: unknown; method?: unknown; params?: unknown };
+      let msg: unknown;
       try {
-        msg = JSON.parse(line) as typeof msg;
+        msg = JSON.parse(line);
       } catch {
         send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         continue;
       }
-      void handle(msg, client, problems);
+      const problem = admissionProblem(msg);
+      if (problem !== null) {
+        log(`rejected frame before dispatch: ${problem}`);
+        send({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: `Invalid Request: ${problem}` },
+        });
+        continue;
+      }
+      // Every async handler is caught: an unhandled rejection here would take the host's child
+      // process down instead of producing a refusal.
+      void handle(msg as { id?: unknown; method?: unknown; params?: unknown }, client, problems).catch(
+        (err: unknown) => {
+          const name = err instanceof Error ? err.name : "error";
+          log(`handler failed: ${clip(name, 80)}`);
+          const id = (msg as { id?: unknown }).id ?? null;
+          send({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32603, message: "Internal error" },
+          });
+        },
+      );
     }
     if (Buffer.byteLength(buffer, "utf8") > MAX_LINE_BYTES) {
       log("dropped an oversized partial buffer");
@@ -251,9 +347,11 @@ function main(): void {
     }
   });
 
+  // Normal EOF: let queued replies finish rather than abandoning them mid-frame.
   process.stdin.on("end", () => {
-    log("stdin closed, exiting");
-    process.exitCode = 0;
+    log(`stdin closed, draining ${pendingWrites} pending write(s)`);
+    shuttingDown = true;
+    exitWhenDrained();
   });
 
   log("ready on stdio");
@@ -307,7 +405,7 @@ async function handle(
       send({
         jsonrpc: "2.0",
         id,
-        error: { code: -32601, message: `Method not found: ${String(msg.method).slice(0, 80)}` },
+        error: { code: -32601, message: `Method not found: ${clip(String(msg.method), 80)}` },
       });
   }
 }

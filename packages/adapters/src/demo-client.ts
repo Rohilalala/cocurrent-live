@@ -48,7 +48,9 @@ export type DemoRefusalReason =
   | "DEMO_IDENTITY_MISMATCH"
   | "DEMO_CONTEXT_INCOMPLETE"
   | "DEMO_CONTEXT_BLOCKED"
-  | "DEMO_NOT_AUTHORISED";
+  | "DEMO_NOT_AUTHORISED"
+  | "DEMO_BODY_FAILED"
+  | "DEMO_SECRET_IN_RESPONSE";
 
 export interface DemoRefused {
   readonly kind: "refused";
@@ -181,10 +183,26 @@ async function readToken(tokenFile: string): Promise<{ token: string } | DemoRef
   return { token };
 }
 
-/** Read a response body with a hard byte cap, so an unbounded server cannot exhaust memory. */
+/** Discard a response body without letting the cancellation itself throw. */
+async function cancelBody(res: Response): Promise<void> {
+  try {
+    await res.body?.cancel();
+  } catch {
+    // A body that cannot be cancelled is already unusable; nothing further to do.
+  }
+}
+
+/**
+ * Read a response body with a hard byte cap, so an unbounded server cannot exhaust memory.
+ *
+ * This runs INSIDE the request deadline: a server that flushes headers and then stalls mid-body
+ * must be refused, not waited on forever. Read errors (abort, socket reset, truncation) are
+ * classified here rather than escaping as a thrown TypeError.
+ */
 async function readBounded(res: Response, cap: number): Promise<{ text: string } | DemoRefused> {
   const declared = res.headers.get("content-length");
   if (declared !== null && Number(declared) > cap) {
+    await cancelBody(res);
     return refuse("DEMO_OVERSIZED", `response declares ${declared} bytes, over the ${cap} cap`);
   }
   const body = res.body;
@@ -193,17 +211,31 @@ async function readBounded(res: Response, cap: number): Promise<{ text: string }
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value !== undefined) {
-      total += value.byteLength;
-      if (total > cap) {
-        await reader.cancel();
-        return refuse("DEMO_OVERSIZED", `response exceeded the ${cap} byte cap`);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value !== undefined) {
+        total += value.byteLength;
+        if (total > cap) {
+          await reader.cancel().catch(() => undefined);
+          return refuse("DEMO_OVERSIZED", `response exceeded the ${cap} byte cap`);
+        }
+        chunks.push(value);
       }
-      chunks.push(value);
     }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    const name = err instanceof Error ? err.name : "";
+    if (name === "AbortError" || /abort/i.test(name)) {
+      return refuse("DEMO_TIMEOUT", "the deadline elapsed while the response body was arriving", [
+        "the server sent headers but did not finish the body",
+      ]);
+    }
+    // Error name only: never a body fragment, which could carry echoed secrets.
+    return refuse("DEMO_BODY_FAILED", "the response body could not be read", [
+      name === "" ? "transport error" : name,
+    ]);
   }
   return { text: Buffer.concat(chunks).toString("utf8") };
 }
@@ -392,58 +424,88 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let res: Response;
+    // ONE deadline covers headers, body consumption and decoding. Clearing it after headers
+    // would let a server that flushes headers and then stalls hold the caller indefinitely.
     try {
-      res = await doFetch(`${origin}${path}`, {
-        method: init.method,
-        // `redirect: "error"` makes any 3xx a failure rather than a silent hop, which is what
-        // keeps this from becoming an arbitrary-URL fetcher.
-        redirect: "error",
-        signal: controller.signal,
-        headers: {
-          // The only place the token is ever used.
-          authorization: `Bearer ${tokenResult.token}`,
-          accept: "application/json",
-          ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(init.body === undefined ? {} : { body: init.body }),
-      });
-    } catch (err) {
-      const name = err instanceof Error ? err.name : "";
-      const msg = err instanceof Error ? err.message : "";
-      if (name === "AbortError") {
-        return refuse("DEMO_TIMEOUT", `no response within ${timeoutMs}ms`, [
-          "coordination is unavailable; this is not a server refusal",
+      let res: Response;
+      try {
+        res = await doFetch(`${origin}${path}`, {
+          method: init.method,
+          // `redirect: "error"` makes any 3xx a failure rather than a silent hop, which is what
+          // keeps this from becoming an arbitrary-URL fetcher.
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            // The only place the token is ever used.
+            authorization: `Bearer ${tokenResult.token}`,
+            accept: "application/json",
+            ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(init.body === undefined ? {} : { body: init.body }),
+        });
+      } catch (err) {
+        const name = err instanceof Error ? err.name : "";
+        const msg = err instanceof Error ? err.message : "";
+        if (name === "AbortError") {
+          return refuse("DEMO_TIMEOUT", `no response within ${timeoutMs}ms`, [
+            "coordination is unavailable; this is not a server refusal",
+          ]);
+        }
+        if (/redirect/i.test(msg)) {
+          return refuse(
+            "DEMO_REDIRECT_REFUSED",
+            "the server attempted a redirect, which is refused",
+          );
+        }
+        return refuse("DEMO_OFFLINE", "the demo endpoint could not be reached", [
+          // Error names only. No URL credentials, no headers, no token.
+          name === "" ? "transport error" : name,
         ]);
       }
-      if (/redirect/i.test(msg)) {
-        return refuse("DEMO_REDIRECT_REFUSED", "the server attempted a redirect, which is refused");
+
+      if (res.redirected) {
+        await cancelBody(res);
+        return refuse("DEMO_REDIRECT_REFUSED", "the response was redirected, which is refused");
       }
-      return refuse("DEMO_OFFLINE", "the demo endpoint could not be reached", [
-        // Error names only. No URL credentials, no headers, no token.
-        name === "" ? "transport error" : name,
-      ]);
+
+      const bounded = await readBounded(res, maxResponseBytes);
+      if ("kind" in bounded) return bounded;
+
+      if (!res.ok) {
+        // The server's error body is deliberately NOT echoed. A naive or hostile endpoint can
+        // reflect the request's Authorization header, and this detail array is rendered to the
+        // model. Status code only.
+        return refuse("DEMO_HTTP_ERROR", `the demo endpoint answered HTTP ${res.status}`, [
+          "the server's error body is not shown, because an error body can reflect request headers",
+        ]);
+      }
+      try {
+        return { json: JSON.parse(bounded.text) };
+      } catch {
+        return refuse("DEMO_MALFORMED", "the response body is not valid JSON");
+      }
     } finally {
       clearTimeout(timer);
     }
+  }
 
-    if (res.redirected) {
-      return refuse("DEMO_REDIRECT_REFUSED", "the response was redirected, which is refused");
-    }
-
-    const bounded = await readBounded(res, maxResponseBytes);
-    if ("kind" in bounded) return bounded;
-
-    if (!res.ok) {
-      return refuse("DEMO_HTTP_ERROR", `the demo endpoint answered HTTP ${res.status}`, [
-        bounded.text.slice(0, 300),
-      ]);
-    }
-    try {
-      return { json: JSON.parse(bounded.text) };
-    } catch {
-      return refuse("DEMO_MALFORMED", "the response body is not valid JSON");
-    }
+  /**
+   * Last line of defence before anything reaches a caller or a renderer: if the exact configured
+   * token appears anywhere in the outcome, refuse visibly instead of returning it. This covers a
+   * status document or context field that echoes the credential back.
+   */
+  async function guardSecret<T extends { kind: string }>(
+    outcome: T,
+    tokenFile: string,
+  ): Promise<T | DemoRefused> {
+    const tokenResult = await readToken(tokenFile);
+    if ("kind" in tokenResult) return outcome; // token unreadable: nothing to compare against
+    if (!JSON.stringify(outcome).includes(tokenResult.token)) return outcome;
+    return refuse(
+      "DEMO_SECRET_IN_RESPONSE",
+      "the response contained the configured credential and was refused whole",
+      ["the server echoed the bearer token; nothing from this response is shown"],
+    );
   }
 
   return {
@@ -457,13 +519,15 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
         }),
       });
       if ("kind" in result) return result;
-      return decodeDemoContext(result.json, options.binding, maxRenderedContextBytes);
+      const decoded = decodeDemoContext(result.json, options.binding, maxRenderedContextBytes);
+      return guardSecret(decoded, options.tokenFile);
     },
     async status(): Promise<DemoStatusOutcome> {
       const query = new URLSearchParams({ sessionId: options.binding.sessionId });
       const result = await call(`/demo/status?${query.toString()}`, { method: "GET" });
       if ("kind" in result) return result;
-      return decodeDemoStatus(result.json, options.binding);
+      const decoded = decodeDemoStatus(result.json, options.binding);
+      return guardSecret(decoded, options.tokenFile);
     },
   };
 }
