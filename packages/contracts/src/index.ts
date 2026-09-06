@@ -1,5 +1,6 @@
 export * from "./boundaries.js";
 export * from "./canonical.js";
+export * from "./clearance.js";
 export * from "./evidence.js";
 export * from "./fixtures.js";
 export * from "./graph.js";

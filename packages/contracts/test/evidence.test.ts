@@ -493,6 +493,7 @@ describe("F6: clearing a failure is a checked decision", () => {
   /** The failing candidate ACTUALLY included both sessions. */
   const failureSelection: ResolvedFailureSelection = {
     candidateDigest: candidateDigest(job),
+    attemptId: "attempt.0",
     includedSessionIds: ["session.api", "session.ui"],
     excludedSessionIds: [],
   };
@@ -984,6 +985,7 @@ describe("clearing is gated on authority, not on the absence of a contradiction"
   };
   const failureSelection: ResolvedFailureSelection = {
     candidateDigest: candidateDigest(job),
+    attemptId: "attempt.0",
     includedSessionIds: ["session.api", "session.ui"],
     excludedSessionIds: [],
   };
@@ -1305,6 +1307,7 @@ describe("a failed label does not prove a complete selection", () => {
       },
       failureSelection: {
         candidateDigest: candidateDigest(job),
+        attemptId: "attempt.0",
         includedSessionIds: ["session.api", "session.ui"],
         excludedSessionIds: ["session.expected"],
       },
@@ -1334,6 +1337,7 @@ describe("a failed label does not prove a complete selection", () => {
       },
       failureSelection: {
         candidateDigest: candidateDigest(job),
+        attemptId: "attempt.0",
         includedSessionIds: ["session.api", "session.ui"],
         excludedSessionIds: ["session.expected"],
       },

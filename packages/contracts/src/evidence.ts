@@ -870,6 +870,14 @@ export interface ExistingFailure {
 export interface ResolvedFailureSelection {
   /** Must equal the ExistingFailure's candidateDigest, or the pair is unbound. */
   readonly candidateDigest: string;
+  /**
+   * Must equal the ExistingFailure's attemptId.
+   *
+   * A retry of the same candidate produces the SAME candidateDigest, so the
+   * digest alone cannot tell two attempts apart. Without this field a selection
+   * resolved for one attempt would silently authorize a decision about another.
+   */
+  readonly attemptId: string;
   readonly includedSessionIds: readonly string[];
   readonly excludedSessionIds: readonly string[];
 }
@@ -886,6 +894,11 @@ export interface ResolvedFailureSelection {
  * observation; that persistence is later server work, and only the pure inputs
  * are defined here.
  */
+/** Server-assigned ordinals are positive: 0 and negatives are missing values. */
+export function isOrdinal(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 export interface AttemptOrdering {
   readonly attemptId: string;
   readonly ordinal: number;
@@ -946,8 +959,17 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
       detail: `evidence failed validation: ${problems.map((p) => p.code).join(", ")}`,
     });
   }
-  if (evidence.status !== "passed") {
-    reasons.push({ code: "NOT_A_PASS", detail: `status is ${evidence.status}` });
+  // A COMPLETE `failed` candidate is authoritative and may clear one prior
+  // failure it fully re-proves, while still failing other checks of its own: the
+  // candidate stays failed, and only that one prior finding is displaced. The
+  // strength of the decision comes from the re-proof gates below, not from the
+  // candidate's overall label. Non-authoritative states are refused a few lines
+  // down by `evidenceAuthority`, which also catches excluded participants.
+  if (!AUTHORITATIVE_STATES.includes(evidence.status)) {
+    reasons.push({
+      code: "NOT_AN_AUTHORITATIVE_OUTCOME",
+      detail: `status ${evidence.status} is not an executed outcome`,
+    });
   }
   // Authority is checked here as well as inside acceptanceCoverage, because a
   // status that merely fails to contradict itself must not clear anything: a
@@ -971,8 +993,11 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
       detail: "the supplied ordering describes a different attempt",
     });
   }
-  if (!Number.isSafeInteger(ordering.ordinal) || !Number.isSafeInteger(ordering.currentOrdinal)) {
-    reasons.push({ code: "MISSING_ORDERING", detail: "attempt ordinals must be safe integers" });
+  if (!isOrdinal(ordering.ordinal) || !isOrdinal(ordering.currentOrdinal)) {
+    reasons.push({
+      code: "MISSING_ORDERING",
+      detail: "attempt ordinals must be positive safe integers assigned by the server",
+    });
   } else if (ordering.ordinal !== ordering.currentOrdinal) {
     reasons.push({
       code: "STALE_ATTEMPT",
@@ -1019,6 +1044,21 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
     }
   }
 
+  // Coverage credits a criterion as soon as ONE approved check mapping to it
+  // passed. That is the right rule for reporting an observation, and the wrong
+  // one for displacing a failure: a criterion mapped by two checks is not
+  // re-proven while the other check is failing or was never run in this attempt.
+  // The gate matters now that a `failed` candidate may clear.
+  const notFullyReproven = existingFailure.uncoveredAcceptanceIds.filter((a) =>
+    profile.commands.some((c) => c.acceptanceIds.includes(a) && !reProven.has(c.checkId)),
+  );
+  if (notFullyReproven.length > 0) {
+    reasons.push({
+      code: "ACCEPTANCE_NOT_FULLY_REPROVEN",
+      detail: `an approved check backing these criteria did not pass in this attempt: ${notFullyReproven.join(", ")}`,
+    });
+  }
+
   // Participant containment, from the failing candidate's ACTUAL resolved
   // selection. An absent selection is a gap, never an assumed empty set.
   if (failureSelection === null) {
@@ -1032,6 +1072,12 @@ export function decideFailureClearing(input: ClearingInputs): ClearingDecision {
       code: "FAILURE_SELECTION_UNBOUND",
       detail:
         "the resolved selection is not bound to this failure's candidate digest; it may describe a different candidate",
+    });
+  } else if (failureSelection.attemptId !== existingFailure.attemptId) {
+    reasons.push({
+      code: "FAILURE_SELECTION_UNBOUND",
+      detail:
+        "the resolved selection describes a different attempt of the same candidate; a retry shares the digest but is not the same attempt",
     });
   } else {
     const nowIncluded = new Set(job.participants.map((p) => p.sessionId));
