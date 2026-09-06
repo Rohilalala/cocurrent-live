@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-02 PREPARATORY phases 1-3 plus I1 trusted-inventory correction complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
+Status: RUN-02 PREPARATORY phases 1-3, I1 inventory correction AND tree materialization complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -20,7 +20,8 @@ Status: RUN-02 PREPARATORY phases 1-3 plus I1 trusted-inventory correction compl
 - `6cb1b4b928f5e220785f7312a16a1476b903f826` — supervisor lifecycle correction. `78c4c920` its report commit.
 - `d370543bb3452190cf829c7ee06cd3329025b4e3` — PHASE 1: leftover-descendant SIGTERM fix.
 - `c249955d07647139833adaeefa1c524dd36995a2` — PHASE 2 trusted-inventory verifier. `1b57effa` its report.
-- `86239e763a225d812ad0c0cd3c3a33c9319586c6` — I1 CORRECTION. FINAL TESTED SOURCE. 170/170.
+- `86239e763a225d812ad0c0cd3c3a33c9319586c6` — I1 inventory correction. `25210df7` its report.
+- `e599a361006cc102fefcb6566e6cf3dc7b94b421` — TREE MATERIALIZATION. FINAL TESTED SOURCE. 184/184.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -357,6 +358,33 @@ does NOT make the walk atomic; an intermediate directory replaced between its ls
 still an open race, and there is no portable atomic walk here. The scan is SEQUENTIAL — it does not see
 the whole tree at one instant. IMMUTABLE / READ-ONLY TRUSTED ROOT is the real prerequisite. Never call
 this race-free containment. No native openat helper, sandbox or atomic guarantee was invented.
+
+## TREE MATERIALIZATION (verified 2026-09-06, Node 24.20.0) — 184/184
+`apps/runner/src/materialize-tree.ts`. Closes the host-side gap my own integration note flagged.
+`materializeTree({store, tree, destinationParent, destinationName, limits}) ->
+ {tree, destination, files:[{path,mode,oid,size}], fileCount, totalBytes}`
+- FULL hex object id ONLY. Branch/tag/`^{tree}`/abbreviated REFUSED — they can move underneath a job
+  between selection and materialization. Object type verified before any write; tree id returned as-is.
+- Destination created EXCLUSIVELY (`mkdir` non-recursive). Never overwrite/reuse/remove. No participant
+  worktree/index/ref/HEAD touched.
+- FULL inventory validated BEFORE the destination exists -> a refusal can never leave a half-written dir.
+- Limits (maxFiles/maxFileBytes/maxTotalBytes) are CALLER-LOCAL. NOT the 20MB overlay cap — a baseline
+  tree is legitimately much bigger than one overlay; reusing that number would refuse valid work.
+- Raw blob bytes only. No filter/hook/checkout script/archive extraction/candidate program.
+- Mid-write failure THROWS with `partialDirectory` for operator cleanup. Never "materialized", never
+  auto-deleted, nothing outside it removed.
+- Reused `treeEntries` + bounded `git()`. Did NOT add a parallel lister; `readAssembled` re-lists per
+  call so blobs are read by the oid `treeEntries` already gave.
+- A mountable directory is STILL not a read-only mount, not isolation, not approval.
+
+## Hard-won facts from materialization
+- A symlink lists via `ls-tree` as type `blob` with mode `120000` -> caught by the MODE check.
+  A gitlink lists as type `commit` -> caught by the TYPE check. Do NOT conflate; assert each separately.
+- `git update-index` prints "Ignoring path .git/config" and SILENTLY DROPS it (exit 0), yielding the
+  empty tree `4b825dc642cb6eb9a060e54bf8d69288fbee4904`. So a `.git` path cannot reach a tree by that
+  route; the `unsafe_path` guard is defence-in-depth, covered by the predicate test, NOT end-to-end.
+- To force a genuine mid-write failure, patch `fs.writeFileSync` + `syncBuiltinESMExports` and fail the
+  SECOND write. An unwritable parent only proves the no-destination path (`destination_unusable`).
 
 ## Next action
 Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No

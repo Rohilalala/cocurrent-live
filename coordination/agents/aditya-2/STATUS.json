@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "86239e763a225d812ad0c0cd3c3a33c9319586c6",
+  "headCommit": "e599a361006cc102fefcb6566e6cf3dc7b94b421",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 I1 trusted-inventory correction, PREPARATORY_INTEGRITY_CORRECTION_ONLY. readEntry claimed O_NOFOLLOW but passed a literal 0, which is O_RDONLY alone, so a leaf swapped for a same-root symlink after the lstat was followed and verified true. Reproduced before fixing, then flags composed from fs.constants as O_RDONLY|O_NOFOLLOW|O_NONBLOCK; the same reproduction now observes flags 260 and refuses with a symlink observation. A bounded child probe proved a swapped-in FIFO blocks the open forever without O_NONBLOCK. Six regressions added, each asserting the interception barrier actually ran. Remaining directory-replacement race stated explicitly; immutable or read-only trusted root is the prerequisite. 170/170 tests. Pushed 86239e7 to origin agent/aditya-2/w0.",
-  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. No polling or recurring task. Next dependent step is the container stage with an immutable or read-only trusted mount.",
+  "lastCheckpoint": "2026-09-06 tree materialization, PREPARATORY_TREE_MATERIALIZATION_ONLY. materializeTree copies an assembled tree's raw blob bytes and modes from the private bare store into a new exclusively created private directory, requiring a full object id rather than a symbolic name, validating the complete entry inventory before the destination exists, enforcing caller-local file-count and byte limits, and throwing with partialDirectory on a mid-write failure without deleting anything. 14 new tests with real stores and participant fixtures; 184/184 total. Inventory and supervisor modules untouched. Pushed e599a36 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. No polling, no further task. Next dependent step is the container stage with a separate read-only trusted mount and in-container inventory verification.",
   "uncommittedPaths": [],
   "blockers": []
 }

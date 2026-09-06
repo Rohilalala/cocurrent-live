@@ -1,0 +1,100 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-02",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "e599a361006cc102fefcb6566e6cf3dc7b94b421",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Scope is PREPARATORY_TREE_MATERIALIZATION_ONLY; this is not RUN-02 acceptance and not container work, and the ticket is RUN-02 only because AgentReport permits existing ticket IDs. Continued from the I1 correction source 86239e763a225d812ad0c0cd3c3a33c9319586c6 and report HEAD 25210df7e626daafc87c49819d72bc8ab35bb933 with a clean tree; the inventory and supervisor audits were not redone and trusted-inventory.ts, process-supervisor.ts and proof/assembly.mjs are byte-untouched by this commit. Implements the host-side step named as missing in the earlier integration note. materializeTree copies one assembled tree's raw blob bytes and modes out of the RUN-01 private bare store into a NEW private directory suitable for a later container mount. It is not a participant checkout, not a process executor, not isolation, not a read-only mount and not approval, and a clean materialization is not semantic verification. Existing helpers were inspected first and treeEntries plus the bounded git helper are reused rather than adding a parallel lister. Identity is a full hex object id of a tree; a branch, tag, HEAD-caret-brace-tree or abbreviated id is refused because it can move underneath a job between selection and materialization, the object type is verified before anything is written, and the input tree identity is returned verbatim. The destination is created exclusively under a caller-supplied private storage parent, an existing directory is never overwritten, reused or removed, and no participant worktree, index, ref or HEAD is touched. The complete entry inventory is validated before the destination exists, so a refusal cannot leave a half-written directory: safe relative POSIX paths with no control-directory segment at any depth, duplicates, path-prefix conflicts, unsupported modes and object types, malformed object ids, and caller-supplied positive safe limits on file count, per-file bytes and total bytes. Those limits are explicit and local rather than the 20MB overlay cap or a wire-policy change. Only 100644 and 100755 are supported, and the unsupported cases are refused by the rule that actually applies to each, since a symlink lists as type blob with mode 120000 while a gitlink lists as type commit. Only raw blob bytes are copied, with no filter, hook, checkout script, shell archive extraction or candidate program, and Git runs through the existing bounded argv and sanitized-environment helper. A mid-write failure throws with partialDirectory naming the half-written directory for operator cleanup; it is never reported as materialized, never silently deleted, and nothing outside it is removed. Caller-owned private storage must not be mutated by a participant during materialization, and no portable atomic openat sandbox is claimed.",
+  "changedPaths": [
+    "apps/runner/proof/run-proof.sh",
+    "apps/runner/src/AGENTS.md",
+    "apps/runner/src/materialize-tree.test.mjs",
+    "apps/runner/src/materialize-tree.ts"
+  ],
+  "tests": [
+    {
+      "command": "PATH=/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin:$PATH TMPDIR=$(mktemp -d) apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7 with jsonschema 4.26.0 from this worktree's own .venv-planning; no sibling worktree node_modules borrowed. tests 184, pass 184, fail 0: 170 previously reported tests retained unchanged plus 14 new materialization tests, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. Run once after the final source change, isolated TMPDIR, offline, no installs or network."
+    },
+    {
+      "command": "node --test apps/runner/src/materialize-tree.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "14/14 using real synthetic private Git stores and real participant fixtures built with the existing assembly helpers, with no assembly change made to simplify the tests. The full materialized path, byte and mode inventory is checked against literal written-out expectations AND independently against the exact Git tree it came from, covering an empty file materializing as empty and an executable keeping mode 100755. A cumulative three-participant assembly carries every contribution plus a deletion. Participant HEAD, branch, refs, reflog, index bytes and every working file are proven byte-identical across materialization. Refusals each assert that no destination was created: symbolic and abbreviated identities including HEAD, refs/private/baseline, a commit-caret-brace-tree, a branch name and a twelve character prefix; a missing object; a commit and a blob supplied where a tree is required; a symlink entry refused as unsupported_mode and a gitlink entry as unsupported_entry_type; every unsafe path shape; invalid limits across zero, negative, fractional, NaN, Infinity and unsafe integers; file-count, per-file and total limits exceeded with the exact total accepted at the boundary; a bad store, parent or destination name; and an existing destination left byte-identical with its pre-existing file intact. A deterministic injected writeFileSync failure on the second file proves a mid-write failure throws materialization_failed, names the partial directory, leaves it in place with exactly the first file written and removes nothing else, while an unwritable parent yields destination_unusable with a null partialDirectory and no destination at all."
+    },
+    {
+      "command": "git update-index -z --index-info with a .git path, observed directly",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Measured rather than assumed: git prints 'Ignoring path .git/config' and silently drops the entry, producing the empty tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904, so a tree cannot carry a control-directory path by that route. The unsafe_path guard is therefore defence in depth and is covered directly by the isSafeTreePath predicate test instead of by an unreachable end-to-end assertion; a test asserts the empty tree materializes as an empty directory."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on the original foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this step."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, run with this worktree's own compatible planning virtual environment and interpreter."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-02-PRE-05.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition with no errors and uses only real AgentReport fields."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 e599a361006cc102fefcb6566e6cf3dc7b94b421",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the original foundation to the tested implementation commit, and changed-path ownership over the same range stays within apps/runner and this agent's own coordination paths. trusted-inventory.ts, process-supervisor.ts and proof/assembly.mjs are byte-untouched by this commit, confirmed by an empty diff --stat against the prior source, so the corrected inventory open flags and the supervisor lifecycle behaviour are preserved. The same whitespace check was repeated against the final report HEAD and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Shared toolchain adoption has not happened, so no pnpm workspace, root manifest, lockfile or tsconfig exists. Node type stripping executes the .ts module at runtime and is explicitly not typechecking; no static type check of materialize-tree.ts exists."
+    },
+    {
+      "command": "Docker or image pull, build and run; trusted-harness execution; container isolation; candidate execution; shared adoption; root dependency or public schema change",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "None performed. No container was created, no image pulled, built or run, no harness or candidate program executed, no shared interface adopted and no dependency, schema, manifest or lockfile edited. A materialized directory is still not a read-only mount, not isolation and not approval."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "No new shared contract request is raised by this step. J1 through J5, the Unicode and surrogate requests, the aggregate fixtureDigest pre-image and the candidate identity pre-image all carry forward unchanged with their recorded dispositions; candidateIdentity remains provisional and untouched here.",
+    "Recorded for whoever specifies the runner job: a materialization must be addressed by a full object id, never by a symbolic name. A branch, tag or HEAD-derived tree can move between the moment a job selects a candidate and the moment its bytes are written, after which the directory no longer corresponds to the identity the job recorded. This implementation refuses symbolic input outright rather than resolving it.",
+    "Recorded for whoever specifies materialization limits: file count, per-file bytes and total bytes are caller-supplied local resource bounds and are deliberately not the 20MB snapshot overlay cap. A baseline tree can legitimately be far larger than any single overlay, so reusing the overlay number as a materialization limit would refuse valid work."
+  ],
+  "remaining": [
+    "Read-only mounting: the materialized directory is an ordinary writable directory. Mounting the candidate and the trusted tree separately, with the trusted tree read-only, is a container property that is unimplemented.",
+    "An immutable or read-only trusted root, still the prerequisite that closes the directory-replacement race the inventory verifier explicitly does not close.",
+    "Verifying the trusted inventory inside the container before execution, not only on the host.",
+    "Runner image identity, where runnerImageDigest is still a placeholder and .Id was an OCI index on the observed containerd-backed daemon, and the undecided aggregate fixtureDigest pre-image.",
+    "Container invocation and cancellation: the supervisor bounds a host process, and killing a Docker CLI is not cancellation of a container.",
+    "Approved-check execution and the trusted-harness invocation, including the fixed-entrypoint invariant with the candidate mounted separately.",
+    "Server-resolved job, attempt identity, persistence, evidence ingestion with current-attempt checks, stale-evidence freshness for gate G12 and excluded-participant visibility for gate G13.",
+    "Queueing, concurrency scheduling and retries, and adapting the existing assembly callers to these primitives, which would become an unrelated async migration.",
+    "Static typecheck, lint and build of apps/runner/src once a shared workspace is accepted; runtime type stripping is not a substitute.",
+    "Result-to-Finding mapping, which stays with Priyanshu.",
+    "Full RUN-01 acceptance across the remaining docs/TEST-PLAN.md G10 matrix, and RUN-02 as a whole; this step is preparatory and asserts neither."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push on the agent's own branch, authorized and performed. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before pushing. The tested implementation commit e599a361006cc102fefcb6566e6cf3dc7b94b421 was pushed to refs/heads/agent/aditya-2/w0 and confirmed, followed by the report-only commit. The existing branch is reused, never forked per iteration. Remote head equality against the final local HEAD is confirmed with git ls-remote and reported in the final chat message with both GitHub commit links. No force push, no push to main, no new branch, no cross-agent merge, no history rewrite, no destructive cleanup, no deployment and no message to the other session.",
+  "nextAction": "Stop at READY_FOR_REVIEW and await Coordinator 2; no polling, no further task and no agent dispatch. The next dependent step is the container stage: mount the materialized candidate and a separate read-only trusted tree, verify the inventory inside the container before execution, and invoke the harness there rather than on the host."
+}

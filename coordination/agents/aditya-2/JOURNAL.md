@@ -390,3 +390,41 @@ sandbox or atomic guarantee was invented.
 Untouched: the supervisor, the assembly implementation and all earlier reports.
 
 Stopping here. New observations are mine, not coordinator acceptance.
+
+## 2026-09-06 — materialize the private assembled tree — READY_FOR_REVIEW
+
+Foundation `c525557a`, branch `agent/aditya-2/w0`. Prior source `86239e76` (I1), prior report HEAD
+`25210df7`. Implementation `e599a361006cc102fefcb6566e6cf3dc7b94b421`; report commit follows. Node
+v24.20.0, git 2.50.1. 184/184.
+
+This closes the host-side gap my own integration note listed as missing, so it is satisfying to have it
+be the next thing asked for rather than something invented.
+
+Two design choices I want to keep. First, refusing symbolic identities outright instead of resolving
+them: a branch or `HEAD^{tree}` can move between the moment a job selects a candidate and the moment
+its bytes are written, and resolving it would produce a directory that quietly does not match the
+identity the job recorded. Refusing is the smaller and more honest surface. Second, validating the
+entire entry inventory before the destination directory exists, which is what makes "a refusal never
+leaves a half-written directory" a structural property rather than a promise.
+
+The mid-write path deliberately does not clean up after itself. It throws, names the partial directory,
+and leaves it for an operator. Automatic deletion is exactly the kind of helpfulness that destroys
+evidence, and the surrounding rules already say not to do destructive cleanup.
+
+Three things I measured rather than assumed. A symlink lists through `ls-tree` as type `blob` with mode
+`120000`, so it is the mode check that refuses it, while a gitlink lists as type `commit` and the type
+check refuses that; my first test conflated the two and was wrong. `git update-index` silently drops a
+`.git` path with "Ignoring path" and exit 0, producing the empty tree, so my `unsafe_path` guard cannot
+be reached by that route at all — I recorded that as defence in depth covered by the predicate test
+rather than writing an end-to-end assertion that can never fire. And forcing a real mid-write failure
+needed an injected `writeFileSync` fault; an unwritable parent only ever exercises the
+no-destination-created path.
+
+I also kept the limits deliberately separate from the 20MB overlay cap. A baseline tree is legitimately
+far larger than any single overlay, so reusing that number as a materialization limit would refuse
+valid work while looking principled.
+
+Untouched: the corrected inventory open flags, the supervisor lifecycle behaviour and the assembly
+implementation, all confirmed by an empty diff against the prior source.
+
+Stopping here. New observations are mine, not coordinator acceptance.
