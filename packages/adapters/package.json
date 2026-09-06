@@ -1,0 +1,27 @@
+{
+  "name": "@cocurrent/adapters",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "cocurrent-demo-mcp": "./dist/demo-mcp-server.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --noEmit false --emitDeclarationOnly",
+    "test": "vitest run",
+    "demo:mcp": "node dist/demo-mcp-server.js"
+  },
+  "dependencies": {
+    "@cocurrent/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@cocurrent/server": "workspace:*"
+  }
+}
