@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   AUTHORITATIVE_STATES,
   COVERAGE_LIMITED_STATES,
+  MAX_TERMINATION_DETAIL_BYTES,
   NON_AUTHORITATIVE_STATES,
   PRE_EXECUTION_STATES,
+  TERMINATION_KINDS,
   acceptanceCoverage,
   approvedAcceptanceIds,
   approvedMappingFromProfile,
@@ -868,6 +870,7 @@ describe("status x observations table", () => {
       if (coverage.ok) {
         expect(coverage.authority, status).toBe("none");
         expect(coverage.covered).toEqual([]);
+        expect(coverage.observedPassedAcceptanceIds).toEqual([]);
         expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
       }
     }
@@ -884,23 +887,34 @@ describe("status x observations table", () => {
       if (coverage.ok) {
         expect(coverage.authority, status).toBe("none");
         expect(coverage.covered, status).toEqual([]);
+        // Historical observations remain visible without becoming coverage.
+        expect(coverage.observedPassedAcceptanceIds, status).toEqual(
+          approvedAcceptanceIds(profile),
+        );
         expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
         expect(coverage.authorityReason).toContain(status);
       }
     }
   });
 
-  it("incomplete retains real subset observations but stays coverage-limited", () => {
+  it("S2: incomplete reports no coverage, keeping observations separate", () => {
+    // covered means AUTHORITATIVE coverage only. The subset success is real and
+    // preserved, but as an observation; failures stay in evidence.checks.
     const evidence = evidenceWith("incomplete", mixedChecks());
     expect(executionEvidenceProblems(evidence, job, profile)).toEqual([]);
     const coverage = acceptanceCoverage(evidence, job, profile);
     expect(coverage.ok).toBe(true);
     if (coverage.ok) {
       expect(coverage.authority).toBe("limited");
-      // The observations are real and preserved, including the failure.
-      expect(coverage.covered).toEqual(["acc.compiles"]);
-      expect(coverage.uncovered).toEqual(["acc.alpha", "acc.zeta"]);
+      expect(coverage.covered).toEqual([]);
+      expect(coverage.observedPassedAcceptanceIds).toEqual(["acc.compiles"]);
+      // uncovered comes from authoritative covered, so the observed criterion
+      // is NOT hidden: it is still unverified.
+      expect(coverage.uncovered).toEqual(approvedAcceptanceIds(profile));
+      expect(coverage.uncovered).toContain("acc.compiles");
     }
+    // The failure itself was never at risk of being lost; it lives here.
+    expect(evidence.checks.some((c) => c.result === "failed")).toBe(true);
   });
 
   it("a complete failed candidate keeps its properly scoped passed-check coverage", () => {
@@ -911,6 +925,7 @@ describe("status x observations table", () => {
     if (coverage.ok) {
       expect(coverage.authority).toBe("current");
       expect(coverage.covered).toEqual(["acc.compiles"]);
+      expect(coverage.observedPassedAcceptanceIds).toEqual(["acc.compiles"]);
       expect(coverage.uncovered).toEqual(["acc.alpha", "acc.zeta"]);
     }
   });
@@ -1002,5 +1017,216 @@ describe("clearing is gated on authority, not on the absence of a contradiction"
     const decision = decide("passed");
     expect(decision.reasons).toEqual([]);
     expect(decision.cleared).toBe(true);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* S1: runtime validation of the CheckOutcome boundary                         */
+/* -------------------------------------------------------------------------- */
+
+/** A failed row with a null exit, carrying the given termination value. */
+const failedNull = (termination: unknown): unknown => ({
+  checkId: "check.contracts",
+  acceptanceIds: ["acc.alpha", "acc.zeta"],
+  exitCode: null,
+  result: "failed",
+  evidenceRef: "synthetic",
+  termination,
+});
+
+/** A valid failed row, with the given fields overridden. */
+const outcomeRow = (over: Record<string, unknown>): unknown => ({
+  checkId: "check.contracts",
+  acceptanceIds: ["acc.alpha", "acc.zeta"],
+  exitCode: 1,
+  result: "failed",
+  evidenceRef: "synthetic",
+  ...over,
+});
+
+describe("S1: malformed termination is refused with typed problems", () => {
+  const cases: Array<[string, unknown, string]> = [
+    ["null", null, "BAD_TERMINATION"],
+    ["an array", [], "BAD_TERMINATION"],
+    ["a string", "timeout", "BAD_TERMINATION"],
+    ["an empty record", {}, "BAD_TERMINATION_KIND"],
+    ["an unknown kind", { kind: "banana", detail: "x" }, "BAD_TERMINATION_KIND"],
+    ["a non-string kind", { kind: 1, detail: "x" }, "BAD_TERMINATION_KIND"],
+    ["an empty detail", { kind: "timeout", detail: "" }, "BAD_TERMINATION_DETAIL"],
+    ["a non-string detail", { kind: "timeout", detail: 42 }, "BAD_TERMINATION_DETAIL"],
+    [
+      "a detail over the byte bound",
+      { kind: "timeout", detail: "x".repeat(100_000) },
+      "BAD_TERMINATION_DETAIL",
+    ],
+    [
+      "a detail with an unpaired surrogate",
+      { kind: "timeout", detail: "\uD800" },
+      "BAD_TERMINATION_DETAIL",
+    ],
+    ["extra fields", { kind: "timeout", detail: "x", extra: 1 }, "BAD_TERMINATION"],
+  ];
+
+  for (const [name, termination, expected] of cases) {
+    it(`refuses ${name}`, () => {
+      const codes = checkOutcomeProblems(failedNull(termination)).map((p) => p.code);
+      expect(codes).toContain(expected);
+      // A failed row with a null exit and an invalid record is not a valid
+      // started-interruption either.
+      expect(codes).toContain("FAILED_NULL_WITHOUT_TERMINATION");
+    });
+  }
+
+  it("bounds detail by UTF-8 bytes, not by code units", () => {
+    // Each of these is one code point but four UTF-8 bytes.
+    const justOver = "\u{1F600}".repeat(MAX_TERMINATION_DETAIL_BYTES / 4 + 1);
+    const justUnder = "\u{1F600}".repeat(MAX_TERMINATION_DETAIL_BYTES / 4);
+    expect(new TextEncoder().encode(justUnder).length).toBe(MAX_TERMINATION_DETAIL_BYTES);
+    expect(
+      checkOutcomeProblems(failedNull({ kind: "timeout", detail: justOver })).map((p) => p.code),
+    ).toContain("BAD_TERMINATION_DETAIL");
+    expect(checkOutcomeProblems(failedNull({ kind: "timeout", detail: justUnder }))).toEqual([]);
+  });
+
+  it("accepts every allowed kind", () => {
+    for (const kind of TERMINATION_KINDS) {
+      expect(checkOutcomeProblems(failedNull({ kind, detail: "runner reported" })), kind).toEqual(
+        [],
+      );
+    }
+  });
+});
+
+describe("S1: exit code, result and row shape are validated without coercion", () => {
+  it("refuses an exit code that is not null or a non-negative safe integer", () => {
+    for (const exitCode of ["oops", 1.25, -3, Number.NaN, Number.MAX_SAFE_INTEGER + 1, true, {}]) {
+      expect(
+        checkOutcomeProblems(outcomeRow({ exitCode })).map((p) => p.code),
+        JSON.stringify(exitCode) ?? typeof exitCode,
+      ).toContain("BAD_EXIT_CODE");
+    }
+  });
+
+  it("accepts a real non-negative exit code", () => {
+    for (const exitCode of [1, 2, 127, 255]) {
+      expect(checkOutcomeProblems(outcomeRow({ exitCode })), String(exitCode)).toEqual([]);
+    }
+  });
+
+  it("refuses a result outside the exact enum", () => {
+    for (const result of ["PASSED", "ok", "Passed", null, 1, undefined]) {
+      expect(
+        checkOutcomeProblems(outcomeRow({ result })).map((p) => p.code),
+        String(result),
+      ).toContain("BAD_RESULT");
+    }
+  });
+
+  it("refuses a malformed row with a typed problem, never a TypeError", () => {
+    for (const bad of [null, 42, "row", [], true]) {
+      let codes: string[] = [];
+      expect(() => {
+        codes = checkOutcomeProblems(bad).map((p) => p.code);
+      }, JSON.stringify(bad)).not.toThrow();
+      expect(codes).toEqual(["BAD_CHECK_OUTCOME"]);
+    }
+  });
+
+  it("refuses unknown fields, a bad checkId, bad acceptanceIds and a bad evidenceRef", () => {
+    expect(checkOutcomeProblems(outcomeRow({ smuggled: 1 })).map((p) => p.code)).toContain(
+      "BAD_CHECK_OUTCOME",
+    );
+    expect(checkOutcomeProblems(outcomeRow({ checkId: "" })).map((p) => p.code)).toContain(
+      "BAD_CHECK_ID",
+    );
+    expect(
+      checkOutcomeProblems(outcomeRow({ acceptanceIds: "acc.alpha" })).map((p) => p.code),
+    ).toContain("BAD_ACCEPTANCE_IDS");
+    expect(checkOutcomeProblems(outcomeRow({ acceptanceIds: [1] })).map((p) => p.code)).toContain(
+      "BAD_ACCEPTANCE_IDS",
+    );
+    expect(checkOutcomeProblems(outcomeRow({ evidenceRef: 7 })).map((p) => p.code)).toContain(
+      "BAD_EVIDENCE_REF",
+    );
+  });
+
+  it("preserves the valid controls", () => {
+    expect(checkOutcomeProblems(outcomeRow({}))).toEqual([]);
+    expect(
+      checkOutcomeProblems(
+        outcomeRow({
+          exitCode: null,
+          termination: { kind: "killed", detail: "container cancelled" },
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      checkOutcomeProblems(outcomeRow({ result: "not_run", exitCode: null, evidenceRef: "" })),
+    ).toEqual([]);
+  });
+});
+
+describe("S1: the whole-attempt entry points refuse malformed rows too", () => {
+  const withRow = (over: Record<string, unknown>): ExecutionEvidence =>
+    ({
+      ...base,
+      status: "failed",
+      checks: [
+        passedCheck("check.typecheck"),
+        {
+          checkId: "check.contracts",
+          acceptanceIds: approvedIdsFor("check.contracts"),
+          exitCode: null,
+          result: "failed",
+          evidenceRef: "log/contracts",
+          ...over,
+        },
+      ],
+    }) as unknown as ExecutionEvidence;
+
+  it("a mixed attempt with termination:null no longer validates or earns coverage", () => {
+    // Before: this returned [] and earned current scoped coverage.
+    const evidence = withRow({ termination: null });
+    const codes = executionEvidenceProblems(evidence, job, profile).map((p) => p.code);
+    expect(codes).toContain("BAD_TERMINATION");
+    const coverage = acceptanceCoverage(evidence, job, profile);
+    expect(coverage.ok).toBe(false);
+    if (!coverage.ok) expect(coverage.problems.map((p) => p.code)).toContain("BAD_TERMINATION");
+  });
+
+  it("propagates every malformed-row code through executionEvidenceProblems", () => {
+    for (const [over, expected] of [
+      [{ termination: { kind: "banana", detail: "x" } }, "BAD_TERMINATION_KIND"],
+      [{ exitCode: "oops" }, "BAD_EXIT_CODE"],
+      [{ result: "PASSED" }, "BAD_RESULT"],
+      [{ smuggled: true }, "BAD_CHECK_OUTCOME"],
+    ] as Array<[Record<string, unknown>, string]>) {
+      expect(
+        executionEvidenceProblems(withRow(over), job, profile).map((p) => p.code),
+        expected,
+      ).toContain(expected);
+    }
+  });
+
+  it("does not draw status conclusions from rows that failed shape validation", () => {
+    // A garbage result must not also produce FAILED_WITHOUT_A_FAILURE or
+    // PASSED_WITHOUT_FULL_COVERAGE, which would be conclusions about nonsense.
+    const codes = executionEvidenceProblems(withRow({ result: "PASSED" }), job, profile).map(
+      (p) => p.code,
+    );
+    expect(codes).toContain("BAD_RESULT");
+    expect(codes).not.toContain("FAILED_WITHOUT_A_FAILURE");
+    expect(codes).not.toContain("PASSED_WITHOUT_FULL_COVERAGE");
+  });
+
+  it("still accepts a genuine started-interruption inside a mixed attempt", () => {
+    const evidence = withRow({ termination: { kind: "timeout", detail: "exceeded the 120s cap" } });
+    expect(executionEvidenceProblems(evidence, job, profile)).toEqual([]);
+    const coverage = acceptanceCoverage(evidence, job, profile);
+    expect(coverage.ok).toBe(true);
+    if (coverage.ok) {
+      expect(coverage.authority).toBe("current");
+      expect(coverage.covered).toEqual(["acc.compiles"]);
+    }
   });
 });

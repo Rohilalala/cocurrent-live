@@ -96,13 +96,43 @@ export function coverageAuthority(status: CandidateStatus): CoverageAuthority {
  * invented for either — fabricating 137 for a kill would assert an observation
  * the runner never made.
  *
- * This adds no public enum and no wire field.
+ * This adds no public enum and no wire field, and it is not provenance: it
+ * records what the runner reported, and attests nothing about what ran.
  */
 export interface CheckTermination {
   readonly kind: "timeout" | "killed" | "interrupted";
   /** Bounded description of what the runner observed. Not provenance. */
   readonly detail: string;
 }
+
+/** The only accepted termination kinds. Validated at runtime, not by the type. */
+export const TERMINATION_KINDS: readonly CheckTermination["kind"][] = Object.freeze([
+  "timeout",
+  "killed",
+  "interrupted",
+]);
+
+/** Maximum `detail` size, in UTF-8 bytes. Bounded so a report cannot carry a log. */
+export const MAX_TERMINATION_DETAIL_BYTES = 1024;
+
+/** The only accepted per-check results. Validated at runtime, not by the type. */
+export const CHECK_RESULTS: readonly CheckOutcome["result"][] = Object.freeze([
+  "passed",
+  "failed",
+  "not_run",
+]);
+
+const TERMINATION_KEYS: readonly string[] = Object.freeze(["kind", "detail"]);
+const CHECK_OUTCOME_KEYS: readonly string[] = Object.freeze([
+  "checkId",
+  "acceptanceIds",
+  "exitCode",
+  "result",
+  "termination",
+  "evidenceRef",
+]);
+
+const utf8 = new TextEncoder();
 
 export interface CheckOutcome {
   readonly checkId: string;
@@ -118,6 +148,58 @@ export interface CheckOutcome {
   readonly termination?: CheckTermination;
   /** A caller-supplied pointer to logs. A pointer, never provenance. */
   readonly evidenceRef: string;
+}
+
+/**
+ * Runtime shape validation for a termination record.
+ *
+ * A TypeScript annotation checks nothing at runtime, and this object crosses a
+ * serialization boundary from the runner. Without this, `termination: null`,
+ * `{}`, `{kind:'banana'}` and a 100KB `detail` were all accepted, which meant a
+ * failed row with a null exit could satisfy the "started and was interrupted"
+ * rule while recording nothing at all.
+ */
+function terminationProblems(value: unknown, where: string): BoundaryProblem[] {
+  const problems: BoundaryProblem[] = [];
+  const bad = (code: string, detail: string): void => void problems.push({ code, detail });
+
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return [
+      {
+        code: "BAD_TERMINATION",
+        detail: `${where} termination must be a record, not ${value === null ? "null" : typeof value}`,
+      },
+    ];
+  }
+  const t = value as Record<string, unknown>;
+
+  const extra = Object.keys(t).filter((k) => !TERMINATION_KEYS.includes(k));
+  if (extra.length > 0) {
+    bad("BAD_TERMINATION", `${where} termination carries unknown fields: ${extra.join(", ")}`);
+  }
+  if (typeof t.kind !== "string" || !TERMINATION_KINDS.includes(t.kind as never)) {
+    bad(
+      "BAD_TERMINATION_KIND",
+      `${where} termination kind must be one of ${TERMINATION_KINDS.join(", ")}`,
+    );
+  }
+  if (typeof t.detail !== "string") {
+    bad("BAD_TERMINATION_DETAIL", `${where} termination detail must be a string`);
+  } else if (t.detail.length === 0) {
+    bad("BAD_TERMINATION_DETAIL", `${where} termination detail must not be empty`);
+  } else if (!t.detail.isWellFormed()) {
+    // A lone surrogate has no UTF-8 encoding and would not survive a round trip.
+    bad("BAD_TERMINATION_DETAIL", `${where} termination detail contains an unpaired surrogate`);
+  } else {
+    const bytes = utf8.encode(t.detail).length;
+    if (bytes > MAX_TERMINATION_DETAIL_BYTES) {
+      bad(
+        "BAD_TERMINATION_DETAIL",
+        `${where} termination detail is ${String(bytes)} UTF-8 bytes, over the ${String(MAX_TERMINATION_DETAIL_BYTES)}-byte bound`,
+      );
+    }
+  }
+  return problems;
 }
 
 /**
@@ -149,74 +231,131 @@ function isCompleted(check: CheckOutcome): boolean {
 }
 
 /**
- * Per-check consistency of result, exit status and termination metadata.
+ * Per-check consistency of shape, result, exit status and termination metadata.
+ *
+ * Accepts `unknown` deliberately. This row arrives from a runner across a
+ * serialization boundary, so its shape is established here rather than assumed
+ * from a TypeScript annotation; a malformed row must produce typed problems, not
+ * an accidental pass and not an incidental TypeError.
  *
  * A `passed` check with a nonzero or null exit is the exact shape of a
  * manufactured pass, so it is rejected. A `failed` check may carry a null exit
  * ONLY when execution started and was interrupted, killed or timed out, and it
- * must then say so — a null exit is not proof that a semantic assertion failed,
- * merely that no exit status was observed.
+ * must then say so with a valid termination record — a null exit is not proof
+ * that a semantic assertion failed, merely that no exit status was observed.
+ *
+ * This is boundary validation, not provenance: nothing here attests that the
+ * reported execution occurred.
  */
-export function checkOutcomeProblems(check: CheckOutcome): BoundaryProblem[] {
+export function checkOutcomeProblems(value: unknown): BoundaryProblem[] {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return [
+      {
+        code: "BAD_CHECK_OUTCOME",
+        detail: `check outcome must be a record, not ${value === null ? "null" : typeof value}`,
+      },
+    ];
+  }
+  const raw = value as Record<string, unknown>;
   const problems: BoundaryProblem[] = [];
-  const where = `check ${check.checkId}`;
+  const bad = (code: string, detail: string): void => void problems.push({ code, detail });
 
-  if (check.result === "passed") {
-    if (check.exitCode !== 0) {
-      problems.push({
-        code: "PASSED_WITHOUT_ZERO_EXIT",
-        detail: `${where} claims passed with exit ${String(check.exitCode)}; a pass requires an actual exit 0`,
-      });
+  const extra = Object.keys(raw).filter((k) => !CHECK_OUTCOME_KEYS.includes(k));
+  if (extra.length > 0) {
+    bad("BAD_CHECK_OUTCOME", `check outcome carries unknown fields: ${extra.join(", ")}`);
+  }
+
+  const checkId = typeof raw.checkId === "string" ? raw.checkId : null;
+  if (checkId === null || checkId.length === 0) {
+    bad("BAD_CHECK_ID", "checkId must be a non-empty string");
+  }
+  const where = `check ${checkId ?? "<unknown>"}`;
+
+  if (
+    !Array.isArray(raw.acceptanceIds) ||
+    raw.acceptanceIds.some((a) => typeof a !== "string" || a.length === 0)
+  ) {
+    bad("BAD_ACCEPTANCE_IDS", `${where} acceptanceIds must be an array of non-empty strings`);
+  }
+  if (typeof raw.evidenceRef !== "string") {
+    bad("BAD_EVIDENCE_REF", `${where} evidenceRef must be a string`);
+  }
+
+  // No coercion: a boolean, a string or a fractional value is not an exit code.
+  const exitCode = raw.exitCode;
+  const exitValid =
+    exitCode === null ||
+    (typeof exitCode === "number" && Number.isSafeInteger(exitCode) && exitCode >= 0);
+  if (!exitValid) {
+    bad(
+      "BAD_EXIT_CODE",
+      `${where} exitCode must be null or a non-negative safe integer, not ${JSON.stringify(exitCode) ?? typeof exitCode}`,
+    );
+  }
+
+  const result = raw.result;
+  const resultValid = typeof result === "string" && CHECK_RESULTS.includes(result as never);
+  if (!resultValid) {
+    bad("BAD_RESULT", `${where} result must be one of ${CHECK_RESULTS.join(", ")}`);
+  }
+
+  const hasTermination = Object.hasOwn(raw, "termination") && raw.termination !== undefined;
+  if (hasTermination) problems.push(...terminationProblems(raw.termination, where));
+
+  // Semantic rules only make sense once the shape holds.
+  if (!resultValid || !exitValid) return problems;
+  const terminationOk =
+    hasTermination && problems.every((p) => !p.code.startsWith("BAD_TERMINATION"));
+
+  if (result === "passed") {
+    if (exitCode !== 0) {
+      bad(
+        "PASSED_WITHOUT_ZERO_EXIT",
+        `${where} claims passed with exit ${String(exitCode)}; a pass requires an actual exit 0`,
+      );
     }
-    if (check.termination !== undefined) {
-      problems.push({
-        code: "PASSED_WITH_TERMINATION",
-        detail: `${where} claims passed but reports abnormal termination`,
-      });
+    if (hasTermination) {
+      bad("PASSED_WITH_TERMINATION", `${where} claims passed but reports abnormal termination`);
     }
   }
 
-  if (check.result === "failed") {
-    if (check.exitCode === null) {
-      if (check.termination === undefined) {
-        problems.push({
-          code: "FAILED_NULL_WITHOUT_TERMINATION",
-          detail: `${where} reports failed with no exit status and no termination record; a check that never started is not_run`,
-        });
+  if (result === "failed") {
+    if (exitCode === null) {
+      if (!hasTermination) {
+        bad(
+          "FAILED_NULL_WITHOUT_TERMINATION",
+          `${where} reports failed with no exit status and no termination record; a check that never started is not_run`,
+        );
+      } else if (!terminationOk) {
+        bad(
+          "FAILED_NULL_WITHOUT_TERMINATION",
+          `${where} reports failed with no exit status and an invalid termination record`,
+        );
       }
-    } else if (check.exitCode === 0) {
-      problems.push({
-        code: "FAILED_WITH_ZERO_EXIT",
-        detail: `${where} claims failed with exit 0`,
-      });
-    } else if (check.termination !== undefined) {
-      problems.push({
-        code: "FAILED_EXIT_WITH_TERMINATION",
-        detail: `${where} reports both an exit status and abnormal termination`,
-      });
+    } else if (exitCode === 0) {
+      bad("FAILED_WITH_ZERO_EXIT", `${where} claims failed with exit 0`);
+    } else if (hasTermination) {
+      bad(
+        "FAILED_EXIT_WITH_TERMINATION",
+        `${where} reports both an exit status and abnormal termination`,
+      );
     }
   }
 
-  if (check.result === "not_run") {
-    if (check.exitCode !== null) {
-      problems.push({
-        code: "NOT_RUN_WITH_EXIT",
-        detail: `${where} claims not_run but reports exit ${String(check.exitCode)}`,
-      });
+  if (result === "not_run") {
+    if (exitCode !== null) {
+      bad("NOT_RUN_WITH_EXIT", `${where} claims not_run but reports exit ${String(exitCode)}`);
     }
-    if (check.termination !== undefined) {
-      problems.push({
-        code: "NOT_RUN_WITH_TERMINATION",
-        detail: `${where} claims not_run but reports termination; a check that never started cannot have been interrupted`,
-      });
+    if (hasTermination) {
+      bad(
+        "NOT_RUN_WITH_TERMINATION",
+        `${where} claims not_run but reports termination; a check that never started cannot have been interrupted`,
+      );
     }
   }
 
-  if (isCompleted(check) && check.evidenceRef.length === 0) {
-    problems.push({
-      code: "MISSING_EVIDENCE_REF",
-      detail: `${where} reports a completed result with no evidence reference`,
-    });
+  if ((result === "passed" || result === "failed") && raw.evidenceRef === "") {
+    bad("MISSING_EVIDENCE_REF", `${where} reports a completed result with no evidence reference`);
   }
   return problems;
 }
@@ -374,7 +513,20 @@ export function executionEvidenceProblems(
     );
   }
 
-  for (const check of evidence.checks) problems.push(...checkOutcomeProblems(check));
+  // Narrow a separate binding: Array.isArray on a readonly field widens its
+  // element type to any, which would silently disable checking below.
+  const rawChecks: unknown = evidence.checks;
+  if (!Array.isArray(rawChecks)) {
+    bad("BAD_CHECKS", "checks must be an array");
+    return problems;
+  }
+  const rowProblems = evidence.checks.flatMap((check) => checkOutcomeProblems(check));
+  problems.push(...rowProblems);
+  if (rowProblems.length > 0) {
+    // Status rules read result and exitCode. Evaluating them over rows that
+    // failed shape validation would report conclusions drawn from garbage.
+    return problems;
+  }
 
   const ids = evidence.checks.map((c) => c.checkId);
   const duplicates = ids.filter((id, i) => ids.indexOf(id) !== i);
@@ -464,7 +616,7 @@ export type CoverageResult =
        * How much authority this record has over CURRENT verification:
        * `current` for a completed candidate over the full selection, `limited`
        * for a coverage-limited one, `none` for pre-execution or
-       * non-authoritative records. `covered` is always empty when `none`.
+       * non-authoritative records.
        */
       readonly authority: CoverageAuthority;
       /** Why authority is not `current`. Empty string when it is. */
@@ -474,7 +626,24 @@ export type CoverageResult =
        * profile maps. `project` means an authoritative universe was supplied.
        */
       readonly scope: "profile" | "project";
+      /**
+       * AUTHORITATIVE COVERAGE ONLY. Empty unless `authority` is `current`.
+       * A criterion appears here only when a completed, full-selection
+       * candidate proved it.
+       */
       readonly covered: string[];
+      /**
+       * Mapped criteria whose check passed, regardless of authority.
+       * OBSERVATIONS, NOT VERIFICATION: for a `limited` or `none` record these
+       * are real but non-authoritative, and must never be presented as coverage.
+       * Failures are not summarised here; they remain in `evidence.checks`.
+       */
+      readonly observedPassedAcceptanceIds: string[];
+      /**
+       * Computed from AUTHORITATIVE `covered`, so a criterion that only has a
+       * non-authoritative observation still appears here as unverified rather
+       * than being hidden by it.
+       */
       readonly uncovered: string[];
       /**
        * Criteria in the supplied universe that the profile maps to NO check at
@@ -498,15 +667,21 @@ function authorityReasonFor(status: CandidateStatus): string {
 }
 
 /**
- * Which approved acceptance criteria this evidence actually covers, and with
- * what authority.
+ * Which approved acceptance criteria this evidence covers, and with what
+ * authority.
  *
- * COVERAGE GATES AUTHORITY ITSELF. A consistent record is not an eligible one:
- * a `superseded` candidate carrying honest passing observations validates
- * cleanly and must still earn nothing, so `authority` is `none` and `covered` is
- * empty rather than leaving the refusal to some later caller. `incomplete`
- * yields `limited`: real subset observations are preserved, and they may expose
- * failures, but they are not project verification.
+ * COVERED MEANS AUTHORITATIVE COVERAGE ONLY (coordinator refinement to the
+ * evidence adoption decision v1). A `limited` or `none` record reports
+ * `covered: []`, and its real passing observations appear separately in
+ * `observedPassedAcceptanceIds`. `uncovered` is computed from authoritative
+ * `covered`, so a criterion backed only by a non-authoritative observation is
+ * still reported unverified instead of being hidden by that observation.
+ *
+ * An earlier revision returned the subset successes as `covered` for
+ * `incomplete`, on the argument that discarding them would lose the failures
+ * they sat beside. That argument was wrong: failures live in `evidence.checks`
+ * and were never at risk. The discriminated output is what lets a caller tell an
+ * observation from a verification.
  *
  * Coverage comes from the APPROVED PROFILE, never from the acceptance IDs a
  * check reported, and only from checks that genuinely passed with exit 0. The
@@ -533,15 +708,17 @@ export function acceptanceCoverage(
   const authority = coverageAuthority(evidence.status);
   const authorityReason = authorityReasonFor(evidence.status);
 
-  const covered = new Set<string>();
-  if (authority !== "none") {
-    for (const check of evidence.checks) {
-      if (check.result !== "passed" || check.exitCode !== 0) continue;
-      for (const a of approvedFor(profile, check.checkId) ?? []) covered.add(a);
-    }
+  const observed = new Set<string>();
+  for (const check of evidence.checks) {
+    if (check.result !== "passed" || check.exitCode !== 0) continue;
+    for (const a of approvedFor(profile, check.checkId) ?? []) observed.add(a);
   }
+  const observedList = [...observed].toSorted();
+  // Only an authoritative record converts observation into coverage.
+  const coveredList = authority === "current" ? observedList : [];
+  const covered = new Set(coveredList);
+
   const mapped = approvedAcceptanceIds(profile);
-  const coveredList = [...covered].toSorted();
 
   if (allRequiredAcceptanceIds === undefined) {
     return {
@@ -550,6 +727,7 @@ export function acceptanceCoverage(
       authorityReason,
       scope: "profile",
       covered: coveredList,
+      observedPassedAcceptanceIds: observedList,
       uncovered: mapped.filter((a) => !covered.has(a)),
       unmapped: [],
     };
@@ -561,6 +739,7 @@ export function acceptanceCoverage(
     authorityReason,
     scope: "project",
     covered: coveredList,
+    observedPassedAcceptanceIds: observedList,
     uncovered: universe.filter((a) => !covered.has(a)),
     unmapped: universe.filter((a) => !mapped.includes(a)),
   };
