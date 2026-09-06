@@ -81,3 +81,18 @@ Append dated checkpoints with ticket, source commit, actual evidence, decisions 
 - Corrected the stale `STATUS.json.pushedBranchSha`, which had read `7060a5f` for several iterations, using verified `git ls-remote` state.
 - A demo context-bridge dispatch for `packages/context` on branch `agent/aayush/w0` arrived mid-iteration and was NOT acted on: Aayush's ownership, no coordinator ownership decision named me. Possession of a prompt is not authority.
 - Next: await coordinator review. Do not write packages/context without an explicit ownership decision.
+
+## 2026-09-06 - ANA-01 demo status projection (ANA-01-9)
+- Coordinator confirmed the earlier `resolveDemoContext` prompt was MISROUTED and told me not to implement it or touch Aayush's files. Refusing it was correct. The adoption checkpoint was preserved untouched: implementation `d5043e2b`, report HEAD `bc4eac94`, which C1 has fetched and merged into its integration candidate.
+- Built `projectDemoStatus`, exported from `@cocurrent/analysis` (`src/projection.ts`), as a small executable projection over the adoption already shipped. Tested implementation `5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0`, pushed early so C1 could wire during the demo window.
+- It assembles the minimum shared `ExecutionEvidence` from the persisted job, approved profile, supplied snapshots and explicit runner facts, then reuses the existing classify/consistency/identity/mapping helpers. No new reconciliation framework, no Docker work, no graph redesign.
+- Refuses currency INDEPENDENTLY of the caller (the caller is being fixed, which is exactly why): NO_CURRENT_IDENTITY, IDENTITY_INCONSISTENT, NOT_THE_CURRENT_CANDIDATE/ATTEMPT, STALE_ATTEMPT, SOURCE_MOVED, PROFILE_NOT_FOR_THIS_JOB, PARTICIPANTS_NOT_SELECTED, EVIDENCE_REFUSED. Nothing filled from clocks, array positions, `graph.baseRevision` or arbitrary hashes.
+- The distinction the dispatch stressed is implemented and asserted: a save admitted before a replacement attempt is prepared leaves attempt/ordinal matching while sequences move, giving SOURCE_MOVED and NOT NOT_THE_CURRENT_ATTEMPT, state historical.
+- A failed check names check.email, ac.email, ctr.email and req.email through explicit approved edges only, via new reverse maps and `approvedRecordsBearingOnCheck` in graph.ts. No hardcoded fallback IDs. `ac.manual` can never become covered — asserted across all six runner statuses.
+- Dispatched profile digest `b46b196a...ce89` RECOMPUTED from content and asserted equal. Digests are data, never labels.
+- Published `fixtures/demo/example.json`: literal complete input AND output for a failed and a passed case, asserted byte for byte so it cannot drift.
+- DEFECT found while testing: the shared validator requires a completed check row to carry a non-empty `evidenceRef`, so a runner reporting no `logs` would have had every completed result refused for an unrelated reason. Now uses `logs` verbatim when present, else composes `runner://<candidateDigest>/<attemptId>/<checkId>` from supplied identity only. Flagged to C1/Aditya as a reversible decision.
+- Real trusted child-process runs (exit 0 compatible, exit 1 missing-email) supply the result vocabulary; every synthetic-identity test is labelled SYNTHETIC.
+- Evidence: 152 tests pass (previous 132 unchanged, none weakened), build 0, typecheck 0, oxlint --deny-warnings 0, git diff --check 0, on Node 24.20.0 via the same controlled composite method over pinned `8a2565aa`.
+- Not established: container execution provenance, runner authentication, the deferred apply transaction, and `ac.manual`. `current_passed` is mapped check coverage only, never application correctness or human acceptance.
+- Next: await review of ANA-01-9 and the evidenceRef decision.
