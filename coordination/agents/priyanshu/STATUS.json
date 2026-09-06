@@ -3,14 +3,14 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
+  "headCommit": "5d331fa6344f6a554003887f96530f0b82826439",
   "branch": "agent/priyanshu/w0",
-  "lastCheckpoint": "2026-09-06 demo status projection (ANA-01-9)",
-  "nextAction": "Await review of ANA-01-9 and the evidenceRef decision. C1 can call projectDemoStatus now. Do not write packages/context without an explicit coordinator ownership decision.",
+  "lastCheckpoint": "2026-09-06 D1 correction and evidence-reference convention (ANA-01-10)",
+  "nextAction": "Await review of ANA-01-10. C1 can pull 5d331fa6 with no rewiring. Do not write packages/context without an explicit coordinator ownership decision.",
   "uncommittedPaths": [],
   "blockers": [],
-  "milestone": "projectDemoStatus exported from @cocurrent/analysis: an integration projection over one runner result that reuses the shipped adoption, refuses currency independently on missing or inconsistent identity, names the full approved-relationship closure on a failure, and keeps ac.manual permanently unverified. 152 tests pass; build, typecheck and lint exit 0.",
-  "pushedBranchSha": "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
+  "milestone": "D1 corrected: the result source position is now bound to the dispatched job rather than compared to another caller-supplied label, refused as SOURCE_POSITION_NOT_FOR_THIS_JOB. The evidence-reference convention is decided and documented. 159 tests pass; the published example is byte-identical so no digest moved.",
+  "pushedBranchSha": "5d331fa6344f6a554003887f96530f0b82826439",
   "remote": "https://github.com/Rohilalala/cocurrent-live.git",
   "previousImplementationCommits": [
     "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
@@ -20,7 +20,8 @@
     "9ea8b813df1d2ca67b712c356a2cc94ce2bc0fb1",
     "b151386125eb5c4b2a99a0dd05b659d653040fcd",
     "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
-    "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0"
+    "5b09bd44f7cf80fa3bdf71cdbe5c6ebfcd3fb5b0",
+    "5d331fa6344f6a554003887f96530f0b82826439"
   ],
   "conformanceCorpus": "packages/analysis/fixtures/conformance/index.json",
   "withdrawnContractRequests": [
@@ -46,7 +47,7 @@
     "preserved": "C:/Program Files/nodejs still v25.5.0, untouched"
   },
   "findingIdentityVector": "packages/analysis/fixtures/finding-identity/vector.json",
-  "latestReport": "coordination/reports/priyanshu/ANA-01-9.md",
+  "latestReport": "coordination/reports/priyanshu/ANA-01-10.md",
   "peerSourceReviewed": {
     "pinnedCheckpointConsumed": "8a2565aa25f4a8b9c8113a7747af6c4707df55d4",
     "movingTipNotConsumed": "357ec20",
@@ -59,6 +60,8 @@
     "literalExample": "packages/analysis/fixtures/demo/example.json",
     "demoProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89 (recomputed and asserted)",
     "exampleCandidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
-    "openDecision": "evidenceRef when the caller supplies no logs pointer"
-  }
+    "openDecision": "CLOSED: keep the deterministic runner://<candidateDigest>/<attemptId>/<checkId> locator when no reference is supplied; a missing log reference alone never refuses a validated executed result; raw stdout/stderr must never become evidenceRef or logsRef.",
+    "d1Correction": "SOURCE_POSITION_NOT_FOR_THIS_JOB: the result position is derived from job.specRevision plus the complete job.participants mapping and must match exactly. currentIdentity.sourcePosition stays a separately supplied fact and is never rewritten."
+  },
+  "reviewedByC1": "f0c8b9b0693e6864bf197da98aba4b93197f8f2b (built and 152 tests run independently)"
 }
