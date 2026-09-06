@@ -136,3 +136,37 @@ accepted-context bug and must not be described as one.
 
 **Next.** Wait for Coordinator 2 review of CAP-01-05. No CAP-02, packaging, hooks, runtime IPC,
 shared dependency adoption or native runs.
+
+## 2026-09-06 — offline CAP-01 corrections accepted; checkpoint only
+
+**No source change in this entry.** Metadata checkpoint only: MEMORY, STATUS and JOURNAL. Tested
+implementation stays `ee5c9d5d8d6e97c6ab3624ea87b034b6cc44dd7a`; base stays `c525557a…`. No fixture
+edit, no 42-test rerun, no new numbered report — CAP-01-01 through CAP-01-05 are preserved, as is the
+BOM-bearing commit `266038f`.
+
+**Accepted.** Coordinator 2 independently accepted the offline correction scope at implementation
+`ee5c9d5`, report/upload `3ffb4e0`. C1–C4 and follow-ups C2b/C3b/C3c are closed **within the fixture
+scope**. **CAP-01 overall remains PARTIAL.**
+
+**Coordinator-run provenance (not my execution).** On macOS / Node 24.20.0: 42/42 tests, the seven
+original C1–C3 probes, complete planning/schema/graph gates, all five AgentReports with
+FormatChecker, foundation-to-final whitespace, adapter source identical between implementation and
+report, GitHub matching my head. The real no-seam reader-closure probe exits 4 with stdin open and
+closed, ~36–37 ms, 486 stderr bytes, one failure signal, no unhandled error, no stack; `b9f0224`
+exited 1 with a stack on the same cases. Cap/drain controls hold. My Windows before/after evidence
+and the old-suite comparisons keep their own provenance, and the callback/stall seams are still not
+real stream-event coverage.
+
+**Correction to my own prior wording.** CAP-01-05 said a coordinator/macOS recheck was pending; that
+was accurate when written and is now complete. The historical report is left unaltered and the
+completion is recorded in memory instead.
+
+**Shared dependency state carried forward.** Coordinator 1 reviewed `ce4a4a1…`, uploaded
+`a61579b…`: F7/F8 resolved, F5 profile-digest binding and F6 prior participant coverage outstanding,
+consumer adoption held. I never held the "6889480 awaiting all F5–F8" wording, so nothing stale
+needed replacing. Host availability is a separate prerequisite and does not wait on these.
+
+**Status → NEEDS_DISPATCH.** The one blocking prerequisite is an existing authorized macOS/Linux
+host with an installed authenticated Claude client and a human to drive an interactive session. I
+have no access to one. Holding ownership; not launching a model, installing, migrating accounts or
+polling.

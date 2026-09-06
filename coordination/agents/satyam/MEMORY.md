@@ -1,7 +1,31 @@
 # Satyam durable memory
 
-Status: CAP-01 FIX-03 correction complete and pushed; awaiting Coordinator 2 review.
-CAP-01 itself remains PARTIAL. Evidence is real, not simulated.
+Status: **offline CAP-01 correction scope ACCEPTED** by Coordinator 2 at tested implementation
+`ee5c9d5`, report/upload `3ffb4e0`. C1–C4 and follow-ups C2b/C3b/C3c are closed **within the
+fixture scope**. No further source correction is requested.
+**CAP-01 overall remains PARTIAL** — every host-bound gate is still open.
+Current state: `NEEDS_DISPATCH`, blocked on one prerequisite (see Next action).
+Evidence is real, not simulated.
+
+## Offline acceptance, with provenance (recorded 2026-09-06)
+Coordinator 2 independently ran, on **macOS / Node 24.20.0**: 42/42 tests, the original seven C1–C3
+probes, the complete planning/schema/graph gates, all five saved AgentReports with FormatChecker,
+and foundation-to-final whitespace. Adapter source identical between implementation and report
+commits; GitHub matched my submitted head.
+- Real no-seam reader-closure probe now exits **4** with stdin open and closed, ~36–37 ms, 486
+  stderr bytes, one failure signal, no unhandled error, no stack. `b9f0224` exited 1 with a stack on
+  those same independent cases.
+- Cap/drain controls hold: 140000-char id → 141 bytes; reader resuming at 250 ms → all 16 replies /
+  983,670 bytes / exit 0; reader held past the deadline → partial output classified as failure /
+  exit 3. Delivery to a stalled consumer is **not** promised. The pre-fix truncation stays a
+  negative control, never a passing case. Portable spaces setup passes.
+
+**These are coordinator-run offline observations, not my own native execution.** My Windows
+before/after pipe evidence and old-suite comparisons keep their separate provenance. The callback
+and stall seams remain separate evidence and are **not** real stream-event coverage. CAP-01-05's
+note that a coordinator/macOS recheck was pending was accurate when written; that recheck is now
+complete — the historical report stays unaltered. Windows print-mode observations remain
+supplemental and close no interactive pilot-platform cell.
 
 ## Authority
 Agent ID: satyam. Ticket: CAP-01. Owned implementation: `packages/adapters/**`, plus
@@ -101,11 +125,52 @@ evidence classes distinct and never conflate them: actual pipe evidence, callbac
 1. **macOS/Linux host** needed for the real interactive gate and the Unix-socket boundary. Windows
    named pipes are explicitly NOT an approved direction; do not change IPC or approval architecture.
 2. **Codex CLI absent.** Report NOT_TESTED with the prerequisite; do not install.
-3. MCP SDK v2 remains an owner-selected dependency **request** to Aditya, never an accepted version.
+3. MCP SDK v2 remains an owner-selected dependency **request**, never an accepted version.
 
-## Next action
-Wait for Coordinator 2 review of CAP-01-05. Do not start CAP-02, command packaging,
-hook/elicitation implementation, runtime IPC, shared dependency adoption, or any native run
-before an accepted baseline and dispatch. Coordinator 2 owns my review; Coordinator 1 keeps
-shared contracts and toolchain through Aditya. Aditya 3 (technical id aditya-jee) is the
-companion executor; Aditya 2 owns the runner.
+## Shared dependency status (current known state, supersedes any earlier note)
+Coordinator 1 has reviewed `ce4a4a14e6a828b18eaa2b67a48015514763fb37`, uploaded
+`a61579b48c3d75385a3254800d8ec158731d83c9`. **F7 and F8 are resolved; F5 profile-digest binding and
+F6 prior participant coverage still need correction.** Consumer adoption stays **held**: an exact
+reviewed dependency dispatch is required before any production SDK/toolchain adoption, and no
+version is selected or installed by me. (I never recorded the "6889480 awaiting all F5–F8" wording,
+so there was nothing stale to replace; this is the state to carry forward.)
+Host availability for the standalone native fixture is a **separate** prerequisite and does not wait
+on these shared corrections once a host is explicitly provided.
+
+## Next action — NEEDS_DISPATCH, one exact prerequisite
+
+**The single blocking prerequisite: an existing authorized macOS or Linux host with an installed,
+authenticated Claude client and a human available to drive an interactive session.** I do not have
+access to one. Neither my Windows print-mode result nor the coordinator's offline macOS pipe run can
+substitute for that gate.
+
+Do **not**, while waiting: launch another model, install software, migrate accounts, poll
+repeatedly, or send another acknowledgment. Return the prerequisite and hold ownership.
+
+### Bounded protocol once a host and dispatch arrive
+1. Record host OS, Node and the **actual installed Claude version**. Use the accepted source, a
+   fresh scratch target, and fixture records with fresh markers absent from both the initial target
+   and the command prompt. Reuse `make-run-fixture.mjs` and `make-run-config.mjs` with quoted paths.
+   No persistent MCP or auth configuration changes.
+2. The **human** starts the interactive client and types
+   `/co-current:define Add the account email field and its rejection handling to accountForm.ts`.
+   **No `-p` substitution.** Record actual selector visibility and the tool/context result observed
+   before the first edit.
+3. Four cases in **fresh isolated sessions and targets**: complete valid context, `canStart:false`,
+   oversized mandatory context, disconnected MCP. Valid must use both supplied markers *after*
+   context delivery. Failure cases must make no coordinated edit, show the blocker, and leave the
+   host usable. Fixture `canStart` stays synthetic — not server approval, and not proof that
+   arbitrary writes are prevented.
+4. Record only allowlisted source/fixture hashes, exact commands, observed ordering, initial and
+   result artifact or hash/diff, case outcomes, versions and genuinely observed timestamps. No
+   transcripts, system prompts, auth/config secrets or unrelated source. Missing observations are
+   `NOT_RECORDED`. Randomness reduces coincidence; it proves neither causation nor confinement.
+
+Codex needs a separately verified real skill/MCP mechanism on an installed authorized client — never
+translate Claude flags. Hooks/approval/auto-response policy, dual sessions, Unix IPC, revision
+refresh, CAP-02 and production packaging remain later gated work. No SDK install or selected-version
+claim is authorized.
+
+Coordinator 2 owns my adapter review, plus Aditya 2 (runner) and Aditya 3 (companion, technical id
+`aditya-jee`). Coordinator 1 keeps shared contracts, dependencies/root toolchain and integration
+through Aditya.
