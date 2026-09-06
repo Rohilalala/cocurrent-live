@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { classify } from '../src/classify.ts';
 import type { CheckOutcome, GraphNode } from '../src/types.ts';
-import { CONTRACT_ID, CONTRACT_TEXT, assertEmailUpdateResponse } from '../fixtures/account/contract.ts';
+import { CONTRACT_ID, CONTRACT_TEXT, assertEmailUpdateResponseShape } from '../fixtures/account/contract.ts';
+import { ACCOUNT_EMAIL_SCENARIO, runAccountEmailScenario } from '../fixtures/account/scenario.ts';
 import { runAccountEmailCheck } from '../fixtures/account/check.ts';
 import { updateEmail as compatibleProducer, SOURCE_PATH as PRODUCER_PATH } from '../fixtures/account/producer-compatible.ts';
 import { updateEmail as incompatibleProducer } from '../fixtures/account/producer-missing-email.ts';
@@ -61,18 +62,54 @@ test('the producer missing the required email field fails for a named reason', (
   assert.match(run.consumerErrors[0], /requires field "email" from ctr\.email/);
 });
 
+test('the in-process check and the child-process harness share one acceptance scenario', () => {
+  assert.deepEqual(
+    ACCOUNT_EMAIL_SCENARIO.map((step) => step.stepId),
+    ['success', 'invalid_email'],
+  );
+  assert.deepEqual(
+    ACCOUNT_EMAIL_SCENARIO.map((step) => step.expectedRendered),
+    ['Email updated to user@example.com', 'Invalid email; the field stays editable.'],
+  );
+  const harness = readFileSync(new URL('../fixtures/trusted-check/harness/run-check.mjs', import.meta.url), 'utf8');
+  assert.match(harness, /from '\.\.\/\.\.\/account\/scenario\.ts'/, 'the child-process entry point imports the same module');
+  assert.equal(harness.includes('../../account/producer'), false, 'it never imports a trusted compatible implementation');
+  assert.equal(harness.includes('../../account/consumer'), false, 'it never imports a trusted consumer implementation');
+});
+
+test('the shared scenario refuses a candidate that satisfies every field rule but breaks the acceptance', () => {
+  const alwaysInvalid = () => ({ status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } });
+  const rejected = runAccountEmailScenario(alwaysInvalid, (response) =>
+    response.status === 422 ? 'Invalid email; the field stays editable.' : 'unreachable',
+  );
+  assert.deepEqual(rejected.violations, [], 'every response satisfies the field rules');
+  assert.equal(rejected.failures.length, 1);
+  assert.equal(rejected.failures[0].reason, 'UNEXPECTED_STATUS:success:422');
+
+  const alwaysAccepts = (request: { email: string }) => ({ status: 200, body: { userId: 'user-1', email: request.email } });
+  const honestConsumer = (response: { status: number; body: unknown }) =>
+    'Email updated to ' + String((response.body as { email: string }).email);
+  const accepted = runAccountEmailScenario(alwaysAccepts, honestConsumer);
+  assert.equal(accepted.failures[0].reason, 'UNEXPECTED_STATUS:invalid_email:200', 'the valid step still succeeds');
+
+  const silent = runAccountEmailScenario(compatibleProducer, () => '');
+  assert.equal(silent.failures[0].reason, 'ACCEPTANCE_OUTPUT_MISMATCH:success');
+  const unrelated = runAccountEmailScenario(compatibleProducer, () => 'Done.');
+  assert.equal(unrelated.failures[0].reason, 'ACCEPTANCE_OUTPUT_MISMATCH:success');
+});
+
 test('the 422 branch of the approved contract is checked in both directions', () => {
-  assert.deepEqual(assertEmailUpdateResponse({ status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } }), []);
-  const wrong = assertEmailUpdateResponse({ status: 422, body: { code: 'BAD', field: 'email' } });
+  assert.deepEqual(assertEmailUpdateResponseShape({ status: 422, body: { code: 'INVALID_EMAIL', field: 'email' } }), []);
+  const wrong = assertEmailUpdateResponseShape({ status: 422, body: { code: 'BAD', field: 'email' } });
   assert.equal(wrong.length, 1);
   assert.equal(wrong[0].field, 'code');
-  const unexpectedStatus = assertEmailUpdateResponse({ status: 500, body: {} });
+  const unexpectedStatus = assertEmailUpdateResponseShape({ status: 500, body: {} });
   assert.equal(unexpectedStatus.length, 1);
   assert.match(unexpectedStatus[0].message, /defines only 200 and 422 responses/);
 });
 
 test('a non-object body is rejected before any field is read', () => {
-  const violations = assertEmailUpdateResponse({ status: 200, body: 'user@example.com' });
+  const violations = assertEmailUpdateResponseShape({ status: 200, body: 'user@example.com' });
   assert.equal(violations.length, 1);
   assert.equal(violations[0].expected, 'JSON object body');
 });

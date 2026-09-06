@@ -1,10 +1,16 @@
 /**
- * Trusted assertion for the approved contract `ctr.email`.
+ * Trusted RESPONSE SHAPE validator for the approved contract `ctr.email`.
  *
- * This file plays the role of the immutable acceptance harness described in
- * docs/VERIFICATION.md: it is deliberately separate from the producer and consumer files
- * that a participant session would edit, and its expectations are derived from the
+ * It answers one narrow question: does this single response carry the fields the approved
+ * contract text promises for its status? It is deliberately separate from the producer and
+ * consumer files a participant session would edit, and its expectations come from the
  * approved contract text rather than from either implementation.
+ *
+ * It is NOT the acceptance check. It relates no response to the request that produced it,
+ * and it observes nothing the consumer displays, so a candidate can satisfy every rule here
+ * and still reject a valid save, accept an invalid one, or show nothing. The approved
+ * acceptance `ac.email` lives in `scenario.ts`, which uses this validator as one of its
+ * steps.
  */
 import type { HttpResponse } from './http.ts';
 
@@ -78,8 +84,8 @@ function requireLiteral(
   });
 }
 
-/** Empty result means the response satisfies the approved contract. */
-export function assertEmailUpdateResponse(response: HttpResponse): ContractViolation[] {
+/** Empty result means this one response satisfies the approved field rules for its status. */
+export function assertEmailUpdateResponseShape(response: HttpResponse): ContractViolation[] {
   const violations: ContractViolation[] = [];
   const body = fields(response.body);
   if (body === null) {

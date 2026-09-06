@@ -1,9 +1,10 @@
 /**
  * The trusted account-email fixture check.
  *
- * It imports the candidate producer through a reviewed path, applies the trusted contract
- * assertion and then exercises the real consumer. Both are required: the assertion states
- * what the approved contract promises, the consumer shows the observable breakage.
+ * It imports the candidate producer through a reviewed path and runs the SHARED trusted
+ * scenario in `scenario.ts`, the same definition the child-process trusted entry point
+ * uses. There is exactly one description of what `ac.email` means; this module only decides
+ * how to invoke it in process.
  *
  * This runs in-process for fixture proof. It is NOT the product runner: no private Git
  * assembly, no container, no image digest and no isolation limits are involved here.
@@ -12,7 +13,9 @@
 import type { CheckOutcome } from '../../src/types.ts';
 import type { HttpResponse } from './http.ts';
 import type { ContractViolation } from './contract.ts';
-import { ACCEPTANCE_ID, CHECK_ID, assertEmailUpdateResponse } from './contract.ts';
+import { ACCEPTANCE_ID, CHECK_ID } from './contract.ts';
+import type { ScenarioFailure } from './scenario.ts';
+import { ACCOUNT_EMAIL_SCENARIO, runAccountEmailScenario } from './scenario.ts';
 import { renderAccountEmail } from './consumer.ts';
 
 export type Producer = (request: { email: string }) => HttpResponse;
@@ -23,29 +26,20 @@ export type FixtureCheckResult = {
   violations: ContractViolation[];
   consumerErrors: string[];
   rendered: string[];
+  /** Acceptance failures from the shared scenario, empty when the candidate satisfies it. */
+  acceptanceFailures: ScenarioFailure[];
 };
 
-/** Fixed, ordered inputs so the check result is reproducible. */
-export const REQUESTS: { email: string }[] = [{ email: 'user@example.com' }, { email: 'not-an-email' }];
+/** Fixed, ordered inputs, derived from the shared scenario so the two cannot diverge. */
+export const REQUESTS: { email: string }[] = ACCOUNT_EMAIL_SCENARIO.map((step) => step.request);
 
 export function evidenceRefFor(caseId: FixtureCaseId): string {
   return 'fixture://packages/analysis/fixtures/account/' + caseId + '#' + CHECK_ID;
 }
 
 export function runAccountEmailCheck(caseId: FixtureCaseId, producer: Producer): FixtureCheckResult {
-  const violations: ContractViolation[] = [];
-  const consumerErrors: string[] = [];
-  const rendered: string[] = [];
-  for (const request of REQUESTS) {
-    const response = producer(request);
-    violations.push(...assertEmailUpdateResponse(response));
-    try {
-      rendered.push(renderAccountEmail(response));
-    } catch (error) {
-      consumerErrors.push(error instanceof Error ? error.message : String(error));
-    }
-  }
-  const failed = violations.length > 0 || consumerErrors.length > 0;
+  const scenario = runAccountEmailScenario(producer, renderAccountEmail);
+  const failed = scenario.failures.length > 0;
   const outcome: CheckOutcome = {
     checkId: CHECK_ID,
     acceptanceIds: [ACCEPTANCE_ID],
@@ -53,5 +47,11 @@ export function runAccountEmailCheck(caseId: FixtureCaseId, producer: Producer):
     result: failed ? 'failed' : 'passed',
     evidenceRef: evidenceRefFor(caseId),
   };
-  return { outcome, violations, consumerErrors, rendered };
+  return {
+    outcome,
+    violations: scenario.violations,
+    consumerErrors: scenario.consumerErrors,
+    rendered: scenario.rendered,
+    acceptanceFailures: scenario.failures,
+  };
 }

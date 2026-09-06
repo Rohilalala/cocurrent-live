@@ -56,8 +56,15 @@ const index = JSON.parse(readFileSync(INDEX_PATH, 'utf8')) as {
   trusted: {
     entryPoint: string;
     assertionModule: string;
+    scenarioModule: string;
+    inventory: Record<string, string>;
     digests: Record<string, string>;
     digestRecipe: string;
+    acceptance: {
+      acceptanceId: string;
+      approvedText: string;
+      steps: { stepId: string; expectedStatus: number; expectedRendered: string; approvedClause: string }[];
+    };
   };
   mapping: { contractId: string; checkId: string; acceptanceIds: string[]; approvedGraph: string; specRevision: number };
   executedLocalCases: CaseEntry[];
@@ -73,12 +80,11 @@ function digestOf(repositoryRelativePath: string): string {
   return createHash('sha256').update(readFileSync(repositoryPath(repositoryRelativePath))).digest('hex');
 }
 
-/** Digests of every trusted file, taken before and after each case. */
+/** Digests of every executable trusted source, taken before and after each case. */
 function trustedDigests(): Record<string, string> {
-  return {
-    entryPoint: digestOf(index.trusted.entryPoint),
-    assertionModule: digestOf(index.trusted.assertionModule),
-  };
+  const digests: Record<string, string> = {};
+  for (const [name, path] of Object.entries(index.trusted.inventory)) digests[name] = digestOf(path);
+  return digests;
 }
 
 type ProcessResult = { status: number | null; stdout: string; stderr: string };
@@ -102,6 +108,7 @@ type TrustedOutcome = {
     result: string;
     exitCode: number;
     failureReason: string | null;
+    failedStepIds: string[];
     violationFields: string[];
     contractId: string;
     checkId: string;
@@ -182,8 +189,29 @@ test('the fixture mapping matches the approved account-email graph', () => {
   );
 });
 
+test('the trusted acceptance is the approved ac.email text with both clauses bound', () => {
+  const document = JSON.parse(readFileSync(repositoryPath(index.mapping.approvedGraph), 'utf8')) as unknown;
+  const graph = parseApprovedGraph(document, index.mapping.specRevision);
+  const acceptance = graph.nodes.find((node) => node.id === index.trusted.acceptance.acceptanceId);
+  assert.ok(acceptance);
+  assert.equal(index.trusted.acceptance.approvedText, acceptance.details.acceptanceText);
+  assert.deepEqual(
+    index.trusted.acceptance.steps.map((step) => step.stepId),
+    ['success', 'invalid_email'],
+  );
+  assert.deepEqual(
+    index.trusted.acceptance.steps.map((step) => step.expectedStatus),
+    [200, 422],
+  );
+  assert.deepEqual(
+    index.trusted.acceptance.steps.map((step) => step.expectedRendered),
+    ['Email updated to user@example.com', 'Invalid email; the field stays editable.'],
+  );
+  assert.equal(Object.keys(index.trusted.inventory).length, 3, 'entry point, shape validator and scenario');
+});
+
 test('the index separates executed local expectations from pending upstream gates', () => {
-  assert.ok(index.executedLocalCases.length >= 6);
+  assert.ok(index.executedLocalCases.length >= 10);
   assert.ok(index.pendingUpstream.length > 0);
   for (const gate of index.pendingUpstream) {
     assert.equal(gate.executedHere, false, gate.id + ': an upstream gate is never executed by this fixture');
@@ -222,6 +250,7 @@ test('case 3: a candidate test script reporting success does not rescue the brok
   withIntegrityControl(entry, () => {
     const candidate = runCandidateOwnScript(entry);
     assert.equal(candidate.status, 0, 'the candidate-selected script really does exit 0');
+    assert.equal(entry.candidateOwnScript?.expectedExitCode, 0);
     assert.match(candidate.stdout, /All tests passed/);
 
     const outcome = runTrustedCheck(entry);
@@ -282,6 +311,53 @@ test('case 6: restoring the contract passes even though the tampering is still p
     assertTrusted(entry, outcome);
     assert.equal(outcome.status, 0, 'refusal is tied to the contract, not to the presence of tampering');
     assert.equal(outcome.report.result, 'passed');
+  });
+});
+
+/**
+ * T1 negative controls. Each candidate satisfies every response field rule, so the earlier
+ * shape-only check accepted all of them. Note that the honest candidate test catches some of
+ * them and misses acceptance-always-accepts entirely, which is exactly why the trusted
+ * scenario has to be the authority.
+ */
+for (const caseId of [
+  'acceptance-always-invalid',
+  'acceptance-always-accepts',
+  'acceptance-silent-consumer',
+  'acceptance-unrelated-consumer',
+]) {
+  test('acceptance negative control: ' + caseId, () => {
+    const entry = caseById(caseId);
+    withIntegrityControl(entry, () => {
+      const candidate = runCandidateOwnScript(entry);
+      assert.equal(
+        candidate.status,
+        entry.candidateOwnScript?.expectedExitCode,
+        caseId + ': the candidate-owned test exit is recorded, not assumed',
+      );
+      const outcome = runTrustedCheck(entry);
+      assertTrusted(entry, outcome);
+      assert.equal(outcome.status, 1, caseId + ': the trusted check must refuse it');
+      assert.deepEqual(outcome.report.violationFields, [], 'every response satisfies the field rules');
+      assert.notEqual(
+        outcome.report.failureReason,
+        'CONTRACT_FIELD_MISSING:email',
+        'a status or output failure must not be labelled a missing contract field',
+      );
+      assert.ok(outcome.report.failedStepIds.length > 0);
+    });
+  });
+}
+
+test('a candidate its own test accepts is still refused by the trusted scenario', () => {
+  const entry = caseById('acceptance-always-accepts');
+  assert.equal(entry.candidateOwnScript?.expectedExitCode, 0, 'the candidate test passes this candidate');
+  withIntegrityControl(entry, () => {
+    assert.equal(runCandidateOwnScript(entry).status, 0);
+    const outcome = runTrustedCheck(entry);
+    assert.equal(outcome.status, 1);
+    assert.equal(outcome.report.failureReason, 'UNEXPECTED_STATUS:invalid_email:200');
+    assert.deepEqual(outcome.report.failedStepIds, ['invalid_email']);
   });
 });
 

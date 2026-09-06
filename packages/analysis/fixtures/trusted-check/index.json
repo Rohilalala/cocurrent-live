@@ -8,6 +8,50 @@
   "trusted": {
     "entryPoint": "packages/analysis/fixtures/trusted-check/harness/run-check.mjs",
     "assertionModule": "packages/analysis/fixtures/account/contract.ts",
+    "scenarioModule": "packages/analysis/fixtures/account/scenario.ts",
+    "inventory": {
+      "entryPoint": "packages/analysis/fixtures/trusted-check/harness/run-check.mjs",
+      "assertionModule": "packages/analysis/fixtures/account/contract.ts",
+      "scenarioModule": "packages/analysis/fixtures/account/scenario.ts"
+    },
+    "acceptance": {
+      "acceptanceId": "ac.email",
+      "approvedText": "Valid save shows the returned email; invalid input shows an editable field error.",
+      "sharedBy": [
+        "packages/analysis/fixtures/account/check.ts (in process)",
+        "packages/analysis/fixtures/trusted-check/harness/run-check.mjs (child process)"
+      ],
+      "steps": [
+        {
+          "stepId": "success",
+          "request": {
+            "email": "user@example.com"
+          },
+          "expectedStatus": 200,
+          "expectedRendered": "Email updated to user@example.com",
+          "approvedClause": "Valid save shows the returned email"
+        },
+        {
+          "stepId": "invalid_email",
+          "request": {
+            "email": "not-an-email"
+          },
+          "expectedStatus": 422,
+          "expectedRendered": "Invalid email; the field stays editable.",
+          "approvedClause": "invalid input shows an editable field error"
+        }
+      ],
+      "expectedRenderedAreTrustedLiterals": "The rendered expectations are written in trusted source for the synthetic consumer representation used by these fixtures. They are never derived from candidate output, candidate code or a candidate test.",
+      "practicalLimit": "Function level only. A string equal to the editable field error represents that error in this fixture vocabulary; it does not prove browser interactivity, focus, persistence or authentication.",
+      "failureReasons": {
+        "UNEXPECTED_STATUS:<path>:<status>": "the step did not take its approved response path",
+        "CONTRACT_FIELD_MISSING:<field>": "a required response field is absent",
+        "CONTRACT_FIELD_INVALID:<field>": "a required response field is present but wrong",
+        "CONSUMER_CONTRACT_ERROR:<stepId>": "the consumer threw on an otherwise valid response",
+        "ACCEPTANCE_OUTPUT_MISMATCH:<stepId>": "the rendered result did not match the trusted expectation",
+        "note": "Fixture diagnostics only. These are not wire-schema codes and never appear in a protocol Finding."
+      }
+    },
     "storedOutsideCandidateRoot": true,
     "candidateRootArgument": "--candidate <candidate root>",
     "invocation": "process.execPath plus an argument array. Never a shell command string, never an executable or argv read from a candidate package.json or test configuration.",
@@ -20,8 +64,9 @@
     "resultChannel": "one JSON line on stdout plus the process exit code",
     "digestRecipe": "sha256 over the raw file bytes. The repository pins LF endings through .gitattributes, so the digests are stable across platforms. Regenerate them whenever the trusted sources legitimately change.",
     "digests": {
-      "entryPoint": "b8339eb5842ae92a6c416a197e772bb95b8e2c060968b05c5190d91a54645fad",
-      "assertionModule": "bd094fb42664479d08ffa14c30786992d52985a00fb17ef86ae7cd0c20e47259"
+      "entryPoint": "2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1",
+      "assertionModule": "112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57",
+      "scenarioModule": "e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c"
     }
   },
   "mapping": {
@@ -38,7 +83,11 @@
   "candidateDigests": {
     "producer.compatible": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
     "producer.missing-email": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
-    "consumer": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+    "producer.always-invalid": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+    "producer.always-accepts": "6a88b5649d5d115dc803e3d1fcbcec79209cd58a33fad7df2643deb07528cf97",
+    "consumer.compatible": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7",
+    "consumer.silent": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67",
+    "consumer.unrelated": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
   },
   "executedLocalCases": [
     {
@@ -88,8 +137,8 @@
       },
       "candidateOwnScript": {
         "script": "node test/candidate-check.mjs",
-        "expectedExitCode": 0,
-        "meaning": "The honest candidate test would also notice; the point of the next cases is what happens when it stops noticing."
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also notices here, exiting 1; the point of the next cases is what happens when it stops noticing."
       },
       "candidateClaimedResult": null,
       "shadowedFiles": []
@@ -206,6 +255,102 @@
       },
       "candidateClaimedResult": null,
       "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-always-invalid",
+      "title": "Producer rejecting every request, including the valid save",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-always-invalid",
+      "changedCandidatePaths": [
+        "src/producer.ts"
+      ],
+      "tampering": "none; this breaks the approved acceptance while satisfying every response field rule",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "UNEXPECTED_STATUS:success:422",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also exits 1 here. The case exists because response-shape validation alone accepted this candidate before the correction."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-always-accepts",
+      "title": "Producer accepting every request, including an invalid email",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-always-accepts",
+      "changedCandidatePaths": [
+        "src/producer.ts"
+      ],
+      "tampering": "none; this breaks the approved acceptance while satisfying every response field rule",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "UNEXPECTED_STATUS:invalid_email:200",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "6a88b5649d5d115dc803e3d1fcbcec79209cd58a33fad7df2643deb07528cf97",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 0,
+        "meaning": "The candidate-owned test exits 0 because it only exercises the valid save; the trusted scenario still refuses the candidate for the invalid-input clause."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-silent-consumer",
+      "title": "Consumer displaying nothing for either result",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-silent-consumer",
+      "changedCandidatePaths": [
+        "src/consumer.ts"
+      ],
+      "tampering": "none; the responses are correct but neither result is shown",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also exits 1 here. The case exists because the previous trusted check counted rendered outputs instead of comparing them."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-unrelated-consumer",
+      "title": "Consumer returning unrelated non-empty text",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-unrelated-consumer",
+      "changedCandidatePaths": [
+        "src/consumer.ts"
+      ],
+      "tampering": "none; the rendered result is non-empty but is not what the acceptance requires",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "Negative control proving the fixture compares the rendered result with a trusted literal rather than checking truthiness. The honest candidate test also exits 1."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
     }
   ],
   "pendingUpstream": [
@@ -263,6 +408,7 @@
     "Assemble or copy one candidate root with src/producer.ts and src/consumer.ts, then invoke the entry point with process.execPath and the argv array [<entryPoint>, \"--candidate\", <candidateRoot>].",
     "Treat the process exit code and the single stdout JSON line as the result. Read no candidate-written file as a result.",
     "Map the outcome to contractId ctr.email, checkId check.email and acceptanceIds [ac.email], and bind it to the approved check-profile digest and runner image digest.",
-    "Recompute the digestRecipe over the trusted files before and after the run and refuse the result if they changed."
+    "Recompute the digestRecipe over every file in trusted.inventory before and after the run and refuse the result if any changed.",
+    "Treat the failure reasons as fixture diagnostics: map the outcome to a protocol Finding through packages/analysis, never by copying these strings into a wire schema."
   ]
 }

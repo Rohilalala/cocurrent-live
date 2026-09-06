@@ -294,13 +294,19 @@ verification.
 
 `fixtures/trusted-check/` answers one specific question with real child processes: if a candidate
 breaks `ctr.email` and then changes its own package scripts or its own tests to report success,
-does the separately selected trusted check still detect the broken contract? Six committed
+does the separately selected trusted check still detect the broken contract? Ten committed
 candidate roots (compatible, missing-email, script tampered, candidate assertion shadowed,
-candidate-written fake result, and a restored-contract control) are driven by
+candidate-written fake result, a restored-contract control, and four acceptance negative controls
+that satisfy every response field rule while breaking the approved acceptance) are driven by
 `test/trusted-check.test.ts`, which chooses `process.execPath` plus an argument array and passes
-the candidate root explicitly to `harness/run-check.mjs`. The trusted assertion is the existing
-`fixtures/account/contract.ts`, resolved from outside every candidate root; the trusted files are
-hashed before and after each case and asserted unchanged.
+the candidate root explicitly to `harness/run-check.mjs`.
+
+The trusted authority is `fixtures/account/scenario.ts`, one definition of the approved
+acceptance `ac.email` shared by that entry point and the in-process `fixtures/account/check.ts`.
+It binds each half of the approved sentence to a required response path and a trusted literal
+expected rendered result. `fixtures/account/contract.ts` is a response **shape** validator only
+and is one step of the scenario. Every executable trusted source is hashed before and after each
+case and asserted unchanged.
 
 Observed exits: the tampered candidates' own scripts exit 0 while the trusted check still exits 1
 with `CONTRACT_FIELD_MISSING:email`, and the restored-contract case exits 0 with the tampering

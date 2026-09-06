@@ -23,6 +23,8 @@ compare that with `expectedProducerSha256` in index.json before suspecting the h
 Never resolve the executable or argv from a candidate package.json or test configuration; the calling
 test chooses `process.execPath` plus an argument array, never a shell string.
 Never read a candidate-written file as a result. The outcome is the trusted process exit plus its stdout.
+Keep exactly one definition of the acceptance scenario in fixtures/account/scenario.ts, shared by the in-process
+check and this entry point. Response-shape validation alone is not acceptance verification.
 These fixtures are not a sandbox: an out-of-tree local file proves nothing about containment, image
 immutability, provenance or a deployed runner. Those stay `pendingUpstream` in index.json.
 Keep process and filesystem work in fixtures and tests; the classifier stays pure.
