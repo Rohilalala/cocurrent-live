@@ -67,7 +67,11 @@ const admit = (s, sessionId, files, blobs) =>
   writeSnapshotCommit(s.store, snapshotOf(sessionId, s.baseCommit, files), blobs,
     path.join(s.scratch, `private-${counter += 1}.index`));
 
-/** Every object plus every index file the private store currently holds. */
+/**
+ * Object IDs, refs and index FILENAMES held by the private store.
+ * Deliberately not index byte digests: this compares presence, not content.
+ * Coordinator 2 separately verified the full private-file byte footprint.
+ */
 const footprint = (s) => ({
   objects: gitText(s.store, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])
     .split('\n').filter(Boolean).sort(),
@@ -93,7 +97,13 @@ describe('milestone 3 case 1: unsupported wire modes are refused before any writ
             : del('src/plain.ts', mode);
           const snapshot = snapshotOf('session.a', s.baseCommit, [entry]);
 
-          // Independent oracle: the REAL schema, not just my admission path.
+          // The REAL schema file, read through the SAME proof interpreter that
+          // admission uses. This is not an independent validator engine, so it
+          // is corroboration of the rule, not of the interpreter.
+          // Coordinator 2 separately ran all eight operation/mode controls
+          // through Python Draft202012Validator with FormatChecker and
+          // confirmed the four unsupported cases fail only at /files/0/mode
+          // while the four supported controls pass.
           const schemaErrors = validateDefinition('Snapshot', snapshot);
           assert.ok(schemaErrors.some((e) => e.includes('/files/0/mode')),
             `the real schema must reject mode ${mode}; got ${JSON.stringify(schemaErrors)}`);

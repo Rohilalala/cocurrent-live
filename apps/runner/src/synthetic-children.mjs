@@ -1,0 +1,94 @@
+// Trusted synthetic child programs for the supervisor tests.
+//
+// Every program here is written by this repository and launched through
+// process.execPath. None of it is participant source, a candidate check script
+// or an external service, and none of it touches the network. Each test writes
+// only under its own fresh scratch directory.
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+/** Source text for each synthetic child, keyed by file name. */
+export const PROGRAMS = {
+  // Writes exact bytes to both streams and exits with a chosen code.
+  'exit-with.mjs': `
+const [code, out, err] = process.argv.slice(2);
+if (out) process.stdout.write(out);
+if (err) process.stderr.write(err);
+process.exit(Number(code));
+`,
+
+  // Echoes argv verbatim plus whether a marker variable reached the child.
+  'argv-echo.mjs': `
+process.stdout.write(JSON.stringify({
+  argv: process.argv.slice(2),
+  markerSeen: Object.hasOwn(process.env, 'COCURRENT_AMBIENT_MARKER'),
+  markerValue: process.env.COCURRENT_AMBIENT_MARKER ?? null,
+  envKeys: Object.keys(process.env).sort(),
+}));
+`,
+
+  // Spawns ONE descendant in the same process group, records both pids, then
+  // both stay alive. The descendant proves group cleanup, not just leader kill.
+  'long-lived.mjs': `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const dir = process.argv[2];
+const child = spawn(process.execPath, [process.argv[3]], { stdio: 'ignore' });
+writeFileSync(dir + '/leader.pid', String(process.pid));
+writeFileSync(dir + '/descendant.pid', String(child.pid));
+process.stdout.write('leader-ready\\n');
+setInterval(() => {}, 1000);
+`,
+
+  // The descendant: alive until its group is signalled.
+  'descendant.mjs': `
+setInterval(() => {}, 1000);
+`,
+
+  // Installs a SIGTERM handler that refuses to die, forcing SIGKILL escalation.
+  'ignore-sigterm.mjs': `
+process.on('SIGTERM', () => { process.stdout.write('ignored-sigterm\\n'); });
+process.stdout.write('armed\\n');
+setInterval(() => {}, 1000);
+`,
+
+  // Floods both streams far past any small cap.
+  'flood.mjs': `
+const chunk = 'o'.repeat(4096);
+const echunk = 'e'.repeat(4096);
+for (let i = 0; i < 256; i += 1) {
+  process.stdout.write(chunk);
+  process.stderr.write(echunk);
+}
+process.exit(0);
+`,
+
+  // Splits one multibyte character across two separate writes, so a decoder
+  // applied per chunk would corrupt it.
+  'split-multibyte.mjs': `
+const full = Buffer.from('héllo-😀-ok', 'utf8');
+const cut = 2; // lands inside the two-byte 'é'
+process.stdout.write(full.subarray(0, cut));
+setTimeout(() => {
+  process.stdout.write(full.subarray(cut));
+  process.exit(0);
+}, 20);
+`,
+
+  // Exits almost immediately, for racing cancellation against natural exit.
+  'quick-exit.mjs': `
+process.stdout.write('quick');
+process.exit(7);
+`,
+};
+
+/** Materialise the synthetic programs into a scratch directory. */
+export function installPrograms(dir) {
+  const paths = {};
+  for (const [name, source] of Object.entries(PROGRAMS)) {
+    const file = path.join(dir, name);
+    writeFileSync(file, source);
+    paths[name] = file;
+  }
+  return paths;
+}
