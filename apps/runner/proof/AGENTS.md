@@ -9,10 +9,14 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 # Run / test
 From repository root:
 ```sh
-node --test apps/runner/proof/assembly.test.mjs
+apps/runner/proof/run-proof.sh          # both suites, then the schema parity gate
+node --test apps/runner/proof/assembly.test.mjs apps/runner/proof/admission.test.mjs
+.venv-planning/bin/python apps/runner/proof/schema_parity.py
 ```
-No dependencies, no network, no Docker. It creates synthetic repositories under the
-OS temp directory and removes them; it never reads or writes a real user checkout.
+The Node suites have no dependencies, no network and no Docker. They create synthetic
+repositories under the OS temp directory and remove them; they never read or write a real
+user checkout. `schema_parity.py` needs this worktree's own `.venv-planning` (jsonschema)
+and proves the proof-only validator agrees with the real Draft 2020-12 Snapshot schema.
 Repository-wide planning checks stay `python3 scripts/validate_pack.py` and `git diff --check`.
 
 # Debug
@@ -26,7 +30,21 @@ Fixture repositories are removed on success — comment out the `rmSync` in the 
 - Never point a write command at a participant repository. `importBaseline` is the single
   participant read and must stay a local read-only fetch.
 - `merge-tree` exit 1 is a real conflict. Never return its tree as an assembled result.
-- Snapshot input is untrusted: `validateSnapshot` runs before any object is written.
+- Snapshot input is untrusted: `validateSnapshot` runs before any object is written, and it
+  enforces the COMPLETE shared schema first, then the semantics the schema cannot express.
+  A hash-valid snapshot is not a schema-valid one; never reintroduce a hand-picked field guard.
+- `snapshot.baseCommit` is a participant claim. Admission compares it against the baseline
+  PINNED in the private store by `importBaseline`/`pinRunnerContext`, never against mere object
+  existence: fetching B brings every ancestor with it, so `cat-file -t` admits stale baselines.
+- Index records are NUL-terminated (`update-index -z --index-info`) and built as Buffers.
+  The newline form lets Git apply pathname unquoting, which silently renamed a file whose
+  literal first byte is a double quote. Never go back to interpolated newline records, and
+  never read a tree through `<tree>:<path>` revision syntax, which re-quotes too.
+- `schema.mjs` is PROOF-ONLY. It interprets the authoritative `specs/protocol.schema.json`
+  and throws on any keyword it does not implement. Replace it with the approved shared
+  validator under an explicit dependency dispatch; do not let it reach a production hot path,
+  and do not copy another owner's unreviewed source into it.
+- `candidate.mjs` identity and canonicalization are PROVISIONAL, not accepted references.
 - A clean assembly is textual compatibility only. It is not semantic correctness and
   proves nothing about container isolation or check execution (RUN-02/RUN-03).
 

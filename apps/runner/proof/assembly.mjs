@@ -8,15 +8,28 @@
 //    through a private GIT_INDEX_FILE, never the participant's .git/index;
 //  - assembly order is deterministic (ascending sessionId);
 //  - a conflicting assembly returns a conflict result and NO usable tree.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, gitText } from './git.mjs';
 import { manifestHash, sha256Hex } from './candidate.mjs';
+import { validateDefinition } from './schema.mjs';
 
-const OID_RE = /^[a-f0-9]{40,64}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const MODES = new Set(['100644', '100755']);
 const MAX_BLOB_BYTES = 1 << 20; // pilot cap, docs/SNAPSHOTS.md
+
+// Runner-controlled job context, persisted inside the PRIVATE store only.
+// This is the trusted baseline a snapshot must match; it is never derived from
+// a participant-supplied value. It stands in for the resolved RunnerJob the
+// server will eventually supply (see the interface note).
+const CONTEXT_FILE = 'cocurrent-runner-context.json';
+
+export class AdmissionError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'AdmissionError';
+    this.code = code;
+  }
+}
 
 /** Reject anything that is not a safe, relative, POSIX project path. */
 export function validatePath(p) {
@@ -36,19 +49,28 @@ export function validatePath(p) {
 }
 
 /**
- * Validate a snapshot against the Snapshot wire contract and the supplied blob
- * bytes. Returns nothing; throws on the first violation.
+ * Admit a snapshot at the runner boundary.
+ *
+ * Order matters: the COMPLETE shared schema is enforced first, then the
+ * semantic checks the schema cannot express (path safety, ordering, blob
+ * presence/size/digest, manifest hash). Nothing here writes to Git.
+ *
  * @param {object} snapshot
  * @param {Map<string,Buffer>} blobs sha256 hex -> content
  */
 export function validateSnapshot(snapshot, blobs) {
-  if (snapshot.protocolVersion !== '0.2.0') {
-    throw new TypeError(`unsupported protocolVersion: ${snapshot.protocolVersion}`);
+  // 1. Complete shared-contract shape, from the authoritative schema file.
+  //    A hash-valid snapshot is not a schema-valid snapshot.
+  if (snapshot === null || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    throw new AdmissionError('schema_invalid', 'snapshot must be a JSON object');
   }
-  if (!OID_RE.test(snapshot.baseCommit)) throw new TypeError('baseCommit is not a hex object id');
-  if (!Number.isSafeInteger(snapshot.sequence) || snapshot.sequence < 1) {
-    throw new TypeError('sequence must be an integer >= 1');
+  const schemaErrors = validateDefinition('Snapshot', snapshot);
+  if (schemaErrors.length > 0) {
+    throw new AdmissionError('schema_invalid',
+      `snapshot violates Snapshot schema: ${schemaErrors.slice(0, 5).join('; ')}`);
   }
+
+  // 2. Semantics the JSON Schema deliberately cannot express.
   let previous = null;
   for (const file of snapshot.files) {
     validatePath(file.path);
@@ -57,11 +79,11 @@ export function validateSnapshot(snapshot, blobs) {
     }
     previous = file.path;
     if (file.operation === 'delete') {
+      // The schema already constrains mode/sha256/size types and enums; this
+      // pins the delete combination the schema alone would still allow.
       if (file.sha256 !== null || file.size !== 0) throw new TypeError(`delete entry must be null/0: ${file.path}`);
       continue;
     }
-    if (file.operation !== 'upsert') throw new TypeError(`unknown operation: ${file.operation}`);
-    if (!MODES.has(file.mode)) throw new TypeError(`unsupported mode ${file.mode} for ${file.path}`);
     if (!SHA256_RE.test(file.sha256 ?? '')) throw new TypeError(`bad sha256 for ${file.path}`);
     const content = blobs.get(file.sha256);
     if (content === undefined) throw new TypeError(`blob missing for ${file.path} (${file.sha256})`);
@@ -86,42 +108,105 @@ export function createPrivateStore(dir) {
 }
 
 /**
- * Read-only import of the epoch baseline into the private store.
+ * Pin the runner-controlled job context inside the PRIVATE store.
+ * This is the authoritative baseline every snapshot is admitted against. It is
+ * written by the runner from its job inputs, never from a participant snapshot.
+ */
+export function pinRunnerContext(store, { projectId = null, epochId = null, baseCommit }) {
+  if (typeof baseCommit !== 'string' || !/^[a-f0-9]{40,64}$/.test(baseCommit)) {
+    throw new AdmissionError('invalid_context', 'pinned baseCommit must be a hex object id');
+  }
+  writeFileSync(path.join(store, CONTEXT_FILE),
+    `${JSON.stringify({ projectId, epochId, baseCommit }, null, 2)}\n`);
+  return { projectId, epochId, baseCommit };
+}
+
+/** Read the pinned context. Absence is a refusal, never a default. */
+export function readRunnerContext(store) {
+  let raw;
+  try {
+    raw = readFileSync(path.join(store, CONTEXT_FILE), 'utf8');
+  } catch {
+    throw new AdmissionError('no_runner_context',
+      'no pinned baseline for this store; import or pin the epoch baseline before admitting snapshots');
+  }
+  return JSON.parse(raw);
+}
+
+/**
+ * Read-only import of the epoch baseline into the private store, then PIN it.
  * `git fetch` over the local transport only reads the source repository; no ref,
  * index or working-tree write is made there.
+ *
+ * `expectedCommit` is the runner's own job input. Pinning it here is what
+ * connects import verification to snapshot admission: without the pin, any
+ * commit that happens to be reachable (every ancestor of B arrives with it)
+ * would look equally acceptable later.
  */
-export function importBaseline(store, sourceRepoPath, ref, expectedCommit) {
+export function importBaseline(store, sourceRepoPath, ref, expectedCommit, binding = {}) {
   git(store, ['fetch', '--no-tags', '--quiet', '--no-write-fetch-head',
     '--', path.resolve(sourceRepoPath), `+${ref}:refs/private/baseline`]);
   const commit = gitText(store, ['rev-parse', 'refs/private/baseline^{commit}']);
   if (expectedCommit && commit !== expectedCommit) {
-    throw new Error(`baseline_mismatch: store has ${commit}, snapshot declares ${expectedCommit}`);
+    throw new AdmissionError('baseline_mismatch',
+      `baseline_mismatch: store fetched ${commit}, job expects ${expectedCommit}`);
   }
+  pinRunnerContext(store, { ...binding, baseCommit: commit });
   return commit;
 }
 
 /**
  * Build one participant's synthetic commit from its complete overlay.
+ *
+ * Admission happens entirely BEFORE any Git write: schema, semantics, then the
+ * pinned-baseline comparison. `snapshot.baseCommit` is a participant claim; it
+ * is checked against the runner's pinned context, not merely against object
+ * existence. Every ancestor of B is present in the store after the fetch, so
+ * "is a commit here" admits stale baselines.
+ *
  * @returns {{sessionId:string, commit:string, tree:string, manifestHash:string}}
  */
 export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
   validateSnapshot(snapshot, blobs);
-  const base = snapshot.baseCommit;
-  if (gitText(store, ['cat-file', '-t', base]) !== 'commit') {
-    throw new Error(`baseline_mismatch: ${base} is not a commit in the private store`);
+
+  const context = readRunnerContext(store);
+  if (snapshot.baseCommit !== context.baseCommit) {
+    throw new AdmissionError('baseline_mismatch',
+      `baseline_mismatch: snapshot ${snapshot.sessionId} declares ${snapshot.baseCommit}, ` +
+      `job pins ${context.baseCommit}`);
   }
+  if (context.projectId !== null && snapshot.projectId !== context.projectId) {
+    throw new AdmissionError('project_mismatch',
+      `project_mismatch: snapshot ${snapshot.sessionId} declares ${snapshot.projectId}, ` +
+      `job pins ${context.projectId}`);
+  }
+  if (context.epochId !== null && snapshot.epochId !== context.epochId) {
+    throw new AdmissionError('epoch_mismatch',
+      `epoch_mismatch: snapshot ${snapshot.sessionId} declares ${snapshot.epochId}, ` +
+      `job pins ${context.epochId}`);
+  }
+  const base = context.baseCommit;
+  if (gitText(store, ['cat-file', '-t', base]) !== 'commit') {
+    throw new AdmissionError('baseline_missing', `pinned baseline ${base} is not a commit in the private store`);
+  }
+
+  // ---- from here on we write, and only into the private store --------------
   const opts = { indexFile };
   git(store, ['read-tree', base], opts);
-  // One batched `--index-info` write. `--force-remove` and `--cacheinfo` both
-  // demand a work tree, which a private bare object store deliberately has not.
+  // NUL-terminated `--index-info` records. The newline-delimited form lets Git
+  // apply pathname unquoting, which silently rewrote a filename whose literal
+  // first character is a double quote. `-z` disables quoting on both sides, so
+  // the declared bytes are the bytes written. `--force-remove`/`--cacheinfo`
+  // are not usable here: both demand a work tree a bare store does not have.
   const records = snapshot.files.map((file) => {
-    if (file.operation === 'delete') return `0 ${'0'.repeat(40)}\t${file.path}`;
-    const oid = gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'],
-      { ...opts, input: blobs.get(file.sha256) });
-    return `${file.mode} ${oid} 0\t${file.path}`;
+    const head = file.operation === 'delete'
+      ? `0 ${'0'.repeat(40)} 0\t`
+      : `${file.mode} ${gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'],
+          { ...opts, input: blobs.get(file.sha256) })} 0\t`;
+    return Buffer.concat([Buffer.from(head, 'utf8'), Buffer.from(file.path, 'utf8'), Buffer.from([0])]);
   });
   if (records.length > 0) {
-    git(store, ['update-index', '--index-info'], { ...opts, input: `${records.join('\n')}\n` });
+    git(store, ['update-index', '-z', '--index-info'], { ...opts, input: Buffer.concat(records) });
   }
   const tree = gitText(store, ['write-tree'], opts);
   const commit = gitText(store, ['commit-tree', tree, '-p', base], {
@@ -202,13 +287,33 @@ export function assemble(store, snapshotCommits) {
   };
 }
 
-/** Read a blob out of an assembled tree, for assertions on actual content. */
+/**
+ * `ls-tree -r -z` entries as {mode, type, oid, path}. NUL-delimited so a path
+ * containing quotes, spaces or non-ASCII bytes is returned verbatim; the
+ * newline form would hand back a re-quoted approximation of the real name.
+ */
+export function treeEntries(store, treeish) {
+  const raw = git(store, ['ls-tree', '-r', '-z', '--full-tree', treeish]).stdout.toString('utf8');
+  return raw.split('\0').filter(Boolean).map((record) => {
+    const tab = record.indexOf('\t');
+    const [mode, type, oid] = record.slice(0, tab).split(' ');
+    return { mode, type, oid, path: record.slice(tab + 1) };
+  });
+}
+
+/**
+ * Read a blob out of an assembled tree, for assertions on actual content.
+ * Resolved through an exact path match on the tree listing rather than
+ * `<tree>:<path>` revision syntax, which would itself re-interpret quoting.
+ */
 export function readAssembled(store, treeish, filePath) {
   validatePath(filePath);
-  return git(store, ['cat-file', 'blob', `${treeish}:${filePath}`]).stdout;
+  const entry = treeEntries(store, treeish).find((e) => e.path === filePath);
+  if (entry === undefined) throw new AdmissionError('path_absent', `path not present in tree: ${filePath}`);
+  return git(store, ['cat-file', 'blob', entry.oid]).stdout;
 }
 
 /** List `<mode> <type> <oid>\t<path>` for an assembled tree. */
 export function listTree(store, treeish) {
-  return gitText(store, ['ls-tree', '-r', '--full-tree', treeish]).split('\n').filter(Boolean);
+  return treeEntries(store, treeish).map((e) => `${e.mode} ${e.type} ${e.oid}\t${e.path}`);
 }

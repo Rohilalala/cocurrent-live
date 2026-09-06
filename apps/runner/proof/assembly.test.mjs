@@ -44,9 +44,11 @@ function capture(repoPath, sessionId, baseCommit, sequence) {
 }
 
 /** Runner side: private store, synthetic commits, deterministic assembly. */
-function runAssembly(scratch, baseCommit, sourceRepo, overlays) {
+function runAssembly(scratch, baseCommit, sourceRepo, overlays, binding = {}) {
   const store = createPrivateStore(path.join(scratch, 'private-store.git'));
-  importBaseline(store, sourceRepo, 'refs/heads/main', baseCommit);
+  // importBaseline verifies the fetched commit against the runner's own job
+  // input and PINS it, which is what later snapshot admission compares against.
+  importBaseline(store, sourceRepo, 'refs/heads/main', baseCommit, binding);
   const commits = overlays.map((o, i) =>
     writeSnapshotCommit(store, o.snapshot, o.blobs, path.join(scratch, `private-${i}.index`)));
   return { store, commits, result: assemble(store, commits) };
@@ -249,7 +251,12 @@ test('a deletion on one side survives assembly with a disjoint change on the oth
     assert.equal(result.status, 'assembled');
     assert.deepEqual(listTree(store, result.tree).map((l) => l.split('\t')[1]),
       ['apps/backend/account.ts', 'apps/frontend/account.ts']);
-    assert.throws(() => readAssembled(store, result.tree, 'README.md'), /exited/);
+    // Signature change from the reviewed implementation, documented in RUN-01-02:
+    // readAssembled resolves through an exact NUL-delimited tree lookup instead
+    // of `<tree>:<path>` revision syntax, so an absent path is now an explicit
+    // typed refusal rather than a bare non-zero git exit.
+    assert.throws(() => readAssembled(store, result.tree, 'README.md'),
+      (error) => error.code === 'path_absent');
   } finally { rmSync(s.scratch, { recursive: true, force: true }); }
 });
 

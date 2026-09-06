@@ -3,6 +3,9 @@
 // preserved array order, UTF-8 JSON without whitespace, integers only.
 import { createHash } from 'node:crypto';
 
+// PROVISIONAL encoder. The shared canonicalizer carries additional validation
+// and Unicode ordering rules (see the coordinator's snapshot clarification) and
+// is under correction; this is not a substitute for it.
 export function canonicalJson(value) {
   if (value === null) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
@@ -32,9 +35,19 @@ export function manifestHash(snapshot) {
 }
 
 /**
- * Candidate identity per docs/VERIFICATION.md: epoch, ordered participant
- * snapshot identities, spec revision, check-profile digest, runner image digest
- * and policy version. Any change to any input yields a different identity.
+ * PROVISIONAL candidate identity. Not an accepted reference implementation.
+ *
+ * KNOWN DIVERGENCE, raised for the shared-contract owner: docs/VERIFICATION.md
+ * specifies snapshot hashes ordered by SESSION ID. This helper sorts the bare
+ * hash strings, because a `Candidate` carries no session identity to order by.
+ * Those two rules give the same list only when session order happens to match
+ * hash order. Until Aditya publishes the exact candidate pre-image with a golden
+ * fixture whose session ordering and hash ordering DIFFER, this digest must not
+ * be treated as the canonical identity, and neither this encoder nor Aditya's
+ * (itself under correction) is an accepted reference.
+ *
+ * What the helper does prove today: transport reordering cannot change the
+ * digest, and changing any declared input does.
  */
 export function candidateIdentity(inputs) {
   const required = [
