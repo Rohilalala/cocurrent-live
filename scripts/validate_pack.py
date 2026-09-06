@@ -47,7 +47,7 @@ def main():
     if len({c['mcpTool'] for c in commands})!=len(commands):errors.append('Duplicate MCP tool')
     state=json.loads((ROOT/'coordination/STATE.json').read_text())
     if state['agents']['aditya']['machineGroup']!=state['agents']['aditya-jee']['machineGroup']:errors.append('Shared laptop topology mismatch')
-    for directory in [p for p in ROOT.iterdir() if p.is_dir() and not p.name.startswith('.')]:
+    for directory in [p for p in ROOT.iterdir() if p.is_dir() and not p.name.startswith('.') and p.name != 'node_modules']:
         if not (directory/'AGENTS.md').is_file():errors.append('Missing top-level guide '+directory.name)
     result={'scope':'PLANNING_STRUCTURE_ONLY','files':len(files),'agents':len(AGENTS),'tickets':len(tickets),'commands':len(commands),'errors':errors,'allPassed':not errors}
     print(json.dumps(result,indent=2))
