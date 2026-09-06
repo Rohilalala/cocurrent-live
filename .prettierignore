@@ -3,3 +3,4 @@ specs/
 evidence/
 **/dist/
 **/generated/
+packages/contracts/test/fixtures/graphs/

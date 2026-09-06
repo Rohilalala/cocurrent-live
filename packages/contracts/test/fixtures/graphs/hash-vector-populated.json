@@ -1,0 +1,398 @@
+{
+  "schemaVersion": "0.2.0",
+  "projectId": "hash-vector-populated",
+  "baseRevision": 4,
+  "sources": [
+    {
+      "id": "src-arch",
+      "path": "fixtures/sources/synthetic-architecture.md",
+      "sha256": "865de587e331af8d5022d8d0ae64a1e73f5f0123a3a21d6bfac9cd612a6c1f53"
+    },
+    {
+      "id": "src-account",
+      "path": "fixtures/sources/account-prd.md",
+      "sha256": "50a5ee17cb005388e7f31e1ed28043dda745bb3d2b65d8042afaead6fd4af575"
+    },
+    {
+      "id": "src-security",
+      "path": "fixtures/sources/synthetic-security.md",
+      "sha256": "86de88896e80fb298b7e161af3ebfab2d50be1e9388fe1035ab04e83aa665026"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "req.export",
+      "kind": "requirement",
+      "title": "Export account data",
+      "description": "A signed-in user can export their account data as a file.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT",
+        "src-arch#ARCH-EXPORT"
+      ],
+      "paths": [],
+      "tags": [
+        "account",
+        "export",
+        "😀",
+        "�"
+      ],
+      "priority": "must",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "cmp.export.ui",
+      "kind": "component",
+      "title": "Export UI",
+      "description": "Offers the export action and shows progress.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT",
+        "src-account#REQ-EXPORT"
+      ],
+      "paths": [
+        "apps/frontend/export/**",
+        "apps/frontend/shared/**"
+      ],
+      "tags": [
+        "account",
+        "�",
+        "ui"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "cmp.export.api",
+      "kind": "component",
+      "title": "Export service",
+      "description": "Builds the export file and streams it.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT",
+        "src-security#SEC-EXPORT"
+      ],
+      "paths": [
+        "apps/backend/export/**"
+      ],
+      "tags": [
+        "account",
+        "api"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "ctr.export",
+      "kind": "contract",
+      "title": "Export contract",
+      "description": "POST /account/export",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ],
+      "paths": [
+        "contracts/export.json"
+      ],
+      "tags": [
+        "account",
+        "contract"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "POST /account/export; request {format:\"json\"|\"csv\"}; 202 {jobId:string}; 429 {code:\"RATE_LIMITED\"}; requires authenticated user.",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "con.retention",
+      "kind": "constraint",
+      "title": "Export retention",
+      "description": "An export file is deleted after seven days.",
+      "sourceRefs": [
+        "src-security#SEC-EXPORT"
+      ],
+      "paths": [],
+      "tags": [
+        "global",
+        "security"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "dec.streaming",
+      "kind": "decision",
+      "title": "Stream instead of buffering",
+      "description": "Exports stream to storage rather than buffering in memory.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ],
+      "paths": [],
+      "tags": [
+        "api"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "task.export.ui",
+      "kind": "task",
+      "title": "Build the export UI",
+      "description": "Implement the export action against ctr.export.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ],
+      "paths": [
+        "apps/frontend/export/**"
+      ],
+      "tags": [
+        "account",
+        "ui"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "task.export.api",
+      "kind": "task",
+      "title": "Build the export endpoint",
+      "description": "Implement ctr.export in the export service.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ],
+      "paths": [
+        "apps/backend/export/**"
+      ],
+      "tags": [
+        "account",
+        "api"
+      ],
+      "priority": "should",
+      "verification": "not_applicable",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": ""
+      }
+    },
+    {
+      "id": "ac.export",
+      "kind": "acceptance",
+      "title": "Export completes",
+      "description": "The export job finishes and the file downloads.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ],
+      "paths": [],
+      "tags": [
+        "account"
+      ],
+      "priority": "must",
+      "verification": "automated",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "",
+        "acceptanceText": "A requested export produces a downloadable file within the agreed window."
+      }
+    },
+    {
+      "id": "check.export",
+      "kind": "check",
+      "title": "Export integration check",
+      "description": "Execute the approved export profile.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT",
+        "src-security#SEC-EXPORT"
+      ],
+      "paths": [],
+      "tags": [
+        "account"
+      ],
+      "priority": "must",
+      "verification": "automated",
+      "details": {
+        "contractText": "",
+        "checkProfileId": "export-integration",
+        "acceptanceText": ""
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "task.export.ui",
+      "type": "implements",
+      "to": "req.export",
+      "rationale": "Explicit mapping from the synthetic PRD.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT",
+        "src-arch#ARCH-EXPORT"
+      ]
+    },
+    {
+      "from": "task.export.api",
+      "type": "implements",
+      "to": "req.export",
+      "rationale": "Explicit mapping from the synthetic PRD.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ]
+    },
+    {
+      "from": "task.export.ui",
+      "type": "affects",
+      "to": "cmp.export.ui",
+      "rationale": "The UI task owns the export screen.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ]
+    },
+    {
+      "from": "task.export.api",
+      "type": "affects",
+      "to": "cmp.export.api",
+      "rationale": "The API task owns the export service.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ]
+    },
+    {
+      "from": "cmp.export.ui",
+      "type": "consumes",
+      "to": "ctr.export",
+      "rationale": "The UI calls the export endpoint.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ]
+    },
+    {
+      "from": "cmp.export.api",
+      "type": "provides",
+      "to": "ctr.export",
+      "rationale": "The export service provides the endpoint.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT",
+        "src-security#SEC-EXPORT"
+      ]
+    },
+    {
+      "from": "cmp.export.api",
+      "type": "governed_by",
+      "to": "dec.streaming",
+      "rationale": "Approved streaming decision for the service.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ]
+    },
+    {
+      "from": "ctr.export",
+      "type": "governed_by",
+      "to": "con.retention",
+      "rationale": "Retention constrains what the contract may return.",
+      "sourceRefs": [
+        "src-security#SEC-EXPORT"
+      ]
+    },
+    {
+      "from": "req.export",
+      "type": "accepted_by",
+      "to": "ac.export",
+      "rationale": "The criterion for the export requirement.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ]
+    },
+    {
+      "from": "ac.export",
+      "type": "verified_by",
+      "to": "check.export",
+      "rationale": "The approved profile covers this criterion.",
+      "sourceRefs": [
+        "src-account#REQ-EXPORT"
+      ]
+    },
+    {
+      "from": "task.export.ui",
+      "type": "depends_on",
+      "to": "task.export.api",
+      "rationale": "Sequenced: the endpoint lands before the screen.",
+      "sourceRefs": [
+        "src-arch#ARCH-EXPORT"
+      ]
+    }
+  ],
+  "retiredIds": [
+    "req.legacy.export",
+    "cmp.legacy.export"
+  ],
+  "openQuestions": [
+    {
+      "id": "q.format",
+      "question": "Is CSV required in the first release, or JSON only?",
+      "blocking": true,
+      "affectedIds": [
+        "ctr.export",
+        "req.export",
+        "task.export.api"
+      ]
+    },
+    {
+      "id": "q.window",
+      "question": "What is the agreed completion window for an export job?",
+      "blocking": false,
+      "affectedIds": [
+        "ac.export",
+        "check.export"
+      ]
+    }
+  ],
+  "assumptions": [
+    {
+      "id": "a.rate",
+      "text": "Exports are rate limited to one per hour per user.",
+      "requiresLeadReview": true,
+      "affectedIds": [
+        "con.retention",
+        "ctr.export"
+      ]
+    },
+    {
+      "id": "a.storage",
+      "text": "Export files live in the existing project blob storage.",
+      "requiresLeadReview": true,
+      "affectedIds": [
+        "cmp.export.api",
+        "dec.streaming",
+        "req.export"
+      ]
+    }
+  ]
+}

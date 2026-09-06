@@ -2,6 +2,7 @@ export * from "./boundaries.js";
 export * from "./canonical.js";
 export * from "./evidence.js";
 export * from "./fixtures.js";
+export * from "./graph.js";
 export * from "./operations.js";
 export * from "./schemas.js";
 export * from "./runnerjob.js";

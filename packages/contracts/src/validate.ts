@@ -7,7 +7,7 @@ import ajvFormatsModule from "ajv-formats";
 // correct both at runtime and under moduleResolution: nodenext.
 const Ajv2020 = ajv2020Module.default;
 const addFormats = ajvFormatsModule.default;
-import { PROTOCOL_SCHEMA_ID, protocolSchema } from "./schemas.js";
+import { PROTOCOL_SCHEMA_ID, protocolSchema, requirementsSchema } from "./schemas.js";
 import { defNameFor, isOperation } from "./operations.js";
 
 export interface ValidationIssue {
@@ -96,4 +96,21 @@ export const validateContextBundle = (value: unknown): ValidationOutcome =>
 /** Human-readable one-line rendering used in error `details` arrays. */
 export function describeIssues(issues: readonly ValidationIssue[], limit = 10): string[] {
   return issues.slice(0, limit).map((i) => `${i.path || "/"}: ${i.message}`);
+}
+
+let requirementsValidator: ValidateFunction | null = null;
+
+/**
+ * Validate an approved-specification proposal against specs/requirements.schema.json.
+ *
+ * Compiled lazily from the same strict Ajv instance as the protocol validators:
+ * unknown properties are refused rather than removed, and nothing is coerced. A
+ * graph that fails here has no content identity, because the fields the digest
+ * covers are not the fields the schema defines.
+ */
+export function validateRequirementsGraph(value: unknown): ValidationOutcome {
+  requirementsValidator ??= ajv.compile(requirementsSchema as object);
+  return requirementsValidator(value)
+    ? { ok: true }
+    : { ok: false, issues: toIssues(requirementsValidator.errors) };
 }

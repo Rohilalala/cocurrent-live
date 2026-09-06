@@ -160,3 +160,52 @@ export const GOLDEN_VECTOR_SCOPE =
  */
 export const ACCEPTED_SNAPSHOT_MANIFEST_DIGEST =
   "67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2";
+
+/* -------------------------------------------------------------------------- */
+/* Approved graph content identity                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Graph-content vectors, per Coordinator 1's "approved graph content identity,
+ * version 1" decision.
+ *
+ * Both digests below were reproduced by an independently written Python
+ * normalizer working from the decision text, before graphContentPreImage was
+ * called even once. The graph inputs themselves are Aayush's conformance
+ * fixtures, copied under test/fixtures/graphs/ with their source commit
+ * recorded; his TEST-ONLY reference implementation was deliberately NOT copied,
+ * because a second implementation shipped for consumption is what the decision
+ * exists to avoid.
+ *
+ * A matching digest establishes content identity and nothing else: not semantic
+ * validity, not provenance, not human approval, not an approved revision.
+ */
+export const GOLDEN_GRAPH_IMPACT_BASE_BYTES = 7331;
+
+/** Literal SHA-256 of the impact-base graph pre-image. Independently computed. */
+export const GOLDEN_GRAPH_IMPACT_BASE_DIGEST =
+  "ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd";
+
+export const GOLDEN_GRAPH_POPULATED_BYTES = 6771;
+
+/**
+ * Literal SHA-256 of the populated graph pre-image. Independently computed.
+ * This graph carries openQuestions and assumptions, which impact-base leaves
+ * empty, so it is the only vector that exercises their affectedIds ordering.
+ */
+export const GOLDEN_GRAPH_POPULATED_DIGEST =
+  "103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b";
+
+/**
+ * NEGATIVE control. The same populated content with per-node `tags` ordered by
+ * UTF-16 code unit instead of code point, encoded without renormalizing.
+ *
+ * req.export.tags holds both U+FFFD and U+1F600. Code-point order puts U+FFFD
+ * first; UTF-16 order compares the emoji's leading surrogate 0xD83D against
+ * 0xFFFD and puts the emoji first. The two orders disagree on exactly this pair,
+ * and the pre-image is the SAME 6771 bytes either way, so a length check cannot
+ * catch the mistake. An implementation that reaches this digest sorted with
+ * JavaScript's default comparator.
+ */
+export const GOLDEN_GRAPH_UTF16_MISORDER_DIGEST =
+  "1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f";
