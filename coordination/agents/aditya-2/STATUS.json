@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "6cb1b4b928f5e220785f7312a16a1476b903f826",
+  "headCommit": "c249955d07647139833adaeefa1c524dd36995a2",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 supervisor lifecycle correction, PREPARATORY_PROCESS_PRIMITIVE_ONLY: settlement bounded independently of stdio close with explicit pipesSettled evidence, group disappearance confirmed within a bounded budget instead of one immediate probe, and timer inputs rejected outside the 32-bit safe range with no clamping. All three defects reproduced against a72c8c1 first. 13 new regressions with self-limiting real children; 143/143 total. Pushed to origin agent/aditya-2/w0.",
-  "nextAction": "Await Coordinator 2 review of this correction before further scope. Do not start container execution, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.",
+  "lastCheckpoint": "2026-09-06 final unattended continuation, phases 1-3, PREPARATORY_PROCESS_PRIMITIVE_AND_INTEGRITY_ONLY. Phase 1 audited the supervisor and fixed one real defect: a leftover same-group descendant after a normal leader exit now receives SIGTERM before SIGKILL and escalatedToKill is truthful; the fix also exposed and repaired a vacuous TERM-resistant test. Phase 2 added a byte-exact trusted-file inventory verifier with symlink, path, digest and duplicate refusals and a documented atomicity limit, verified against Priyanshu b151386 read-only with full digests recomputed from source. Phase 3 produced an integration readiness note tied to real exports. 164/164 tests. Pushed d370543 and c249955 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped, awaiting Coordinator 2 review. No polling or recurring task. Next: materialise an assembled tree to a host directory, then a runner-internal resolved-job type, then the container stage, then evidence ingestion.",
   "uncommittedPaths": [],
   "blockers": []
 }

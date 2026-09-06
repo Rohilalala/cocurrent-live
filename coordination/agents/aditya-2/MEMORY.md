@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-02 PREPARATORY supervisor LIFECYCLE CORRECTION complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
+Status: RUN-02 PREPARATORY phases 1-3 complete (supervisor audit+fix, trusted-inventory verifier, integration note), READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 and RUN-01 milestones 1-3 ACCEPTED; supervisor lifecycle correction reviewed. Do not start containers, image acquisition, trusted-harness invocation, scheduling, retries, assembly-caller adaptation or shared adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -17,7 +17,9 @@ Status: RUN-02 PREPARATORY supervisor LIFECYCLE CORRECTION complete, READY_FOR_R
 - `da24543f0bc3a350efa448dc16b1ce1b882f0fa5` — MILESTONE 3 implementation. ACCEPTED (pushed 879d1b50).
 - `a72c8c15fd3abb4780a2d5a6b824fc3b4422661f` — RUN-02 supervisor v1 (REVIEWED; 3 lifecycle defects found).
 - `28a668e5a82d4571f15f05682904d07f42a5fd67` — v1 report commit / correction continuation point.
-- `6cb1b4b928f5e220785f7312a16a1476b903f826` — supervisor LIFECYCLE CORRECTION HEAD. Tested Node 24.20.0.
+- `6cb1b4b928f5e220785f7312a16a1476b903f826` — supervisor lifecycle correction. `78c4c920` its report commit.
+- `d370543bb3452190cf829c7ee06cd3329025b4e3` — PHASE 1: leftover-descendant SIGTERM fix.
+- `c249955d07647139833adaeefa1c524dd36995a2` — PHASE 2: trusted-inventory verifier. FINAL TESTED SOURCE.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
@@ -286,6 +288,45 @@ preserve `packages/analysis/fixtures/{account,trusted-check/harness}` layout; re
 `<candidate>/src/{producer,consumer}.ts`. Image `.Id` on this containerd store is an OCI INDEX digest —
 do NOT assume it means image-config ID anywhere else; `docker image inspect --platform` resolves a
 per-platform digest offline.
+
+## Phases 1-3 (verified 2026-09-06, Node 24.20.0) — 164/164
+PHASE 1 audit vs the FIX-01 spec. Found ONE real defect: a leader exiting NORMALLY that left a
+same-group descendant got SIGKILL with NO prior SIGTERM, and `escalatedToKill` was reported true
+though nothing was escalated. FIX: leftover cleanup now TERM -> bounded grace (early-exits when gone)
+-> KILL; `escalatedToKill` means a KILL that FOLLOWED a TERM.
+  Side finding: that fix exposed my OWN TERM-resistant test as vacuous — its descendant installed the
+  handler inline while the leader exited at once, so SIGTERM usually beat the handler and default
+  action killed it; it only ever passed because old code escalated unconditionally. Descendant now
+  writes a readiness marker and the leader waits; test asserts the precondition.
+  Audited + deliberately UNCHANGED (already correct): bounded settlement/pipesSettled,
+  abort-before-spawn, output overflow, timer ranges, later-invocation timer independence.
+  Cap boundary confirmed: exactly at cap = `exited`; cap+1 = `output_limit`.
+
+PHASE 2 `apps/runner/src/trusted-inventory.ts`:
+  `verifyTrustedInventory(root, [{path, sha256}]) -> {verified, root, matched, observations, bytesHashed}`
+  `isSafeInventoryPath(x)`, `InventoryUsageError{code}`.
+  Bad ENTRY = observation; bad ROOT = throw. Problems: invalid_path | duplicate_path | invalid_digest |
+  missing | not_regular_file | symlink | symlink_in_path | escapes_root | digest_mismatch | unreadable.
+  RAW BYTES, never normalized text (CRLF change = mismatch; mode change = not). Every component
+  `lstat`ed -> symlinked intermediate dir REFUSED not followed; leaf opened O_NOFOLLOW.
+  NOT the aggregate `fixtureDigest` (undecided), NOT image identity/provenance/authorization.
+  ATOMICITY LIMIT: observes ONE moment. pre/post detects change BETWEEN observations; NOT a lock,
+  not proof against transient tampering inside either window. Read-only/immutable mount is that
+  boundary later. Documented in source + guide + a dedicated test.
+
+Trusted provenance (b151386125eb5c4b2a99a0dd05b659d653040fcd, read-only, NOT merged), FULL digests
+recomputed from source bytes and cross-checked vs the source index:
+  fixtures/trusted-check/harness/run-check.mjs 2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1
+  fixtures/account/contract.ts                 112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57
+  fixtures/account/scenario.ts                 e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c
+LAYOUT IS LOAD-BEARING: the harness imports `../../account/...`; a flattened tree BREAKS it (tested).
+`apps/runner/src/fixtures/trusted-inventory-source.json` is a COPIED TEST EXPECTATION, not production
+approval; a test re-derives every digest from the source commit so drift fails loudly.
+
+PHASE 3 integration note: `coordination/reports/aditya-2/RUN-02-PRE-03-integration-note.md`, tied to
+real exports. Missing: server-resolved job/attempt, tree materialisation to a host dir, container
+mounts, evidence ingestion/freshness. Host assembly and container mount are TWO STAGES of one
+pipeline, NOT two fixture formats. Candidate stdout/files are NOT trusted provenance.
 
 ## Next action
 Await Coordinator 2 review of the preparatory supervisor slice, via Coordinator 1's UI dispatch. No

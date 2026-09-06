@@ -311,3 +311,44 @@ execution, not static checking. No Docker, participant scripts, native-client wo
 repeated preflight.
 
 Next: await Coordinator 2 review before further scope.
+
+## 2026-09-06 — final unattended continuation, phases 1-3 — READY_FOR_REVIEW
+
+Foundation `c525557a`, branch `agent/aditya-2/w0`, started from `78c4c920` clean. Phase 1 implementation
+`d370543b`, phase 2 implementation `c249955d` (final tested source), each pushed as its own iteration.
+Node v24.20.0, git 2.50.1. 164/164.
+
+Phase 1 was an audit, not a re-run. Most of the specification was already satisfied and I said so rather
+than manufacturing changes. The one real defect was narrow but worth having: a leader that exits
+normally can still leave a same-group descendant, and that path went straight to SIGKILL because no
+shutdown signal had been sent during the run. Worse, it reported `escalatedToKill: true` when nothing
+had been escalated, which is the kind of quietly wrong label that survives review.
+
+The more interesting outcome was second-order. Fixing it broke my own TERM-resistant test, and the
+reason was that the test had never been proving anything: its descendant installed the SIGTERM handler
+inline while the leader exited immediately, so the signal usually beat the handler and the default
+action killed it. It passed only because the old code escalated unconditionally. A test that passes for
+the wrong reason is worse than no test, so the descendant now declares readiness and the assertion
+checks that precondition explicitly.
+
+Phase 2's design question was scope discipline. It would have been easy to let a byte verifier drift
+into being the aggregate `fixtureDigest`, or into implying provenance. It answers one question — do
+these paths hold these bytes right now — and everything it is not is written into the source, the guide
+and the report. The atomicity limit is the honest part: a pre/post pair detects a change between two
+observations and nothing more, and read-only mounting is what actually supplies that boundary later.
+
+Two details worth keeping: backslash is refused rather than treated as a separator, because a path that
+means different things on POSIX and Windows cannot be compared byte-for-byte; and the trusted layout is
+load-bearing, since the harness imports `../../account/...`, so a flattened tree breaks it — asserted by
+test rather than assumed.
+
+Phase 3 is deliberately a map, not a promise. Each stage is marked existing, partial or missing, tied to
+exports I actually imported and listed.
+
+Evidence: 164/164; parity unchanged 39/38; validate_pack, simulate_graph, validate_schemas and
+`git diff --check c525557..HEAD` all exit 0; RUN-02-PRE-03.json valid against the real AgentReport with
+FormatChecker. pnpm/typecheck/lint/build stay `not_run` — type stripping is execution, not type checking.
+No Docker preflight repeated, no image pulled, no candidate executed on the host, no sandbox substitute,
+no message to any other agent.
+
+Stopping here. New self-checks are not coordinator acceptance.
