@@ -1,5 +1,7 @@
 # Trusted local integration demo
 
+For the operator walkthrough and exact prepared-Mac launch commands, read [USER-MANUAL.md](USER-MANUAL.md).
+
 This directory joins the actual context, companion, server, runner, analysis and native adapter components. It is an integration candidate. Preparation and component tests do not constitute the seven-step live demo.
 
 The target recorded by the coordinator is 2026-09-06 20:33:38 UTC. The concrete source ledger, dispatches and remaining integration blockers are in the local coordinator handoff; they are not public product state.
