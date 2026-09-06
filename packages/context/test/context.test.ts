@@ -28,7 +28,7 @@ import {
   RELATION_RULES,
   validateProposal,
 } from '../src/index.ts';
-import type { RequirementsGraph, SourceManifest } from '../src/types.ts';
+import type { ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.ts';
 
 const ROOT = join(import.meta.dirname, '../../..');
 
@@ -1255,6 +1255,208 @@ test('computeImpact is reachable through the provisional service object', () => 
   // Diff and impact do not unlock update approval.
   assert.deepEqual(
     codes(contextService.validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
+    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+  );
+});
+
+// --- IMP1: impact covers the context actually delivered ----------------------
+
+/** Tasks and components reported for a description-only edit of one record. */
+function impactOfDescriptionEdit(graph: RequirementsGraph, id: string): ImpactResult {
+  const next = withNode(graph, id, (node) => {
+    node.description = `${node.description} IMPACT_REVIEW_CHANGE`;
+  });
+  return computeImpact(graph, next);
+}
+
+test('IMP1: a change to any delivered record marks the receiving task affected', () => {
+  for (const id of ['req.email.audit', 'dec.forms', 'ac.audit']) {
+    const before = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+    const next = withNode(OPTIONAL_GRAPH, id, (node) => {
+      node.description = `${node.description} IMPACT_REVIEW_CHANGE`;
+    });
+    const after = buildContext(next, OPTIONAL_INTENT);
+
+    assert.equal(validateProposal(next, null, preparedManifest()).approvable, true, `${id} stays approvable`);
+    assert.ok(before.includedIds.includes(id), `${id} is delivered to task.ui today`);
+    assert.notEqual(after.bundleHash, before.bundleHash, `${id} changes task.ui's bundle`);
+
+    const impact = computeImpact(OPTIONAL_GRAPH, next);
+    assert.deepEqual(impact.changedIds, [id]);
+    assert.ok(impact.affectedTaskIds.includes('task.ui'), `${id} must reach task.ui`);
+    assert.ok(impact.affectedComponentIds.includes('cmp.ui'));
+  }
+});
+
+test('IMP1: a selection-membership change with no inverse path still reaches the task', () => {
+  // ac.audit has no inverse path to any task: the only records pointing at it
+  // are requirements that nothing implements. Retagging it changes the ranking
+  // inputs and the rendered relevance line, so the delivered bundle changes and
+  // the receiving task must be reported.
+  const retagged = withNode(OPTIONAL_GRAPH, 'ac.audit', (node) => {
+    node.tags = ['audit', 'account'];
+  });
+  const before = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const after = buildContext(retagged, OPTIONAL_INTENT);
+  assert.notEqual(after.bundleHash, before.bundleHash);
+
+  const impact = computeImpact(OPTIONAL_GRAPH, retagged);
+  assert.deepEqual(impact.changedIds, ['ac.audit']);
+  assert.ok(impact.affectedTaskIds.includes('task.ui'));
+
+  // A new candidate that changes what the bundle offers is reported too.
+  const widened = structuredClone(OPTIONAL_GRAPH);
+  widened.nodes.push({
+    id: 'dec.copy',
+    kind: 'decision',
+    title: 'Shared copy deck',
+    description: 'Account form copy comes from the shared deck.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+    paths: [],
+    tags: [],
+    priority: 'should',
+    verification: 'not_applicable',
+    details: { contractText: '', checkProfileId: '', acceptanceText: '' },
+  });
+  widened.edges.push({
+    from: 'req.email.audit',
+    type: 'governed_by',
+    to: 'dec.copy',
+    rationale: 'Approved copy decision for the audited change.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  const widenedImpact = computeImpact(OPTIONAL_GRAPH, widened);
+  assert.ok(widenedImpact.affectedTaskIds.includes('task.ui'));
+  assert.ok(buildContext(widened, OPTIONAL_INTENT).includedIds.includes('dec.copy'));
+});
+
+test('IMP1: a removed delivered record is found through the old relationships', () => {
+  const removed = structuredClone(OPTIONAL_GRAPH);
+  removed.nodes = removed.nodes.filter((node) => node.id !== 'ac.audit');
+  removed.edges = removed.edges.filter((edge) => edge.to !== 'ac.audit' && edge.from !== 'ac.audit');
+  assert.ok(buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT).includedIds.includes('ac.audit'));
+
+  const impact = computeImpact(OPTIONAL_GRAPH, removed);
+  assert.ok(impact.changedIds.includes('ac.audit'));
+  assert.ok(impact.affectedTaskIds.includes('task.ui'), 'the old delivery still counts');
+});
+
+test('IMP1: an unrelated record leaves every task unaffected', () => {
+  const impact = impactOfDescriptionEdit(OPTIONAL_GRAPH, 'req.billing');
+  assert.deepEqual(impact.changedIds, ['req.billing']);
+  assert.deepEqual(impact.affectedTaskIds, [], 'the disconnected billing island reaches no task');
+  assert.deepEqual(impact.affectedComponentIds, []);
+
+  // The same control on the impact fixtures: the isolated task stays out.
+  const contract = computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT);
+  assert.ok(!contract.affectedTaskIds.includes('task.iso'));
+  assert.ok(!contract.affectedComponentIds.includes('cmp.iso'));
+});
+
+// --- IMP2: ambiguous or reused identities are refused, never resolved by order
+
+test('IMP2: duplicate node IDs are refused on either input and in either order', () => {
+  const withTwin = (source: RequirementsGraph, mutate?: (twin: RequirementsGraph['nodes'][number]) => void) => {
+    const copy = structuredClone(source);
+    const twin = structuredClone(copy.nodes.find((node) => node.id === 'ctr.email') as RequirementsGraph['nodes'][number]);
+    mutate?.(twin);
+    copy.nodes.push(twin);
+    return copy;
+  };
+  const conflicting = withTwin(IMPACT_PREVIOUS, (twin) => {
+    twin.description = `${twin.description} duplicate changed`;
+  });
+  const reversed = structuredClone(conflicting);
+  reversed.nodes.reverse();
+  const identical = withTwin(IMPACT_PREVIOUS);
+
+  const ambiguous = (error: unknown): boolean =>
+    error instanceof ImpactInputError &&
+    error.code === 'AMBIGUOUS_IDENTITY' &&
+    error.message.includes('ctr.email');
+
+  for (const graph of [conflicting, reversed, identical]) {
+    assert.throws(() => computeImpact(IMPACT_PREVIOUS, graph), ambiguous);
+    assert.throws(() => computeImpact(graph, IMPACT_PREVIOUS), ambiguous, 'the previous input is checked too');
+    assert.throws(() => diffGraphs(IMPACT_PREVIOUS, graph), ambiguous);
+  }
+});
+
+test('IMP2: duplicate edge triples are refused whatever their rationale or order', () => {
+  const withDuplicateEdge = (rationale?: string): RequirementsGraph => {
+    const copy = structuredClone(IMPACT_PREVIOUS);
+    const first = structuredClone(copy.edges[0] as RequirementsGraph['edges'][number]);
+    if (rationale) first.rationale = rationale;
+    copy.edges.push(first);
+    return copy;
+  };
+  const different = withDuplicateEdge('different duplicated rationale');
+  const reversed = structuredClone(different);
+  reversed.edges.reverse();
+  const identical = withDuplicateEdge();
+  const provenanceVariant = withDuplicateEdge();
+  (provenanceVariant.edges.at(-1) as RequirementsGraph['edges'][number]).sourceRefs = ['src-account#AC-EMAIL'];
+
+  const ambiguous = (error: unknown): boolean =>
+    error instanceof ImpactInputError && error.code === 'AMBIGUOUS_IDENTITY' && error.message.includes('implements');
+
+  for (const graph of [different, reversed, identical, provenanceVariant]) {
+    assert.throws(() => computeImpact(IMPACT_PREVIOUS, graph), ambiguous);
+    assert.throws(() => computeImpact(graph, IMPACT_PREVIOUS), ambiguous);
+  }
+});
+
+test('IMP2: an ID that changes kind keeps both classifications', () => {
+  const becameRequirement = withNode(IMPACT_PREVIOUS, 'task.iso', (node) => {
+    node.kind = 'requirement';
+  });
+  const forward = computeImpact(IMPACT_PREVIOUS, becameRequirement);
+  assert.deepEqual(forward.changedIds, ['task.iso']);
+  assert.deepEqual(forward.affectedTaskIds, ['task.iso'], 'the historical task identity is not dropped');
+  assert.deepEqual(forward.affectedComponentIds, ['cmp.iso']);
+
+  // The same holds when the kind arrives rather than disappears.
+  const backward = computeImpact(becameRequirement, IMPACT_PREVIOUS);
+  assert.deepEqual(backward.affectedTaskIds, ['task.iso']);
+  assert.deepEqual(backward.affectedComponentIds, ['cmp.iso']);
+
+  const componentReplaced = withNode(IMPACT_PREVIOUS, 'cmp.iso', (node) => {
+    node.kind = 'contract';
+    node.details.contractText = 'Proposed contract text for the reused identity.';
+  });
+  assert.ok(computeImpact(IMPACT_PREVIOUS, componentReplaced).affectedComponentIds.includes('cmp.iso'));
+});
+
+test('IMP2: unique graphs with other semantic defects are still analysable', () => {
+  const dangling = structuredClone(IMPACT_PREVIOUS);
+  dangling.edges.push({
+    from: 'cmp.ui',
+    type: 'consumes',
+    to: 'ctr.absent',
+    rationale: 'Cites a contract that was never declared.',
+    sourceRefs: ['src-account#ARCH-ACCOUNT'],
+  });
+  assert.ok(codes(validateProposal(dangling, null, preparedManifest()).diagnostics).includes('DANGLING_EDGE'));
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, dangling).changedIds, ['cmp.ui', 'ctr.absent']);
+
+  // Permutation invariance and the earlier guards still hold after the change.
+  const permuted = structuredClone(IMPACT_PREVIOUS);
+  permuted.nodes.reverse();
+  permuted.edges.reverse();
+  assert.deepEqual(computeImpact(IMPACT_PREVIOUS, permuted), {
+    changedIds: [],
+    affectedTaskIds: [],
+    affectedComponentIds: [],
+  });
+  const otherProject = structuredClone(IMPACT_PREVIOUS);
+  otherProject.projectId = 'another-project';
+  assert.throws(
+    () => computeImpact(IMPACT_PREVIOUS, otherProject),
+    (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
+  );
+  // Impact never unlocks update approval.
+  assert.deepEqual(
+    codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
     ['UNIMPLEMENTED_UPDATE_VALIDATION'],
   );
 });

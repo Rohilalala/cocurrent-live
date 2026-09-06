@@ -14,6 +14,7 @@
  */
 import { canonicalJson } from './canonical.ts';
 import type { CanonicalValue } from './canonical.ts';
+import { buildContext } from './select.ts';
 import { parseProposal } from './shape.ts';
 import type { GraphEdge, GraphNode, ImpactResult, RequirementsGraph } from './types.ts';
 
@@ -39,11 +40,14 @@ export interface GraphDiff {
   conservativeReasons: string[];
 }
 
-/** Rejected input. A malformed or cross-project pair never returns empty impact. */
+/**
+ * Rejected input. A malformed, ambiguous or cross-project pair never returns
+ * empty impact.
+ */
 export class ImpactInputError extends Error {
-  readonly code: 'INVALID_INPUT' | 'PROJECT_MISMATCH';
+  readonly code: 'INVALID_INPUT' | 'PROJECT_MISMATCH' | 'AMBIGUOUS_IDENTITY';
 
-  constructor(code: 'INVALID_INPUT' | 'PROJECT_MISMATCH', message: string) {
+  constructor(code: 'INVALID_INPUT' | 'PROJECT_MISMATCH' | 'AMBIGUOUS_IDENTITY', message: string) {
     super(message);
     this.name = 'ImpactInputError';
     this.code = code;
@@ -65,7 +69,11 @@ function sortEdges(edges: EdgeKey[]): EdgeKey[] {
   });
 }
 
-/** First occurrence wins; a repeated ID is a DUPLICATE_ID defect, not a diff decision. */
+/**
+ * Index nodes by ID. Ambiguous input is rejected before this runs, so no
+ * occurrence-precedence rule (first, last or sorted) can decide which record a
+ * repeated ID means.
+ */
 function nodesById(graph: RequirementsGraph): Map<string, GraphNode> {
   const nodes = new Map<string, GraphNode>();
   for (const node of graph.nodes) if (!nodes.has(node.id)) nodes.set(node.id, node);
@@ -79,6 +87,17 @@ function edgesByKey(graph: RequirementsGraph): Map<string, GraphEdge> {
     if (!edges.has(key)) edges.set(key, edge);
   }
   return edges;
+}
+
+/** IDs that occur more than once, sorted. */
+function repeated(values: string[]): string[] {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const value of values) {
+    if (seen.has(value)) twice.add(value);
+    seen.add(value);
+  }
+  return [...twice].sort();
 }
 
 /**
@@ -128,6 +147,30 @@ function assertUsableInputs(previous: RequirementsGraph, next: RequirementsGraph
       throw new ImpactInputError(
         'INVALID_INPUT',
         `The ${label} graph does not satisfy the v0.2.0 document shape (${codes.join(', ')}); impact cannot be computed.`,
+      );
+    }
+  }
+  for (const [label, graph] of [
+    ['previous', previous],
+    ['next', next],
+  ] as const) {
+    // parseProposal checks shape, and the schema permits a repeated ID, so
+    // shape validity cannot establish a unique graph identity. An ambiguous
+    // graph is refused here rather than resolved by array order: identical
+    // duplicates are refused too, because normalizing them silently would hide
+    // the same defect.
+    const duplicateNodeIds = repeated(graph.nodes.map((node) => node.id));
+    if (duplicateNodeIds.length > 0) {
+      throw new ImpactInputError(
+        'AMBIGUOUS_IDENTITY',
+        `The ${label} graph declares these node IDs more than once: ${duplicateNodeIds.join(', ')}. One ID must name one record before impact can be computed; fix the proposal (validateProposal reports DUPLICATE_ID).`,
+      );
+    }
+    const duplicateEdges = repeated(graph.edges.map((edge) => edgeKeyString(edge)));
+    if (duplicateEdges.length > 0) {
+      throw new ImpactInputError(
+        'AMBIGUOUS_IDENTITY',
+        `The ${label} graph declares these edge triples more than once: ${duplicateEdges.join('; ')}. An edge triple must name one relationship before impact can be computed (validateProposal reports DUPLICATE_EDGE).`,
       );
     }
   }
@@ -224,6 +267,26 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
 }
 
 /**
+ * Every record whose content can change what `buildContext` delivers for one
+ * task: the mandatory closure, the optional candidates and their supporting
+ * rules, and the prerequisite tasks rendered by ID and title.
+ *
+ * Computed with the real selection at an unlimited budget, so a record that a
+ * budgeted session would have deferred still counts — a deferred record is
+ * named in the rendering, and no cache here can prove what a live session
+ * received. Contract counterparts are deliberately excluded: only their IDs are
+ * rendered, and a change to the edge that names them shows up as a changed edge
+ * endpoint instead.
+ *
+ * Cost is one selection pass per task per graph. The pilot bound is 2,000 nodes
+ * and 10,000 edges (docs/PRD.md), where that stays cheap.
+ */
+function deliveredRecordIds(graph: RequirementsGraph, taskId: string): string[] {
+  const bundle = buildContext(graph, { taskIds: [taskId] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+  return [...bundle.includedIds, ...bundle.deferredIds, ...bundle.prerequisiteTaskIds];
+}
+
+/**
  * Potentially affected tasks and components for a proposed revision.
  *
  * @throws ImpactInputError when a graph is malformed or the pair crosses
@@ -233,8 +296,21 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
   const diff = diffGraphs(previous, next);
   const previousNodes = nodesById(previous);
   const nextNodes = nodesById(next);
-  const kindOf = (id: string): GraphNode['kind'] | null =>
-    nextNodes.get(id)?.kind ?? previousNodes.get(id)?.kind ?? null;
+  /**
+   * Both classifications are kept when an ID denotes different kinds in the two
+   * graphs. Dropping the historical kind would silently lose a task or
+   * component that still existed in the previous revision. This is a local
+   * consistency rule for impact only: it authorizes no retirement and does not
+   * solve stable-meaning validation.
+   */
+  const kindsOf = (id: string): Set<GraphNode['kind']> => {
+    const kinds = new Set<GraphNode['kind']>();
+    const before = previousNodes.get(id)?.kind;
+    const after = nextNodes.get(id)?.kind;
+    if (before) kinds.add(before);
+    if (after) kinds.add(after);
+    return kinds;
+  };
 
   // changedIds: changed nodes plus BOTH endpoints of every changed edge,
   // including an endpoint that no longer exists in next. Seeding both endpoints
@@ -294,16 +370,38 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
     }
   }
 
-  const affectedTaskIds = [...reached].filter((id) => kindOf(id) === 'task').sort();
+  const affectedTasks = new Set<string>([...reached].filter((id) => kindsOf(id).has('task')));
+  // Inverse reachability alone misses records that reach a task through the
+  // context engine's own selection: optional relevance is undirected, and a
+  // supporting rule can sit outside any inverse path. So every task's delivered
+  // record set is recomputed from buildContext itself — one implementation of
+  // selection, not a second divergent copy — and a task whose delivered set
+  // intersects changedIds is potentially affected. computeImpact has no active
+  // intent or budget cache, so the set is taken at an unlimited budget: that is
+  // conservative on purpose, because nothing here can prove which optional
+  // records a real session actually received.
+  for (const [graph, nodes] of [
+    [previous, previousNodes],
+    [next, nextNodes],
+  ] as const) {
+    for (const node of nodes.values()) {
+      if (node.kind !== 'task' || affectedTasks.has(node.id)) continue;
+      if (deliveredRecordIds(graph, node.id).some((id) => changed.has(id))) {
+        affectedTasks.add(node.id);
+      }
+    }
+  }
+
+  const affectedTaskIds = [...affectedTasks].sort();
   const affectedComponentIds = new Set<string>(
-    [...reached].filter((id) => kindOf(id) === 'component'),
+    [...reached].filter((id) => kindsOf(id).has('component')),
   );
   // Reporting expansion only: an affected task's own components are listed, but
   // that step is not traversed further, so a shared component cannot drag in
   // every other task touching it.
   for (const taskId of affectedTaskIds) {
     for (const componentId of affectsTargets.get(taskId) ?? []) {
-      if (kindOf(componentId) === 'component') affectedComponentIds.add(componentId);
+      if (kindsOf(componentId).has('component')) affectedComponentIds.add(componentId);
     }
   }
 

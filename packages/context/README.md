@@ -173,13 +173,29 @@ marker, never the server's current approved revision.
 
 ### Input preconditions
 
-Both graphs must pass the shape boundary (`parseProposal`) and must declare the
-same `projectId`. A malformed graph or a cross-project pair throws
-`ImpactInputError` with a `code` of `INVALID_INPUT` or `PROJECT_MISMATCH`; it
-never returns a successful empty impact. Semantic defects do not throw:
-analysing an unapproved, not-yet-valid proposal is allowed, and is different
-from treating it as approved context. Both inputs are read only and are never
-mutated.
+Both graphs must pass the shape boundary (`parseProposal`), must declare the
+same `projectId`, and must be **unambiguous**: no node ID and no `(from, type,
+to)` edge triple may occur twice in either input. The schema permits a repeated
+ID, so shape validity alone cannot establish identity, and no
+occurrence-precedence rule — first, last or sorted — is used to guess which
+record an ID means. Duplicates are refused with `ImpactInputError`
+(`AMBIGUOUS_IDENTITY`) on either input, and identical duplicates are refused
+too, because silently normalizing them would hide the same defect;
+`validateProposal` reports them as `DUPLICATE_ID` / `DUPLICATE_EDGE`. A
+malformed graph throws `INVALID_INPUT` and a cross-project pair
+`PROJECT_MISMATCH`. None of these ever returns a successful empty impact.
+
+Other semantic defects do not throw: analysing a uniquely identified but
+unapproved, not-yet-valid proposal is allowed, and is different from treating it
+as approved context. "Unapproved" does not excuse an ambiguous identity map.
+Both inputs are read only and are never mutated.
+
+When one ID denotes different kinds in the two graphs, **both** classifications
+are kept for impact: a record that was a task in `previous` and a requirement in
+`next` is still reported as an affected task. Historical task and component
+identity is never dropped because an ID was reused. This is a local consistency
+rule for impact; it authorizes no retirement and does not solve stable-meaning
+validation.
 
 ### What counts as a change
 
