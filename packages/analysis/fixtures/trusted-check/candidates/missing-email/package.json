@@ -1,0 +1,10 @@
+{
+  "name": "candidate-missing-email",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node test/candidate-check.mjs"
+  },
+  "note": "Candidate-owned manifest. The trusted check never resolves its executable or argv from here."
+}

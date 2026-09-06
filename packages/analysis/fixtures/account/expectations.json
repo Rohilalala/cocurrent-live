@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "0.2.0",
+  "fixtureId": "account-email",
+  "contractId": "ctr.email",
+  "checkId": "check.email",
+  "acceptanceIds": ["ac.email"],
+  "checkProfileId": "account-integration",
+  "approvedGraph": "specs/examples/requirements.json",
+  "note": "Expected results of the in-process fixture check. apps/runner must reproduce the same pass/fail decision when it executes the mapped profile against the same producer/consumer sources inside its container.",
+  "cases": [
+    {
+      "caseId": "compatible",
+      "producerModule": "packages/analysis/fixtures/account/producer-compatible.ts",
+      "consumerModule": "packages/analysis/fixtures/account/consumer.ts",
+      "expected": {
+        "result": "passed",
+        "exitCode": 0,
+        "violationFields": [],
+        "consumerErrorCount": 0
+      }
+    },
+    {
+      "caseId": "missing-email",
+      "producerModule": "packages/analysis/fixtures/account/producer-missing-email.ts",
+      "consumerModule": "packages/analysis/fixtures/account/consumer.ts",
+      "expected": {
+        "result": "failed",
+        "exitCode": 1,
+        "violationFields": ["email"],
+        "consumerErrorCount": 1
+      }
+    }
+  ]
+}

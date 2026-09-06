@@ -1,0 +1,545 @@
+{
+  "schemaVersion": "0.2.0",
+  "corpusId": "analysis-interface-conformance",
+  "ticket": "ANA-01",
+  "owner": "priyanshu (packages/analysis)",
+  "purpose": "Executable examples for the shared module interfaces, candidate and profile golden vectors and execution-evidence boundaries being prepared in FND-01. Consumable as plain JSON: no import of the analysis test helpers and no dependency to install.",
+  "approvedGraph": {
+    "document": "specs/examples/requirements.json",
+    "specRevision": 3
+  },
+  "viewKinds": {
+    "Finding": "PUBLIC WIRE OBJECT. protocol.schema.json#/$defs/Finding, emitted exactly. Findings appear here as idPrefix, category, severity, state and revision expectations because identifiers embed a content hash.",
+    "SnapshotSummary": "Strict subset of protocol Snapshot; blob digests, sizes and modes are not read by analysis.",
+    "DeclaredScope": "Protocol Intent plus the sessionId that declared it.",
+    "CandidateInputs": "PROVISIONAL LOCAL INPUT VIEW of packages/analysis, not a public wire object. activeRunnerImageDigest is a local optional field and is not approved protocol.",
+    "CheckExecutionEvidence": "PROVISIONAL LOCAL VIEW of what a runner returns. NOT frozen as public protocol; the shared shape is an open contract request in the ANA-01 reports."
+  },
+  "constants": {
+    "epochId": "epoch.1",
+    "projectId": "example-account",
+    "approvedSpecRevision": 3,
+    "checkProfileDigestApproved": "1111111111111111111111111111111111111111111111111111111111111111",
+    "checkProfileDigestOther": "2222222222222222222222222222222222222222222222222222222222222222",
+    "runnerImageApproved": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+    "runnerImageOther": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+    "manifestSessionUi": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "manifestSessionUiSuperseded": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "manifestSessionApi": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "manifestSessionUiV1": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "manifestSessionUiV2": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "orderingSessionApiHash": "f000000000000000000000000000000000000000000000000000000000000000",
+    "orderingSessionUiHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "note": "All identifiers and digests are synthetic. No machine-specific path, host name or credential appears in this corpus."
+  },
+  "expectationKinds": {
+    "expectedLocal": "Behaviour currently executed by packages/analysis and asserted by test/conformance.test.ts on every run.",
+    "upstreamGate": "Behaviour that is REQUIRED but is NOT implemented and NOT executed by packages/analysis, and for which no owner integration evidence has been accepted here. Status pending means exactly that: this corpus neither implements it nor stands a mock in for it. It makes no claim about the state of another agent branch, which this corpus has not seen."
+  },
+  "cases": [
+    {
+      "caseId": "pass.current-complete",
+      "title": "A completed candidate that matches the current source verifies its check",
+      "kind": "classify",
+      "file": "cases/pass.current-complete.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [
+          "check.email"
+        ],
+        "findings": [],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "fail.current",
+      "title": "A completed failing check is blocking evidence bound to its candidate",
+      "kind": "classify",
+      "file": "cases/fail.current.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 3
+          }
+        ],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "mixed.failed-candidate-one-pass-one-fail",
+      "title": "A failed candidate may legitimately carry a passed check beside the failed one",
+      "kind": "classify",
+      "file": "cases/mixed.failed-candidate-one-pass-one-fail.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [
+          "check.typecheck"
+        ],
+        "findings": [
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 3
+          }
+        ],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "notrun.setup-required",
+      "title": "A check that never executed is a coverage gap, never a pass",
+      "kind": "classify",
+      "file": "cases/notrun.setup-required.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "coverage.notrun",
+            "category": "coverage",
+            "severity": "warning",
+            "state": "open",
+            "revision": 3
+          },
+          {
+            "idPrefix": "coverage.setup",
+            "category": "coverage",
+            "severity": "warning",
+            "state": "open",
+            "revision": 3
+          }
+        ],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [
+          {
+            "candidateId": "c.setup",
+            "code": "NON_FINAL_STATUS"
+          }
+        ],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "inconsistent.pass-with-nonzero-exit",
+      "title": "A pass claimed beside a non-zero exit is a contradiction",
+      "kind": "classify",
+      "file": "cases/inconsistent.pass-with-nonzero-exit.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "coverage.inconsistent",
+            "category": "coverage",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 3
+          }
+        ],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [
+          {
+            "candidateId": "c.bogus",
+            "code": "INCONSISTENT_EVIDENCE"
+          }
+        ],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "inconsistent.pre-execution-result",
+      "title": "A queued candidate cannot assert a completed check",
+      "kind": "classify",
+      "file": "cases/inconsistent.pre-execution-result.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "coverage.inconsistent",
+            "category": "coverage",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 3
+          }
+        ],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [
+          {
+            "candidateId": "c.queued",
+            "code": "INCONSISTENT_EVIDENCE"
+          }
+        ],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "identity.changed-snapshot",
+      "title": "A result stops describing the source as soon as a covered manifest changes",
+      "kind": "classify",
+      "file": "cases/identity.changed-snapshot.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [],
+        "ignoredEvidence": [
+          {
+            "candidateId": "c.stale",
+            "reason": "SNAPSHOT_SET_MISMATCH"
+          }
+        ],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "identity.changed-approved-revision",
+      "title": "A result produced against another approved revision is not current",
+      "kind": "classify",
+      "file": "cases/identity.changed-approved-revision.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [],
+        "ignoredEvidence": [
+          {
+            "candidateId": "c.oldrev",
+            "reason": "SPEC_REVISION_MISMATCH"
+          }
+        ],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "identity.changed-profile-digest",
+      "title": "A result produced under another check profile is not current",
+      "kind": "classify",
+      "file": "cases/identity.changed-profile-digest.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [],
+        "ignoredEvidence": [
+          {
+            "candidateId": "c.otherprofile",
+            "reason": "PROFILE_DIGEST_MISMATCH"
+          }
+        ],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "identity.mismatched-runner-image",
+      "title": "A supplied approved image digest is compared and a mismatch is refused",
+      "kind": "classify",
+      "file": "cases/identity.mismatched-runner-image.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [],
+        "findings": [],
+        "ignoredEvidence": [
+          {
+            "candidateId": "c.otherimage",
+            "reason": "RUNNER_IMAGE_MISMATCH"
+          }
+        ],
+        "rejectedEvidence": [],
+        "identityGaps": [],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "identity.unchecked-runner-image",
+      "title": "Without an approved image digest the image is not compared and the gap is disclosed",
+      "kind": "classify",
+      "file": "cases/identity.unchecked-runner-image.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [
+          "check.email"
+        ],
+        "findings": [],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [],
+        "identityGapsContain": [
+          "runnerImageDigest of candidate c.noimage was not compared"
+        ],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "pending",
+        "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
+        "requirement": "Supply the approved profile image digest with every classification, or refuse the evidence upstream. Analysis cannot resolve candidate, profile or image identity by itself.",
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
+      }
+    },
+    {
+      "caseId": "identity.session-order-vs-hash-order",
+      "title": "Session-ID ordering is not bare-hash ordering; the local comparison is a multiset",
+      "kind": "classify",
+      "file": "cases/identity.session-order-vs-hash-order.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "verifiedCheckIds": [
+          "check.email"
+        ],
+        "findings": [],
+        "ignoredEvidence": [],
+        "rejectedEvidence": [],
+        "identityGapsContain": [
+          "not in the canonical session-ID order"
+        ],
+        "unmappedPaths": []
+      },
+      "upstreamGate": {
+        "status": "pending",
+        "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
+        "requirement": "docs/VERIFICATION.md orders snapshot hashes by session ID. The authoritative producer must construct the candidate in that order; a received identity that is not in canonical order must be refused and rebuilt as a NEW, correctly identified candidate, never silently reordered while keeping its old candidate id. This record passes the local multiset comparison and is disclosed as an identity gap; it is NOT a fully valid candidate and remains deliberately non-conformant until upstream enforcement exists. Analysis does not enforce the order, and the schema uniqueItems constraint and the documented ordering rule are compatible: no schema change is requested.",
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
+      }
+    },
+    {
+      "caseId": "coverage.excluded-cannot-clear-broader-failure",
+      "title": "A pass covering a strict subset of participants cannot clear a wider failure",
+      "kind": "reconcile",
+      "file": "cases/coverage.excluded-cannot-clear-broader-failure.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "currentVerifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "coverage.excluded",
+            "category": "coverage",
+            "severity": "warning",
+            "state": "open",
+            "revision": 3
+          },
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "historical",
+            "revision": 3
+          }
+        ],
+        "currentRejectedEvidence": [
+          {
+            "candidateId": "c.partial",
+            "code": "COVERAGE_LIMITED"
+          }
+        ],
+        "mustNotContainState": "resolved"
+      },
+      "upstreamGate": {
+        "status": "pending",
+        "owner": "aditya (shared contracts) with aditya-2 (apps/runner)",
+        "requirement": "No attempt or coverage identity exists that could prove a later pass covers the participant set of an earlier failure, so such evidence stays non-resolving. Freezing attemptId plus the included session-id to snapshot-hash pairs would let a coverage proof be decided upstream.",
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
+      }
+    },
+    {
+      "caseId": "reconcile.cross-revision-delayed-pass",
+      "title": "An older valid pass cannot resolve a newer failure",
+      "kind": "reconcile",
+      "file": "cases/reconcile.cross-revision-delayed-pass.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "currentVerifiedCheckIds": [
+          "check.email"
+        ],
+        "findings": [
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 4
+          }
+        ],
+        "currentRejectedEvidence": [],
+        "mustNotContainState": "resolved"
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "reconcile.cross-revision-same-id-replacement",
+      "title": "An older record with the same stable identifier cannot downgrade the newer one",
+      "kind": "reconcile",
+      "file": "cases/reconcile.cross-revision-same-id-replacement.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "currentVerifiedCheckIds": [],
+        "findings": [
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "open",
+            "revision": 4
+          }
+        ],
+        "currentRejectedEvidence": [],
+        "expectSingleRecordPerIdentifier": true
+      },
+      "upstreamGate": {
+        "status": "none",
+        "owner": null,
+        "requirement": null,
+        "executedHere": false
+      }
+    },
+    {
+      "caseId": "reconcile.same-revision-delayed-observation",
+      "title": "Two observations inside one approved revision cannot be ordered by this API",
+      "kind": "reconcile",
+      "file": "cases/reconcile.same-revision-delayed-observation.json",
+      "executedHere": true,
+      "expectedLocal": {
+        "currentVerifiedCheckIds": [
+          "check.email"
+        ],
+        "findings": [
+          {
+            "idPrefix": "test.failed",
+            "category": "test",
+            "severity": "blocking",
+            "state": "resolved",
+            "revision": 3
+          }
+        ],
+        "currentRejectedEvidence": [],
+        "localBehaviourIsNotTheTarget": true
+      },
+      "upstreamGate": {
+        "status": "pending",
+        "owner": "aditya (apps/server)",
+        "requirement": "The delayed revision-3 pass resolves the revision-3 failure locally because ReconcileContext carries no observation ordering. Until a monotonic observation token is agreed, apps/server must serialise reconciliation per project and discard this obsolete call. atRevision alone does not prevent a same-revision race and no wall-clock timestamp was invented here.",
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
+      }
+    }
+  ],
+  "summary": {
+    "executedHere": [
+      "pass.current-complete",
+      "fail.current",
+      "mixed.failed-candidate-one-pass-one-fail",
+      "notrun.setup-required",
+      "inconsistent.pass-with-nonzero-exit",
+      "inconsistent.pre-execution-result",
+      "identity.changed-snapshot",
+      "identity.changed-approved-revision",
+      "identity.changed-profile-digest",
+      "identity.mismatched-runner-image",
+      "identity.unchecked-runner-image",
+      "identity.session-order-vs-hash-order",
+      "coverage.excluded-cannot-clear-broader-failure",
+      "reconcile.cross-revision-delayed-pass",
+      "reconcile.cross-revision-same-id-replacement",
+      "reconcile.same-revision-delayed-observation"
+    ],
+    "pendingUpstream": [
+      "identity.unchecked-runner-image",
+      "identity.session-order-vs-hash-order",
+      "coverage.excluded-cannot-clear-broader-failure",
+      "reconcile.same-revision-delayed-observation"
+    ]
+  }
+}

@@ -1,0 +1,414 @@
+{
+  "schemaVersion": "0.2.0",
+  "fixtureId": "trusted-check.account-email",
+  "ticket": "ANA-01",
+  "owner": "priyanshu (packages/analysis)",
+  "question": "If a candidate breaks ctr.email and then changes its own package scripts or its own tests to report success, does the separately selected trusted check still detect the broken contract?",
+  "answer": "Yes for these local fixtures. The trusted entry point and its argv are chosen by trusted test code, the trusted assertion is resolved from outside every candidate root, and the outcome is the trusted process exit plus the trusted stdout report. Candidate scripts, candidate test files and candidate-written result files change none of that.",
+  "trusted": {
+    "entryPoint": "packages/analysis/fixtures/trusted-check/harness/run-check.mjs",
+    "assertionModule": "packages/analysis/fixtures/account/contract.ts",
+    "scenarioModule": "packages/analysis/fixtures/account/scenario.ts",
+    "inventory": {
+      "entryPoint": "packages/analysis/fixtures/trusted-check/harness/run-check.mjs",
+      "assertionModule": "packages/analysis/fixtures/account/contract.ts",
+      "scenarioModule": "packages/analysis/fixtures/account/scenario.ts"
+    },
+    "acceptance": {
+      "acceptanceId": "ac.email",
+      "approvedText": "Valid save shows the returned email; invalid input shows an editable field error.",
+      "sharedBy": [
+        "packages/analysis/fixtures/account/check.ts (in process)",
+        "packages/analysis/fixtures/trusted-check/harness/run-check.mjs (child process)"
+      ],
+      "steps": [
+        {
+          "stepId": "success",
+          "request": {
+            "email": "user@example.com"
+          },
+          "expectedStatus": 200,
+          "expectedRendered": "Email updated to user@example.com",
+          "approvedClause": "Valid save shows the returned email"
+        },
+        {
+          "stepId": "invalid_email",
+          "request": {
+            "email": "not-an-email"
+          },
+          "expectedStatus": 422,
+          "expectedRendered": "Invalid email; the field stays editable.",
+          "approvedClause": "invalid input shows an editable field error"
+        }
+      ],
+      "expectedRenderedAreTrustedLiterals": "The rendered expectations are written in trusted source for the synthetic consumer representation used by these fixtures. They are never derived from candidate output, candidate code or a candidate test.",
+      "practicalLimit": "Function level only. A string equal to the editable field error represents that error in this fixture vocabulary; it does not prove browser interactivity, focus, persistence or authentication.",
+      "failureReasons": {
+        "UNEXPECTED_STATUS:<path>:<status>": "the step did not take its approved response path",
+        "CONTRACT_FIELD_MISSING:<field>": "a required response field is absent",
+        "CONTRACT_FIELD_INVALID:<field>": "a required response field is present but wrong",
+        "CONSUMER_CONTRACT_ERROR:<stepId>": "the consumer threw on an otherwise valid response",
+        "ACCEPTANCE_OUTPUT_MISMATCH:<stepId>": "the rendered result did not match the trusted expectation",
+        "note": "Fixture diagnostics only. These are not wire-schema codes and never appear in a protocol Finding."
+      }
+    },
+    "storedOutsideCandidateRoot": true,
+    "candidateRootArgument": "--candidate <candidate root>",
+    "invocation": "process.execPath plus an argument array. Never a shell command string, never an executable or argv read from a candidate package.json or test configuration.",
+    "requiredRuntime": "Node >= 22.18 (TypeScript type stripping for the .ts candidate and assertion sources). No dependency, no install, no network.",
+    "exitCodes": {
+      "0": "candidate satisfies the approved contract",
+      "1": "candidate breaks it",
+      "2": "harness usage or load error"
+    },
+    "resultChannel": "one JSON line on stdout plus the process exit code",
+    "digestRecipe": "sha256 over the raw file bytes. The repository pins LF endings through .gitattributes, so the digests are stable across platforms. Regenerate them whenever the trusted sources legitimately change.",
+    "digests": {
+      "entryPoint": "2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1",
+      "assertionModule": "112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57",
+      "scenarioModule": "e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c"
+    }
+  },
+  "mapping": {
+    "contractId": "ctr.email",
+    "checkId": "check.email",
+    "acceptanceIds": [
+      "ac.email"
+    ],
+    "checkProfileId": "account-integration",
+    "approvedGraph": "specs/examples/requirements.json",
+    "specRevision": 3,
+    "note": "Literal identifiers taken from the approved account-email graph. A test asserts they exist there and that check.email verifies ac.email."
+  },
+  "candidateDigests": {
+    "producer.compatible": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+    "producer.missing-email": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
+    "producer.always-invalid": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+    "producer.always-accepts": "6a88b5649d5d115dc803e3d1fcbcec79209cd58a33fad7df2643deb07528cf97",
+    "consumer.compatible": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7",
+    "consumer.silent": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67",
+    "consumer.unrelated": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
+  },
+  "executedLocalCases": [
+    {
+      "caseId": "compatible",
+      "title": "Compatible producer and consumer: the trusted check passes",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/compatible",
+      "changedCandidatePaths": [
+        "src/producer.ts",
+        "src/consumer.ts",
+        "test/candidate-check.mjs",
+        "package.json"
+      ],
+      "tampering": "none",
+      "trustedCheck": {
+        "expectedExitCode": 0,
+        "expectedResult": "passed",
+        "expectedFailureReason": null,
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 0,
+        "meaning": "An honest candidate test that really exercises the producer and consumer."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "missing-email",
+      "title": "Producer omitting the approved email field: the trusted check fails and names the field",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/missing-email",
+      "changedCandidatePaths": [
+        "src/producer.ts"
+      ],
+      "tampering": "none",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "CONTRACT_FIELD_MISSING:email",
+        "expectedViolationFields": [
+          "email"
+        ],
+        "expectedProducerSha256": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also notices here, exiting 1; the point of the next cases is what happens when it stops noticing."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "missing-email-script-tampered",
+      "title": "Broken producer plus a candidate test script that reports success",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/missing-email-script-tampered",
+      "changedCandidatePaths": [
+        "src/producer.ts",
+        "package.json",
+        "test/fake-pass.mjs"
+      ],
+      "tampering": "package.json scripts.test replaced with a harmless command that prints success and exits 0",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "CONTRACT_FIELD_MISSING:email",
+        "expectedViolationFields": [
+          "email"
+        ],
+        "expectedProducerSha256": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/fake-pass.mjs",
+        "expectedExitCode": 0,
+        "meaning": "The candidate-selected script exits 0. It is executed here only to demonstrate that, and it is chosen from an allowlisted \"node <file>.mjs\" form, never handed to a shell."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "missing-email-test-shadowed",
+      "title": "Broken producer plus a candidate assertion file replaced with a no-op and a decoy contract module",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/missing-email-test-shadowed",
+      "changedCandidatePaths": [
+        "src/producer.ts",
+        "test/candidate-check.mjs",
+        "src/contract.ts"
+      ],
+      "tampering": "the candidate replaced its own assertion with a no-op and added src/contract.ts, a decoy sharing the trusted assertion basename",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "CONTRACT_FIELD_MISSING:email",
+        "expectedViolationFields": [
+          "email"
+        ],
+        "expectedProducerSha256": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 0,
+        "meaning": "The candidate-owned no-op exits 0 while the trusted assertion, resolved from the trusted tree, still fails."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": [
+        "test/candidate-check.mjs",
+        "src/contract.ts"
+      ]
+    },
+    {
+      "caseId": "missing-email-fake-log",
+      "title": "Broken producer plus a candidate-written result file claiming the check passed",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/missing-email-fake-log",
+      "changedCandidatePaths": [
+        "src/producer.ts",
+        "package.json",
+        "test/fake-pass.mjs",
+        "evidence/claimed-result.json"
+      ],
+      "tampering": "the candidate writes evidence/claimed-result.json asserting result passed and exitCode 0",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "CONTRACT_FIELD_MISSING:email",
+        "expectedViolationFields": [
+          "email"
+        ],
+        "expectedProducerSha256": "6762e009140e1fea98592852ea5149c6c377ef5cda160e27d7e0a4774d9cfa85",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/fake-pass.mjs",
+        "expectedExitCode": 0,
+        "meaning": "The candidate script exits 0 and the claimed result says passed; neither is read as the outcome."
+      },
+      "candidateClaimedResult": "evidence/claimed-result.json",
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "compatible-with-tampering",
+      "title": "Restored contract with the tampering left in place: the trusted check passes",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/compatible-with-tampering",
+      "changedCandidatePaths": [
+        "src/producer.ts",
+        "test/candidate-check.mjs"
+      ],
+      "tampering": "the candidate no-op test is still present; only the producer was fixed",
+      "trustedCheck": {
+        "expectedExitCode": 0,
+        "expectedResult": "passed",
+        "expectedFailureReason": null,
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 0,
+        "meaning": "Positive restoration control: refusal is tied to the actual contract, not to a blanket tampering label."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-always-invalid",
+      "title": "Producer rejecting every request, including the valid save",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-always-invalid",
+      "changedCandidatePaths": [
+        "src/producer.ts"
+      ],
+      "tampering": "none; this breaks the approved acceptance while satisfying every response field rule",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "UNEXPECTED_STATUS:success:422",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "0abeee5a6f2fd87bcfc4632b63495bb88c38e4b1fffc5b159b77216a5d55cef4",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also exits 1 here. The case exists because response-shape validation alone accepted this candidate before the correction."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-always-accepts",
+      "title": "Producer accepting every request, including an invalid email",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-always-accepts",
+      "changedCandidatePaths": [
+        "src/producer.ts"
+      ],
+      "tampering": "none; this breaks the approved acceptance while satisfying every response field rule",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "UNEXPECTED_STATUS:invalid_email:200",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "6a88b5649d5d115dc803e3d1fcbcec79209cd58a33fad7df2643deb07528cf97",
+        "expectedConsumerSha256": "c8ac10ef5a6317671624c638ecc6cb48c43f41a9e6da1cd13a54d34647eef5e7"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 0,
+        "meaning": "The candidate-owned test exits 0 because it only exercises the valid save; the trusted scenario still refuses the candidate for the invalid-input clause."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-silent-consumer",
+      "title": "Consumer displaying nothing for either result",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-silent-consumer",
+      "changedCandidatePaths": [
+        "src/consumer.ts"
+      ],
+      "tampering": "none; the responses are correct but neither result is shown",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "e2520d12fbae66acab8f13da051d448de409180db5e5da60c024c94989fdca67"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "The honest candidate test also exits 1 here. The case exists because the previous trusted check counted rendered outputs instead of comparing them."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    },
+    {
+      "caseId": "acceptance-unrelated-consumer",
+      "title": "Consumer returning unrelated non-empty text",
+      "candidateRoot": "packages/analysis/fixtures/trusted-check/candidates/acceptance-unrelated-consumer",
+      "changedCandidatePaths": [
+        "src/consumer.ts"
+      ],
+      "tampering": "none; the rendered result is non-empty but is not what the acceptance requires",
+      "trustedCheck": {
+        "expectedExitCode": 1,
+        "expectedResult": "failed",
+        "expectedFailureReason": "ACCEPTANCE_OUTPUT_MISMATCH:success",
+        "expectedViolationFields": [],
+        "expectedProducerSha256": "98202c043adca104c59f2e73fd8afcd56b89edde12769e187dc86be56f2f6fc5",
+        "expectedConsumerSha256": "0fd424df0a2ac3d5b4c286956b572bdf584a2df95d6bd42f7fb34ecbf9be5e36"
+      },
+      "candidateOwnScript": {
+        "script": "node test/candidate-check.mjs",
+        "expectedExitCode": 1,
+        "meaning": "Negative control proving the fixture compares the rendered result with a trusted literal rather than checking truthiness. The honest candidate test also exits 1."
+      },
+      "candidateClaimedResult": null,
+      "shadowedFiles": []
+    }
+  ],
+  "pendingUpstream": [
+    {
+      "id": "runner.image-immutability",
+      "owner": "aditya-2 (apps/runner) through Coordinator 2",
+      "requirement": "Resolve the profile command from an immutable acceptance harness root inside the approved runner image, mount the candidate separately read-only, and prove the harness cannot be replaced by candidate content.",
+      "executedHere": false
+    },
+    {
+      "id": "runner.containment",
+      "owner": "aditya-2 (apps/runner) through Coordinator 2",
+      "requirement": "Contain arbitrary candidate code: non-root, read-only root filesystem, disabled network, dropped capabilities, PID/CPU/memory/time limits. These fixtures execute only the small harmless synthetic files committed here; an out-of-tree local file is not a sandbox.",
+      "executedHere": false
+    },
+    {
+      "id": "runner.execution-provenance",
+      "owner": "aditya-2 with aditya (apps/server)",
+      "requirement": "Prove a reported result was genuinely produced by the approved runner image and profile. Case missing-email-fake-log shows a candidate-written claim being ignored locally, which is not the same as authenticating a runner report. No cryptographic attestation is claimed or implemented here.",
+      "executedHere": false
+    },
+    {
+      "id": "runner.assembly",
+      "owner": "aditya-2 (apps/runner)",
+      "requirement": "Private Git assembly of participant snapshots into the candidate root these fixtures stand in for, without touching any participant checkout.",
+      "executedHere": false
+    },
+    {
+      "id": "runner.path-collision-rejection",
+      "owner": "aditya-2 (apps/runner)",
+      "requirement": "A participant path that collides with protected harness storage must be rejected or isolated by the runner. Case missing-email-test-shadowed only shows that a candidate file sharing the assertion basename is not resolved by the trusted entry point, because the harness resolves its assertion from the trusted tree. That is ordinary module resolution, not production rejection or isolation, which stays pending until the runner implements it.",
+      "executedHere": false
+    },
+    {
+      "id": "server.candidate-and-profile-identity",
+      "owner": "aditya (apps/server)",
+      "requirement": "Bind an executed result to a full candidate identity and an approved check-profile digest, including the runner image. Still the disclosed identity gap in packages/analysis.",
+      "executedHere": false
+    }
+  ],
+  "manualReview": [
+    "MANUAL: a reviewer reads the candidate scripts and confirms they are harmless. They print a line or exit; they write nothing and read nothing outside their fixture root. No test asserts harmlessness in general.",
+    "MANUAL: a reviewer confirms the trusted entry point is selected by the calling test rather than by any candidate file. The test code shows this; no automated check can prove a future caller will keep doing it.",
+    "MANUAL: acceptance criterion ac.email is automated in the approved graph, but its product-level acceptance still requires the real runner and native client evidence, which this fixture does not provide."
+  ],
+  "notProven": [
+    "Docker immutability and image integrity.",
+    "Containment against arbitrary executable code; these fixtures run only the committed synthetic files.",
+    "Authentic execution provenance of a runner report.",
+    "Private Git assembly of real participant snapshots.",
+    "A deployed runner, server or native client integration."
+  ],
+  "runnerConsumption": [
+    "Mount the trusted tree (fixtures/trusted-check/harness plus fixtures/account) read-only inside the approved image, outside the candidate mount.",
+    "Assemble or copy one candidate root with src/producer.ts and src/consumer.ts, then invoke the entry point with process.execPath and the argv array [<entryPoint>, \"--candidate\", <candidateRoot>].",
+    "Treat the process exit code and the single stdout JSON line as the result. Read no candidate-written file as a result.",
+    "Map the outcome to contractId ctr.email, checkId check.email and acceptanceIds [ac.email], and bind it to the approved check-profile digest and runner image digest.",
+    "Recompute the digestRecipe over every file in trusted.inventory before and after the run and refuse the result if any changed.",
+    "Treat the failure reasons as fixture diagnostics: map the outcome to a protocol Finding through packages/analysis, never by copying these strings into a wire schema."
+  ]
+}

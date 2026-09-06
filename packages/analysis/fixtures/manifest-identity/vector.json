@@ -1,0 +1,78 @@
+{
+  "schemaVersion": "0.2.0",
+  "vectorId": "manifest-identity.identical-files-distinct-sessions",
+  "owner": "priyanshu (packages/analysis)",
+  "question": "Do two sessions that save byte identical files produce the same manifest hash?",
+  "answer": "No. docs/SNAPSHOTS.md hashes the whole canonical manifest excluding only manifestHash, and that pre-image includes sessionId, so the two hashes differ. Equal digests from distinct sessions would be a SHA-256 collision, not ordinary duplicate-overlay behaviour.",
+  "canonicalisation": "docs/CONTRACTS.md: recursively lexicographically sorted object keys, preserved array order, UTF-8 JSON without whitespace, no non-integer numbers. Equivalent to Python json.dumps(manifest, sort_keys=True, separators=(\",\", \":\"), ensure_ascii=False).encode(\"utf-8\") then sha256.",
+  "preImageNote": "Each manifest below is the complete pre-image: it is hashed exactly as written, before manifestHash is added to the Snapshot object.",
+  "fileBytes": {
+    "path": "src/shared.txt",
+    "contentDescription": "UTF-8 \"hello\" followed by one LF, 6 bytes",
+    "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
+  },
+  "baseCommitNote": "baseCommit is fixture data identifying the baseline of the synthetic project. It is not an instruction to check out that commit.",
+  "manifests": [
+    {
+      "label": "A",
+      "sessionId": "session.api",
+      "expectedManifestHash": "0a4b7c784d820f80bfc344b8a7db50b93367b23959ea1aff77b5e08007bdb855",
+      "preImage": {
+        "protocolVersion": "0.2.0",
+        "projectId": "proj.pilot",
+        "sessionId": "session.api",
+        "epochId": "epoch.1",
+        "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+        "sequence": 7,
+        "specRevision": 3,
+        "intentRevision": 2,
+        "files": [
+          {
+            "path": "src/shared.txt",
+            "operation": "upsert",
+            "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+            "size": 6,
+            "mode": "100644"
+          }
+        ]
+      }
+    },
+    {
+      "label": "B",
+      "sessionId": "session.ui",
+      "expectedManifestHash": "cbd62d1f704e4860d5b47ea097637bfe396905c9d38456cef912fe428e2c56ad",
+      "preImage": {
+        "protocolVersion": "0.2.0",
+        "projectId": "proj.pilot",
+        "sessionId": "session.ui",
+        "epochId": "epoch.1",
+        "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+        "sequence": 7,
+        "specRevision": 3,
+        "intentRevision": 2,
+        "files": [
+          {
+            "path": "src/shared.txt",
+            "operation": "upsert",
+            "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+            "size": 6,
+            "mode": "100644"
+          }
+        ]
+      }
+    }
+  ],
+  "assertions": [
+    "The two files arrays are deeply equal.",
+    "The two sessionId values differ.",
+    "Hashing pre-image A yields exactly 0a4b7c784d820f80bfc344b8a7db50b93367b23959ea1aff77b5e08007bdb855.",
+    "Hashing pre-image B yields exactly cbd62d1f704e4860d5b47ea097637bfe396905c9d38456cef912fe428e2c56ad.",
+    "The two manifest hashes are distinct, so a candidate containing both satisfies Candidate.snapshotHashes uniqueItems."
+  ],
+  "negativeControl": {
+    "description": "Copy the digest of manifest A onto manifest B. The reference hash-equality assertion must fail for B.",
+    "expected": "B.expectedManifestHash replaced by A.expectedManifestHash no longer equals the hash recomputed from B.preImage.",
+    "notAProductAdmissionTest": "This is a hashing reference check only. packages/analysis implements no snapshot admission, no manifest verification on ingress and no upstream rejection; that boundary belongs to apps/companion and apps/server."
+  },
+  "scope": "Reference vector for the already written snapshot contract. It adds no product semantics, no snapshot implementation and no shared dependency."
+}

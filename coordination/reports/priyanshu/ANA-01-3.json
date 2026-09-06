@@ -1,0 +1,132 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "2371c6c7d940faeb0ec644108df70468c9c533fe",
+  "branch": "agent/priyanshu/w0",
+  "summary": "ANA-01 interface conformance checkpoint, a compatibility-preparation step inside ANA-01 and explicitly not integrated ANA-02 work. Adds packages/analysis/fixtures/conformance: a portable corpus of 16 plain-JSON cases plus an index, consumable by the FND-01 shared-validator work and the future runner boundary without importing the analysis test helpers or installing any dependency. Every identifier and digest is synthetic and no machine-specific path or credential appears. The index separates two kinds of expectation: expectedLocal, which packages/analysis executes today and test/conformance.test.ts asserts on every run, and upstreamGate, which is required but unimplemented anywhere and is marked pending with a named owner and requirement, never satisfied by a mock. Cases cover a genuine current completed pass, a genuine failure, a failed candidate carrying one passed and one failed check, not_run, a contradictory pass with a non-zero exit, a pre-execution result, an excluded-participant coverage that cannot clear a broader failure, a changed snapshot, a changed approved revision, a changed profile digest, a supplied-but-mismatched runner image, an unsupplied image whose gap is disclosed, the session-ID order versus bare-hash order distinction using session.api with f000...0 and session.ui with 0000...0, both accepted cross-revision reconciliation reproductions, and a same-revision delayed observation that is explicitly upstream-gated because the local API cannot prove observation order. The ordering case is labelled exactly as it behaves: it passes the local multiset comparison, is disclosed in identityGaps, and is not a fully valid candidate. Asserting determinism for reordered inconsistent check records exposed a real defect, reproduced and fixed here: evidenceProblems returned contradictions in input order, so identical values in a different checks order produced a different diagnostic summary while the finding identifier stayed stable; problems are now sorted by code then detail, with candidate identity and error semantics unchanged. README gains an input/field/owner table naming who authenticates source, resolves candidate, profile and image identity, validates per-check mapping and consistency, orders observations and decides whether coverage may resolve a finding, plus the exact exports analysis would need from an accepted shared boundary and the absent or conflicting fields, including that Candidate.snapshotHashes is uniqueItems in the schema while docs/VERIFICATION.md orders it by session ID and two participants may legitimately hold identical overlays. No shared schema, root toolchain, runner source or other agent memory was touched, and no foreign branch was merged. 91 tests pass and 0 fail.",
+  "changedPaths": [
+    "packages/analysis/README.md",
+    "packages/analysis/src/consistency.ts",
+    "packages/analysis/fixtures/conformance/AGENTS.md",
+    "packages/analysis/fixtures/conformance/README.md",
+    "packages/analysis/fixtures/conformance/index.json",
+    "packages/analysis/fixtures/conformance/cases/pass.current-complete.json",
+    "packages/analysis/fixtures/conformance/cases/fail.current.json",
+    "packages/analysis/fixtures/conformance/cases/mixed.failed-candidate-one-pass-one-fail.json",
+    "packages/analysis/fixtures/conformance/cases/notrun.setup-required.json",
+    "packages/analysis/fixtures/conformance/cases/inconsistent.pass-with-nonzero-exit.json",
+    "packages/analysis/fixtures/conformance/cases/inconsistent.pre-execution-result.json",
+    "packages/analysis/fixtures/conformance/cases/coverage.excluded-cannot-clear-broader-failure.json",
+    "packages/analysis/fixtures/conformance/cases/identity.changed-snapshot.json",
+    "packages/analysis/fixtures/conformance/cases/identity.changed-approved-revision.json",
+    "packages/analysis/fixtures/conformance/cases/identity.changed-profile-digest.json",
+    "packages/analysis/fixtures/conformance/cases/identity.mismatched-runner-image.json",
+    "packages/analysis/fixtures/conformance/cases/identity.unchecked-runner-image.json",
+    "packages/analysis/fixtures/conformance/cases/identity.session-order-vs-hash-order.json",
+    "packages/analysis/fixtures/conformance/cases/reconcile.cross-revision-delayed-pass.json",
+    "packages/analysis/fixtures/conformance/cases/reconcile.cross-revision-same-id-replacement.json",
+    "packages/analysis/fixtures/conformance/cases/reconcile.same-revision-delayed-observation.json",
+    "packages/analysis/test/conformance.test.ts",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md",
+    "coordination/reports/priyanshu/ANA-01-3.md",
+    "coordination/reports/priyanshu/ANA-01-3.json"
+  ],
+  "tests": [
+    {
+      "command": "node --test \"test/*.test.ts\"  (run in packages/analysis)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 91, pass 91, fail 0, skipped 0, todo 0; 71 retained plus 20 new in test/conformance.test.ts. Actual runtime on this laptop is Node v25.5.0: no Node 24 runtime is installed here (only C:/Program Files/nodejs at v25.5.0), so the target Node 24.20.0 run is the coordinator's environment, not a local claim. The 20 new tests execute all 16 corpus cases (12 classify, 4 reconcile) against classify and reconcileFindings, assert the index lists each case once and keeps expectedLocal apart from upstreamGate, assert every pending gate names an owner and requirement and is never executed here, assert no case file contains a machine-specific path or credential-looking value, assert byte-identical output when valid records arrive reversed, and assert an inconsistent record yields the identical diagnostic when its checks arrive reversed."
+    },
+    {
+      "command": "node --test test/conformance.test.ts  (before the consistency ordering fix, reordered inconsistent checks)",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "Reproduction kept deliberately: with checks [check.alpha passed exit 1, check.beta not_run exit 0] the summary quoted check.alpha, and with the same two records reversed it quoted check.beta, while the finding id stayed identical because the codes were already sorted. Fixed by sorting evidenceProblems by code then detail; the same probe now reports same id true and same summary true, and the assertion is retained in test/conformance.test.ts."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors [], agents 6, tickets 18, commands 22. Confirms every new corpus JSON parses, every documentation link resolves and every top-level directory still has a guide. The file count grows with each added report file, so it is not asserted here."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed with 7 positive assertions and 12 negative cases; unchanged planning reference."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Working tree clean of whitespace and conflict-marker errors at the tested implementation."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 2371c6c7d940faeb0ec644108df70468c9c533fe",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Foundation to tested implementation is clean. git diff --name-only from the foundation to the final HEAD touches only packages/analysis, coordination/agents/priyanshu and coordination/reports/priyanshu."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: schemas 4, agentReportIdentities 6, validFixtures 5, typedRequests 22, typedSuccessResults 22, typedErrorResults 22, negativeControls 49."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe -c \"jsonschema.validate(ANA-01-3.json, protocol.schema.json#/$defs/AgentReport)\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the approved AgentReport definition before being committed."
+    },
+    {
+      "command": "node --test on Node 24.20.0",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite: no Node 24 runtime is installed on this laptop. The suite was run on Node v25.5.0 and the package declares engines node >= 22.18. Coordinator 1 already ran the previous revision of this suite on Node 24.20.0; that is their evidence, not a local claim."
+    },
+    {
+      "command": "pnpm typecheck / pnpm lint / pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: pnpm is not installed here and this worktree has no root manifests. Aditya's FND-01 branch was not imported and his node_modules were not borrowed, so the dependency gap stays visible. Node type stripping executes TypeScript without type-checking it."
+    },
+    {
+      "command": "runner and server integration checks (Docker, private Git assembly, trusted harness tampering)",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite: apps/runner and apps/server do not exist yet. Coordinator 2 owns the runner review; this checkpoint coordinates through the report and edits no runner code. The account-email fixture check still runs in process and is a mapped contract proof only."
+    }
+  ],
+  "blockers": [
+    "No Node 24 runtime and no workspace toolchain on this laptop, so the Node 24.20.0 run, pnpm typecheck, lint and build stay not_run rather than being simulated.",
+    "Complete candidate identity and trusted execution provenance remain outside this package; four corpus cases carry pending upstream gates naming their owners.",
+    "No observation ordering token exists for two observations inside one approved revision, so reconcile.same-revision-delayed-observation documents the current local behaviour and marks the required upstream behaviour pending."
+  ],
+  "contractRequests": [
+    "Candidate.snapshotHashes conflict (to Aditya, concrete and new). Current: protocol.schema.json#/$defs/Candidate declares snapshotHashes as an array with uniqueItems true, while docs/VERIFICATION.md defines candidate identity as snapshot hashes sorted by session ID. Two participants may legitimately hold identical overlays, so such a candidate cannot be expressed under uniqueItems, and collapsing the duplicate would hide a missing participant behind an apparently complete set. Example: session.api and session.ui both save the same single-file overlay; the candidate must list that manifest twice. Proposed: drop uniqueItems and define the array as ordered by session ID, or replace it with ordered session-id to manifest-hash pairs. Consumer impact: server candidate construction, runner assembly and analysis currency. Required checks: the duplicate-overlay test in packages/analysis/test/consistency.test.ts and corpus case identity.session-order-vs-hash-order. Analysis currently compares a multiset and preserves duplicates, and discloses the ordering it does not enforce.",
+    "CheckExecutionEvidence as five distinct layers (to Aditya and Aditya 2, carried forward and now backed by executable examples). Layer 1 shape validation and layer 2 result consistency are implemented locally and demonstrated by the corpus. Layer 3 complete candidate identity, layer 4 trusted execution provenance and layer 5 coverage and attempt identity are not implemented anywhere. To close layer 3, analysis needs the approved profile record as a classification input: the approved runnerImageDigest and the ordered session-id to manifest-hash pairs. To close layer 5, freeze attemptId plus the included session-id to snapshot-hash pairs alongside excludedSessions so a later pass can be shown to cover an earlier failure's participant set. Until then a coverage-limited pass stays non-resolving, as case coverage.excluded-cannot-clear-broader-failure records.",
+    "Same-revision observation ordering token (to Aditya, carried forward with an executable example). ReconcileContext carries atRevision and verifiedCheckIds only. Case reconcile.same-revision-delayed-observation shows a delayed revision-3 pass resolving a revision-3 failure locally, because no ordering exists inside one revision. Proposed minimal token: a server-assigned monotonic observation sequence per project. Until it is approved, apps/server must serialise reconciliation per project and discard obsolete calls; no wall-clock timestamp was invented here.",
+    "Finding.sessionIds (to Aditya, still unapproved and deliberately not implemented). Analysis continues to emit the approved Finding wire object exactly and names sessions in summary text only. No corpus case adds the field.",
+    "Shared module interface adoption (to Aditya, FND-01 at e28398ea3d88ab07be83a8b5ef6fd9f1a8c13f1b). When the shared types and validators are accepted, analysis needs these exports: Finding, Snapshot, Candidate and Intent plus runtime validators, and a shared CheckExecutionEvidence and CheckOutcome. src/input.ts would delegate shape validation and keep the analysis-owned consistency layer; CurrencyContext would take the approved profile record; ReconcileContext would take the ordering token. The conformance corpus is the acceptance evidence for that migration and a pending gate should flip to an executed expectation only when a real implementation lands. No shared type generation, competing root toolchain or branch import was performed in this checkpoint."
+  ],
+  "remaining": [
+    "TypeScript compiler analysis of candidate source through the compiler API; still deferred and still an ANA ticket requirement.",
+    "Trusted-harness tampering cases: candidate package scripts and test configuration rewritten while the trusted failing assertion still fails (gate G14 with Aditya 2 in RUN-02).",
+    "Integrated runner evidence for G10 and G11 against a real private Git assembly, and G12 end to end inside the real server and runner.",
+    "G13 and the coverage proof that a later pass covers an earlier failure's participant set, which needs the attempt and coverage identity requested above.",
+    "G18 measurement: five sessions and one job on the Windows or WSL2 host with recorded resource peaks and bounded queue behaviour.",
+    "Ajv-based validation of every emitted wire object once FND-01 provides the shared runtime schemas.",
+    "Extending the corpus beyond the account-email contract once Aayush lands the executable acceptance fixtures in CTX-02.",
+    "Flipping the four pending upstream gates to executed expectations once their owners implement them; each must be a real implementation, never a mock."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Branch agent/priyanshu/w0 pushed to the authorized remote https://github.com/Rohilalala/cocurrent-live with 'git push -u origin HEAD:refs/heads/agent/priyanshu/w0', and the remote SHA verified equal to the final local HEAD with 'git ls-remote origin refs/heads/agent/priyanshu/w0'. Only this branch was pushed: no main push, no force push, no cross-agent merge, no pull request, no deployment. The tested implementation commit for this iteration is 2371c6c7d940faeb0ec644108df70468c9c533fe; the report and memory commit that follows it changes only coordination/agents/priyanshu and coordination/reports/priyanshu, and the final pushed HEAD is stated in the readable report and the return message. A Git bundle of the branch remains available on request if the remote is unreachable.",
+  "nextAction": "Await coordinator review of this conformance pack before adopting any shared interface or starting ANA-02. The four pending upstream gates and the Candidate.snapshotHashes conflict need decisions from Aditya and Aditya 2; analysis will consume the accepted boundary only after that review."
+}

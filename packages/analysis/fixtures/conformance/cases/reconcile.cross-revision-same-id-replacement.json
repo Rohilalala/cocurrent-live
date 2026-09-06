@@ -1,0 +1,210 @@
+{
+  "caseId": "reconcile.cross-revision-same-id-replacement",
+  "title": "An older record with the same stable identifier cannot downgrade the newer one",
+  "kind": "reconcile",
+  "why": "Accepted P2 reproduction: finding identifiers are stable across revisions by design.",
+  "previousObservation": {
+    "approvedGraph": {
+      "document": "specs/examples/requirements.json",
+      "specRevision": 4
+    },
+    "candidateInputs": {
+      "projectId": "example-account",
+      "epochId": "epoch.1",
+      "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "scopes": [
+        {
+          "sessionId": "session.ui",
+          "taskIds": [
+            "task.ui"
+          ],
+          "requirementIds": [
+            "req.email"
+          ],
+          "contractIds": [],
+          "plannedPaths": [
+            "apps/frontend/**"
+          ],
+          "expectedSpecRevision": 4,
+          "expectedIntentRevision": 1
+        },
+        {
+          "sessionId": "session.api",
+          "taskIds": [
+            "task.api"
+          ],
+          "requirementIds": [
+            "req.email"
+          ],
+          "contractIds": [],
+          "plannedPaths": [
+            "apps/backend/**"
+          ],
+          "expectedSpecRevision": 4,
+          "expectedIntentRevision": 1
+        }
+      ],
+      "snapshots": [
+        {
+          "sessionId": "session.ui",
+          "epochId": "epoch.1",
+          "sequence": 1,
+          "specRevision": 4,
+          "intentRevision": 1,
+          "manifestHash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "files": [
+            {
+              "path": "apps/frontend/account/form.ts",
+              "operation": "upsert"
+            }
+          ]
+        },
+        {
+          "sessionId": "session.api",
+          "epochId": "epoch.1",
+          "sequence": 1,
+          "specRevision": 4,
+          "intentRevision": 1,
+          "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "files": [
+            {
+              "path": "apps/backend/account/update-email.ts",
+              "operation": "upsert"
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "candidateId": "c.rev4",
+          "epochId": "epoch.1",
+          "specRevision": 4,
+          "snapshotHashes": [
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          ],
+          "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+          "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "status": "failed",
+          "excludedSessions": [],
+          "checks": [
+            {
+              "checkId": "check.email",
+              "acceptanceIds": [
+                "ac.email"
+              ],
+              "exitCode": 1,
+              "result": "failed",
+              "evidenceRef": "runner://candidate/check.email/attempt-1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "currentObservation": {
+    "approvedGraph": {
+      "document": "specs/examples/requirements.json",
+      "specRevision": 3
+    },
+    "candidateInputs": {
+      "projectId": "example-account",
+      "epochId": "epoch.1",
+      "activeCheckProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "activeRunnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+      "scopes": [
+        {
+          "sessionId": "session.ui",
+          "taskIds": [
+            "task.ui"
+          ],
+          "requirementIds": [
+            "req.email"
+          ],
+          "contractIds": [],
+          "plannedPaths": [
+            "apps/frontend/**"
+          ],
+          "expectedSpecRevision": 3,
+          "expectedIntentRevision": 1
+        },
+        {
+          "sessionId": "session.api",
+          "taskIds": [
+            "task.api"
+          ],
+          "requirementIds": [
+            "req.email"
+          ],
+          "contractIds": [],
+          "plannedPaths": [
+            "apps/backend/**"
+          ],
+          "expectedSpecRevision": 3,
+          "expectedIntentRevision": 1
+        }
+      ],
+      "snapshots": [
+        {
+          "sessionId": "session.ui",
+          "epochId": "epoch.1",
+          "sequence": 1,
+          "specRevision": 3,
+          "intentRevision": 1,
+          "manifestHash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "files": [
+            {
+              "path": "apps/frontend/account/form.ts",
+              "operation": "upsert"
+            }
+          ]
+        },
+        {
+          "sessionId": "session.api",
+          "epochId": "epoch.1",
+          "sequence": 1,
+          "specRevision": 3,
+          "intentRevision": 1,
+          "manifestHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "files": [
+            {
+              "path": "apps/backend/account/update-email.ts",
+              "operation": "upsert"
+            }
+          ]
+        }
+      ],
+      "evidence": [
+        {
+          "candidateId": "c.rev3",
+          "epochId": "epoch.1",
+          "specRevision": 3,
+          "snapshotHashes": [
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          ],
+          "checkProfileDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+          "runnerImageDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+          "status": "failed",
+          "excludedSessions": [],
+          "checks": [
+            {
+              "checkId": "check.email",
+              "acceptanceIds": [
+                "ac.email"
+              ],
+              "exitCode": 1,
+              "result": "failed",
+              "evidenceRef": "runner://candidate/check.email/attempt-1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "reconcileContext": {
+    "atRevision": 3,
+    "verifiedCheckIdsFrom": "currentObservation"
+  }
+}
