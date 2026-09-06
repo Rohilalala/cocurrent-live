@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented and tested at ef9f248. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -28,6 +28,14 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Fixture `fixtures/graphs/valid-optional-context.json`: distance-1 tag+path match, three tied distance-2 records, multibyte prose, a three-hop record, a disconnected billing island.
 - Suite is 47 tests; the 36 earlier assertions are unchanged in meaning.
 - This dispatch superseded my earlier local comment that all optional ranking was CTX-02 work.
+
+## O1 correction (2026-09-06), tested at `6c4e17dbf361190b1d307cd4ef3ab2505a3a682c`
+- Defect: an optional record could render while its `governed_by` rule was deferred, giving a complete node with incomplete guidance. Reproduced with the coordinator's script against `8b62375` sources (assertion FAIL) and re-run against the fix (PASS).
+- Fix: candidate + its `governed_by` records = one indivisible unit, budgeted together; the candidate defers when the unit does not fit. `governingIds` come from approved edges and are NOT filtered by the distance limit, so a rule three hops out still travels with its record.
+- A rule already mandatory or already rendered by an earlier unit renders once; dependents still print `governed by: <ids>`. Supporting rules never enter mandatoryIds and never become seeds/prerequisites.
+- Unit that does not fit defers only itself; the next unit in rank order is still tried (no optimizer). includedIds now includes supporting rules; includedIds and deferredIds are disjoint.
+- `RENDERING_VERSION` is `ctx-render-0.4.0`; README gained a "Required supporting context" section.
+- Suite is 52 tests. Three earlier expectations changed only because dec.a11y/dec.forms now render inside req.email.audit's unit; nothing was weakened.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

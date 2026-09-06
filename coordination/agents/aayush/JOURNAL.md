@@ -33,3 +33,14 @@ Wrote the ranking policy into `packages/context/README.md` first, then implement
 Evidence at `ef9f248bd3b547503d61f1cff0e5387cc778aad3`: 47/47 tests on Node v24.6.0 and v22.20.0; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..ef9f248` all exit 0; the new fixture and CTX-01-003.json both validate against their schemas. `pnpm typecheck`/`lint`/`build` remain not_run — FND integration gate, nothing borrowed or merged to fake it.
 
 Next: wait for coordinator review of CTX-01-003.
+
+## 2026-09-06 — CTX-01 milestone 2 correction (O1)
+Coordinator kept milestone 1 accepted and returned one finding on milestone 2: an optional record could be rendered while the rule governing it was deferred. Started from clean HEAD `8b6237578475d8c3bdfe1b58495c1aaa63110575`.
+
+Reproduced first: exported the reviewed `packages/context/src` from `8b62375` and ran the dispatch script — `req.email.audit` included, `con.audit.guard` deferred, `AUDIT_REQUIRED_RULE` absent, assertion FAIL. After the fix at `6c4e17dbf361190b1d307cd4ef3ab2505a3a682c` the same script passes: at `budgetBytes: 4000` the requirement defers with its rule, and at the default budget both arrive with the full rule text.
+
+Implementation: candidate plus its `governed_by` records form one indivisible unit, budgeted together, resolved from approved edges and never filtered by the candidate-distance limit; shared and already-mandatory rules render once with `governed by:` lines preserving the mapping; a unit that does not fit defers only itself while rank order still decides what is tried. `RENDERING_VERSION` `ctx-render-0.4.0`; README documents relevance versus required supporting context.
+
+Evidence: 52/52 on Node v24.6.0 and v22.20.0; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..6c4e17d` all exit 0; CTX-01-004.json validates. `pnpm typecheck`/`lint`/`build` still not_run.
+
+Next: wait for coordinator review of CTX-01-004.

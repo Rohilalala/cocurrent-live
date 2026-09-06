@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "ef9f248bd3b547503d61f1cff0e5387cc778aad3",
+  "headCommit": "6c4e17dbf361190b1d307cd4ef3ab2505a3a682c",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 CTX-01 milestone 2: bounded optional context with documented ranking, budget and deferral; 47 tests passing on Node v24.6.0 and v22.20.0",
-  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-003; no further work without a dispatch.",
+  "lastCheckpoint": "2026-09-06 O1 correction: optional records render only together with the approved rules that govern them; 52 tests passing on Node v24.6.0 and v22.20.0",
+  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-004; no further work without a dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }
