@@ -6,7 +6,7 @@
   "headCommit": "0abedd3b5eee4674fe4c51d71db65c7132a9a0e3",
   "branch": "agent/aayush/w0",
   "lastCheckpoint": "2026-09-06 CTX-01 first milestone: graph validation cases and mandatory context selection, 26 tests passing",
-  "nextAction": "Await coordinator review of coordination/reports/aayush/CTX-01-001; do not start W1/CTX-02 without a dispatch.",
+  "nextAction": "Branch agent/aayush/w0 pushed to origin (uploaded, not accepted). Await coordinator review of coordination/reports/aayush/CTX-01-001; do not start W1/CTX-02 without a dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }

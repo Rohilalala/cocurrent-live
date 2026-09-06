@@ -8,7 +8,7 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 ## Verified repository state (2026-09-06)
 - Base: `c525557a59b91c36652052776110afe033afdf37` = tag `launch-v0.2.1` (verified with `git rev-parse launch-v0.2.1^{commit}`).
 - Branch `agent/aayush/w0`, own laptop, worktree `cocurrent-aayush` created from the primary clone `cocurrent-live`. No other worktrees existed on this machine; nothing belonging to another agent was touched.
-- Implementation commit: see coordination/reports/aayush/CTX-01-001.json (`headCommit`). No push, no remote mutation, no PR.
+- Implementation commit: see coordination/reports/aayush/CTX-01-001.json (`headCommit`). Branch `agent/aayush/w0` is pushed to `origin` (Rohilalala/cocurrent-live) under the updated repository instruction; reuse this same branch for corrections. No PR, no push to main, no force-push.
 - Local-only, untracked and ignored: `.venv-planning/` (planning Python dependencies). Not shared with any other worktree.
 
 ## Verified facts about the toolchain
