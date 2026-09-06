@@ -177,3 +177,32 @@ Evidence: 71/71 tests; run-proof exit 0; both milestone 1 snapshot hashes unchan
 simulate_graph, validate_schemas exit 0; report validates against the real AgentReport schema;
 foundation-to-implementation-HEAD whitespace exit 0. `pnpm` and the coordinator diagnostics remain
 not_run, with reasons. No watcher, transport, SQLite, IPC or TypeScript work was started.
+
+## 2026-09-06 — CMP-01 milestone 2 accepted; holding for a shared-dependency dispatch
+
+Coordinator 2 independently reviewed CMP-01-04 and accepted the bounded recapture/recovery milestone at
+implementation `20e7c1f`, report/upload HEAD `d4618ba`. No source correction requested. Metadata-only
+checkpoint: no new implementation, no new numbered report, CMP-01-04 preserved as submitted.
+
+Worth recording precisely, because it is the kind of thing that rots into a false claim: the coordinator
+ran the original unmodified R1-R3 and R4 diagnostics and both pass. That is COORDINATOR evidence. My
+CMP-01-04 `not_run` entry for those scripts was honest when written and stays honest — I have still never
+run them, and the acceptance does not convert their result into mine. Same for my four mutation
+experiments, which remain agent-reported and were not independently rerun. Kept both provenances explicit
+in MEMORY rather than flattening everything into "verified".
+
+Both of my raised observations were ruled on. The sibling-ref correction is accepted, with a boundary I
+wrote down: within a single capture interval, `refs` is still asserted unchanged. It would have been easy
+to read the ruling as general permission to compare less, and it is not. The baseline symlink/gitlink
+ineligibility is accepted as an explicit limitation of fixed B plus current policy — conservative refusal
+stays, no new exclusion and no wire field, and no rescan will ever clear it. Coordinator 2 handed
+Coordinator 1 the baseline-compatibility proposal; that is not mine to implement.
+
+The next code step is blocked on a real prerequisite, not on my availability: the reviewed shared
+toolchain plus an exact adoption dispatch. Aditya's FND-01 first correction `e28398e` is accepted, but the
+newer shared-boundary implementation `6889480` needs F5-F8 corrections before any consumer adopts it, so I
+must not consume it. My worktree still has no workspace, which is why the pnpm/TypeScript `not_run`
+entries remain accurate rather than stale. Not importing that branch, not inventing a parallel toolchain,
+not creating a monitor or polling for it.
+
+Status moved to NEEDS_DISPATCH. Milestone 2 is accepted; the ticket is not.

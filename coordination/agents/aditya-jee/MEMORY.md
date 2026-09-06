@@ -182,12 +182,60 @@ force mode 100644 -> exit 1, 1 fail (exactly atomic replacement). Do this for ev
 - Isolated `TMPDIR="$(mktemp -d)"` is required: the proof writes a FIXED output basename
   (`$TMPDIR/cocurrent-cmp01-out`) that a concurrent sibling session would otherwise overwrite.
 
+## Milestone 2 ACCEPTED by Coordinator 2 (2026-09-06)
+Accepted at implementation `20e7c1f8d67e2b247e8db420c214d0dd0770302b`, report/upload HEAD
+`d4618bab2cbd47850105f53580576fc36423c0ed`. **No source correction requested for this slice.** Executor
+remains Aditya 3, successor to Aditya Jee; schema/report ID stays `aditya-jee`.
+
+Independent checks run BY THE COORDINATOR, not by me — provenance matters, do not restate these as my runs:
+- Full proof on Node 24.20.0: 71 tests pass, both snapshots validate, negative control fails as intended.
+- **Both original unmodified coordinator diagnostics pass: R1-R3 3/3 and the R4 unsupported-source refusal.**
+  My CMP-01-04 `not_run` entry for those scripts was honest and stays honest; their latest execution is
+  COORDINATOR evidence. I still have not run them and must not claim otherwise.
+- capture.mjs confirmed unchanged; report commits carry no companion source; emitted hashes match the prior
+  independent run (session.a `014bd3b7...`, session.b `daac3e32...`).
+- Planning structure, graph simulation, schemas, the real AgentReport with FormatChecker, and
+  foundation-to-report-HEAD whitespace all pass. GitHub HEAD matched my submission.
+- **My four mutation experiments remain AGENT-REPORTED, not independently rerun.** Never relabel their
+  provenance as coordinator-verified.
+
+Accepted scope, exactly: settled atomic replacement; complete explicit rescans after missed observations
+and after commits; restoration after unsupported input; baseline tree-mode refusal; preservation over
+capture intervals. NOT proven and not to be cited: watcher timing, real reconnect, sequence persistence,
+an INITIALIZED SUBMODULE CHECKOUT, branch-switch EVENT handling, TypeScript integration, IPC, SQLite,
+race-safe confinement. Full CMP-01 and production integration remain INCOMPLETE.
+The fixed-sequence fixture comparisons are DETERMINISM tests. Do not cite them as runtime retry behaviour.
+
+## Coordinator rulings on my two observations
+- **Sibling-ref correction ACCEPTED.** Deliberate commits update the shared common ref store, so across
+  deliberate edits compare the sibling's own HEAD, private index and files. **Within an individual capture
+  interval, keep asserting `refs` unchanged as well.** This authorizes nothing weaker anywhere else; do not
+  use it as precedent to relax a preservation assertion.
+- **Baseline symlink/gitlink ineligibility ACCEPTED as an explicit limitation** of fixed B plus current
+  policy. Keep the conservative refusal. A rescan can NEVER clear it. Only a deliberate approved epoch
+  transition to a representable baseline, an approved scope rule, or an approved omission/coverage contract
+  can. **No new exclusion and no wire field is authorized.** Coordinator 2 handed Coordinator 1 the proposal
+  to check baseline compatibility before promising eligible capture. I do NOT implement server or
+  configuration behaviour for this, and I do not wait on a rescan to clear it.
+
+## Blocking prerequisite for the next code step (verified, do not work around)
+The next code step needs the **reviewed shared toolchain/interfaces plus an exact adoption dispatch**.
+- Coordinator 1 retains acceptance of Aditya's FND-01 first correction `e28398ea3d88ab07be83a8b5ef6fd9f1a8c13f1b`.
+- Its NEWER shared-boundary implementation `6889480dd5de69900be2ccbac548587b5aa7ddea` was reviewed and needs
+  **F5-F8 corrections before consumer adoption**: coverage authority, failure clearing, stale context
+  projection, job/snapshot consistency. **Do NOT consume 6889480 as accepted.**
+- Branch-specific: my worktree still has no workspace, so my TypeScript/pnpm `not_run` entries stay accurate.
+- Do NOT silently import that branch, and do NOT invent a parallel manifest, SDK or toolchain.
+When an exact dependency dispatch arrives, inspect the ACTUAL source and follow its owned-path adoption and
+tests. Until then: no monitor, no polling.
+
 ## Next action
-Wait for Coordinator 2's review of CMP-01 milestone 2. Do NOT start CMP-02, a Chokidar watcher or any
-timing claim, SQLite, blob upload, IPC, native client work, a TypeScript migration, or integration
-baseline consumption before a new reviewed dispatch. Revision-3 omission/coverage and deletion-mode
-requests remain UNAPPROVED, so the conservative unsupported-source wire refusal stays. Aditya Jee needs a
-new coordinator dispatch before resuming edits here; ownership is sequential, not concurrent.
+Await an exact accepted-dependency adoption dispatch naming the reviewed shared toolchain/interfaces. Do NOT
+start CMP-02, Chokidar, cache/transport, IPC or the TypeScript port. No further tests against unchanged
+source are requested; the scoped proof is accepted. Revision-3 omission/coverage and deletion-mode requests
+remain PENDING and unapproved, so the conservative unsupported-source wire refusal stays exactly as is.
+I remain owner of the companion assignment while awaiting that bounded dispatch. Aditya Jee may not resume
+writes without a new dispatch; ownership is sequential, not concurrent.
 
 ## Milestone 2 upload verification (recorded after the report commit)
 - Foundation-to-final-report-HEAD whitespace: `git diff --check 460da9252808ad564384b509b48eef2218b08c5c 7bab06e2c066af4e737a116f2cba9f1ffc37d952` -> **exit 0**.
