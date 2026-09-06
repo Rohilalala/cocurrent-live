@@ -20,6 +20,8 @@ export { ACYCLIC_RELATIONS, NODE_KINDS, RELATION_RULES, RELATION_TYPES, SCHEMA_V
 export { parseProposal } from './shape.js';
 export type { ShapeResult } from './shape.js';
 export { buildContext, ContextInputError } from './approved.js';
+export { DEMO_TASK_IDS, resolveDemoContext } from './demo.js';
+export type { DemoResolution, DemoRefusalCode, DemoTaskId, ResolveDemoContextInput } from './demo.js';
 export { DEFAULT_BUDGET_BYTES, RENDERING_VERSION, selectContext } from './select.js';
 export { MAX_CANDIDATE_DISTANCE, pathsRelated, rankOptionalCandidates } from './optional.js';
 export type { OptionalCandidate } from './optional.js';
