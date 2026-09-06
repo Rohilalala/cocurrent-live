@@ -1,7 +1,6 @@
 # Mandatory end-to-end demonstration
 
 ## Scenario
-
 Use the small account-email fixture, one frontend task and one backend task, from an approved specification. No real customer credentials. One native session uses Claude Code and another Codex CLI, each in its own worktree; repeat on separate laptops. The remaining three sessions are a capacity extension, not a replacement for the two-client proof.
 
 1. Lead runs spec prepare and uses PM-CONVERT with the fixture PRD. Validate the resulting JSON, show its connected contract graph as text, review and approve its digest. Capture approved revision 1.
@@ -14,9 +13,7 @@ Use the small account-email fixture, one frontend task and one backend task, fro
 8. Demonstrate two simultaneous worktrees on the Aditya/Aditya Jee laptop with separate caches and bindings. Save in one; no event appears under the other's identity.
 
 ## What to record
-
 CLI/OS versions, fixture/base commit, approved graph/profile hashes, actual commands, event timestamps, candidate identities, coverage and resource measurements. Video is optional; bounded text evidence is required. Native allowance usage can be observed manually but no savings number is asserted without a comparison design.
 
 ## Honest failure handling
-
 If native hooks cannot deliver until a later prompt/tool boundary, show that latency explicitly. If approval cannot be made reliably human-confirmed under the installed policy, mark that client capability blocked. If the Windows host cannot meet target timings, report measured performance and next constraint. Never replace a failing live stage with a hardcoded success event or an already-passing recorded output.

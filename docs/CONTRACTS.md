@@ -1,35 +1,28 @@
 # Shared contracts and freeze policy
 
 ## Authoritative artifacts
-
 specs/requirements.schema.json defines proposed requirement graphs. specs/relations.json defines edge semantics. specs/commands.json defines operation names, strict arguments, role/effect and logical invocation. specs/protocol.schema.json defines common wire objects and request wrappers. specs/openapi.json exposes the internal HTTP transport. specs/protocol-responses.json indexes the strict per-operation response variants already supplied in protocol.schema.json. FND-01 generates implementation types and parity tests from these schemas; it does not invent alternative data shapes.
 
 Aditya owns all shared schemas/types/root manifests/migrations. Before W1, FND-01 must freeze exact typed response variants, database/IPC internal interfaces and error parity tests, with the other four owners reviewing fixtures. The planning package supplies semantic response requirements below. No production implementation may consume unvalidated generic `data: object`; every operation has a strict success/error response variant, discriminated by operation and ok. Any later change follows the contract-change skill and must update schema, examples, generated types, consumers and validation together.
 
 ## Common wire rules
-
 Protocol/schema version 0.2.0. JSON UTF-8, UTC RFC3339 dates, finite safe integers. Unknown fields rejected for requests. IDs are bounded ASCII identifiers, not display names. Paths are relative POSIX paths and must pass additional traversal/allowlist checks. SHA-256 uses lowercase hex. Canonical hashing uses recursively lexicographically sorted object keys, preserved array order and UTF-8 JSON without whitespace; prohibit non-integer numeric values in hashed inputs and test Unicode escaping parity across Python/JS. Arrays intended as sets are sorted by stable ID before hashing. Hash canonical request body for idempotency excluding transport auth.
 
 HTTP uses a per-device bearer credential over trusted private HTTPS. Project/session IDs in a body are untrusted selectors; server checks membership and session ownership. Bridge-local approval challenges are not passed as arbitrary model-editable tool args. Every mutation uses requestId; same requestId with different canonical content returns 409. Rate/size checks precede expensive parsing. OperationResult ok=true requires error=null; ok=false requires data={} and structured error. Server uses meaningful 400/401/403/409/429 status codes; clients also validate the envelope.
 
 ## Required response semantics
-
 Define/change/resume: authoritative intent revision, scope lease identity, conflicts array, ContextBundle and canStart. canStart must be false for unresolved ambiguity, stale spec, incomplete mandatory context or scope conflict. Context: current bundle and cursor; status: binding/lease/freshness, active task IDs, current candidate identity/state, findings, coverage and exclusions. Tasks list: bounded summaries and cursor; inspect: exact records and edges, missing IDs are errors. Spec validate: diagnostics with paths/codes and valid/approvable booleans; propose: immutable proposal ID/hash/baseRevision and diff; review: proposal/source hashes, added/changed/retired IDs, impacts, questions and assumptions; approve: new revision/approved digest/actor audit reference only after native confirmation. Reject: proposal ID/state/reason. Prepare: versioned schema/template/prompt references and current revision. Project configure: new epoch, configuration revision, exact profile digest and baseline after lead confirmation. Other project operations: binding and state; create/join credentials are returned through the secure local pairing boundary, never in model-visible text. Pause/handoff/finish: new session/task state and event cursor; doctor: redacted capability/state diagnostics.
 
 ## Internal module contracts to freeze
-
 ContextService.validateProposal(graph, previous, sourceManifest) -> diagnostics; buildContext(approvedGraph, intent, limits) -> ContextBundle; computeImpact(oldGraph,newGraph) -> affected IDs. SnapshotService.capture(binding, base, sequence) -> immutable manifest plus local blob references; no model interaction. AnalysisService.classify(candidateInputs, approvedGraph) -> typed findings. RunnerService.verify(candidate, profile) -> versioned result with actual attempt exits. Adapter operation gateway -> typed operation result, preserving server errors. Use dependency inversion through these narrow interfaces so packages/context and packages/analysis need no HTTP/DB imports.
 
 ## Events / IPC
-
 Server event identity is project+sequence; consumers persist last applied sequence transactionally with local cache changes. SSE is a delivery optimization; cursor replay is the correctness mechanism. Retention gap triggers authoritative resync. Local bridge/companion IPC uses a Unix domain socket and the same operation envelope with a local binding handshake, owner-only permissions, request deadlines and bounded messages. The bridge never owns a second independent approved-spec cache.
 
 ## Snapshot manifest identity
-
 The canonical hashing rules above apply to the snapshot manifest as follows, per docs/SNAPSHOTS.md and coordinator clarification 01: hash the whole manifest with only `manifestHash` omitted, so `sequence`, `epochId`, `baseCommit` and both revisions are inside the digest. Order `files` by path in Unicode code-point order using the shared `comparePaths`; the generic encoder never reorders arrays on a caller's behalf. `@cocurrent/contracts` exports the single implementation (`manifestHash`, `signManifest`, `verifyManifestHash`, `assertCanonicalManifest`) plus `SNAPSHOT_FIXTURE`, the shared vector carrying a complete manifest, its canonical text and expected digest, with a Python parity check. Every producer and consumer uses that fixture rather than a private re-derivation.
 
 ## Proposed internal boundaries (provisional)
-
 FND-01 milestone 2 publishes the "Internal module contracts to freeze" above as types plus pure runtime checks in `@cocurrent/contracts`, so the four consuming packages share one definition instead of maintaining local approximations. They are PROPOSALS pending owner review and are not frozen. Three separations carry the weight, because conflating either half of a pair yields a confident wrong answer rather than a compile error:
 
 - **Approved revision vs proposal baseRevision.** A proposal's `baseRevision` is an ancestor pointer to the approved revision it was authored against; it is neither that revision nor the revision approving it would create. `ApprovedSpecRef` carries the server-assigned `specRevision`, and `approvedRefProblems` rejects any value carrying `baseRevision`/`proposalId`. Unapproved content must never reach a context bundle (R11).
@@ -72,9 +65,7 @@ Participant containment is established from the failing candidate's **actual res
 Golden vectors live in `@cocurrent/contracts` `fixtures`. Their canonical text and digests are literals computed independently with Python and re-derived by a parity test; a fixture whose expected value came from the helper under test would only prove the helper agrees with itself. Consumers assert against those literals.
 
 ## HTTP status mapping
-
 `specs/openapi.json` records the mapping `apps/server/src/errors.ts` implements today: INVALID_INPUT 400, UNAUTHENTICATED 401, FORBIDDEN 403, NOT_FOUND 404, REVISION_CONFLICT/AMBIGUOUS_INTENT/SCOPE_CONFLICT/STALE_CONTEXT 409, RATE_LIMITED 429, INTERNAL 500, CAPABILITY_MISSING 501, SETUP_REQUIRED/OFFLINE 503, plus parser 400/413/415. Documenting a status does not imply the operation is implemented; every operation currently answers 501. Clients key off `error.code`, not the status. On a framework-level parser failure the operation discriminator is preserved from the trusted route while `requestId` is `"unknown"`, so a typed client can still parse the reply.
 
 ## Errors
-
 INVALID_INPUT: schema/graph/path issue with actionable diagnostics. UNAUTHENTICATED/FORBIDDEN: no blind retry. REVISION_CONFLICT/STALE_CONTEXT: refresh then user/agent re-resolves intent. AMBIGUOUS_INTENT/SCOPE_CONFLICT: surface choices, no auto-start. SETUP_REQUIRED/CAPABILITY_MISSING: exact missing profile/client prerequisite. RATE_LIMITED: bounded backoff; OFFLINE: stale local status and reconciliation. INTERNAL: redacted correlation ID, no source/secrets in error text.
