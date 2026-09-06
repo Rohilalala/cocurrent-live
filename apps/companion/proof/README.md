@@ -1,4 +1,4 @@
-# CMP-01 milestones 1 and 2: baseline-relative capture and repeat-capture recovery proof
+# CMP-01: baseline-relative capture, repeat-capture recovery and capture-interval consistency proof
 
 Scope classification: **LOCAL_CAPTURE_PROOF_ONLY**. Synthetic fixtures, offline, no server, no
 network, no native client. It is not product end-to-end evidence.
@@ -37,6 +37,15 @@ network, no native client. It is not product end-to-end evidence.
 | A committed baseline symlink (mode 120000) and a committed gitlink (mode 160000) are unsupported source, never deletions | `test/recapture.test.mjs` |
 | A capture that refuses an ancestor mutates nothing, and the next explicit scan recovers fully | `test/recapture.test.mjs` |
 | Every capture interval preserves HEAD, refs, private index bytes and saved files, refusing intervals included | `test/recapture.test.mjs` |
+| Every emitted hash, size and mode match the exact bytes that entry was read from | `test/consistency.test.mjs` |
+| A file changed during its OWN read is retried and then refused, never emitted with a hash matching nothing | `test/consistency.test.mjs` |
+| A single mid-read disturbance is absorbed by the retry and the emitted hash matches the settled bytes | `test/consistency.test.mjs` |
+| The reported mode comes from the descriptor the bytes came from, not the earlier `lstat` | `test/consistency.test.mjs` |
+| `manifestHash` covers the whole canonical body except `manifestHash`; `sessionId` and `sequence` are inside it | `test/consistency.test.mjs` |
+| Changing only `sequence`, `sessionId`, `projectId`, `epochId`, `specRevision` or `intentRevision` changes the hash | `test/consistency.test.mjs` |
+| Saved working-tree bytes are captured, never the index, even when staged and saved content differ | `test/consistency.test.mjs` |
+| An UNCHANGED binary or oversize file committed in B keeps every capture permanently ineligible | `test/consistency.test.mjs` |
+| A mid-scan change to a later path, a mid-scan delete, a mid-scan rename and a mid-scan chmod all behave as documented | `test/consistency.test.mjs` |
 
 ## Three skip classes, deliberately not interchangeable
 
@@ -59,6 +68,29 @@ verification coverage. `buildSnapshot` throws `overlay_ineligible` for the latte
 emitting a snapshot, and adds no unapproved wire field, encodes no omission as a deletion and never
 touches the sequence.
 
+## The manifest describes an interval, not an instant
+
+The working set is enumerated ONCE (`git ls-files`), then each candidate is visited in turn. A capture
+therefore spans an interval, and `docs/SNAPSHOTS.md` already frames the result as "a best-effort stable
+saved snapshot, not an OS-wide atomic transaction". What that means concretely, each case pinned by
+`test/consistency.test.mjs`:
+
+| Guarantee | Holds? |
+|---|---|
+| An entry's `sha256`/`size`/`mode` match the bytes read through one descriptor | **yes** |
+| A file changing during its own read is refused rather than emitted with a wrong hash | **yes** (retried up to 3 times first) |
+| All entries in one manifest come from a single filesystem instant | **no** |
+| A path created after enumeration appears in that scan | **no** — invisible until the next scan |
+| A mid-scan rename appears as delete + upsert | **no** — it reads as a bare deletion in that scan |
+| A file deleted mid-scan and recreated afterwards is reported as present | **no** — that manifest says deleted |
+
+None of this is a defect: it is what a non-atomic scanner can promise, and an explicit rescan resolves
+every case above. It is written down so no consumer reads `files` as a single-instant view of the worktree.
+
+One divergence from the approved design worth naming: `docs/SNAPSHOTS.md` says to **reschedule** after
+concurrent edits. This proof retries the affected file and then refuses. Rescheduling belongs to the future
+watcher/adapter and is not implemented here.
+
 ## Known remaining race
 
 Reads use `openSync(..., O_RDONLY | O_NOFOLLOW)` and take their bytes from the descriptor that `fstat`
@@ -75,6 +107,10 @@ sequence/idempotency on the wire, durable reconnect cursors, the SQLite local ca
 handshake, native client hooks, and any product end-to-end behaviour. Those remain open CMP-01/CMP-02
 work.
 
+The consistency audit adds no runtime guarantee: it demonstrates and pins existing behaviour. It is not
+evidence of watcher scheduling, rescheduling after concurrent edits, wire sequence enforcement or an
+initialized submodule checkout.
+
 Milestone 2 covers recovery by an **explicit full scan only**. There is no watcher in this harness, so
 its "missed observations" case works by simply not calling capture at all — a strictly stronger gap than
 a dropped event, but evidence about the full scan, not about event delivery. It is not a Chokidar timing
@@ -83,6 +119,75 @@ atomic-replacement case proves the settled state after a rename is captured corr
 concurrent capture racing a non-atomic writer. The committed gitlink is written with
 `update-index --cacheinfo`, so it is evidence about the tree mode, not about a checked-out submodule.
 A JS proof passing is not a TypeScript typecheck.
+
+## Adoption notes for the future shared adapter
+
+**Status of the shared baseline.** There is still no accepted consumer-baseline dispatch. Shared
+coverage/status work has moved on well past this proof's historical `6889480` note — coordinator decisions
+since then reference newer revisions and add requirements (authoritative-coverage semantics, per-failure
+clearance, runtime termination records, graph content identity). Treat that as *proposed/current peer work,
+not accepted integration*, cite an exact SHA for any read-only peer inspection, and do not adopt anything
+here until a dispatch names the accepted source baseline and file ownership.
+
+**Exports and shapes this proof actually offers** (`lib/capture.mjs`):
+
+| Export | Shape |
+|---|---|
+| `captureOverlay({ root, baseCommit, limits? })` | `{ baseCommit, files[], excluded[], unsupported[], refusals[], limitations[], overlayBytes, complete, eligible }` |
+| `buildSnapshot({ projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay })` | wire `Snapshot`, or throws `overlay_ineligible` |
+| `canonicalJson(value)` / `compareCodePoints(a, b)` / `sha256Hex(buffer)` | canonicalization primitives |
+| `isSafeRepoPath(p)` | repo-relative POSIX path validation |
+| `DEFAULT_LIMITS`, `EXCLUDED_REASONS`, `UNSUPPORTED_REASONS`, `REFUSAL_REASONS`, `LIMITATION_REASONS` | policy tables |
+| errors | `BaselineMismatchError` (`baseline_mismatch`), `OverlayCapError` (`overlay_cap_exceeded`), `IneligibleOverlayError` (`overlay_ineligible`, carrying `unsupported[]` and `refusals[]`) |
+
+`files[]` entries are `{ path, operation: 'upsert'|'delete', sha256: hex|null, size, mode: '100644'|'100755' }`.
+`excluded`/`unsupported`/`refusals` entries are `{ path, reason }`. Assert on `error.code`, never class
+identity: a named import of a newer export breaks when a regression is replayed against an older revision.
+
+**Local versus server authority.** Everything above is a LOCAL observation.
+
+| Concern | Authority |
+|---|---|
+| What the worktree currently holds relative to B | local capture (this proof) |
+| Whether an overlay may become a wire Snapshot | local, conservative: `eligible` |
+| Sequence monotonicity, duplicate idempotence, same-sequence conflict | **server** (`docs/SNAPSHOTS.md`) |
+| Blob upload completion before snapshot acceptance | **server** |
+| Epoch selection and transition | **lead/coordinator**, never inferred locally |
+| Coverage, candidate eligibility, failure clearance | **server/analysis**, never this manifest |
+
+This proof persists nothing. Reserving and persisting snapshot identity *before* send remains a recorded
+requirement with no implementation and no test.
+
+**Executable case matrix** an adapter can lift directly, all already runnable here:
+
+| Case | Fixture / barrier |
+|---|---|
+| committed descendant edit, staged, unstaged, untracked, deletion, mode-only | `applyWorktreeACases` |
+| unsupported leaf: binary, oversize, symlink | `applyWorktreeACases`, `test/eligibility.test.mjs` |
+| unsupported baseline tree modes: committed symlink, committed gitlink | `createFixture({ baselineExtras: true })` |
+| unsupported baseline CONTENT: unchanged binary, unchanged oversize | `createFixture({ baselineBlobs: true })` |
+| refused ancestor: symlinked, dangling, `EIO`, `EACCES` | `test/safety.test.mjs` |
+| change during a file's own read | `onReadOf(...)` in `test/consistency.test.mjs` |
+| change to a later path mid-scan; mid-scan delete, rename, chmod | `onOpenOf(...)` in `test/consistency.test.mjs` |
+| non-BMP path ordering (U+FFFD before U+1F600) | `applyUnicodeOrderingCase` |
+| two worktrees of one clone, isolated bindings | `createFixture` worktrees `a` and `b` |
+
+**Toolchain the adapter must target**, per the coordinator's analysis-evidence decision: Node 24.20.0 and
+pnpm 10.11.0 pinned, Vitest for adopted workspace unit tests, real child-process execution on
+`process.execPath` rather than a mocked runner. This proof runs on `node --test` with zero dependencies
+precisely because none of that exists in this worktree yet.
+
+**What later real watcher tests must prove** — none of it is implemented or claimed here:
+
+- *Save coalescing*: a burst of writes to one file, and an editor's write-temp-then-rename, produce one
+  settled capture rather than one per event, within the 300ms quiet period and 2s maximum delay.
+- *Dirty tracking and rescan after missed events*: a dropped or never-delivered event still converges,
+  via startup/reconnect reconciliation, every HEAD or branch transition, and the 30-second sweep. The
+  full-scan half of this is already proven in `test/recapture.test.mjs`; the *scheduling* half is not.
+- *Session binding*: events are attributed to the correct worktree binding, and a second worktree of the
+  same clone never adopts the first's events or local state.
+- *Actual delivery*: a snapshot reaching the server, with identity reserved and persisted before send, and
+  the server's sequence rules exercised against a real endpoint rather than asserted locally.
 
 ## Why plain `.mjs` and not TypeScript
 
@@ -101,7 +206,8 @@ apps/companion/proof/run-proof.sh
 Recorded environment for the milestone 2 run: node v24.20.0, git 2.50.1 (Apple Git-155), Python 3.14.7
 with jsonschema 4.26.0 from `requirements-planning.txt` in this worktree's `.venv-planning`. The
 milestone 1 run was recorded on node v26.3.0; milestone 2 re-ran the whole suite on v24.20.0 before
-adding anything, because an inherited green result is not evidence on a different interpreter.
+adding anything, because an inherited green result is not evidence on a different interpreter. The
+consistency audit ran on the same v24.20.0.
 
 Set an isolated `TMPDIR` before running, so concurrent sessions cannot overwrite each other's fixed
 snapshot output basename:

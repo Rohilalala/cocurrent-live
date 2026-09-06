@@ -27,6 +27,22 @@
 //   eligible = a wire Snapshot can carry this capture's full meaning.
 // A binary source file is complete-but-ineligible. Never read `complete` as
 // evidence of verification coverage.
+//
+// NOT AN ATOMIC FILESYSTEM SNAPSHOT. The working set is enumerated ONCE, then
+// each path is visited in turn, so a capture spans an interval rather than an
+// instant. Per ENTRY the guarantee is exact: the hash, size and mode describe
+// the bytes read through one descriptor, and a file that changes during its own
+// read is retried and then refused rather than emitted. ACROSS entries there is
+// no such guarantee: a file saved after an earlier path was read is captured in
+// its newer state next to the earlier path's older state, a path created after
+// enumeration is invisible until the next scan, and a rename mid-scan reads as
+// a bare deletion. docs/SNAPSHOTS.md already frames this as "a best-effort
+// stable saved snapshot, not an OS-wide atomic transaction"; it is restated
+// here so no consumer of `files` mistakes the manifest for a single-instant
+// view of the worktree. See test/consistency.test.mjs, which pins each case.
+// Note also that the approved design says to RESCHEDULE after concurrent edits;
+// this proof only retries the affected file and then refuses. Rescheduling
+// belongs to the future watcher/adapter, and is not implemented here.
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
@@ -497,7 +513,15 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS }) {
 
 /**
  * Build the wire Snapshot for specs/protocol.schema.json#/$defs/Snapshot.
- * manifestHash is the SHA-256 of the canonical snapshot with manifestHash removed.
+ * manifestHash is the SHA-256 of the canonical snapshot with manifestHash
+ * removed; every other field, `sessionId` and `sequence` included, is inside
+ * the hashed body. Sequence ORDERING rules (monotonic per session, duplicate
+ * idempotence, conflict on the same sequence with different content) are server
+ * authority in docs/SNAPSHOTS.md; nothing here persists or enforces them.
+ *
+ * The emitted object describes the capture INTERVAL, not one filesystem
+ * instant. See the module header: it must not be presented as an atomic
+ * filesystem snapshot.
  *
  * Refuses an ineligible overlay outright. That covers two cases: a capture that
  * could not determine the saved state, AND a capture that omitted relevant

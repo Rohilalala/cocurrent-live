@@ -65,9 +65,24 @@ export const BASELINE_SYMLINK_PATH = 'src/base-link.ts';
 export const BASELINE_GITLINK_PATH = 'vendor/mod';
 
 /**
+ * Baseline paths that exist only in the `baselineBlobs` variant: ORDINARY
+ * committed files that this pilot cannot represent because of their CONTENT
+ * rather than their tree mode. They are recorded in B and never touched, so
+ * every capture reports them as unsupported even though nothing changed.
+ */
+export const BASELINE_BINARY_PATH = 'assets/logo.bin';
+export const BASELINE_OVERSIZE_PATH = 'assets/huge.txt';
+
+/**
  * Create a primary clone at B with two linked worktrees.
  *
- * @param {{baselineExtras?: boolean}} [options] Set `baselineExtras: true` to
+ * @param {{baselineExtras?: boolean, baselineBlobs?: boolean}} [options] Set
+ *   `baselineBlobs: true` to commit an unchanged binary file and an unchanged
+ *   oversize file into B. Opt-in for the same reason as `baselineExtras`: they
+ *   make every capture of that fixture ineligible. They exist to show that
+ *   baseline-unrepresentable source is WIDER than symlink and gitlink tree
+ *   modes and includes ordinary blobs whose content the pilot refuses.
+ *   Set `baselineExtras: true` to
  *   record a committed symlink (tree mode 120000) and a committed gitlink (tree
  *   mode 160000) in B. Opt-in, because both are relevant-but-unsupported source
  *   that makes EVERY capture of the worktree ineligible by design, which would
@@ -78,7 +93,7 @@ export const BASELINE_GITLINK_PATH = 'vendor/mod';
  *   checked-out submodule, and is only evidence about the tree mode.
  * @returns {{scratch:string, primary:string, baseCommit:string, worktrees:{a:string,b:string}}}
  */
-export function createFixture({ baselineExtras = false } = {}) {
+export function createFixture({ baselineExtras = false, baselineBlobs = false } = {}) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'cocurrent-cmp01-'));
   const primary = path.join(scratch, 'primary');
   mkdirSync(primary);
@@ -87,6 +102,10 @@ export function createFixture({ baselineExtras = false } = {}) {
   git(primary, ['config', 'user.email', 'fixture@example.invalid']);
   for (const [relPath, contents] of Object.entries(BASELINE_FILES)) {
     write(primary, relPath, contents, { executable: false });
+  }
+  if (baselineBlobs) {
+    write(primary, BASELINE_BINARY_PATH, Buffer.from([0x89, 0x50, 0x00, 0x4e, 0x47, 0x00]));
+    write(primary, BASELINE_OVERSIZE_PATH, 'x'.repeat(2 * 1024 * 1024));
   }
   git(primary, ['add', '-A']);
   git(primary, ['commit', '-q', '-m', 'Synthetic baseline B']);

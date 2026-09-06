@@ -1,7 +1,7 @@
 # Purpose
 Isolated local proof harness for CMP-01 capture behaviour. It exercises baseline-relative overlay
-capture, repeat-capture recovery and participant-state preservation on synthetic fixtures. It is NOT
-the production companion.
+capture, repeat-capture recovery, capture-interval consistency and participant-state preservation on
+synthetic fixtures. It is NOT the production companion.
 
 # Ownership
 Aditya 3, successor to Aditya Jee, operating the existing `aditya-jee` assignment. The machine-readable
@@ -10,7 +10,7 @@ enumerates it. Read the root AGENTS.md, docs/SNAPSHOTS.md and docs/REPOSITORY-MA
 
 # Run / test
 From repository root:
-`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs apps/companion/proof/test/recapture.test.mjs`
+`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs apps/companion/proof/test/recapture.test.mjs apps/companion/proof/test/consistency.test.mjs`
 `.venv-planning/bin/python apps/companion/proof/validate_snapshot.py "$TMPDIR/cocurrent-cmp01-out"/session.a.snapshot.json "$TMPDIR/cocurrent-cmp01-out"/session.b.snapshot.json`
 Both together: `apps/companion/proof/run-proof.sh`
 The tests must run before the validator; the tests emit the snapshots the validator reads.
@@ -44,6 +44,21 @@ worktree's branch tip legitimately moves there when the other worktree commits. 
 HEAD, private index digest and files (`assertSiblingUnaffected` in test/recapture.test.mjs), never by `refs`.
 test/recapture.test.mjs proves EXPLICIT full-scan recovery only. It contains no watcher, so it is not
 evidence about Chokidar timing, a 30-second reconciliation window, a real reconnect or a durable cursor.
+A manifest is NOT an atomic filesystem snapshot. The working set is enumerated once and paths are then
+visited one at a time, so the manifest describes an INTERVAL. Per entry the hash/size/mode match the bytes
+read through one descriptor and a file changing during its own read is refused; ACROSS entries a later
+path can be captured in a newer state than an earlier one, a path created after enumeration is invisible
+until the next scan, and a mid-scan rename reads as a bare deletion. test/consistency.test.mjs pins all of
+these; never describe the manifest as a single-instant view.
+The approved design says to RESCHEDULE after concurrent edits; this proof only retries the affected file
+and then refuses. Rescheduling is future watcher/adapter work and is NOT implemented here.
+`createFixture({ baselineBlobs: true })` commits an UNCHANGED binary and an UNCHANGED oversize file into B.
+Baseline-unrepresentable source is wider than the symlink/gitlink tree modes: any committed blob whose
+CONTENT the pilot refuses makes every capture of that project permanently ineligible under fixed B.
+Sequence ORDERING (monotonic, duplicate idempotence, same-sequence conflict) is SERVER authority. This
+proof only shows that `sequence` participates in manifest identity; it persists and enforces nothing.
+Barriers in test/consistency.test.mjs fire on a named path's `openSync`/`readSync` via lib/faults.mjs.
+Deterministic by construction — never add wall-clock sleeps to force an ordering.
 
 # Last updated
 2026-09-06
