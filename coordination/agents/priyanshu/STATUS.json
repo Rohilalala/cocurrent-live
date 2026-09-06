@@ -6,8 +6,10 @@
   "headCommit": "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
   "branch": "agent/priyanshu/w0",
   "lastCheckpoint": "2026-09-06",
-  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-1; do not start ANA-02 without a dispatch.",
+  "nextAction": "Branch agent/priyanshu/w0 is pushed for coordinator review; upload is not acceptance. Do not start ANA-02 without a dispatch.",
   "uncommittedPaths": [],
   "blockers": [],
-  "milestone": "First milestone only: typed findings plus a positive/negative contract fixture. TypeScript compiler analysis, trusted-harness tampering cases and integrated runner/server evidence remain open."
+  "milestone": "First milestone only: typed findings plus a positive/negative contract fixture. TypeScript compiler analysis, trusted-harness tampering cases and integrated runner/server evidence remain open.",
+  "pushedBranchSha": "7060a5f0d2fa20d8570be6c77cbb43a3a66696d6",
+  "remote": "https://github.com/Rohilalala/cocurrent-live.git"
 }

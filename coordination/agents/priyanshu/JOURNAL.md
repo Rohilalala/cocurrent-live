@@ -10,3 +10,4 @@ Append dated checkpoints with ticket, source commit, actual evidence, decisions 
 - Defect found by the tests and fixed: the initial path-safety regex never matched a backslash, so `apps\win` was accepted. Replaced with an explicit character-code scan.
 - Not proven: no TypeScript compiler analysis, no trusted-harness tampering case, no container or integrated runner/server run. The fixture check runs in process and is not product end-to-end evidence.
 - Next: hand the coordinator the readable/JSON report and a Git bundle of the branch; wait for review before ANA-02.
+- Push authorized and performed 2026-09-06: `agent/priyanshu/w0` -> origin, remote SHA `7060a5f0d2fa20d8570be6c77cbb43a3a66696d6` verified equal to local HEAD; `main` untouched. Upload enables review, not acceptance.
