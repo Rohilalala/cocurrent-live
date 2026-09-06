@@ -89,3 +89,53 @@ diagnostic exit 1 before and 0 after; validate_pack, simulate_graph, validate_sc
 
 Next: wait for coordinator acceptance and a new dispatch. Do not start RUN-02 or W1, do not import
 Aditya's FND-01 bootstrap, do not advance the shared baseline.
+
+## 2026-09-06 — RUN-01 milestone 1 correction FIX-02 (A4) — READY_FOR_REVIEW (milestone only)
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Continued from
+reviewed implementation `5fb5a7e` (A1-A3 ACCEPTED in tested proof scope) and report HEAD `4ede1e3`,
+both verified with `git --no-optional-locks status --short` before editing: clean tree, expected HEAD.
+A4 implementation commit `02393e3f79723653689377e88a5af46c8cbef388`; a report-only commit follows.
+
+Coordinator 2 now owns my review; Coordinator 1 keeps shared contracts through Aditya.
+
+A4: admission ordered manifest paths with JavaScript's `<=`, which compares UTF-16 code units, while
+the rule is Unicode code point. Confirmed the disagreement independently before touching code —
+`src/U+FFFD.ts` sorts before `src/U+1F600.ts` by code point and by Python, and after it by code unit,
+because the astral character is a surrogate pair. So the reviewed code rejected the valid companion
+order and accepted the reversed, correctly re-hashed one.
+
+Fixed by comparing UTF-8 bytes, whose order is exactly code-point order and which are the same bytes
+already written into the index record, so ordering and encoding cannot drift apart. Marked provisional
+pending the approved shared comparator; nothing was copied from the companion and no shared package
+was added.
+
+Judgement worth keeping: an invalid manifest is REFUSED, not quietly re-sorted. `manifestHash` covers
+the files array as submitted, so sorting it during admission would silently change the identity the
+participant sent — the convenient fix would have been the wrong one, and there is now a test asserting
+the submitted array survives the refusal untouched.
+
+Audited every path comparison on the boundary rather than patching only the reported line: the capture
+helper and its enumeration sorts and the reported conflict paths were changed too, while `assemble`'s
+session ordering was deliberately left alone with the reason recorded inline (session IDs are bounded
+ASCII). Deliberately did not turn this into a generic protocol refactor.
+
+Found one extra defect on the same boundary: unpaired surrogates have no UTF-8 encoding, so
+`Buffer.from` replaces them with U+FFFD, silently renaming the file exactly as the A2 quoting defect
+did and collapsing two distinct paths onto one sort key. `validatePath` now refuses them.
+
+Evidence: 80/80 tests; parity 39 compared, 38 agreements, disclosed trailing-newline divergence
+preserved and NOT edited to manufacture equality; FIX-01 coordinator diagnostic still 6/6 unmodified;
+validate_pack, simulate_graph, validate_schemas and `git diff --check c525557..HEAD` all exit 0;
+RUN-01-03.json valid against the real AgentReport schema. Replay against `5fb5a7e`: 63 pass, 7 fail,
+of which only 4 are genuine A4 reproductions — 2 are message wording and 1 is the missing export, and
+I said so rather than inflating the count. pnpm/TypeScript, Docker, image, resource, cancellation and
+end-to-end all stay `not_run`.
+
+Upload: push is now authorized for my own branch. `origin` verified as
+`https://github.com/Rohilalala/cocurrent-live.git` before any push. The RUN-01-02 checkpoint `4ede1e3`
+was absent from the remote, so it was uploaded first, then the A4 implementation, then the reports.
+No force push, no main push, no history rewrite, no cross-agent merge.
+
+Next: wait for Coordinator 2. Next proposed bounded milestone is the linked-worktree baseline source
+plus the rename/rename and directory-versus-file assembly cases.

@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-01 first milestone CORRECTION FIX-01 complete, READY_FOR_REVIEW, awaiting coordinator acceptance. Do not start RUN-02 or W1.
+Status: RUN-01 first milestone CORRECTION FIX-02 (A4) complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A3 ACCEPTED in tested proof scope. Do not start RUN-02 or W1.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -8,9 +8,16 @@ Status: RUN-01 first milestone CORRECTION FIX-01 complete, READY_FOR_REVIEW, awa
 - `99edfac9c0dac1226394f2c559a90e112e74100b` — milestone gate checkpoint (disjoint, same-line, preservation).
 - `bc6537757640c2e5a9e2515c32de01d952dcb8b8` — REVIEWED implementation (found FIX by the coordinator).
 - `69f8de447350c180d101342c374f7862145f9492` — first report commit / FIX-01 continuation point.
-- `5fb5a7ecb7f8598f450dd302c09fda3cf79a6194` — CORRECTION implementation HEAD (A1/A2/A3). Tested.
+- `5fb5a7ecb7f8598f450dd302c09fda3cf79a6194` — FIX-01 implementation (A1/A2/A3). ACCEPTED in tested proof scope.
+- `4ede1e39a12ddbec992c597e7ccf88723af08f1b` — FIX-01 report commit / FIX-02 continuation point.
+- `02393e3f79723653689377e88a5af46c8cbef388` — FIX-02 implementation HEAD (A4). Tested.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
-- Nothing pushed, no remote created. `.venv-planning/` exists locally and is gitignored.
+- PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
+  after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
+  `git remote get-url origin` before pushing. Never force-push, push main, merge another agent's
+  branch or rewrite history. Confirm `git ls-remote origin refs/heads/agent/aditya-2/w0` equals local
+  HEAD before claiming upload. `.venv-planning/` is local and gitignored.
+- Coordinator 2 now owns my review; Coordinator 1 retains shared contracts through Aditya.
 
 ## Ownership
 `apps/runner/**`, `coordination/agents/aditya-2/**`, `coordination/reports/aditya-2/**`. Nothing else.
@@ -95,9 +102,48 @@ failed all six expectations, then passed 6/6 after. Diagnostic script never edit
 - Own signature change: `readAssembled` now raises typed `path_absent` instead of surfacing a raw git
   exit. One owned assertion in assembly.test.mjs was adapted, with an inline comment. Documented.
 
+## FIX-02 correction A4 (verified 2026-09-06)
+Coordinator reproduced A4 against Aditya Jee's accepted companion output at `da290c04`.
+- DEFECT: `file.path <= previous` compares UTF-16 CODE UNITS. Manifest rule is Unicode CODE POINT.
+  They disagree when a BMP char above U+D7FF meets an astral one, because astral = surrogate pair.
+  `src/\uFFFD.ts` (65533) vs `src/\u{1F600}.ts` (128512): code point says FFFD first; JS `<` says
+  FFFD LAST because 0xFFFD > 0xD83D. So valid companion order was REJECTED and reversed+rehashed
+  order was ACCEPTED. Confirmed independently before changing anything.
+- FIX: `comparePathsByCodePoint` = `Buffer.compare(Buffer.from(a,'utf8'), Buffer.from(b,'utf8'))`.
+  UTF-8 byte order IS code-point order and matches Python. Same bytes already written into the index
+  record, so ordering and encoding cannot drift. Exported, labelled PROVISIONAL.
+- Invalid manifest is REFUSED, never silently sorted: `manifestHash` covers `files` AS SENT, so
+  reordering during admission would change the identity the participant submitted. Asserted.
+- Duplicate path now has its own reason. Schema `uniqueItems` only catches WHOLLY IDENTICAL entries;
+  same path + different content is schema-valid and needs the semantic check.
+- EXTRA defect found same boundary: `validatePath` now refuses UNPAIRED SURROGATES.
+  `Buffer.from('\uD800','utf8')` = `ef bf bd` (U+FFFD) -> silent rename + two paths collapse to one
+  sort key. Same class as the A2 quoting defect.
+
+## Sorting audit (A4) — do not redo blindly
+CHANGED to code-point: `validateSnapshot` ordering; `fixtures.mjs` `files.sort` + `walk` + both
+enumeration sorts (a helper emitting UTF-16 order manufactures manifests the runner must reject);
+`parseMergeTree` reported conflict paths.
+DELIBERATELY UNCHANGED, reason recorded inline: `assemble` session ordering — session IDs are bounded
+ASCII per docs/CONTRACTS.md, so both orders coincide. Also unchanged: `candidateIdentity` hash sort,
+`canonicalJson` key sort, `schema.mjs` identity key — all ASCII.
+
+## Hard-won facts from FIX-02
+- Node `Buffer.compare` on UTF-8 is the cheapest correct code-point comparator. Do NOT use
+  `localeCompare` (locale-dependent) or bare `<` (UTF-16).
+- Cross-revision regressions must NOT named-import a new export: linking fails and the whole file
+  reports as one failed test. Use `import * as ns` + `typeof ns.fn === 'function'`. Learned twice now.
+- Always add a "fixture actually discriminates the two rules" guard test, or an ordering suite can
+  silently go vacuous if someone edits the fixture.
+- Old-SHA replay classification matters: of 7 failures, only 4 were genuine A4 reproductions; 2 were
+  message-wording differences where behaviour was already correct, 1 was the missing export. Do not
+  inflate the count.
+
 ## Next action
-Wait for coordinator acceptance of FIX-01 and Aditya's J1-J5 decision. `baseline_mismatch` is now
-covered (8 A1 regressions), so the remaining independent work with no shared dependency is:
-linked-worktree (`.git` as a FILE) baseline source, and rename/rename plus directory-vs-file assembly
-cases. Do not start RUN-02 Docker work, do not import Aditya's FND-01 bootstrap, and do not advance
-the shared baseline before a new dispatch.
+Wait for Coordinator 2 review of FIX-02, and Aditya/Coordinator 1 on J1-J5 plus the two NEW A4
+contract requests (code-point comparator golden fixture; unpaired-surrogate refusal at the shared path
+boundary). Remaining independent work with no shared dependency, proposed as the next bounded
+milestone: linked-worktree (`.git` as a FILE) baseline source, and rename/rename plus
+directory-vs-file assembly cases. Do not start RUN-02, Docker, scheduler, cancellation, findings
+classification, TypeScript migration or another wave; do not import Aditya's FND-01 bootstrap; do not
+advance the shared baseline before a new dispatch.

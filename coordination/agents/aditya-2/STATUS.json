@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "5fb5a7ecb7f8598f450dd302c09fda3cf79a6194",
+  "headCommit": "02393e3f79723653689377e88a5af46c8cbef388",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 RUN-01 milestone 1 correction FIX-01 complete: A1 pinned-baseline admission, A2 NUL index-info path bytes, A3 real Snapshot schema enforcement. 71/71 tests, schema parity 39 fixtures, coordinator diagnostic 6/6 exit 0.",
-  "nextAction": "Wait for coordinator acceptance and a new bounded dispatch. Do not start RUN-02 or W1, do not import Aditya's FND-01 bootstrap, and do not advance the shared baseline.",
+  "lastCheckpoint": "2026-09-06 RUN-01 milestone 1 correction FIX-02 complete: A4 Unicode code-point manifest path order, refusal without silent sorting, semantic duplicate-path reason, unpaired-surrogate refusal, full sorting audit. 80/80 tests, schema parity 39 fixtures 38 agreements, FIX-01 diagnostic still 6/6. A1-A3 accepted in tested proof scope. Pushed to origin agent/aditya-2/w0.",
+  "nextAction": "Wait for Coordinator 2 review. Do not start RUN-02, Docker, scheduler, cancellation, findings classification, TypeScript migration or another wave. Next proposed bounded milestone: linked-worktree baseline source plus rename/rename and directory-versus-file assembly cases.",
   "uncommittedPaths": [],
   "blockers": []
 }

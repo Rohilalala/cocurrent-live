@@ -1,0 +1,120 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "ticket": "RUN-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "02393e3f79723653689377e88a5af46c8cbef388",
+  "branch": "agent/aditya-2/w0",
+  "summary": "Correction dispatch FIX-02 on RUN-01 milestone 1, continued from reviewed implementation 5fb5a7ecb7f8598f450dd302c09fda3cf79a6194 and report HEAD 4ede1e39a12ddbec992c597e7ccf88723af08f1b; baseCommit stays the original foundation. Branch, HEAD, clean status, worktrees and remotes were inspected with optional Git index refresh disabled before editing; origin already resolved to https://github.com/Rohilalala/cocurrent-live.git exactly so no remote was added, and no worktree was reset, rebased, relocated or duplicated. A1, A2 and A3 are accepted in tested proof scope and every one of their regressions is preserved and still passing, with the FIX-01 coordinator diagnostic still passing 6/6 unmodified. A4: admission compared manifest paths with JavaScript's <=, which orders strings by UTF-16 code unit, while the manifest rule is Unicode code point as produced by Python, the shared comparator and the companion's accepted correction; the two disagree whenever a BMP character above U+D7FF meets an astral one because the astral character is stored as a surrogate pair, so the reviewed code rejected the valid order src/U+FFFD.ts then src/U+1F600.ts and accepted the reversed, correctly re-hashed order. This was confirmed independently here before any change. comparePathsByCodePoint now compares UTF-8 bytes, whose order is exactly code-point order and which are the same bytes already written into the index record, so ordering and encoding cannot drift apart; it is exported and labelled provisional pending the approved shared comparator, no shared package was added and no companion source was copied. An invalid manifest is refused rather than silently sorted, because manifestHash covers the files array as submitted and reordering it during admission would change the identity the participant sent; a test asserts the submitted array is unchanged after refusal. Duplicate paths report their own reason, which matters because the schema's uniqueItems only catches wholly identical entries while two entries sharing a path with different content are schema-valid. Every path comparison on this boundary was audited: the capture helper and its enumeration sorts and reported merge-conflict paths now use the same rule, while assemble's session ordering is deliberately unchanged with the reason recorded inline because session IDs are bounded ASCII where both orders coincide. One further defect on the same boundary was found and fixed: validatePath now refuses unpaired surrogates, since Buffer.from turns them into U+FFFD and would both rename the file and collapse two distinct declared paths onto one sort key. Nine A4 regressions were added, including a guard asserting the fixture genuinely discriminates the two orderings so the rest cannot be vacuous. Not broadened into a generic protocol refactor.",
+  "changedPaths": [
+    "apps/runner/proof/AGENTS.md",
+    "apps/runner/proof/admission.test.mjs",
+    "apps/runner/proof/assembly.mjs",
+    "apps/runner/proof/fixtures.mjs"
+  ],
+  "tests": [
+    {
+      "command": "apps/runner/proof/run-proof.sh .venv-planning/bin/python",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tests 80, pass 80, fail 0, then the schema parity gate with 39 fixtures compared, 38 agreements and allPassed true. The 71 previously accepted tests are preserved plus 9 new A4 regressions: a guard asserting the fixture genuinely discriminates UTF-16 from code-point order; the correctly ordered two-file Unicode snapshot admitted through real writeSnapshotCommit and assemble with exact paths and bytes read back; the reversed re-hashed snapshot refused before any private write, with the store's full loose-object set and index-file set asserted unchanged and the index file asserted never created; refusal without mutating the submitted files array; a duplicate path with differing content refused on its own reason; wholly identical duplicates still caught by the schema first; ordinary ASCII order unaffected in both directions; the exported comparator checked against an independent code-point reference and shown to differ from JavaScript's default sort; and unpaired-surrogate refusal with a correctly paired astral path still accepted."
+    },
+    {
+      "command": "node --test apps/runner/proof/admission.test.mjs  # against reviewed SHA 5fb5a7e via git archive into a temp dir, new test file only",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "Intentional reproduction: 63 pass, 7 fail. Four are genuine A4 defect reproductions: the valid code-point order was rejected, the reversed order was accepted with no exception, validateSnapshot accepted the invalid order, and the unpaired surrogate was accepted. Two are message-specificity only, since the reviewed code does refuse a duplicate path and a reversed ASCII pair but with its old wording, so correct behaviour already existed there and is not claimed as a finding. One is API shape, because the reviewed SHA has no comparePathsByCodePoint export; the regressions use a namespace import precisely so that is an assertion failure rather than a module-resolution error."
+    },
+    {
+      "command": "node /Users/adityarohilla/Documents/Codex/2026-09-06/here-s-the-thing-we-built/outputs/reviews/aditya-2-RUN-01-01-diagnostic.mjs $PWD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The FIX-01 coordinator diagnostic, unmodified, still passes 6/6 after the A4 change: the ancestor baseline is refused, the literal quoted path is present with the unquoted decoy absent, and all four malformed snapshots are refused. A1 to A3 are unaffected by this correction."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true, errors empty, on this foundation."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Seven positive assertions and 12 negative diagnostic cases pass. Planning reference only, unrelated to this milestone's behaviour."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. Run with this worktree's own virtual environment and interpreter; nothing was installed into a sibling worktree and no test performed network access."
+    },
+    {
+      "command": ".venv-planning/bin/python apps/runner/proof/schema_parity.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "39 fixtures compared against the real Draft202012Validator over specs/protocol.schema.json#/$defs/Snapshot: 38 agreements and the one previously disclosed divergence, where Python's re lets $ match before a trailing newline and JavaScript's does not, so the proof validator is the stricter side. That expectation was preserved and not altered to manufacture equality. The proof interpreter remains a labelled proof-only validator and is not an accepted production validator."
+    },
+    {
+      "command": ".venv-planning/bin/python -c 'validate coordination/reports/aditya-2/RUN-01-03.json against specs/protocol.schema.json#/$defs/AgentReport with Draft202012Validator and FormatChecker'",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against the actual AgentReport definition in specs/protocol.schema.json with no errors."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 02393e3f79723653689377e88a5af46c8cbef388",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors from the foundation to the A4 implementation commit. Changed-path ownership over the same range stays within apps/runner, coordination/agents/aditya-2 and coordination/reports/aditya-2. The same check was repeated against the final report HEAD after committing reports and also passed."
+    },
+    {
+      "command": "pnpm typecheck && pnpm test",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Prerequisite absent: FND-01 has not landed, so there is no pnpm workspace, root manifest, lockfile or TypeScript configuration. An absent command is not a pass, and the proof stays dependency-free labelled Node."
+    },
+    {
+      "command": "Docker execution, runner image pull and digest enforcement, resource limits, job cancellation",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "RUN-02 scope and explicitly excluded from this correction dispatch. No container was started, no image pulled, no network used. Nothing here is evidence about isolation or check execution."
+    },
+    {
+      "command": "End-to-end product verification across companion, server and runner",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "No server, companion or container participated in any test here. A clean assembly remains textual compatibility only and is not semantic correctness, API compatibility or a passing check."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Carried forward unchanged from RUN-01-02-interface-note.md, all still pending with Coordinator 1 and Aditya: J1 a server-created resolved RunnerJob pinning project, epoch and baseline B, spec revision, one selected immutable snapshot per session, check profile and digest, runner image and policy version, resolving exact hashes, ordering by session identity and refusing duplicate, missing or inconsistent participants. A4 did not wait for it.",
+    "J2 publish the exact candidate identity pre-image with a golden fixture whose session ordering differs from hash ordering. candidateIdentity sorts bare hashes while docs/VERIFICATION.md specifies session-ID order; both it and canonicalJson remain marked PROVISIONAL in source with a test proving the two orderings genuinely disagree, and neither mine nor Aditya's canonicalizer is an accepted reference.",
+    "J3 define checkProfileDigest as SHA-256 of the canonical schema-valid approved profile object with no transport or credential metadata, published with canonical text, digest and Python/JS parity.",
+    "J4 constrain runnerImageDigest to ^sha256:[a-f0-9]{64}$ in both Candidate and check-profile.schema.json, with a negative control rejecting a mutable tag, and state whether the value is a registry manifest digest, a local image or config ID, or a multi-platform index digest.",
+    "J5 assembly result union with refusal as a third outcome distinct from a Git conflict; admission failures surface as typed codes schema_invalid, baseline_mismatch, project_mismatch, epoch_mismatch, no_runner_context, baseline_missing and path_absent, while a conflict carries no tree and bounded diagnostics stated in bytes.",
+    "New from A4, for the shared comparator owner: the manifest path comparator must be specified as Unicode code-point order and given a discriminating BMP-versus-astral golden fixture, for example src/U+FFFD.ts before src/U+1F600.ts. JavaScript's default string comparison silently produces the opposite result, so a JS implementation that looks correct on ASCII fixtures will disagree with Python on real Unicode paths. Comparing UTF-8 bytes is a correct and cheap implementation of the rule.",
+    "New from A4, for the shared path-validation owner: unpaired surrogates must be refused at the path boundary. They have no UTF-8 encoding, so any UTF-8 round trip silently replaces them with U+FFFD, renaming the file and collapsing two distinct declared paths onto a single sort key.",
+    "Recorded and still open from FIX-01: JSON Schema pattern assertions are evaluated by the host regex engine, and Python's re allows $ to match before a trailing newline while JavaScript's does not, so a cross-language validator pair disagrees on trailing-newline input to anchored patterns unless the shared implementation pins the behaviour explicitly.",
+    "Snapshot sufficiency remains narrowed rather than asserted: Aditya Jee's limitations and deletion-mode requests are still pending, so I make no claim that the current Snapshot is sufficient for runtime eligibility decisions, and a snapshot whose capture refused required source should not silently become an assembled green candidate."
+  ],
+  "remaining": [
+    "Linked-worktree baseline source: a participant whose .git is a FILE rather than a directory is still unexercised, so importBaseline is unproven against that layout. Proposed as the next bounded RUN-01 milestone together with the rename and directory cases.",
+    "Rename/rename and directory-versus-file assembly cases are still uncovered.",
+    "Shared golden fixtures still owned by Coordinator 1 and Aditya: the candidate identity pre-image with differing session and hash order, and the BMP-versus-astral path comparator fixture requested above.",
+    "Replace the proof-only schema.mjs interpreter and the provisional comparePathsByCodePoint comparator with the approved shared implementations through an explicit dependency dispatch once FND-01 lands; do not copy another owner's source.",
+    "Port the proof to strict TypeScript and ESM in the real apps/runner package after the shared bootstrap is accepted.",
+    "Docker container execution, image pull and immutable digest enforcement, and verification that the runner executes the approved resolved image rather than a mutable tag.",
+    "Job cancellation and bounded retry with a new attempt ID, never manufacturing a pass from missing exit data.",
+    "Runner resource limits: command timeouts, log caps in bytes, PID caps, memory and CPU limits, and the gate G14 isolation checks including network, host and socket access attempts and package-script tampering.",
+    "Trusted-harness invariant: fixed entrypoint in the image with the candidate mounted separately.",
+    "Result-to-Finding handoff with Priyanshu, keeping deterministic classification in packages/analysis rather than in the runner.",
+    "Stale-evidence and freshness handling for gate G12: a pass completing after a newer snapshot must not turn current status green.",
+    "Offline or excluded participant visibility on every candidate for gate G13.",
+    "Full RUN-01 acceptance including the G10 assembly matrix beyond the cases proved here; this correction covers the admission boundary plus the disjoint, same-line, identical-change, delete-versus-modify, deletion-with-disjoint and three-participant cases only."
+  ],
+  "memoryPath": "coordination/agents/aditya-2/MEMORY.md",
+  "sourceTransport": "GitHub push authorized and performed on the agent's own branch. Remote origin verified as https://github.com/Rohilalala/cocurrent-live.git before any push. The prior RUN-01-02 checkpoint 4ede1e39a12ddbec992c597e7ccf88723af08f1b was absent from the remote, so it was uploaded first and confirmed at refs/heads/agent/aditya-2/w0, then the A4 implementation commit 02393e3f79723653689377e88a5af46c8cbef388 was pushed to the same branch and confirmed. The report-only commit that follows is pushed last, and the final chat message carries the final pushed HEAD, its GitHub commit link and the git ls-remote equality evidence. No force push, no push to main, no history rewrite, no cross-agent merge and no deployment. Commits also remain readable locally from the shared object store on this laptop, and a git bundle can be produced on request.",
+  "nextAction": "Wait for Coordinator 2 review of this correction. Do not start RUN-02, Docker, scheduler, cancellation, findings classification, TypeScript migration or another wave. The next proposed bounded RUN-01 milestone is the linked-worktree baseline source plus the rename/rename and directory-versus-file assembly cases."
+}
