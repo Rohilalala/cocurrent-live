@@ -310,7 +310,23 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-12 (D1 correction, tested implementation c0c8882f).
+DEMO PATH IS RUNNING at f6f1a2eda09b76634e87b9b99365125443a60314. apps/server/src/demo-runtime.ts
++ demo-server.ts + demo-cli.ts, migration 0004 (session_snapshots, attempt_results). Exact API in
+coordination/reports/aditya/DEMO-API.md. Launch:
+COCURRENT_DEMO_CONFIG=… COCURRENT_DATABASE_URL=… node apps/server/dist/demo-cli.js
+
+ALL peer capabilities are INJECTED by module path from the config — no peer import, no peer branch
+write. Missing runner = SETUP_REQUIRED; missing context helper = CAPABILITY_MISSING 501. NEVER add
+a stub runner. Loopback 127.0.0.1 + Bearer token from a 0600 file; never print the token.
+
+BLOCKED ON: C2 runDemoCandidate module path + image digest; Aayush resolveDemoContext; Priyanshu
+projectDemoStatus; C1 baseline B + approved digests.
+
+GOTCHA: `sequence` is inside the manifest pre-image, so identical files at a new sequence hash
+differently — the (project,session,manifest_hash) unique index is unreachable via ingestSnapshot.
+Never run prettier over docs/**; those are not mine.
+
+Previously: FND-01-12 (D1). (D1 correction, tested implementation c0c8882f).
 `readCurrentDispatch` is ONE joined statement and must stay that way — pending eligibility,
 current-attempt identity and the job come from a single snapshot. Splitting it was D1; a test
 counts the statements. `PreparedDispatch` carries `pending` alongside `current`, both from the

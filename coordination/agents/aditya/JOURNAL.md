@@ -478,3 +478,39 @@ Evidence: build/typecheck/lint/format 0; 445 offline; 89 integration (up from 82
 unchanged. No migration edited.
 
 Stopped before worker implementation, as instructed.
+
+## 2026-09-06 — demo runtime, and shipping a running thing
+
+Priority changed mid-turn to a 4h end-to-end demo. Finished D1 first rather than abandoning it
+half-done, then built the demo path.
+
+The design constraint that made this tractable: inject everything. runDemoCandidate,
+resolveDemoContext, projectDemoStatus are callbacks, loaded by module path from the bootstrap
+config. No peer import, no peer branch write, and every missing peer is an honest refusal —
+SETUP_REQUIRED for execution, CAPABILITY_MISSING for context. I deliberately did NOT write a
+stub runner: a fake success would have made the demo look finished while proving nothing, which
+is the exact failure this product exists to catch.
+
+Actually ran it. Started demo-cli against a real database, curled the endpoints, watched SSE
+deliver snapshot/candidate events, saw a new capture flip the previous candidate to stale. That is
+the difference between an interface document and a slice — and I nearly stopped at the document.
+
+Reused rather than rebuilt: candidate identity via prepareDispatch (so candidateDigest, no new
+hash), the existing allocator for ordinals, manifestHash/assertCanonicalManifest for admission.
+The requestId is derived from the candidate digest, which makes "same source replays, new source
+supersedes" fall out for free instead of needing its own bookkeeping.
+
+TWO MISTAKES. My prettier glob included docs/**/*.md and reformatted 24 files I do not own —
+caught it in git status before pushing further, reverted in its own commit. And I asserted a
+duplicate-manifest refusal that is unreachable: sequence lives inside the manifest pre-image, so
+identical files at a new sequence hash differently. Same class as the graph duplicate-set check I
+removed weeks ago — I keep writing assertions about paths that cannot execute.
+
+Also closed a gap I had written into my own API note as "next": blob byte verification. Admission
+now checks every upsert has its bytes staged and hashing to its declared sha256. Writing "known
+gap" and then leaving it would have been the wrong call when it is twenty lines.
+
+Evidence: build/typecheck/lint/format 0; 445 offline; 102 integration including fail -> new
+snapshot -> pass and a delayed stale result stored historically.
+
+Blocked only on peer module paths. Everything on my side runs.
