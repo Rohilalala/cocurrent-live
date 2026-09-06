@@ -34,7 +34,7 @@
   },
   "expectationKinds": {
     "expectedLocal": "Behaviour currently executed by packages/analysis and asserted by test/conformance.test.ts on every run.",
-    "upstreamGate": "Behaviour that is REQUIRED but NOT implemented or executed anywhere yet. Status pending means exactly that: no passing test and no mock stands in for it."
+    "upstreamGate": "Behaviour that is REQUIRED but is NOT implemented and NOT executed by packages/analysis, and for which no owner integration evidence has been accepted here. Status pending means exactly that: this corpus neither implements it nor stands a mock in for it. It makes no claim about the state of another agent branch, which this corpus has not seen."
   },
   "cases": [
     {
@@ -355,7 +355,9 @@
         "status": "pending",
         "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
         "requirement": "Supply the approved profile image digest with every classification, or refuse the evidence upstream. Analysis cannot resolve candidate, profile or image identity by itself.",
-        "executedHere": false
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
       }
     },
     {
@@ -379,8 +381,10 @@
       "upstreamGate": {
         "status": "pending",
         "owner": "aditya (apps/server) with aditya-2 (apps/runner)",
-        "requirement": "docs/VERIFICATION.md orders snapshot hashes by session ID. This record passes the local multiset comparison and is disclosed as an identity gap; it is NOT a fully valid candidate and must be refused or normalised upstream. Analysis does not enforce the order.",
-        "executedHere": false
+        "requirement": "docs/VERIFICATION.md orders snapshot hashes by session ID. The authoritative producer must construct the candidate in that order; a received identity that is not in canonical order must be refused and rebuilt as a NEW, correctly identified candidate, never silently reordered while keeping its old candidate id. This record passes the local multiset comparison and is disclosed as an identity gap; it is NOT a fully valid candidate and remains deliberately non-conformant until upstream enforcement exists. Analysis does not enforce the order, and the schema uniqueItems constraint and the documented ordering rule are compatible: no schema change is requested.",
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
       }
     },
     {
@@ -419,7 +423,9 @@
         "status": "pending",
         "owner": "aditya (shared contracts) with aditya-2 (apps/runner)",
         "requirement": "No attempt or coverage identity exists that could prove a later pass covers the participant set of an earlier failure, so such evidence stays non-resolving. Freezing attemptId plus the included session-id to snapshot-hash pairs would let a coverage proof be decided upstream.",
-        "executedHere": false
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
       }
     },
     {
@@ -504,7 +510,9 @@
         "status": "pending",
         "owner": "aditya (apps/server)",
         "requirement": "The delayed revision-3 pass resolves the revision-3 failure locally because ReconcileContext carries no observation ordering. Until a monotonic observation token is agreed, apps/server must serialise reconciliation per project and discard this obsolete call. atRevision alone does not prevent a same-revision race and no wall-clock timestamp was invented here.",
-        "executedHere": false
+        "executedHere": false,
+        "notExecutedBy": "packages/analysis",
+        "evidenceAcceptedHere": false
       }
     }
   ],

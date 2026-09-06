@@ -17,7 +17,8 @@ Every identifier and digest is synthetic and fixed, so a case reproduces byte fo
 Compare the failing case file with `expectedLocal` in `index.json` before changing any source.
 
 # Landmines
-`upstreamGate.status: "pending"` means there is no implementation and no test anywhere; never satisfy it with a mock.
+`upstreamGate.status: "pending"` means the behaviour is not implemented or executed by this package and no owner
+integration evidence has been accepted here; it says nothing about another agent's unseen branch. Never satisfy it with a mock.
 Do not turn a case into a passing expectation by weakening candidate identity or error semantics.
 Do not add unapproved fields (for example Finding.sessionIds) to a case, and do not present CheckExecutionEvidence as public protocol.
 

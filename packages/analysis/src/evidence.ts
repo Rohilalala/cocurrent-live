@@ -40,9 +40,19 @@ function sameMultiset(left: string[], right: string[]): boolean {
 }
 
 /**
- * Manifest hashes a current candidate must have covered, in the canonical session-ID order
- * of docs/VERIFICATION.md. Duplicates are preserved: two sessions may hold identical
- * overlays, and collapsing them would hide a missing participant.
+ * Manifest hashes a current candidate must have covered, built in the canonical session-ID
+ * order of docs/VERIFICATION.md.
+ *
+ * Multiplicity is preserved defensively rather than deduplicated, so a malformed or
+ * untrusted input that repeats one digest cannot silently shrink into an apparently
+ * complete set. That is a defensive choice, not a claim that legitimate identical overlays
+ * produce duplicate hashes: docs/SNAPSHOTS.md hashes the whole canonical manifest excluding
+ * only manifestHash, and that pre-image includes sessionId, so two sessions saving byte
+ * identical files still yield distinct manifest hashes. Equal digests from distinct sessions
+ * would be a SHA-256 collision. See fixtures/manifest-identity/ for the executed vector.
+ *
+ * Building this list in session order does not mean the comparison enforces that order; the
+ * comparator below is a multiset comparison and the ordering stays a disclosed identity gap.
  */
 export function currentSnapshotHashes(snapshots: SnapshotSummary[]): string[] {
   return [...snapshots]

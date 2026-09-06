@@ -178,11 +178,35 @@ test('an unchecked runner image is reported as an identity gap, never assumed to
   assert.deepEqual(wrongImage.ignoredEvidence.map((item) => item.reason), ['RUNNER_IMAGE_MISMATCH']);
 });
 
-test('two sessions with identical overlays are not collapsed into one covered manifest', () => {
-  const twin = [snapshot('s1', ['apps/frontend/a.ts']), snapshot('s2', ['apps/frontend/a.ts'], { manifestHash: snapshot('s1', ['apps/frontend/a.ts']).manifestHash })];
-  const partial = evidenceFor('c1', [twin[0]], [check('passed', 0)], { status: 'passed' });
+/**
+ * Synthetic malformed identity, not a valid two-session example.
+ *
+ * The second snapshot below is given the first snapshot's manifestHash by hand. Real
+ * sessions cannot do that: docs/SNAPSHOTS.md hashes the whole canonical manifest excluding
+ * only manifestHash, and that pre-image includes sessionId, so two sessions with identical
+ * files still hash differently (see fixtures/manifest-identity and
+ * test/manifest-identity.test.ts). Equal digests from distinct sessions would be a SHA-256
+ * collision.
+ *
+ * The assertion that survives is narrow and still worth keeping: analysis must not
+ * deduplicate the expected manifest list, because collapsing a repeated digest would let a
+ * candidate covering one participant look like it covered two. This proves nothing about
+ * upstream rejection of such input; packages/analysis implements no snapshot admission and
+ * no ingress manifest verification.
+ */
+test('a repeated manifest digest is not collapsed into one covered manifest', () => {
+  const shared = snapshot('session.one', ['apps/frontend/a.ts']).manifestHash;
+  const malformed = [
+    snapshot('session.one', ['apps/frontend/a.ts']),
+    snapshot('session.two', ['apps/frontend/a.ts'], { manifestHash: shared }),
+  ];
+  const partial = evidenceFor('c1', [malformed[0]], [check('passed', 0)], { status: 'passed' });
   const result = classify(
-    inputs([scope('s1', ['task.ui'], ['apps/frontend/**']), scope('s2', ['task.ui'], ['apps/frontend/**'])], twin, [partial]),
+    inputs(
+      [scope('session.one', ['task.ui'], ['apps/frontend/**']), scope('session.two', ['task.ui'], ['apps/frontend/**'])],
+      malformed,
+      [partial],
+    ),
     approvedGraph(),
   );
   assert.deepEqual(result.verifiedCheckIds, [], 'one manifest cannot stand in for two participants');

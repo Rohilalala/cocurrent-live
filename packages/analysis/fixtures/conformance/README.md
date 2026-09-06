@@ -20,9 +20,11 @@ requests, not frozen protocol.
 ## Expected local behaviour versus pending upstream behaviour
 
 - `expectedLocal` is asserted on every run by `packages/analysis/test/conformance.test.ts`.
-- `upstreamGate.status: "pending"` marks required behaviour with **no implementation and no
-  test anywhere**. It names the owner and the exact requirement. It is never mocked here, and
-  a pending gate must not be reported as a passing check.
+- `upstreamGate.status: "pending"` marks required behaviour that is **not implemented and not
+  executed by this package**, and for which **no owner integration evidence has been accepted
+  here**. It names the owner and the exact requirement. It says nothing about the state of
+  another agent's branch, which this corpus has not seen. It is never mocked here, and a
+  pending gate must not be reported as a passing check.
 
 `index.json` -> `summary.pendingUpstream` lists those case ids.
 
@@ -52,6 +54,12 @@ requests, not frozen protocol.
 `session.api` holds manifest `f000…0` and `session.ui` holds `0000…0`. Canonical session-ID
 order is therefore `[f000…0, 0000…0]`, while lexicographic hash order is the reverse. The case
 supplies the hash-ordered list. It **passes the local multiset comparison** and is reported in
-`identityGaps`; it is **not** a fully valid candidate, and refusing or normalising it is an
-upstream responsibility. Constructing the expected list in session order inside analysis does
-not mean analysis enforces that order.
+`identityGaps`; it is **not** a fully valid candidate. Constructing the expected list in session
+order inside analysis does not mean analysis enforces that order.
+
+What "refused or normalised upstream" means precisely: the authoritative producer builds a
+candidate in canonical session-ID order in the first place. A received identity that is not in
+that order must be **refused, and rebuilt as a new, correctly identified candidate**. It must
+not be silently reordered while keeping its old candidate id, because the identity is what the
+evidence is bound to. This case stays deliberately non-conformant, with its currently observed
+local expectations, until that upstream enforcement exists.

@@ -216,7 +216,8 @@ the mapped `account-integration` profile against the same sources inside its ima
 `fixtures/conformance/` is a portable JSON corpus of 16 cases: `index.json` plus one file per
 case. It carries, per case, the classification this package executes today (`expectedLocal`,
 asserted by `test/conformance.test.ts` on every run) and the behaviour that is still required
-but unimplemented anywhere (`upstreamGate`, `status: "pending"`, never mocked). Consumers read
+but not implemented and not executed by this package, and for which no owner integration
+evidence has been accepted here (`upstreamGate`, `status: "pending"`, never mocked). Consumers read
 the JSON directly: no import of the analysis test helpers, no dependency, no machine-specific
 path, no credential. See `fixtures/conformance/README.md` for the case table.
 
@@ -256,7 +257,15 @@ keeps `classify(candidateInputs, approvedGraph)`:
 
 The corpus is the acceptance evidence for that migration: the same `expectedLocal` values
 must still hold, and each `pending` gate should flip to an executed expectation only when a
-real implementation lands.
+real implementation lands and its evidence is accepted, never on the strength of a mock or of
+an unseen branch.
+
+`fixtures/manifest-identity/` carries a second, single-purpose vector: two complete manifest
+pre-images with identical `files` and different `sessionId`, their two literal digests, and a
+negative control. `test/manifest-identity.test.ts` executes it with the package canonical
+hashing and with an independent reference calculation. It is a hashing reference check, not a
+product admission test: this package implements no snapshot admission and no ingress manifest
+verification.
 
 ### Fields that are absent or conflicting
 
@@ -264,15 +273,22 @@ real implementation lands.
   session-id to snapshot-hash pairs that would prove coverage containment; an observation
   ordering token; the approved runner image digest as a classification input; optional
   `Finding.sessionIds` (still unapproved, still not emitted).
-- **Conflicting:** `Candidate.snapshotHashes` is declared `uniqueItems: true`, but
-  docs/VERIFICATION.md orders those hashes by session ID and two participants can legitimately
-  hold identical overlays. Under `uniqueItems` such a candidate cannot be expressed, and
-  collapsing the duplicate would hide a missing participant. Analysis therefore compares a
-  multiset and preserves duplicates; case `identity.session-order-vs-hash-order` and the
-  duplicate-overlay test in `test/consistency.test.ts` pin the behaviour. Resolving the schema
-  is Aditya's call.
-- **Ordering:** the same field is a set in the schema and an ordered list in the documentation.
-  Analysis reports the disagreement rather than picking a winner.
+- **Withdrawn (was reported as conflicting):** an earlier revision of this note claimed that
+  `Candidate.snapshotHashes` being `uniqueItems: true` conflicts with two participants holding
+  identical overlays, and proposed dropping `uniqueItems`. **That request is withdrawn; it was
+  wrong.** docs/SNAPSHOTS.md hashes the whole canonical manifest excluding only `manifestHash`,
+  and that pre-image includes `sessionId` along with `projectId`, `epochId`, `baseCommit`,
+  `sequence`, `specRevision`, `intentRevision` and `files`. Two different sessions therefore
+  produce different manifest hashes even when their `files` arrays and blob contents are
+  identical, so such a candidate is perfectly expressible under `uniqueItems`. Equal hashes
+  from distinct sessions would be a SHA-256 collision, not ordinary duplicate-overlay
+  behaviour. `fixtures/manifest-identity/` carries the executed vector proving it.
+- **Ordering, restated correctly:** `uniqueItems` does not turn a JSON array into an unordered
+  set. The schema constrains uniqueness and docs/VERIFICATION.md adds the session-ID ordering
+  rule; the two constraints are compatible and no schema change is requested. What remains is
+  a gap in *this package*: `evidenceCurrency` compares a multiset and therefore does not
+  enforce that ordering. That is disclosed through `identityGaps` and remains an upstream
+  identity gate, not a contradiction between the schema and the documentation.
 
 ## Deliberate limits of this milestone
 

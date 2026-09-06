@@ -5,8 +5,9 @@
  * Aditya's future shared-validator tests and Aditya 2's future runner boundary can read the
  * same files. This test only asserts the `expectedLocal` half of each case, which is the
  * behaviour packages/analysis executes today. The `upstreamGate` half is required future
- * behaviour with no implementation anywhere; it is asserted to be marked pending and is
- * never simulated here.
+ * behaviour that this package neither implements nor executes, and for which no owner
+ * integration evidence has been accepted here; it is asserted to be marked pending and is
+ * never simulated. It makes no claim about another agent's unseen branch.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
