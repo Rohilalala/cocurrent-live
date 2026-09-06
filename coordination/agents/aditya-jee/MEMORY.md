@@ -188,3 +188,16 @@ timing claim, SQLite, blob upload, IPC, native client work, a TypeScript migrati
 baseline consumption before a new reviewed dispatch. Revision-3 omission/coverage and deletion-mode
 requests remain UNAPPROVED, so the conservative unsupported-source wire refusal stays. Aditya Jee needs a
 new coordinator dispatch before resuming edits here; ownership is sequential, not concurrent.
+
+## Milestone 2 upload verification (recorded after the report commit)
+- Foundation-to-final-report-HEAD whitespace: `git diff --check 460da9252808ad564384b509b48eef2218b08c5c 7bab06e2c066af4e737a116f2cba9f1ffc37d952` -> **exit 0**.
+  (This is the recheck CMP-01-04.md defers to; it could not be asserted inside the report itself, because
+  the report HEAD does not exist while the report is being written.)
+- Commits this iteration: implementation+tests `20e7c1f8d67e2b247e8db420c214d0dd0770302b`, then metadata
+  `7bab06e2c066af4e737a116f2cba9f1ffc37d952` (reports + memory, no implementation).
+- `git remote get-url origin` -> `https://github.com/Rohilalala/cocurrent-live.git` (verified BEFORE pushing).
+- `git push -u origin HEAD:refs/heads/agent/aditya-jee/w0` -> `2818ffc..7bab06e`, no force, no other ref.
+- `git ls-remote origin refs/heads/agent/aditya-jee/w0` -> `7bab06e2...` == final local HEAD. MATCH.
+- `origin/agent/aditya-jee/w0` contains the implementation commit `20e7c1f`.
+- Remote `main` still `c525557a59b91c36652052776110afe033afdf37`; untouched by me.
+- Upload is source transport, NOT acceptance. Still waiting on Coordinator 2.
