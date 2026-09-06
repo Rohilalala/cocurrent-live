@@ -287,3 +287,46 @@ persistence, transport, IPC, native and TypeScript gates all remain not_run with
 
 Stopping at completion, not polling. The Chokidar adapter needs its own dispatch because it adds a
 dependency I may not add on my own.
+
+## 2026-09-06 — SCH1/SCH2 corrections and the real Chokidar event source (Aditya 3)
+
+Reproduced both reported defects before touching either, because a fix for a defect you have not seen fail
+is a guess. SCH1 printed onResult=1 onError=0 for reject(false), reject(0) and reject(''); SCH2 printed
+three captures started with two concurrent. Both exactly as the coordinator described.
+
+SCH1 is the more embarrassing of the two and the more instructive: I had encoded "did it fail" in the
+failure's value. `?? ` only rescues null and undefined, so every other falsey rejection sailed through the
+truthiness check as a success. The fix is a separate boolean, and I extended it one layer outward — onError
+now always receives a real Error, so a consumer writing its own `if (failure.error)` cannot repeat my
+mistake. The raw value is still there on `thrown` for anyone who wants it.
+
+SCH2 was a sequencing error I had reasoned about and got backwards. I had released `busy` before invoking
+the consumer, thinking the callback should see an idle scheduler. Holding `busy` across the callback is the
+correct invariant: a reentrant trigger then coalesces into the pending slot, which is what the contract
+already promised for every other trigger. The tempting wrong fixes were to ignore requests made from inside
+a callback, or to forbid calling back in at all; both would have made the scheduler lie about its contract.
+
+While there I noticed a throwing consumer would either wedge the scheduler or become an unhandled
+rejection, so that is counted now rather than left as a trap.
+
+The watcher was mostly an exercise in refusing to overreach. It would have been easy to add a
+lead-allowlist parameter and let the ignore predicate quietly become capture scope. captureOverlay has no
+such contract, so faking one would have meant a watcher filter silently deciding what a snapshot contains.
+I labelled the predicate an event/resource filter, reused the exported isExcludedPath so the two policies
+cannot drift, and reported the real capture-scope question to Coordinator 1 instead. Same restraint on git
+metadata: I could have guessed at .git paths, but a linked worktree's .git is a file and refs live in the
+common dir, so I documented that transitions are recovered by the 30s sweep and kept notifyTransition as an
+explicit signal.
+
+The 30s test is deliberately slow and I kept it. Everything else runs on an injected clock or a shortened
+sweep, so without one real-elapsed case the default cadence would have been asserted only by construction.
+It measured 30378ms. That is the difference between claiming a cadence and having run it.
+
+Adding a package manifest had a consequence I did not anticipate: it pulled apps/companion into the root
+oxlint scope, where it was the only package producing findings — 17 of them, one a genuine dead parameter
+on gitBuffer. Fixed all of them rather than reporting a failing gate, and confirmed the 131 tests and both
+manifest hashes were unchanged by the cleanup.
+
+Evidence: 131 + 17 tests; the pre-fix replay failing exactly the right 11; lint, format, planning, schema
+and whitespace checks all 0; report validates against the real AgentReport. Root lockfile adoption left
+uncommitted as a proposal; the candidate was never merged.

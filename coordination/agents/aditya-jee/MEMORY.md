@@ -339,8 +339,67 @@ Also: two of my first scheduler test expectations were WRONG, not the code — t
 capture MUST coalesce into one, and rebind's own reconcile legitimately becomes pending while the old
 capture drains. Fix the assertion to the contract; do not bend code toward a nicer trace.
 
+## SCH1/SCH2 corrections + REAL Chokidar event source (COMPLETE, review) — by Aditya 3
+Implementation `a0a319d92f2b5b2b598cee8eda122589baef4427` (tested). Reports `CMP-01-07.md` / `.json`.
+Prior defective scheduler `e832f50`. 131 dependency-free tests + **17 REAL watcher tests**. Snapshot
+manifest hashes STILL `014bd3b7...` / `daac3e32...`.
+
+### SCH1 — reproduced then fixed
+`catch (thrown) { error = thrown ?? new Error() }` then `if (error)`: a rejection carrying a FALSEY value
+looked like a success. Measured before: reject(false)/reject(0)/reject('') each -> onResult=1, onError=0.
+Fix: a separate `failed` boolean, independent of the thrown value. `onError` ALWAYS gets a real Error (so a
+consumer's own `if (failure.error)` can't repeat it); raw value kept on `thrown`. Genuine falsey RETURNS
+(false/0/''/null/undefined/NaN) still succeed. **Lesson: never encode "did it fail" in the failure's value.**
+
+### SCH2 — reproduced then fixed
+`busy` was released BEFORE the consumer callbacks. A consumer calling notifyReconnect() inside onResult
+started capture 2; the outer drainPending then started capture 3 without re-checking busy. Measured before:
+3 captures started, MAX CONCURRENT 2. Fix: **`busy` stays TRUE across the consumer callbacks**, so reentrant
+notifySaved/notifyReconnect/notifyTransition/rebind coalesce into the single pending slot; exactly ONE place
+releases busy and starts the next run; drainPending re-checks busy too. After: 2 started, MAX CONCURRENT 1.
+NOT solved by dropping requests or banning callback use. Also: a THROWING consumer callback is now counted
+(`counters.consumerErrors`) instead of wedging the scheduler / unhandled rejection.
+Regression replay vs pre-fix `e832f50`: 43 tests -> 32 pass / 11 fail, exactly the SCH1+SCH2 cases.
+
+### Real watcher — apps/companion/watcher/ (chokidar 5.0.0)
+Bound to ONE explicit root, never process.cwd(). Owns watcher + readiness + errors + teardown.
+- Readiness reconciles on chokidar's `ready` -> no start-up blind interval.
+- `close()` is ASYNC and is awaited on stop/rebind. Late events/results dropped by a generation counter.
+- **Chokidar v4+ has NO glob support** — `ignored` must be a predicate over absolute paths.
+- `awaitWriteFinish {stabilityThreshold:120, pollInterval:20}` is what makes temp+rename settle. THREE
+  latencies stack: OS notification + settling + 300ms quiet (bounded by 2s request). Slow capture adds more.
+- Ignore predicate = EVENT/RESOURCE filter, NEVER capture scope. Reuses `isExcludedPath` newly exported from
+  capture.mjs so the two policies cannot drift. NO lead-allowlist invented — captureOverlay has no such
+  contract; raised to Coordinator 1 separately.
+- `.git` ignored outright -> no auto branch/HEAD detection. Documented: recovered by the 30s sweep, with
+  notifyTransition as a separate explicit signal. Linked worktree `.git` is a FILE; HEAD is in the private
+  gitdir, refs in the common dir. Never advance B.
+- **Real 30s default sweep test measured 30378ms / 30446ms actual elapsed.** Not an accelerated clock.
+- Dropped-event test suppresses at MY adapter's forwarding seam, NOT inside chokidar. Label it that way.
+
+### Composite / dependency (repeatable recipe)
+Detached worktree at candidate `8a2565aa25f4a8b9c8113a7747af6c4707df55d4`; overlay apps/companion from an
+exact commit via `git archive <sha> apps/companion | tar -x -C <composite>`. **That overlay deletes
+node_modules — reinstall after every re-overlay** (`--offline` from the warm store takes ~0.3s).
+pnpm 10.11.0, private store `npm_config_store_dir`/`npm_config_cache` under `.pnpm-private/`.
+Workspace glob `apps/*` picks up `apps/companion/package.json` with NO root change. Lock delta is only 20
+lines (chokidar 5.0.0 + readdirp 5.1.1); left UNCOMMITTED as a proposal for Aditya 1. Never merge candidate.
+
+### Adding the manifest put me in the root lint scope
+`oxlint --deny-warnings apps packages` went from exit 0 to exit 1 with **17 findings, ALL mine** — the rest
+of the candidate is clean. One REAL error: `gitBuffer` destructured an `allowed` option it never honoured
+(that is gitTry's job) and no caller passed it. 16 mechanical unicorn warnings (Array#sort on already-fresh
+arrays -> toSorted; 4 helpers hoisted). All fixed, exit 0, 131 tests and both hashes unchanged.
+**Remember: adding a package.json anywhere pulls that tree into root lint/format/build scope.**
+
 ## Next action
-STOP AT COMPLETION; do not poll or wait for another prompt. The **Chokidar v5 adapter** is the natural next
+Wait for review of the SCH1/SCH2 corrections and the Chokidar adapter. Three decisions belong to others
+before more code: root adoption of the chokidar lockfile delta (Coordinator 1), whether a lead-controlled
+CAPTURE-SCOPE policy is wanted (Coordinator 1, reported not implemented), and an exact accepted-dependency
+adoption dispatch for the shared toolchain, which still does not exist. Linux real-event coverage is the
+natural next verification step and needs a Linux host — current coverage is macOS only.
+Do NOT start CMP-02, transport, upload, cache, sequence persistence, IPC, native integration or the
+TypeScript port before a dispatch. Revision-3 omission/coverage and deletion-mode requests remain PENDING. The **Chokidar v5 adapter** is the natural next
 step and needs its OWN dispatch, because it introduces a dependency this assignment may not add. Separately,
 the next shared-code step still requires an exact accepted-dependency adoption dispatch naming the reviewed
 shared toolchain/interfaces and file ownership; none exists, so nothing was adopted, imported or waited on.
