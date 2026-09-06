@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "CTX-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "fa6e2b2031db76f8f6056ade593d2965918f4c78",
+  "headCommit": "ef3e086f2e6b57cc12333acba64b18aaf8471fef",
   "branch": "agent/aayush/w0",
-  "lastCheckpoint": "2026-09-06 H1 correction: the Unicode graph vector now discriminates a UTF-16 ordering; 86 tests passing on Node v24.6.0 and v22.20.0",
-  "nextAction": "Await the exact shared-baseline adoption dispatch. No dependency adoption or further graph work before it.",
+  "lastCheckpoint": "2026-09-06 approved-reference integration: buildContext(graph, approvedRef, intent, limits) on shared 8a2565a; 95 Vitest tests, root build/typecheck/lint/test all pass on Node 24.20.0",
+  "nextAction": "Stop for coordinator review of CTX-01-010. No further implementation or dependency adoption before the next dispatch.",
   "uncommittedPaths": [],
   "blockers": []
 }

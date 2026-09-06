@@ -101,3 +101,14 @@ Added a regression that substitutes the wrong ordering into already-normalized c
 Evidence at `fa6e2b2031db76f8f6056ade593d2965918f4c78`: 86/86 tests on Node v24.6.0 and v22.20.0; both fixtures schema-valid; `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..fa6e2b2` all exit 0; CTX-01-009.json validates. FND and integration gates remain not_run.
 
 Next: wait for the shared-baseline adoption dispatch.
+
+## 2026-09-06 — approved-reference integration
+Implementation dispatch received; idle instruction superseded. Started from clean HEAD `87c0c0479987dce1ccbd2e67bd4a14ef005e478f`, fetched the pinned shared candidate `8a2565aa25f4a8b9c8113a7747af6c4707df55d4` read-only and inspected its actual exports rather than the adoption plan's description.
+
+Migrated `packages/context` in one change: public `buildContext(graph, approvedRef, intent, limits)` with typed refusal of malformed references, shared `graphContentHash` binding before any rendering, authoritative revision from `approvedRef.specRevision`, private `selectContext` shared with preview/impact, shared canonicalizer and domain types adopted, and package tooling with Vitest. Found and guarded a real shared gap: `approvedRefProblems` accepts `specRevision: 1e21` because it checks `Number.isInteger`.
+
+Verified in a detached composite worktree at the shared SHA with my package overlaid, on Node 24.20.0 (installed side-by-side) and pnpm 10.11.0: package build, source+suite typecheck, 95 Vitest tests, built-export consumption, root build, root typecheck, root lint with deny-warnings, and the recursive root test run (364 + 37 + 95). Root tsconfig/lockfile edits stayed in that worktree and are proposed in a separate note.
+
+Evidence at `ef3e086f2e6b57cc12333acba64b18aaf8471fef`; planning pack, graph and schema checks and `git diff --check c525557..ef3e086` all exit 0. Server, runner, native and Docker integration remain not_run.
+
+Next: stop for coordinator review of CTX-01-010.

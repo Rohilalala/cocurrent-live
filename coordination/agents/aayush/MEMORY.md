@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: shared-baseline ADOPTION done at ef3e086 (composite-verified against shared 8a2565a). Earlier: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -75,6 +75,18 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - Boundary refinement from the coordinator: a MALFORMED approved reference is a typed input error (server maps to INVALID_INPUT), NOT a bundle with an invented revision; valid-reference PROJECT_MISMATCH / GRAPH_HASH_MISMATCH stay blocked bundles.
 - Do NOT re-pin bundle hashes mechanically; the approved-revision + serializer migration is one later atomic adoption with real tsc/Vitest.
 - Suite is 85 tests.
+
+## Approved-reference integration (2026-09-06), tested at `ef3e086f2e6b57cc12333acba64b18aaf8471fef`
+- Composite identity: shared `8a2565aa25f4a8b9c8113a7747af6c4707df55d4` + context `ef3e086f2e6b57cc12333acba64b18aaf8471fef`. Verified in a DETACHED worktree at the shared SHA with only my package + owned graph fixtures overlaid. No peer merge, no peer edit, no root commit on my branch.
+- Public API is now `buildContext(graph, approvedRef, intent, limits)`; private `selectContext(graph, intent, limits, revision|null)` serves both it and computeImpact (preview passes null and hashes `preview:unapproved`). One selector only.
+- Refusals: malformed/missing/negative/non-integer/unsafe/proposal-shaped ref → `ContextInputError` INVALID_APPROVED_REF (never a bundle); unhashable graph → INVALID_GRAPH. Valid ref + wrong project/hash → blocked PROJECT_MISMATCH / GRAPH_HASH_MISMATCH with EMPTY renderedContext.
+- SHARED GAP (reported, guarded, not patched in his package): `approvedRefProblems` uses `Number.isInteger`, so `specRevision: 1e21` passes. My guard adds `UNSAFE_SPEC_REVISION`.
+- `bundle.revision` and the hash pre-image now use `approvedRef.specRevision`; rendering version `ctx-render-0.5.0`. Bundle hashes moved BY DESIGN (tested, not repinned). Graph-content hash policy and both vectors unchanged.
+- Adopted: shared `canonicalJson` (local canonical.ts is now a re-export; non-integer now throws CanonicalJsonError not TypeError), `DomainContextBundle`/`ContractBoundarySummary`/`DomainBlockedReason`, `ApprovedSpecRef`, `graphContentHash`. KEPT local: graph types (shared ones type kind/priority/verification as plain string), Intent, ContextLimits, ImpactResult, GraphDiff, EdgeKey, errors.
+- Tooling: package.json (@cocurrent/context, dep @cocurrent/contracts workspace:*), tsconfig (composite + reference), tsconfig.test.json (typechecks the SUITE), vitest.config.ts. `node --test` no longer runs the suite — needs the workspace.
+- Runtime: Node 24.20.0 installed side-by-side in the session scratch dir (system 22.20.0 and Homebrew 24.6.0 untouched); pnpm 10.11.0 via corepack.
+- Root adjustments (root tsconfig reference + 6 lockfile lines) exist ONLY in the composite worktree; exact diff proposed in `coordination/reports/aayush/CTX-01-010-root-adjustments.md`.
+- oxlint `--deny-warnings` forced `toSorted`/`toReversed` and hoisted helpers across my files.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.
