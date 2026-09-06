@@ -211,6 +211,69 @@ limits are involved. apps/runner must reproduce the same pass/fail decision by e
 the mapped `account-integration` profile against the same sources inside its image, and the
 `expectations.json` values are the contract for that comparison.
 
+## Interface conformance pack (for FND-01)
+
+`fixtures/conformance/` is a portable JSON corpus of 16 cases: `index.json` plus one file per
+case. It carries, per case, the classification this package executes today (`expectedLocal`,
+asserted by `test/conformance.test.ts` on every run) and the behaviour that is still required
+but unimplemented anywhere (`upstreamGate`, `status: "pending"`, never mocked). Consumers read
+the JSON directly: no import of the analysis test helpers, no dependency, no machine-specific
+path, no credential. See `fixtures/conformance/README.md` for the case table.
+
+### Who owns which input
+
+| Input or decision | Owner | Where it is decided | State for analysis |
+|---|---|---|---|
+| Authenticating the source and the session that sent it | Aditya | apps/server device credential, project and session membership | Absent here. Analysis authenticates nothing and treats every id as an untrusted selector. |
+| Capturing a worktree overlay and its `manifestHash` | Aditya Jee | apps/companion | Consumed as `SnapshotSummary`, a strict subset of protocol `Snapshot`. |
+| Resolving candidate identity (epoch, ordered snapshots, spec revision, profile digest, image digest, policy version) | Aditya with Aditya 2 | apps/server against the approved profile | **Partly checked, never complete.** Analysis compares epoch, revision, profile digest, the manifest multiset, and the image only when `activeRunnerImageDigest` is supplied. Anything unchecked is listed in `identityGaps`. |
+| Approving the check profile (image digest, argv, limits, acceptance mapping) | Project lead through apps/server | specs/check-profile.schema.json | Analysis reads only the digest it is given; it never approves or resolves a profile. |
+| Resolving and pinning the runner image | Aditya 2 | apps/runner build and the approved profile | Compared only when supplied; otherwise disclosed as a gap. |
+| Mapping a check to its acceptance records | Aayush (approved graph) and the approved profile | `verified_by` edges plus `commands[].acceptanceIds` | Analysis unions the graph edges with the ids the report echoes. The **authoritative** mapping should be graph plus approved profile, not the runner echo; that needs the shared boundary. |
+| Validating per-check result consistency (status, result, exit code) | Priyanshu | packages/analysis `src/consistency.ts` | **Implemented and executed**, exported as `evidenceProblems`, `verificationEligibility`, `assertConsistentEvidence`. |
+| Proving a runner really executed a report (trusted provenance) | Aditya 2 with Aditya | apps/runner and apps/server | Absent here and not claimed. Parsing data is not proof of execution. |
+| Ordering two observations inside one approved revision | Aditya | apps/server scheduling | Absent field. Analysis orders across revisions only; the server must serialise and discard obsolete calls. |
+| Deciding whether coverage lets a pass resolve a finding | Priyanshu, given a coverage identity | packages/analysis `reconcileFindings` | Decision implemented; the **inputs** are missing, so a coverage-limited pass stays non-resolving. |
+| Emitting findings on the wire | Priyanshu | `protocol.schema.json#/$defs/Finding` | Public wire object, emitted exactly. |
+
+### How this API would consume an accepted shared boundary
+
+If FND-01 freezes the shared module interfaces, analysis changes in exactly three places and
+keeps `classify(candidateInputs, approvedGraph)`:
+
+1. `src/types.ts` stops declaring local views and imports the shared ones. Required exports:
+   `Finding`, `Snapshot`, `Candidate`, `Intent` (already approved), plus a shared
+   `CheckExecutionEvidence` and `CheckOutcome`, and the runtime validators for each.
+   `src/input.ts` then delegates shape validation instead of hand-rolling it, and keeps the
+   result-consistency layer, which is analysis-owned.
+2. `CurrencyContext` gains the approved-profile record (image digest and the ordered
+   session-id to manifest-hash pairs) so `evidenceCurrency` can check identity instead of
+   reporting a gap. Every `identityGaps` string that disappears must be replaced by a real
+   comparison, not by silence.
+3. `ReconcileContext` gains the observation ordering token, after which
+   `reconcile.same-revision-delayed-observation` stops being upstream-gated and becomes an
+   executed expectation.
+
+The corpus is the acceptance evidence for that migration: the same `expectedLocal` values
+must still hold, and each `pending` gate should flip to an executed expectation only when a
+real implementation lands.
+
+### Fields that are absent or conflicting
+
+- **Absent:** a shared `CheckExecutionEvidence` definition; `attemptId`; the included
+  session-id to snapshot-hash pairs that would prove coverage containment; an observation
+  ordering token; the approved runner image digest as a classification input; optional
+  `Finding.sessionIds` (still unapproved, still not emitted).
+- **Conflicting:** `Candidate.snapshotHashes` is declared `uniqueItems: true`, but
+  docs/VERIFICATION.md orders those hashes by session ID and two participants can legitimately
+  hold identical overlays. Under `uniqueItems` such a candidate cannot be expressed, and
+  collapsing the duplicate would hide a missing participant. Analysis therefore compares a
+  multiset and preserves duplicates; case `identity.session-order-vs-hash-order` and the
+  duplicate-overlay test in `test/consistency.test.ts` pin the behaviour. Resolving the schema
+  is Aditya's call.
+- **Ordering:** the same field is a set in the schema and an ordered list in the documentation.
+  Analysis reports the disagreement rather than picking a winner.
+
 ## Deliberate limits of this milestone
 
 - No TypeScript compiler analysis of candidate source; that is a later ANA checkpoint and

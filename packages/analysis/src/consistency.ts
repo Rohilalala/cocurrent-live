@@ -57,8 +57,9 @@ export function evidenceAuthority(status: CandidateStatus): EvidenceAuthority {
 }
 
 /**
- * Contradictions inside one evidence record. An empty array means the record is
- * self-consistent, which is still weaker than proof that a runner produced it.
+ * Contradictions inside one evidence record, returned in a total order that depends only
+ * on the values found and never on the order the checks arrived in. An empty array means
+ * the record is self-consistent, which is still weaker than proof that a runner ran it.
  */
 export function evidenceProblems(evidence: CheckExecutionEvidence): EvidenceProblem[] {
   const problems: EvidenceProblem[] = [];
@@ -145,7 +146,14 @@ export function evidenceProblems(evidence: CheckExecutionEvidence): EvidenceProb
       detail: 'Candidate ' + evidence.candidateId + ' reports incomplete without naming the excluded session(s).',
     });
   }
-  return problems;
+  // Sorting by (code, detail) keeps the reported diagnostic identical when a caller sends
+  // the same check outcomes in a different array order. Nothing about candidate identity
+  // or error semantics changes; only the order in which contradictions are listed.
+  return problems.sort((left, right) => {
+    if (left.code !== right.code) return left.code < right.code ? -1 : 1;
+    if (left.detail !== right.detail) return left.detail < right.detail ? -1 : 1;
+    return 0;
+  });
 }
 
 export type VerificationEligibility =
