@@ -25,6 +25,17 @@ resolved input) returns the same attempt; a retry of the same candidate is a new
 a new ordinal. Gaps are expected: a losing race discards the ordinal it reserved, and only
 monotonicity of committed allocations is guaranteed.
 
+## Dispatch preparation
+`src/dispatch.ts` persists a validated RunnerJob plus a pending-dispatch record atomically with
+the attempt allocation, via `allocateWithin`'s hook. There is ONE allocator; never copy its
+locking or replay rules into another module. `pending_dispatches` is not a state machine and has
+no status column: presence means "prepared, never consumed", and the future worker will claim the
+CURRENT dispatch with `SELECT ... FOR UPDATE SKIP LOCKED` and delete the row in the transaction
+that records the attempt as running. Currentness is derived from
+`project_attempt_cursor.current_attempt_id`, so a newer attempt supersedes an older pending row
+with no update to that table. Validation proves the job's shape, never its provenance: snapshot
+admission, membership resolution and approval storage remain unimplemented prerequisites.
+
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).
@@ -50,6 +61,14 @@ monotonicity of committed allocations is guaranteed.
 - node-postgres returns BIGINT as a STRING because the range exceeds a double. Parse it and
   check `Number.isSafeInteger`; `Number("9007199254740993")` silently becomes ...992 and
   compares equal to its neighbour.
+- An unexpected database error inside a transaction PROPAGATES rather than becoming an invented
+  typed problem. Only the unique violation (replay) and the foreign-key violation
+  (PROJECT_NOT_FOUND) are translated. A test that injects a constraint should assert the throw
+  and then assert that nothing survived.
+- `policyVersion` is pinned to "0.2.0" by `runnerJobProblems`, so it can never serve as a
+  "different but still valid job" fixture.
+- Never assert equality on the whole migration list, in any test file. Compare a PREFIX. Two
+  test files have now had to be corrected for exactly this.
 
 # Last updated
 2026-09-06
