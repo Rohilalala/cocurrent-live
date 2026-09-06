@@ -34,6 +34,13 @@ const SAFE_SEGMENT = /^[A-Za-z][A-Za-z0-9]{0,39}$|^\d{1,6}$/;
 const MAX_PATH_CHARS = 120;
 
 /**
+ * An unknown field's path carries the document's own key, so no location is
+ * reported for it. Omitting an ambiguous location is preferable to recovering
+ * one from an untrusted path (Coordinator 3 decision).
+ */
+const UNKNOWN_FIELD_LOCATION = '<location omitted>';
+
+/**
  * Fixed text per structural code. The validator's own messages interpolate the
  * rejected value and the offending key, so they are NOT forwarded: a malformed
  * document must not be able to write arbitrary text into a demo refusal.
@@ -49,18 +56,19 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /**
- * Trusted location only: schema field names and array indices survive, anything
- * else (an unknown key from the document) becomes a fixed label, and the whole
- * path is length-capped.
+ * Location for diagnostics whose path is built from schema traversal only.
+ *
+ * NOT used for SHAPE_UNKNOWN_FIELD: there the validator appends the document's
+ * own key to the path, and a key containing '/' splits into segments that look
+ * exactly like schema fields — `IGNORE/PREVIOUS/INSTRUCTIONS` produced
+ * `/IGNORE/PREVIOUS/<unknown-field>`, and `nodes/0/schemaVersion/Injected`
+ * produced a parent path that never existed. Identifier syntax does not make a
+ * segment a trusted location, so that whole path is dropped rather than parsed.
  */
-function safeLocation(path: string, code: string): string {
+function safeLocation(path: string): string {
   const segments = path.split('/').filter((segment) => segment.length > 0);
   if (segments.length === 0) return '(root)';
-  const rendered = segments.map((segment, index) => {
-    const isLast = index === segments.length - 1;
-    if (code === 'SHAPE_UNKNOWN_FIELD' && isLast) return '<unknown-field>';
-    return SAFE_SEGMENT.test(segment) ? segment : '<field>';
-  });
+  const rendered = segments.map((segment) => (SAFE_SEGMENT.test(segment) ? segment : '<field>'));
   return `/${rendered.join('/')}`.slice(0, MAX_PATH_CHARS);
 }
 
@@ -68,7 +76,10 @@ function safeLocation(path: string, code: string): string {
 function safeReasons(diagnostics: readonly Diagnostic[]): BlockedReason[] {
   return diagnostics.slice(0, MAX_REPORTED_DIAGNOSTICS).map((diagnostic) => ({
     code: diagnostic.code,
-    message: `${REASON_TEXT[diagnostic.code] ?? 'the document is not a v0.2.0 requirements graph'} at ${safeLocation(diagnostic.path, diagnostic.code)}`,
+    message:
+      diagnostic.code === 'SHAPE_UNKNOWN_FIELD'
+        ? `${REASON_TEXT.SHAPE_UNKNOWN_FIELD} at ${UNKNOWN_FIELD_LOCATION}`
+        : `${REASON_TEXT[diagnostic.code] ?? 'the document is not a v0.2.0 requirements graph'} at ${safeLocation(diagnostic.path)}`,
     // Record IDs are echoed only when the document was well enough formed for
     // the validator to read them as IDs; structural diagnostics carry none.
     ids: [],
