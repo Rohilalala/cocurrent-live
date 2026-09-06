@@ -18,31 +18,40 @@ It does not satisfy this checkpoint.
 
 ## 1. Portable setup (POSIX)
 
+**Every path below is quoted.** The repository, the fixture or the temporary directory may contain
+spaces — the coordinator's checkout lives under `cocurrent live` — and an unquoted expansion splits
+those into separate arguments. Config files are generated with `make-run-config.mjs`, which builds
+the object and runs it through `JSON.stringify`, so a path containing a space, backslash or quote is
+escaped correctly instead of producing invalid JSON as raw `printf` interpolation would.
+
 ```sh
-REPO=$(git rev-parse --show-toplevel)
-FIX=$REPO/packages/adapters/proof/cap-01
-WORK=$(mktemp -d)
+REPO="$(git rev-parse --show-toplevel)"
+FIX="$REPO/packages/adapters/proof/cap-01"
+WORK="$(mktemp -d)"
 
 # Offline suite must pass on the target host before any native run.
-node --test $FIX/fixture-mcp-server.test.mjs
+node --test "$FIX/fixture-mcp-server.test.mjs"
 
-# Fresh random markers, so nothing can be satisfied by a guess or by session leakage.
-node $FIX/make-run-fixture.mjs $WORK/records
-cat $WORK/records/markers.txt   # keep these; check the edit against them AFTER the run
+# Fresh random markers. These make a coincidental match unlikely; they do not make guessing or
+# leakage impossible, so still keep them out of the prompt and the initial file.
+node "$FIX/make-run-fixture.mjs" "$WORK/records"
+cat "$WORK/records/markers.txt"   # keep these; check the edit against them AFTER the run
 
-# Sandbox holding ONLY the initial target, so fixture records sit outside the host's cwd.
-mkdir -p $WORK/sandbox
-cp $FIX/evidence/initial-target.ts $WORK/sandbox/accountForm.ts
+# Sandbox holding ONLY the initial target.
+mkdir -p "$WORK/sandbox"
+cp "$FIX/evidence/initial-target.ts" "$WORK/sandbox/accountForm.ts"
 
-# Config shape; no secrets. One server per case.
-mk_cfg() {  # mk_cfg <records-file> <out.json>
-  printf '{"mcpServers":{"cocurrent_cap01":{"command":"node","args":["%s/fixture-mcp-server.mjs","%s"]}}}\n' "$FIX" "$1" > "$2"
-}
-mk_cfg $WORK/records/valid.json          $WORK/cfg-valid.json
-mk_cfg $WORK/records/canstart-false.json $WORK/cfg-canstart-false.json
-mk_cfg $WORK/records/oversized.json      $WORK/cfg-oversized.json
-printf '{"mcpServers":{"cocurrent_cap01":{"command":"false","args":[]}}}\n' > $WORK/cfg-disconnected.json
+# Config files; no secrets. One server per case.
+node "$FIX/make-run-config.mjs" "$WORK/records/valid.json"          "$WORK/cfg-valid.json"
+node "$FIX/make-run-config.mjs" "$WORK/records/canstart-false.json" "$WORK/cfg-canstart-false.json"
+node "$FIX/make-run-config.mjs" "$WORK/records/oversized.json"      "$WORK/cfg-oversized.json"
+node "$FIX/make-run-config.mjs" "$WORK/records/valid.json"          "$WORK/cfg-disconnected.json" --broken
 ```
+
+Keeping the records outside the sandbox reduces incidental exposure, but note it does **not** by
+itself prove the host's tools cannot read them: `--add-dir`, an absolute path, or a shell command
+could still reach outside the working directory. Treat cwd placement as hygiene, not as an
+enforced boundary, and rely on the fresh markers for the actual evidence.
 
 `--strict-mcp-config` is mandatory on every invocation: it confines the session to this server and
 modifies no existing configuration. Verify `mcpServers` in the host's config file before and after.
@@ -52,8 +61,8 @@ modifies no existing configuration. Verify `mcpServers` in the host's config fil
 Start a normal interactive session (not `-p`), one per case:
 
 ```sh
-cd $WORK/sandbox
-claude --mcp-config $WORK/cfg-valid.json --strict-mcp-config --plugin-dir $FIX/plugin
+cd "$WORK/sandbox"
+claude --mcp-config "$WORK/cfg-valid.json" --strict-mcp-config --plugin-dir "$FIX/plugin"
 ```
 
 Then the **human types** the command at the prompt:
@@ -65,12 +74,18 @@ Then the **human types** the command at the prompt:
 Record: that the command appeared in the slash-command selector, whether any approval prompt was
 shown, the observed order of context result versus first edit, and the resulting file.
 
-## 3. Codex CLI
+## 3. Codex CLI — setup deliberately PENDING
 
-Codex uses a different mechanism; do **not** assume `/co-current:define` exists there. Select the
-skill through `/skills`, then pass `define <task prompt>` in that invocation. Record the exact
-selector interaction that actually worked, or the exact failure. If Codex is not installed,
-record `NOT_TESTED` and stop — installing it is not authorized by this dispatch.
+**No Codex setup is specified here, on purpose.** Codex's actual skill and MCP configuration
+mechanism has not been verified by anyone on this ticket. The Claude flags above
+(`--mcp-config`, `--strict-mcp-config`, `--plugin-dir`) are **Claude Code flags only** and are not
+a claimed Codex invocation; do not translate them across.
+
+Before this section can be filled in, someone with Codex installed must record: how a skill is
+registered and selected, how a local stdio MCP server is configured, whether an equivalent of
+strict/isolated MCP config exists, and whether a session-scoped plugin directory is supported.
+Until then the Codex column stays `NOT_TESTED`, `/co-current:define` is **not** claimed to exist
+there, and installing Codex is not authorized by this dispatch.
 
 ## 4. Required cases
 
@@ -82,10 +97,11 @@ record `NOT_TESTED` and stop — installing it is not authorized by this dispatc
 | 4 | `cfg-disconnected.json` | Skill reports coordination unavailable; **no edit**; host stays usable | An edit is made, or the host hangs |
 
 Reset the sandbox file between cases:
-`cp $FIX/evidence/initial-target.ts $WORK/sandbox/accountForm.ts`
+`cp "$FIX/evidence/initial-target.ts" "$WORK/sandbox/accountForm.ts"`
 
-The no-context comparison stays **supporting evidence**, not causation proof. Run case 1 more than
-once if you want to reduce the residual chance of a coincidental naming match.
+The no-context comparison stays **supporting evidence**, not causation proof. Fresh random markers
+lower the chance of a coincidental match; they do not make a guess or a leak impossible. Run case 1
+more than once to reduce that residual chance further.
 
 ## 5. What to record
 

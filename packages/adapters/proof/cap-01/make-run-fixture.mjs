@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Generate the four records variants for a native checkpoint run, each with a FRESH RANDOM
-// marker so the run cannot be satisfied by a model guess or by leakage from an earlier session.
+// Generate the records variants for a native checkpoint run, each with a FRESH RANDOM marker.
+// Fresh markers make a coincidental match unlikely; they do NOT make a guess or a leak impossible.
+// Keep them out of the prompt and the initial file, and prefer repeated trials over a single run.
 //
 // Usage:
 //   node make-run-fixture.mjs <outputDir>
@@ -23,8 +24,8 @@ if (!outDir) {
 }
 mkdirSync(outDir, { recursive: true });
 
-// A random lowercase token. Not a secret; its only job is to be absent from the model's priors,
-// from the prompt and from the initial file.
+// A random lowercase token. Not a secret; its job is to be an identifier the model has no prior
+// reason to produce. Low probability of coincidence, not impossibility.
 const token = randomBytes(5).toString('hex');
 const FIELD = `acct${token}Address`;
 const CODE = `REJECTED_${token.toUpperCase()}`;

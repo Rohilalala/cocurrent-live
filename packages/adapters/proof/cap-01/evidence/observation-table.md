@@ -40,7 +40,9 @@ The negative control produced `newEmail` and `EMAIL_REJECTED` instead.
 
 **Inference** (reasonable, not proven): that the context text *caused* the naming. The markers are
 distinguishing, not cryptographically unguessable, and the control is a single unreplicated
-comparison. A fresh random marker and repeated trials would be needed to close this.
+comparison. Keeping the records outside the session's working directory is hygiene, not an enforced
+boundary, so it does not prove the client's tools could not have read them. Repeated trials with
+fresh random markers would be needed to close this.
 
 **not_run** (no evidence either way): interactive human invocation; macOS/Linux; Codex CLI; hook
 boundaries; elicitation and auto-response approval policy; disconnect behavior; two simultaneous

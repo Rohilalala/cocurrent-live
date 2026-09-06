@@ -17,6 +17,7 @@
 //   * Bounded input and output. Unknown methods, tools, arguments and task IDs are rejected.
 
 import { readFileSync } from 'node:fs';
+import { decideExit, shouldExitNow } from './shutdown-policy.mjs';
 
 const SERVER_NAME = 'cocurrent-cap01-proof-fixture';
 const SERVER_VERSION = '0.2.0';
@@ -37,6 +38,14 @@ const MAX_REPLY_BYTES = 131_072;
 const MAX_LINE_BYTES = 1_048_576; // reject oversized input frames rather than buffering unbounded
 const MAX_IDS_PER_REQUEST = 64;
 const SHUTDOWN_DRAIN_MS = 2_000; // bounded wait for queued stdout on EOF (C3)
+
+// --- Request-ID admission policy (C2b) --------------------------------------------------
+// A reply echoes the request id for correlation, so an unbounded id is an unbounded reply.
+// Ids are admitted only if they are a JSON-RPC-legal type and, for strings, within this bound.
+// An id outside the policy is never echoed and never truncated into a different id: the frame is
+// rejected before tool dispatch with a bounded Invalid Request carrying null correlation, which is
+// what JSON-RPC 2.0 prescribes when the request id cannot be used.
+const MAX_REQUEST_ID_BYTES = 1_024;
 
 const utf8 = (s) => Buffer.byteLength(s, 'utf8');
 
@@ -256,35 +265,118 @@ function callTool(name, args) {
 // ---------------------------------------------------------------------------
 
 let pendingWrites = 0;
+let writeErrors = 0;
 let shuttingDown = false;
+let timedOut = false;
 
-function exitWhenDrained() {
+let drainTimer = null;
+
+function finishShutdown() {
   if (!shuttingDown) return;
-  if (pendingWrites === 0) {
-    log('stdout drained, exiting');
-    process.exit(0);
+  if (!shouldExitNow({ pendingWrites, writeErrors, timedOut })) return;
+  if (drainTimer) {
+    clearTimeout(drainTimer);
+    drainTimer = null;
   }
+  const decision = decideExit({ pendingWrites, writeErrors, timedOut, deadlineMs: SHUTDOWN_DRAIN_MS });
+  if (decision.diagnostic) log(decision.diagnostic);
+  else log('stdout drained, all writes completed, exiting');
+  process.exit(decision.code);
+}
+
+/**
+ * C2b: every emitted line is bounded, including error and fallback envelopes.
+ * Request IDs are admitted only within MAX_REQUEST_ID_BYTES (see admitId), so a bounded id can
+ * never push a short replacement envelope back over the cap. The fallback is built once and
+ * checked once; if it still does not fit, a fixed minimal null-id envelope is used. No recursion.
+ */
+function boundedLine(message) {
+  const line = `${JSON.stringify(message)}\n`;
+  if (utf8(line) <= MAX_REPLY_BYTES) return line;
+
+  const id = message.id === undefined ? null : message.id;
+  // Never echo an oversized id and never log it. Ids reaching here are already admitted-bounded.
+  const replacement = `${JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    result: fail(
+      `REPLY_TOO_LARGE: encoded reply exceeded ${MAX_REPLY_BYTES} UTF-8 bytes and was refused ` +
+        `whole: no partial context and no start authorization.`,
+    ),
+  })}\n`;
+  if (utf8(replacement) <= MAX_REPLY_BYTES) {
+    log(`replaced oversized reply (${utf8(line)} bytes) with a bounded refusal`);
+    return replacement;
+  }
+  log(`oversized reply and oversized replacement; emitting minimal null-id error`);
+  return `${JSON.stringify({
+    jsonrpc: '2.0',
+    id: null,
+    error: { code: -32603, message: 'REPLY_TOO_LARGE' },
+  })}\n`;
+}
+
+// Test-only fault seam (C3b). Windows writes a large pipe payload synchronously, so a stalled
+// reader never produces pending writes there and the drain-timeout and write-error branches are
+// unreachable with a real subprocess on that host. CAP01_FAULT makes those branches testable.
+//
+// It is failure-only by construction: it can stall or fail a write, never manufacture a success,
+// and it is inert unless the environment variable is explicitly set. It must never be set outside
+// the test suite.
+const FAULT = process.env.CAP01_FAULT || '';
+
+function writeOut(line, cb) {
+  if (FAULT === 'stall') {
+    // Emit the bytes but never settle the callback, simulating a reader that never consumes.
+    process.stdout.write(line);
+    return;
+  }
+  if (FAULT === 'error') {
+    const err = new Error('injected write failure');
+    err.code = 'EPIPE';
+    setImmediate(() => cb(err));
+    return;
+  }
+  process.stdout.write(line, cb);
 }
 
 function send(message) {
-  let line = `${JSON.stringify(message)}\n`;
-  // C2: the whole encoded reply is bounded too, so a large payload can never be emitted
-  // as a partial line. If a reply somehow exceeds the cap, replace it with a short error.
-  if (utf8(line) > MAX_REPLY_BYTES && message.id !== undefined && message.id !== null) {
-    log(`replaced oversized reply for id=${message.id} (${utf8(line)} bytes)`);
-    line = `${JSON.stringify({
-      jsonrpc: '2.0',
-      id: message.id,
-      result: fail(
-        `REPLY_TOO_LARGE: encoded reply exceeded ${MAX_REPLY_BYTES} UTF-8 bytes and was refused whole.`,
-      ),
-    })}\n`;
-  }
+  const line = boundedLine(message);
   pendingWrites += 1;
-  process.stdout.write(line, () => {
+  writeOut(line, (err) => {
     pendingWrites -= 1;
-    exitWhenDrained();
+    if (err) {
+      writeErrors += 1;
+      // Bounded diagnostic; never echo payload or id.
+      log(`stdout write failed: ${String(err && err.code ? err.code : err).slice(0, 120)}`);
+    }
+    finishShutdown();
   });
+}
+
+/**
+ * C2b: decide whether a frame's id may be echoed, BEFORE any tool dispatch.
+ * Returns null when the id is acceptable, or a bounded reason string when the frame must be
+ * rejected with null correlation. Legal numeric and string ids are passed through untouched.
+ */
+function admitId(msg) {
+  if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) {
+    return 'request must be a JSON object';
+  }
+  const { id } = msg;
+  if (id === undefined || id === null) return null; // notification, or explicit null correlation
+  if (typeof id === 'number') {
+    return Number.isFinite(id) ? null : 'numeric id must be finite';
+  }
+  if (typeof id === 'string') {
+    const bytes = utf8(id);
+    if (bytes > MAX_REQUEST_ID_BYTES) {
+      // Report the size only. Never log or echo the id itself.
+      return `string id of ${bytes} UTF-8 bytes exceeds the ${MAX_REQUEST_ID_BYTES} byte limit`;
+    }
+    return null;
+  }
+  return 'id must be a string, number or null';
 }
 
 function handle(msg) {
@@ -361,6 +453,17 @@ process.stdin.on('data', (chunk) => {
       send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
       continue;
     }
+    // C2b: admit the id BEFORE dispatch, so an inadmissible id can never reach a reply envelope.
+    const idProblem = admitId(msg);
+    if (idProblem) {
+      log(`rejected frame before dispatch: ${idProblem}`);
+      send({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: `Invalid Request: ${idProblem}` },
+      });
+      continue;
+    }
     try {
       handle(msg);
     } catch (err) {
@@ -379,15 +482,24 @@ process.stdin.on('data', (chunk) => {
 // C3: do not exit while replies are still queued. process.exit() abandons pending async
 // stdout writes, which can emit a half-written JSON line (possibly cut mid-UTF-8 character).
 // Wait for the write callbacks, but bound the wait so a stuck consumer cannot hang the process.
+//
+// C3b: the bounded deadline may abandon undelivered output, but that is a TRANSPORT FAILURE and
+// must not be reported as success. decideExit() returns a nonzero code when the deadline elapses
+// with writes still pending, or when any write callback reported an error. No pretend reply is
+// appended into a partially emitted frame.
 process.stdin.on('end', () => {
   log(`stdin closed, draining ${pendingWrites} pending write(s)`);
   shuttingDown = true;
-  const forceExit = setTimeout(() => {
-    log(`drain timeout after ${SHUTDOWN_DRAIN_MS}ms with ${pendingWrites} pending, exiting anyway`);
-    process.exit(0);
+  // Deliberately NOT unref'd. During shutdown this timer must hold the event loop open so the
+  // exit is an explicit decision. If it were unref'd and the only pending work were a stalled
+  // write, Node would drain an empty loop and exit 0 on its own, silently reporting success for
+  // output that was never delivered. finishShutdown() clears it on every exit path, so the wait
+  // stays bounded by SHUTDOWN_DRAIN_MS.
+  drainTimer = setTimeout(() => {
+    timedOut = true;
+    finishShutdown();
   }, SHUTDOWN_DRAIN_MS);
-  forceExit.unref();
-  exitWhenDrained();
+  finishShutdown();
 });
 
 log('ready on stdio');

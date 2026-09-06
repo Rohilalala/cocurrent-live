@@ -15,10 +15,13 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  decideExit, shouldExitNow, EXIT_OK, EXIT_DRAIN_TIMEOUT, EXIT_WRITE_ERROR,
+} from './shutdown-policy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // CAP01_SERVER lets the suite be pointed at another build of the fixture. It exists so the
@@ -29,6 +32,7 @@ const BASE_RECORDS = join(HERE, 'fixture-records.json');
 
 // Must match the server's declared contract.
 const MAX_RECORD_TEXT_BYTES = 65_536;
+const MAX_REPLY_BYTES = 131_072;
 
 const utf8 = (s) => Buffer.byteLength(s, 'utf8');
 
@@ -44,27 +48,56 @@ after(() => {
  * Spawn the fixture, send every frame, close stdin, and collect the result.
  * Closing stdin on every run means each test also exercises the C3 shutdown path.
  */
-function runServer(recordsPath, frames) {
+function runServer(recordsPath, frames, opts = {}) {
+  const { env = {}, readDelayMs = 0, rawFrames = null } = opts;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [SERVER, recordsPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, ...env },
     });
     const stdoutChunks = [];
     let stderr = '';
-    child.stdout.on('data', (d) => stdoutChunks.push(d));
+    // stderr is always drained immediately and independently, so the harness itself can never
+    // create a stderr blockage that would be mistaken for a stdout drain problem.
+    child.stderr.setEncoding('utf8');
     child.stderr.on('data', (d) => { stderr += d; });
+
+    const attachStdout = () => {
+      child.stdout.on('data', (d) => stdoutChunks.push(d));
+      child.stdout.resume();
+    };
+    if (readDelayMs > 0) {
+      child.stdout.pause();
+      setTimeout(attachStdout, readDelayMs).unref?.();
+    } else {
+      attachStdout();
+    }
+
     child.on('error', reject);
     child.on('close', (exitCode) => {
-      const stdout = Buffer.concat(stdoutChunks);
-      const text = stdout.toString('utf8');
-      const lines = text.split('\n').filter((l) => l.trim() !== '');
-      resolve({ stdout, stdoutBytes: stdout.length, text, lines, stderr, exitCode });
+      // Let any final chunks land before classifying.
+      setTimeout(() => {
+        const stdout = Buffer.concat(stdoutChunks);
+        const text = stdout.toString('utf8');
+        const lines = text.split('\n').filter((l) => l.trim() !== '');
+        resolve({ stdout, stdoutBytes: stdout.length, text, lines, stderr, exitCode });
+      }, 150);
     });
-    for (const frame of frames) {
-      child.stdin.write(`${JSON.stringify(frame)}\n`);
+
+    for (const frame of rawFrames ?? frames) {
+      child.stdin.write(typeof frame === 'string' ? frame : `${JSON.stringify(frame)}\n`);
     }
     child.stdin.end();
   });
+}
+
+/** Parse only the lines that are complete JSON; used where partial output is expected. */
+function parseLenient(result) {
+  const msgs = [];
+  for (const line of result.lines) {
+    try { msgs.push(JSON.parse(line)); } catch { /* incomplete frame */ }
+  }
+  return msgs;
 }
 
 const call = (id, name, args) => ({
@@ -365,5 +398,246 @@ describe('C3 - a client that closes stdin still gets complete replies', () => {
     assert.equal(r.exitCode, 0);
     assert.ok(Date.now() - started < 10_000, 'draining must be bounded, not an unbounded wait');
     assert.match(r.stderr, /drained|drain timeout/, 'shutdown path is reported on stderr');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C2b: every emitted reply is bounded, including error and fallback envelopes.
+// ---------------------------------------------------------------------------
+
+describe('C2b - bounded replies and request-id admission', () => {
+  test('ordinary numeric and string ids are correlated exactly', async () => {
+    const longButLegal = 'r'.repeat(1000); // under the 1024-byte admission bound
+    const r = await runServer(BASE_RECORDS, [
+      { jsonrpc: '2.0', id: 7, method: 'ping' },
+      { jsonrpc: '2.0', id: 'req-abc', method: 'ping' },
+      { jsonrpc: '2.0', id: longButLegal, method: 'ping' },
+    ]);
+    const byId = parseAll(r);
+    assert.ok(byId.has(7), 'numeric id preserved');
+    assert.ok(byId.has('req-abc'), 'string id preserved');
+    assert.ok(byId.has(longButLegal), 'a long but admissible id is preserved untruncated');
+    assert.equal(byId.get(longButLegal).id.length, 1000, 'an accepted id is never truncated');
+  });
+
+  test('the reviewed 140000-character id is refused without echoing it', async () => {
+    const hugeId = 'x'.repeat(140_000);
+    const r = await runServer(BASE_RECORDS, [{ jsonrpc: '2.0', id: hugeId, method: 'ping' }]);
+
+    assert.ok(r.stdoutBytes <= MAX_REPLY_BYTES, `reply must respect the cap, got ${r.stdoutBytes}`);
+    assert.ok(r.stdoutBytes < 2_000, `refusal must be short, got ${r.stdoutBytes} bytes`);
+    const msgs = parseLenient(r);
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].id, null, 'an inadmissible id is answered with null correlation');
+    assert.equal(msgs[0].error.code, -32600, 'Invalid Request');
+    assert.ok(!r.text.includes('xxxxxxxxxx'), 'the oversized id must not be echoed');
+    assert.ok(!r.stderr.includes('xxxxxxxxxx'), 'the oversized id must not be logged either');
+  });
+
+  test('an escape-heavy id within the bound round-trips exactly', async () => {
+    const heavy = '"\\\n\t界'.repeat(100); // 700 UTF-8 bytes, admissible
+    const r = await runServer(BASE_RECORDS, [{ jsonrpc: '2.0', id: heavy, method: 'ping' }]);
+    const byId = parseAll(r);
+    assert.ok(byId.has(heavy), 'escaping must not corrupt correlation');
+    assert.ok(r.stdoutBytes <= MAX_REPLY_BYTES);
+  });
+
+  test('an escape-heavy id over the bound is refused with null correlation', async () => {
+    const heavy = '"\\\n\t界'.repeat(300); // 2100 UTF-8 bytes, over the bound
+    const r = await runServer(BASE_RECORDS, [{ jsonrpc: '2.0', id: heavy, method: 'ping' }]);
+    const msgs = parseLenient(r);
+    assert.equal(msgs[0].id, null);
+    assert.equal(msgs[0].error.code, -32600);
+    assert.ok(r.stdoutBytes <= MAX_REPLY_BYTES);
+  });
+
+  test('a non-string non-numeric id is refused before dispatch', async () => {
+    const r = await runServer(BASE_RECORDS, [
+      { jsonrpc: '2.0', id: { nested: true }, method: 'tools/call', params: { name: 'cocurrent_context', arguments: { knownBundleHash: null } } },
+    ]);
+    const msgs = parseLenient(r);
+    assert.equal(msgs[0].id, null);
+    assert.equal(msgs[0].error.code, -32600);
+    assert.ok(!r.text.includes('APPROVED CONTRACTS'), 'refused before the tool ever ran');
+  });
+
+  test('record text under the text cap whose escaping alone exceeds the reply cap is refused', async () => {
+    // Control characters are 1 UTF-8 byte but escape to \u00XX (6 bytes): 60000 -> ~360000.
+    const base = JSON.parse(readFileSync(BASE_RECORDS, 'utf8'));
+    base.mandatory.requirements[0].text = String.fromCharCode(1).repeat(60_000);
+    const path = join(workdir, 'escape-explosion.json');
+    writeFileSync(path, JSON.stringify(base));
+
+    const r = await runServer(path, [call(42, 'cocurrent_context', { knownBundleHash: null })]);
+    const msg = parseAll(r).get(42);
+    assert.ok(r.stdoutBytes <= MAX_REPLY_BYTES, `got ${r.stdoutBytes} bytes`);
+    assert.equal(msg.result.isError, true);
+    assert.match(textOf(msg), /REPLY_TOO_LARGE/);
+    assert.doesNotMatch(textOf(msg), /canStart: true/, 'no start authorization in a refusal');
+    assert.doesNotMatch(textOf(msg), /ACCEPTANCE CRITERIA/, 'no partial context in a refusal');
+    assert.equal(msg.id, 42, 'an admissible id still correlates on the refusal');
+  });
+
+  test('a notification (no id) produces no reply', async () => {
+    const r = await runServer(BASE_RECORDS, [
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 1, method: 'ping' },
+    ]);
+    assert.equal(r.lines.length, 1, 'only the ping is answered');
+    assert.equal(parseAll(r).get(1).id, 1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// C3b: a bounded shutdown that abandons output must not report success.
+// ---------------------------------------------------------------------------
+
+describe('C3b - shutdown policy decisions (pure, host independent)', () => {
+  test('all writes completed is the only success', () => {
+    const d = decideExit({ pendingWrites: 0, writeErrors: 0, timedOut: false });
+    assert.equal(d.code, EXIT_OK);
+    assert.equal(d.ok, true);
+    assert.equal(d.diagnostic, null);
+  });
+
+  test('timeout with pending writes is a transport failure', () => {
+    const d = decideExit({ pendingWrites: 15, writeErrors: 0, timedOut: true, deadlineMs: 2000 });
+    assert.equal(d.code, EXIT_DRAIN_TIMEOUT);
+    assert.equal(d.ok, false);
+    assert.notEqual(d.code, EXIT_OK, 'abandoning output must never report success');
+    assert.match(d.diagnostic, /15 write\(s\) still pending/);
+  });
+
+  test('a write error is a transport failure even without a timeout', () => {
+    const d = decideExit({ pendingWrites: 0, writeErrors: 1, timedOut: false });
+    assert.equal(d.code, EXIT_WRITE_ERROR);
+    assert.equal(d.ok, false);
+  });
+
+  test('timeout with nothing pending is still success', () => {
+    const d = decideExit({ pendingWrites: 0, writeErrors: 0, timedOut: true, deadlineMs: 2000 });
+    assert.equal(d.code, EXIT_OK);
+    assert.equal(d.ok, true);
+  });
+
+  test('shouldExitNow waits only while writes are outstanding and no deadline or error', () => {
+    assert.equal(shouldExitNow({ pendingWrites: 3, writeErrors: 0, timedOut: false }), false);
+    assert.equal(shouldExitNow({ pendingWrites: 3, writeErrors: 0, timedOut: true }), true);
+    assert.equal(shouldExitNow({ pendingWrites: 3, writeErrors: 1, timedOut: false }), true);
+    assert.equal(shouldExitNow({ pendingWrites: 0, writeErrors: 0, timedOut: false }), true);
+  });
+});
+
+describe('C3b - shutdown wiring in the real server', () => {
+  // 16 large context replies, stdin closed immediately. On a host where the reader stalls long
+  // enough to matter, this is the case that previously exited 0 with truncated output.
+  const SIXTEEN = Array.from({ length: 16 }, (_, i) =>
+    call(i + 1, 'cocurrent_context', { knownBundleHash: null }));
+
+  let bigRecords;
+  before(async () => {
+    const base = JSON.parse(readFileSync(BASE_RECORDS, 'utf8'));
+    base.mandatory.requirements[0].text = 'x'.repeat(60_000);
+    bigRecords = join(workdir, 'sixteen.json');
+    writeFileSync(bigRecords, JSON.stringify(base));
+  });
+
+  test('a reader that resumes before the deadline receives every reply, exit 0', async () => {
+    const r = await runServer(bigRecords, SIXTEEN, { readDelayMs: 250 });
+    assert.equal(r.exitCode, 0, 'complete delivery must exit 0');
+    const byId = parseAll(r); // fails loudly on any partial line
+    assert.deepEqual([...byId.keys()].sort((a, b) => a - b), SIXTEEN.map((_, i) => i + 1));
+    for (const [, msg] of byId) {
+      assert.equal(msg.result.isError, false);
+      assert.ok(utf8(textOf(msg)) > 59_000, 'each reply carries its complete text');
+    }
+    assert.ok(!r.text.includes('�'), 'nothing was cut inside a UTF-8 character');
+  });
+
+  test('a stalled writer past the deadline terminates nonzero, bounded', async () => {
+    // CAP01_FAULT=stall never settles the write callback, so the drain deadline is reached
+    // deterministically. This is required because Windows writes large pipe payloads
+    // synchronously: a real stalled reader produces zero pending writes on this host, so the
+    // timeout branch is otherwise unreachable here. It is failure-only and cannot fake success.
+    const started = Date.now();
+    const r = await runServer(bigRecords, [SIXTEEN[0]], { env: { CAP01_FAULT: 'stall' } });
+    const elapsed = Date.now() - started;
+
+    assert.notEqual(r.exitCode, 0, 'abandoned output must not be reported as success');
+    assert.equal(r.exitCode, EXIT_DRAIN_TIMEOUT);
+    assert.match(r.stderr, /transport failure/, 'bounded stderr diagnostic');
+    assert.match(r.stderr, /still pending/);
+    assert.ok(elapsed < 15_000, `termination must stay bounded, took ${elapsed}ms`);
+    // Partial output may exist; it is classified as failure by the exit code, and no pretend
+    // successful reply is appended.
+    assert.ok(!/"result":\{"content"/.test(r.text.split('\n').at(-1) ?? ''),
+      'no fabricated trailing reply');
+  });
+
+  test('a write error terminates nonzero', async () => {
+    const r = await runServer(BASE_RECORDS, [{ jsonrpc: '2.0', id: 1, method: 'ping' }],
+      { env: { CAP01_FAULT: 'error' } });
+    assert.equal(r.exitCode, EXIT_WRITE_ERROR);
+    assert.match(r.stderr, /stdout write failed/);
+    assert.match(r.stderr, /transport failure/);
+  });
+
+  test('the fault seam is inert unless explicitly enabled', async () => {
+    const r = await runServer(BASE_RECORDS, [{ jsonrpc: '2.0', id: 1, method: 'ping' }]);
+    assert.equal(r.exitCode, 0);
+    assert.match(r.stderr, /all writes completed/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Portable setup: the checklist must survive paths containing spaces.
+// ---------------------------------------------------------------------------
+
+describe('portable run setup', () => {
+  test('fixture and config generation work under a path containing spaces', async () => {
+    const spaced = join(workdir, 'cocurrent live', 'work dir');
+    mkdirSync(spaced, { recursive: true });
+
+    const gen = (script, args) => new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, [join(HERE, script), ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', (d) => { err += d; });
+      p.on('error', reject);
+      p.on('close', (code) => resolve({ code, err }));
+    });
+
+    const recordsDir = join(spaced, 'records');
+    const madeFixtures = await gen('make-run-fixture.mjs', [recordsDir]);
+    assert.equal(madeFixtures.code, 0, `make-run-fixture failed: ${madeFixtures.err}`);
+    for (const f of ['valid.json', 'canstart-false.json', 'oversized.json', 'markers.txt']) {
+      assert.ok(existsSync(join(recordsDir, f)), `${f} generated`);
+    }
+
+    const cfg = join(spaced, 'cfg valid.json');
+    const madeCfg = await gen('make-run-config.mjs', [join(recordsDir, 'valid.json'), cfg]);
+    assert.equal(madeCfg.code, 0, `make-run-config failed: ${madeCfg.err}`);
+
+    const parsed = JSON.parse(readFileSync(cfg, 'utf8'));
+    const args = parsed.mcpServers.cocurrent_cap01.args;
+    assert.equal(args.length, 2);
+    for (const p of args) assert.ok(existsSync(p), `config arg resolves despite spaces: ${p}`);
+
+    // And the server actually serves from that spaced path.
+    const r = await runServer(join(recordsDir, 'valid.json'),
+      [call(1, 'cocurrent_context', { knownBundleHash: null })]);
+    assert.equal(parseAll(r).get(1).result.isError, false);
+  });
+
+  test('the disconnected config is generated and points at no server', async () => {
+    const spaced = join(workdir, 'cocurrent live', 'broken dir');
+    mkdirSync(spaced, { recursive: true });
+    const cfg = join(spaced, 'cfg-disconnected.json');
+    const p = spawn(process.execPath,
+      [join(HERE, 'make-run-config.mjs'), BASE_RECORDS, cfg, '--broken'],
+      { stdio: ['ignore', 'ignore', 'ignore'] });
+    const code = await new Promise((res) => p.on('close', res));
+    assert.equal(code, 0);
+    const parsed = JSON.parse(readFileSync(cfg, 'utf8'));
+    assert.ok(!existsSync(parsed.mcpServers.cocurrent_cap01.args[0]), 'points at a missing server');
   });
 });

@@ -14,8 +14,11 @@ See `../AGENTS.md`.
 | File | Role |
 |---|---|
 | `fixture-mcp-server.mjs` | Zero-dependency stdio MCP server. Node builtins only. Read-only tools. |
+| `shutdown-policy.mjs` | Pure exit decision for drain/timeout/write-error, testable on any host. |
 | `fixture-records.json` | Fixed synthetic task/context record. Not approved product context. |
 | `fixture-mcp-server.test.mjs` | Offline regression suite. Starts only the fixture; no native client, no network. |
+| `make-run-fixture.mjs` | Generates run variants with fresh random markers. |
+| `make-run-config.mjs` | Generates MCP config JSON-safely, so paths with spaces survive. |
 | `mcp-config.template.json` | Configuration **shape** with no secrets. Replace `{{REPO_ROOT}}`. |
 | `plugin/` | Session-only Claude plugin exposing the `/co-current:define` skill. |
 | `evidence/` | Reproducible evidence package for the recorded native observation. |
@@ -51,6 +54,32 @@ partial bundle, which docs/PRODUCT-RULES.md R05 forbids and docs/CONTRACTS.md re
 `canStart=false`. The suite pins the boundary with at-cap and over-cap cases in both ASCII and
 multibyte, so the limit can never be quietly raised until a failing case passes.
 
+The bound applies to **every** emitted line, error and fallback envelopes included. Since a reply
+echoes the request id, an unbounded id would be an unbounded reply, so ids are admitted only within
+`MAX_REQUEST_ID_BYTES` (1024) and only as JSON-RPC-legal types. An inadmissible id is rejected
+**before tool dispatch** with a bounded `Invalid Request` carrying `null` correlation — never
+truncated into a different id, never echoed, never logged. Admissible ids, including escape-heavy
+ones, round-trip exactly. Record text can also sit under the text cap yet blow the reply cap once
+JSON-escaped (control characters expand sixfold); that is refused too.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | every write completed successfully |
+| 3 | drain deadline elapsed with writes still pending — output abandoned undelivered |
+| 4 | a stdout write reported an error |
+
+A bounded shutdown may abandon undelivered output when the reader stalls, but that is a **transport
+failure** and must not be reported as success. The decision lives in `shutdown-policy.mjs` as a pure
+function so its branches are testable on any host.
+
+`CAP01_FAULT=stall|error` is a **test-only** seam that stalls or fails a write. It is failure-only
+by construction — it can never manufacture a success — and is inert unless explicitly set. It exists
+because Windows writes large pipe payloads synchronously, so a stalled reader produces zero pending
+writes there and the timeout branch is otherwise unreachable on that host. Never set it outside the
+test suite.
+
 ## The distinguishing-marker method, and its limits
 
 A native agent asked to add an account email field will conventionally reach for `email` or
@@ -59,8 +88,11 @@ A native agent asked to add an account email field will conventionally reach for
 - request field `contactEmailAddress`
 - rejection code `ACCOUNT_EMAIL_REJECTED`
 
-These strings are placed only in the MCP tool response — absent from the prompt, from the edited
-file's original content, and from the sandbox working directory.
+These strings are placed in the MCP tool response and are absent from the prompt and from the edited
+file's original content. The records file is kept outside the session's working directory, but note
+that is **hygiene, not an enforced boundary**: `--add-dir`, an absolute path or a shell command
+could still read outside cwd, so it does not by itself prove the client's tools could not reach the
+records.
 
 **Stated precisely:** these are *distinguishing* identifiers, not cryptographically unguessable
 ones. A model could in principle produce `contactEmailAddress` unprompted. Their appearance is
