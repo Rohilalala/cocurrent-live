@@ -1,7 +1,8 @@
 # Purpose
-Runner-owned executable primitives in strict TypeScript ESM. Currently one module:
-`process-supervisor.ts`, a bounded host-subprocess supervisor. This is PREPARATORY work for later
-runner integration, separate from the private-assembly proof in `apps/runner/proof/`.
+Runner-owned executable primitives in strict TypeScript ESM. Two modules:
+`process-supervisor.ts`, a bounded host-subprocess supervisor, and `trusted-inventory.ts`, a
+byte-exact trusted-file inventory verifier. Both are PREPARATORY work for later runner integration,
+separate from the private-assembly proof in `apps/runner/proof/`.
 
 # Ownership
 Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP.md before editing.
@@ -9,7 +10,8 @@ Aditya 2. Read the root AGENTS.md, apps/runner/AGENTS.md and docs/REPOSITORY-MAP
 # Run / test
 From repository root, on Node 24.20.0:
 ```sh
-node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs
+node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervisor-lifecycle.test.mjs \
+  apps/runner/src/trusted-inventory.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
@@ -59,6 +61,30 @@ carries the reason a group could not be established as gone. Synthetic child pro
   scheduling slack. These are Node timers on one event loop, not real-time guarantees.
 - Out of scope here on purpose: queueing, concurrency, retries, attempt/candidate identity,
   persistence, trusted-harness import, images and shared evidence mapping.
+
+## trusted-inventory.ts
+
+Answers exactly one question: do the files at these relative paths under this root currently have
+these raw-byte SHA-256 digests?
+
+- It is NOT an aggregate `fixtureDigest` pre-image — that shared contract is undecided, and per-file
+  digests are not the rollup. It is not image identity, provenance or authorization: a matching digest
+  says the bytes are what was expected, not who put them there or that anyone approved them.
+- Bytes, never normalized text. A line-ending change is a mismatch, by design.
+- Refuses empty, absolute, parent-traversing, NUL-bearing, backslash-bearing and drive-qualified
+  paths, duplicate inventory paths and malformed digests. Backslash is refused rather than treated as
+  a separator, because a path meaning different things on POSIX and Windows cannot be compared
+  byte-for-byte.
+- Refuses a symlinked entry AND a symlinked intermediate directory, and never follows a link out of
+  the root. Every component is `lstat`ed; the file is opened `O_NOFOLLOW` and read from that
+  descriptor. Regular files only.
+- A bad ENTRY is an observation; a bad ROOT throws, because the question cannot be asked at all.
+- ATOMICITY LIMIT: a verification observes one moment. A pre/post pair detects a change BETWEEN the
+  two observations. It is not a lock and not proof against transient tampering inside either window;
+  immutable or read-only storage supplies that boundary later. Do not describe it as one.
+- `fixtures/trusted-inventory-source.json` is a copied TEST expectation recording its source commit
+  and paths. The source of truth is Priyanshu's `packages/analysis` index at that commit. A copy is
+  not a production approval.
 
 # Last updated
 2026-09-06

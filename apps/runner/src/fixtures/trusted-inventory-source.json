@@ -1,0 +1,27 @@
+{
+  "note": "Runner-owned TEST fixture. It records where these expectations came from so the test is reproducible. It is NOT a production approval, NOT an aggregate fixtureDigest, and NOT authorization to execute anything.",
+  "sourceRepository": "cocurrent-live",
+  "sourceCommit": "b151386125eb5c4b2a99a0dd05b659d653040fcd",
+  "sourceOwner": "priyanshu (packages/analysis)",
+  "sourceIndex": "packages/analysis/fixtures/trusted-check/index.json",
+  "obtainedBy": "sha256 recomputed from the raw file bytes at that commit with `git show <commit>:<path>`, then cross-checked against the digests recorded in the source index. Not copied from a truncated report value.",
+  "rootRelativeTo": "packages/analysis",
+  "layoutNote": "The relative layout is load-bearing: fixtures/trusted-check/harness/run-check.mjs imports ../../account/contract.ts and ../../account/scenario.ts. A trusted tree that flattens these paths breaks the harness.",
+  "inventory": [
+    {
+      "path": "fixtures/trusted-check/harness/run-check.mjs",
+      "sha256": "2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1",
+      "role": "harness entry point"
+    },
+    {
+      "path": "fixtures/account/contract.ts",
+      "sha256": "112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57",
+      "role": "contract assertion module"
+    },
+    {
+      "path": "fixtures/account/scenario.ts",
+      "sha256": "e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c",
+      "role": "scenario module"
+    }
+  ]
+}
