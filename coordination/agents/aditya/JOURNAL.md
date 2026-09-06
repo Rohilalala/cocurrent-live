@@ -546,3 +546,30 @@ Evidence: build/typecheck/lint/format 0; 445 offline; 127 integration on a NEW d
 relaunched live afterwards (401 / 200 / 501 / 0600 token).
 
 Still blocked only on peer module paths.
+
+## 2026-09-06 — context that authorizes, not just renders
+
+Wired readContext to the shared decideCanStart. The important design line: the bundle is spread
+FIRST into the flat payload, then the decision fields are written over it. If I had spread the
+decision first, a bundle carrying canStart:true would have silently won. Tested that exact spoof.
+
+Eligibility is a server fact and I made its absence a refusal rather than a default. The tempting
+shortcut was `?? { scopeEligibility: "granted" }` — which would have meant every unconfigured
+deployment authorizes itself.
+
+Two of my own test expectations were wrong again: I guessed STALE_INTENT and
+PREREQUISITE_INCOMPLETE; the shared policy says REVISION_CONFLICT and PREREQUISITES_INCOMPLETE.
+I keep writing assertions from memory of an API instead of reading it. Read the source first.
+
+Also mislabelled my own probe output: decodeDemoContext returns kind "context_ready" on SUCCESS,
+and my script printed anything with a `kind` as REFUSED. I nearly reported a passing case as a
+failure. Check what a success shape looks like before writing the assertion around it.
+
+Real finding to hand back: the built adapter client passes the whole HTTP body to
+decodeDemoContext, which wants the fields on `context`. So client.context() refuses while
+decodeDemoContext(body.context) accepts for both bindings. I implemented the envelope this dispatch
+specified rather than quietly reshaping to match a built artifact, and reported the fork with both
+halves of the evidence.
+
+Did not rerun the DB suites: the context path does no database work, and the committed test proves
+it by passing a pool whose query throws. Disclosed that rather than implying full coverage.

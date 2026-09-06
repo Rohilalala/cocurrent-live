@@ -3,15 +3,14 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
   "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
-  "headCommit": "5dea7151f61220bc7e60b4049926d67cbb9c0f4c",
+  "headCommit": "2976770c9ae47cd35779420b89ccc60a34c4280e",
   "branch": "agent/aditya/w0",
-  "lastCheckpoint": "2026-09-06 demo orchestration repairs 1-6 (5dea7151); 127 integration tests",
-  "nextAction": "Blocked only on peer capability module paths: C2 runDemoCandidate + image digest, Aayush resolveDemoContext, Priyanshu projectDemoStatus, C1 baseline B + approved digests.",
+  "lastCheckpoint": "2026-09-06 context authorized via shared decideCanStart, FLAT payload, getContextEligibility + onContextReady (2976770c)",
+  "nextAction": "C1: decide whether the adapter client unwraps .context or the body is flat - decodeDemoContext(body.context) already returns context_ready for both bindings. Runner capability and lead approval still pending.",
   "uncommittedPaths": [],
   "blockers": [
-    "C2 runDemoCandidate module path + resolved image digest",
-    "Aayush resolveDemoContext module path",
-    "Priyanshu projectDemoStatus module path",
-    "C1 baseline commit B, approved digests, two worktrees"
+    "adapter client passes the whole body to decodeDemoContext; either it unwraps .context or my body must be flat (one-line change)",
+    "C2 runDemoCandidate still absent: execution is SETUP_REQUIRED",
+    "lead approval for the prepared graph/profile is pending; connection tests used a labelled synthetic approved ref"
   ]
 }

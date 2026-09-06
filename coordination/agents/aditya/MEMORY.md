@@ -310,7 +310,15 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-DEMO PATH RUNNING + REPAIRED at 5dea7151f61220bc7e60b4049926d67cbb9c0f4c (was f6f1a2e). apps/server/src/demo-runtime.ts
+DEMO PATH RUNNING at 2976770c9ae47cd35779420b89ccc60a34c4280e (was 5dea715).
+CONTEXT IS AUTHORIZED, not just built: readContext runs the shared decideCanStart over the real
+bundle + runtime approvedRef + server-resolved eligibility. Payload is FLAT (bundle spread FIRST so
+a spoofed canStart cannot win), plus projectId/sessionId/taskId/canStart/reasons/verificationState.
+New optional callbacks: getContextEligibility (= CanStartInputs minus bundle/approved; TRUSTED
+BOOTSTRAP ONLY, never from HTTP) and onContextReady (awaited only after canStart===true; throwing
+it refuses the request). Eligibility re-evaluated per request, never cached.
+KNOWN MISMATCH: built adapter demo-client passes the WHOLE body to decodeDemoContext, which needs
+the fields on `context`. decodeDemoContext(body.context) already accepts. Awaiting C1's call. apps/server/src/demo-runtime.ts
 + demo-server.ts + demo-cli.ts, migration 0004 (session_snapshots, attempt_results). Exact API in
 coordination/reports/aditya/DEMO-API.md. Launch:
 COCURRENT_DEMO_CONFIG=… COCURRENT_DATABASE_URL=… node apps/server/dist/demo-cli.js
