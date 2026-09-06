@@ -1,7 +1,7 @@
 # Aayush durable memory
 
 ## Current assignment (2026-09-06)
-Reporting to **Coordinator 3** for bounded demo-diagnostic work; C1 keeps shared contracts, root integration and the demo launcher, C2 keeps companion/runner/adapters. Branch stays `agent/aayush/w0`. Latest tested commit `fca076713a0ba88a2e820f4109de0b37bf57da2b` (bounded, sanitized demo refusals). Next action: stop and await review; do not start another workstream.
+Reporting to **Coordinator 3** for bounded demo-diagnostic work; C1 keeps shared contracts, root integration and the demo launcher, C2 keeps companion/runner/adapters. Branch stays `agent/aayush/w0`. Latest tested commit `87127e9a8de6429dd7ef9cdc96ba19e9d6e5d37c` (unknown-field refusals report no location). Next action: stop and await review; do not start another workstream.
 
 Status: shared-baseline ADOPTION done at ef3e086 (composite-verified against shared 8a2565a). Earlier: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 and ACCEPTED as a review milestone. Graph-identity conformance vectors at 3990ec9 (fixtures/tests/docs only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
@@ -113,6 +113,13 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - CLI: unreadable/unparseable file → ONE fixed line, exit 2, no stdout, no parser message, no stack; missing args exit 2; unexpected throw uses fixed text (never `error.message`); every stderr line <= 1024 bytes.
 - Successful bundles are NEVER truncated by the ceiling (asserted equal to `buildContext`).
 - Suite 104 tests, including offline CLI subprocess tests in a private temp dir (skipped if `dist` is absent — build before test).
+
+## Unknown-field location omitted (2026-09-07), tested at `87127e9a8de6429dd7ef9cdc96ba19e9d6e5d37c`
+- Residual leak at `fca0767`: `shape.ts` appends the document's own key to the diagnostic path, so a key with '/' split into segments that looked like schema fields. `IGNORE/PREVIOUS/INSTRUCTIONS` → 163 bytes / `/IGNORE/PREVIOUS/<unknown-field>`; on `nodes[0]` → 171 bytes; CLI stdout 214 bytes. `nodes/0/schemaVersion/Injected` produced a parent path that never existed.
+- LESSON: identifier syntax does NOT make a path segment a trusted location. A field-name allowlist alone can mislabel a fake parent as trusted.
+- Fix: `SHAPE_UNKNOWN_FIELD` → fixed `an unknown field is present at <location omitted>`; no path parsing. Other structural codes keep their trusted schema location (asserted, e.g. `a field has the wrong type at /nodes`).
+- After: all three shapes 149 compact bytes, no leaked fragment; CLI 200 stdout / 45 stderr bytes, exit 1.
+- Suite 106 tests, none skipped (build runs before test so the CLI subprocess tests execute).
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

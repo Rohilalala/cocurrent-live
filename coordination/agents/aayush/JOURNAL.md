@@ -133,3 +133,10 @@ Reproduced C3's five cases on Node 24.20.0 against `b805e26` (189/197 bytes with
 After: 146/147/146/147 bytes with no marker and no long-value echo; CLI 198/197 bytes stdout, 45/46 bytes stderr. Successful bundles untouched and still equal to `buildContext`.
 
 Evidence at `fca076713a0ba88a2e820f4109de0b37bf57da2b`: build 0, typecheck 0, 104 Vitest tests, root lint 0 (one unused-catch error found and fixed), `validate_pack.py` 0, `git diff --check` 0, CLI controls as above, all on Node 24.20.0 / pnpm 10.11.0 in the isolated composite.
+
+## 2026-09-07 — unknown-field location omitted (Coordinator 3)
+Reproduced C3's slash-key case on Node 24.20.0 against `fca0767` (163 and 171 compact bytes with the key text present; CLI 214 stdout bytes) and confirmed the deeper problem: a key like `nodes/0/schemaVersion/Injected` produced a plausible but non-existent parent path, so an identifier-shaped segment cannot be treated as a trusted location.
+
+Fixed in the demo renderer only: `SHAPE_UNKNOWN_FIELD` now reports `an unknown field is present at <location omitted>` with no path parsing, while every other structural code keeps its trusted schema location. No new validator, no CLI change, no change to successful bundles.
+
+After: 149 compact bytes for root, node and fake-prefix variants with no leaked fragment; built CLI 200 stdout / 45 stderr bytes at exit 1. Evidence at `87127e9a8de6429dd7ef9cdc96ba19e9d6e5d37c`: build 0, typecheck 0, 106 Vitest tests with none skipped, root lint 0, `validate_pack.py` 0, `git diff --check` 0.
