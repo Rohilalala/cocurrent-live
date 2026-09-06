@@ -590,6 +590,87 @@ describe('C3b - shutdown wiring in the real server', () => {
 });
 
 // ---------------------------------------------------------------------------
+// C3c: a REAL consumer disconnect, with no fault injection at all.
+//
+// Closing the read end makes Node report the same break twice: the write callback gets EPIPE and
+// process.stdout separately emits an 'error' event. With no listener that event was fatal, so the
+// process died with an unhandled stack and exit 1, bypassing the published exit-4 decision.
+// These tests use an actual closed pipe, not the CAP01_FAULT seam.
+// ---------------------------------------------------------------------------
+
+describe('C3c - real consumer disconnect', () => {
+  /** Spawn the fixture, destroy the read end immediately, and classify how it terminated. */
+  function runWithClosedReader(recordsPath, frame, { closeStdin }) {
+    return new Promise((resolve) => {
+      const env = { ...process.env };
+      delete env.CAP01_FAULT; // explicitly NOT the injected seam
+      const child = spawn(process.execPath, [SERVER, recordsPath], {
+        stdio: ['pipe', 'pipe', 'pipe'], env,
+      });
+      let stderr = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (d) => { stderr += d; });
+
+      // Bounded harness that cleans up its own child rather than hanging the suite.
+      let settled = false;
+      const guard = setTimeout(() => {
+        if (!settled) { settled = true; child.kill(); resolve({ exitCode: 'TIMEOUT', stderr, ms: -1 }); }
+      }, 10_000);
+
+      const started = Date.now();
+      child.stdout.destroy();          // the real disconnect
+      child.stdin.on('error', () => {}); // writing to a dying child may EPIPE here too
+      child.stdin.write(`${JSON.stringify(frame)}\n`);
+      if (closeStdin) child.stdin.end();
+
+      child.on('close', (exitCode) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(guard);
+        resolve({
+          exitCode,
+          stderr,
+          ms: Date.now() - started,
+          unhandled: stderr.includes("Unhandled 'error' event"),
+          hasStack: /\n\s+at /.test(stderr),
+          signalCount: (stderr.match(/failure signal\(s\)/g) || []).length,
+        });
+      });
+    });
+  }
+
+  const PING = { jsonrpc: '2.0', id: 1, method: 'ping' };
+
+  for (const closeStdin of [false, true]) {
+    test(`a closed reader with stdin ${closeStdin ? 'closed' : 'open'} exits 4 through the controlled path`, async () => {
+      const r = await runWithClosedReader(BASE_RECORDS, PING, { closeStdin });
+
+      assert.equal(r.exitCode, EXIT_WRITE_ERROR, 'must use the published transport-failure code');
+      assert.equal(r.unhandled, false, "no unhandled 'error' event");
+      assert.equal(r.hasStack, false, 'no stack trace on a handled transport failure');
+      assert.match(r.stderr, /transport failure/, 'bounded reason on stderr');
+      assert.match(r.stderr, /stdout is unusable/);
+      assert.equal(r.signalCount, 1,
+        'the callback and the error event describe one failure and must not be double counted');
+      assert.ok(r.ms < 2_000,
+        `a dead channel must not wait for the drain deadline, took ${r.ms}ms`);
+    });
+  }
+
+  test('a healthy reader is unaffected and still exits 0', async () => {
+    const r = await runServer(BASE_RECORDS, [PING]);
+    assert.equal(r.exitCode, 0);
+    assert.equal(parseAll(r).get(1).id, 1, 'the reply still arrives normally');
+    assert.doesNotMatch(r.stderr, /transport failure/);
+  });
+
+  test('no protocol reply is fabricated after output fails', async () => {
+    const r = await runWithClosedReader(BASE_RECORDS, PING, { closeStdin: true });
+    assert.doesNotMatch(r.stderr, /"jsonrpc"/, 'protocol bytes never appear on stderr');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Portable setup: the checklist must survive paths containing spaces.
 // ---------------------------------------------------------------------------
 

@@ -268,8 +268,30 @@ let pendingWrites = 0;
 let writeErrors = 0;
 let shuttingDown = false;
 let timedOut = false;
+let outputFailed = false;
 
 let drainTimer = null;
+
+/**
+ * C3c: the single controlled entry point for "stdout is unusable".
+ *
+ * A real consumer disconnect reports the same break twice: the write callback receives EPIPE and
+ * process.stdout separately emits an 'error' event. Without a listener that event is fatal, so the
+ * process died with an unhandled stack and exit 1, bypassing the published exit-4 decision.
+ *
+ * The latch makes the two signals count once, stops any further replies being queued, and exits
+ * through decideExit immediately rather than waiting for stdin EOF that may never arrive on a
+ * broken channel. finishShutdown() clears the drain deadline on this controlled path.
+ */
+function noteOutputFailure(err) {
+  if (outputFailed) return; // callback and 'error' event describe one failure, not two
+  outputFailed = true;
+  writeErrors += 1;
+  const reason = String(err && err.code ? err.code : err).slice(0, 120);
+  log(`stdout write failed: ${reason}`);
+  shuttingDown = true; // a dead output channel must not wait indefinitely for stdin EOF
+  finishShutdown();
+}
 
 function finishShutdown() {
   if (!shuttingDown) return;
@@ -340,17 +362,24 @@ function writeOut(line, cb) {
   process.stdout.write(line, cb);
 }
 
+// C3c: consume the stream's own error event. Without this listener a real consumer disconnect is
+// an unhandled 'error' and the process dies with a stack trace and exit 1, bypassing the published
+// transport-failure decision. Routed through the same latch so it is not double counted.
+process.stdout.on('error', noteOutputFailure);
+
 function send(message) {
+  // Once output has failed, stop producing replies rather than queueing into a dead channel.
+  if (outputFailed) {
+    log('stdout unusable: dropping reply without attempting a write');
+    return;
+  }
   const line = boundedLine(message);
   pendingWrites += 1;
   writeOut(line, (err) => {
     pendingWrites -= 1;
-    if (err) {
-      writeErrors += 1;
-      // Bounded diagnostic; never echo payload or id.
-      log(`stdout write failed: ${String(err && err.code ? err.code : err).slice(0, 120)}`);
-    }
-    finishShutdown();
+    // Bounded diagnostic inside noteOutputFailure; never echo payload or id.
+    if (err) noteOutputFailure(err);
+    else finishShutdown();
   });
 }
 
@@ -435,9 +464,12 @@ function handle(msg) {
 let buffer = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
+  // C3c: with output gone there is nowhere to answer, so stop accepting new work.
+  if (outputFailed) return;
   buffer += chunk;
   let newlineIndex;
   while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+    if (outputFailed) return;
     const line = buffer.slice(0, newlineIndex).trim();
     buffer = buffer.slice(newlineIndex + 1);
     if (!line) continue;

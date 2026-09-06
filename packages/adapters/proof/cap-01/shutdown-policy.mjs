@@ -27,8 +27,8 @@ export function decideExit({ pendingWrites, writeErrors, timedOut, deadlineMs })
       code: EXIT_WRITE_ERROR,
       ok: false,
       diagnostic:
-        `transport failure: ${writeErrors} stdout write(s) failed; ` +
-        `delivery of those replies is not established`,
+        `transport failure: stdout is unusable (${writeErrors} failure signal(s)); ` +
+        `${pendingWrites} reply(ies) unacknowledged, delivery is not established`,
     };
   }
   if (timedOut && pendingWrites > 0) {

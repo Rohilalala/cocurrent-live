@@ -74,6 +74,13 @@ A bounded shutdown may abandon undelivered output when the reader stalls, but th
 failure** and must not be reported as success. The decision lives in `shutdown-policy.mjs` as a pure
 function so its branches are testable on any host.
 
+A real consumer disconnect reports the same break **twice**: the write callback receives `EPIPE`
+*and* `process.stdout` separately emits an `error` event. Both are routed through one latch, so the
+failure is counted once, no further replies are queued into a dead channel, and the process exits 4
+promptly instead of waiting for a stdin EOF that may never arrive. Without a listener for that
+event it was fatal — the process died with an unhandled stack and exit 1, bypassing the decision
+above. Exercised by real closed-pipe tests, not by the fault seam.
+
 `CAP01_FAULT=stall|error` is a **test-only** seam that stalls or fails a write. It is failure-only
 by construction — it can never manufacture a success — and is inert unless explicitly set. It exists
 because Windows writes large pipe payloads synchronously, so a stalled reader produces zero pending
