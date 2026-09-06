@@ -417,6 +417,254 @@ describe('failure handling without a busy-spin', () => {
   });
 });
 
+describe('SCH1: a rejection is recognised by the FACT of throwing, not its value', () => {
+  // Reproduced defect: `catch (thrown) { error = thrown ?? new Error(...) }`
+  // stored a falsey rejection value, and `if (error)` then treated the failure
+  // as a success. Promise.reject(false) called onResult once and onError zero
+  // times. Rejection must be tracked independently of the thrown value.
+  const falsey = [
+    ['false', false], ['0', 0], ["''", ''], ['null', null], ['undefined', undefined],
+    ['NaN', Number.NaN],
+  ];
+
+  for (const [label, value] of falsey) {
+    test(`an ASYNC rejection with ${label} is an error, never a result`, async () => {
+      const h = harness({ capture: () => Promise.reject(value) });
+      h.scheduler.start();
+      await h.clock.settle();
+      assert.equal(h.sink.results.length, 0, 'a rejection must never be delivered as a success');
+      assert.equal(h.sink.errors.length, 1);
+      assert.ok(h.sink.errors[0].error instanceof Error, 'onError always receives a real Error');
+      assert.equal(h.sink.errors[0].thrown, value, 'the raw rejection value stays available');
+      assert.equal(h.scheduler.state().counters.failed, 1);
+      assert.equal(h.scheduler.state().counters.delivered, 0);
+    });
+
+    test(`a SYNCHRONOUS throw of ${label} is an error, never a result`, async () => {
+      const h = harness({ capture: () => { throw value; } });
+      h.scheduler.start();
+      await h.clock.settle();
+      assert.equal(h.sink.results.length, 0);
+      assert.equal(h.sink.errors.length, 1);
+      assert.ok(h.sink.errors[0].error instanceof Error);
+      assert.equal(h.scheduler.state().counters.delivered, 0);
+    });
+  }
+
+  test('a real Error still passes through unwrapped', async () => {
+    const real = new Error('genuine failure');
+    const h = harness({ capture: () => Promise.reject(real) });
+    h.scheduler.start();
+    await h.clock.settle();
+    assert.equal(h.sink.errors[0].error, real, 'an Error is not re-wrapped');
+    assert.equal(h.sink.results.length, 0);
+  });
+
+  test('a falsey rejection does not start an immediate retry loop', async () => {
+    let attempts = 0;
+    const h = harness({ capture: () => { attempts += 1; return Promise.reject(false); } });
+    h.scheduler.start();
+    await h.clock.settle();
+    assert.equal(attempts, 1);
+    await h.clock.advance(DEFAULT_TIMINGS.periodicMs - 1);
+    assert.equal(attempts, 1, 'no busy-spin after a falsey rejection');
+    await h.clock.advance(1);
+    assert.equal(attempts, 2, 'the 30s sweep retries, as for any other failure');
+  });
+
+  test('genuine falsey RETURN values are successes, not failures', async () => {
+    for (const value of [false, 0, '', null, undefined, Number.NaN]) {
+      const h = harness({ capture: () => value });
+      h.scheduler.start();
+      await h.clock.settle();
+      assert.equal(h.sink.errors.length, 0, `returning ${String(value)} must not look like a failure`);
+      assert.equal(h.sink.results.length, 1);
+      if (Number.isNaN(value)) assert.ok(Number.isNaN(h.sink.results[0].value));
+      else assert.equal(h.sink.results[0].value, value);
+      h.scheduler.stop();
+    }
+  });
+});
+
+describe('SCH2: every entry path is serialized, reentrant consumer callbacks included', () => {
+  /** Tracks how many captures are simultaneously in flight. */
+  function concurrencyProbe() {
+    const probe = { active: 0, max: 0, calls: 0, releases: [] };
+    probe.capture = () => {
+      probe.calls += 1;
+      probe.active += 1;
+      probe.max = Math.max(probe.max, probe.active);
+      const n = probe.calls;
+      return new Promise((resolve) => {
+        probe.releases.push(() => { probe.active -= 1; resolve({ n }); });
+      });
+    };
+    probe.releaseAll = () => { while (probe.releases.length) probe.releases.shift()(); };
+    return probe;
+  }
+
+  test('the exact reproduced case: notifyReconnect then notifyTransition inside onResult', async () => {
+    // Before the fix this started capture 2 from the consumer callback and then
+    // capture 3 from the outer drainPending, with two captures active at once.
+    const probe = concurrencyProbe();
+    const clock = fakeClock();
+    const sink = recorder();
+    let scheduler;
+    scheduler = createCaptureScheduler({
+      binding: { id: 'sch2' },
+      capture: probe.capture,
+      onResult: (r) => {
+        sink.onResult(r);
+        if (r.value?.n === 1) {
+          scheduler.notifyReconnect();
+          scheduler.notifyTransition();
+        }
+      },
+      onError: sink.onError,
+      timers: clock.boundary,
+    });
+
+    scheduler.start();
+    await clock.settle();
+    assert.equal(probe.calls, 1);
+
+    probe.releases.shift()();      // capture 1 completes; onResult reenters
+    await clock.settle();
+
+    assert.equal(probe.max, 1, 'never two captures active at once');
+    assert.equal(probe.calls, 2, 'the two reentrant triggers coalesce into ONE follow-up');
+    assert.equal(scheduler.state().busy, true, 'the follow-up is running');
+    assert.equal(scheduler.state().pending, false, 'the pending slot was consumed, not queued twice');
+
+    probe.releaseAll();
+    await clock.settle();
+    assert.equal(probe.max, 1);
+    assert.equal(sink.errors.length, 0);
+    scheduler.stop();
+  });
+
+  test('a burst of reentrant notifySaved calls cannot stack captures', async () => {
+    const probe = concurrencyProbe();
+    const clock = fakeClock();
+    const sink = recorder();
+    let scheduler;
+    scheduler = createCaptureScheduler({
+      binding: { id: 'sch2.saved' },
+      capture: probe.capture,
+      onResult: (r) => {
+        sink.onResult(r);
+        if (r.value?.n === 1) for (let i = 0; i < 5; i += 1) scheduler.notifySaved([`src/r${i}.ts`]);
+      },
+      onError: sink.onError,
+      timers: clock.boundary,
+    });
+    scheduler.start();
+    await clock.settle();
+    probe.releases.shift()();
+    await clock.settle();
+    await clock.advance(DEFAULT_TIMINGS.quietMs);
+    probe.releaseAll();
+    await clock.settle();
+    assert.equal(probe.max, 1, 'reentrant saves never stack captures');
+    scheduler.stop();
+  });
+
+  test('rebind called from inside a consumer callback stays serialized', async () => {
+    const probe = concurrencyProbe();
+    const clock = fakeClock();
+    const sink = recorder();
+    const nextBinding = { id: 'rebound' };
+    let scheduler;
+    scheduler = createCaptureScheduler({
+      binding: { id: 'original' },
+      capture: probe.capture,
+      onResult: (r) => { sink.onResult(r); if (r.value?.n === 1) scheduler.rebind(nextBinding); },
+      onError: sink.onError,
+      timers: clock.boundary,
+    });
+    scheduler.start();
+    await clock.settle();
+    probe.releases.shift()();
+    await clock.settle();
+
+    assert.equal(probe.max, 1, 'a rebind from a consumer must not overlap captures');
+    assert.equal(scheduler.state().binding, nextBinding);
+    probe.releaseAll();
+    await clock.settle();
+    assert.equal(sink.results.at(-1).binding, nextBinding);
+    scheduler.stop();
+  });
+
+  test('stop called from inside a consumer callback halts cleanly', async () => {
+    const probe = concurrencyProbe();
+    const clock = fakeClock();
+    const sink = recorder();
+    let scheduler;
+    scheduler = createCaptureScheduler({
+      binding: { id: 'stopper' },
+      capture: probe.capture,
+      onResult: (r) => { sink.onResult(r); if (r.value?.n === 1) scheduler.stop(); },
+      onError: sink.onError,
+      timers: clock.boundary,
+    });
+    scheduler.start();
+    await clock.settle();
+    probe.releases.shift()();
+    await clock.settle();
+
+    assert.equal(scheduler.state().status, 'stopped');
+    assert.equal(probe.calls, 1, 'no capture starts after a stop from inside a callback');
+    assert.equal(clock.pendingCount(), 0, 'no timer leaked');
+    await clock.advance(DEFAULT_TIMINGS.periodicMs * 2);
+    assert.equal(probe.calls, 1);
+  });
+
+  test('a late old-generation completion never starts or delivers work', async () => {
+    const probe = concurrencyProbe();
+    const clock = fakeClock();
+    const sink = recorder();
+    const scheduler = createCaptureScheduler({
+      binding: { id: 'old' },
+      capture: probe.capture,
+      onResult: sink.onResult,
+      onError: sink.onError,
+      timers: clock.boundary,
+    });
+    scheduler.start();
+    await clock.settle();
+    scheduler.stop();
+
+    probe.releaseAll();            // the old-generation capture completes late
+    await clock.settle();
+    assert.equal(sink.results.length, 0, 'no consumer call after stop');
+    assert.equal(sink.errors.length, 0);
+    assert.equal(scheduler.state().counters.suppressed, 1);
+    assert.equal(probe.calls, 1, 'a suppressed completion starts nothing');
+  });
+
+  test('a throwing consumer callback is counted and does not wedge the scheduler', async () => {
+    const h = harness({ capture: () => ({ ok: true }) });
+    let thrown = 0;
+    const clock = fakeClock();
+    const scheduler = createCaptureScheduler({
+      binding: { id: 'throwing-consumer' },
+      capture: () => ({ ok: true }),
+      onResult: () => { thrown += 1; throw new Error('consumer blew up'); },
+      timers: clock.boundary,
+    });
+    scheduler.start();
+    await clock.settle();
+    assert.equal(thrown, 1);
+    assert.equal(scheduler.state().busy, false, 'busy is released even when the consumer throws');
+    assert.equal(scheduler.state().counters.consumerErrors, 1, 'counted, not silently swallowed');
+
+    await clock.advance(DEFAULT_TIMINGS.periodicMs);
+    assert.equal(thrown, 2, 'the scheduler keeps working');
+    scheduler.stop();
+    h.scheduler.stop();
+  });
+});
+
 describe('lifecycle: stop, rebind and late results', () => {
   test('stop clears every timer, blocks new captures, and is safe to repeat', async () => {
     const h = harness();

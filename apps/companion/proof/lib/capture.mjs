@@ -168,12 +168,23 @@ export function isSafeRepoPath(p) {
   return true;
 }
 
-function isExcluded(p) {
+/**
+ * Policy-excluded artifacts, by repository-relative POSIX path.
+ *
+ * Exported so an event source can use the SAME policy to decide what is not
+ * worth a dirty hint. That is an event/resource filter only: capture always
+ * computes a FULL baseline-relative overlay and decides omission itself. Two
+ * copies of this list would drift, and a drifted watcher filter that is mistaken
+ * for capture scope is exactly how source silently stops being captured.
+ */
+export function isExcludedPath(p) {
   const segments = p.split('/');
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s))) return true;
   const base = segments[segments.length - 1];
   return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
 }
+
+const isExcluded = isExcludedPath;
 
 /**
  * Classify a filesystem error. Only ENOENT is verified absence; everything else
