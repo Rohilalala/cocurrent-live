@@ -31,8 +31,7 @@
 // await. That keeps publication inside the single serialized operation without
 // changing the scheduler's lifecycle: one capture at a time still means one
 // publication at a time.
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { buildSnapshot, captureOverlay, sha256Hex } from '../proof/lib/capture.mjs';
@@ -322,4 +321,3 @@ export function createSessionStateDir(parent, sessionId) {
 }
 
 export { PublishRefusal };
-export const __internals = { persistBlob, verifyPublished, createHash, statSync };
