@@ -14,7 +14,7 @@ index e13df13..8ac18df 100644
 @@ -40,6 +40,12 @@ importers:
          specifier: 8.23.1
          version: 8.23.1
- 
+
 +  packages/context:
 +    dependencies:
 +      '@cocurrent/contracts':
@@ -39,3 +39,6 @@ index eff3c0b..839a248 100644
 +  ]
  }
 ```
+
+Note: trailing whitespace on diff context lines was stripped so `git diff --check`
+passes on this note; the lockfile content itself is unchanged.
