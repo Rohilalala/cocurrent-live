@@ -1,12 +1,13 @@
 {
   "agent": "priyanshu",
-  "status": "NOT_STARTED",
+  "status": "READY_FOR_REVIEW",
   "ticket": "ANA-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Read complete first prompt and verify dispatched baseline.",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "9b40d1edcdcab47bed8206ea4a58de62274e9b76",
+  "branch": "agent/priyanshu/w0",
+  "lastCheckpoint": "2026-09-06",
+  "nextAction": "Wait for coordinator review of coordination/reports/priyanshu/ANA-01-1; do not start ANA-02 without a dispatch.",
   "uncommittedPaths": [],
-  "blockers": []
+  "blockers": [],
+  "milestone": "First milestone only: typed findings plus a positive/negative contract fixture. TypeScript compiler analysis, trusted-harness tampering cases and integrated runner/server evidence remain open."
 }

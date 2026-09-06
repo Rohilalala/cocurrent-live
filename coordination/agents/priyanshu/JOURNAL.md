@@ -1,3 +1,12 @@
 # Priyanshu checkpoint journal
 
 Append dated checkpoints with ticket, source commit, actual evidence, decisions and next step. No work has started. Do not append to another agent's journal.
+
+## 2026-09-06 — ANA-01 first milestone
+- Source: base `c525557a59b91c36652052776110afe033afdf37` (tag launch-v0.2.1), branch `agent/priyanshu/w0`, implementation commit `9b40d1edcdcab47bed8206ea4a58de62274e9b76`. Own laptop, worktree `cocurrent-priyanshu` beside the primary clone.
+- Built `packages/analysis` as a dependency-free pure library: path/scope classifier, approved-graph index, stable finding identity and ordering, evidence currency and reconciliation, plus a paired producer/consumer fixture for the approved contract `ctr.email`.
+- Evidence: `node --test "test/*.test.ts"` exit 0, 47 pass / 0 fail. `python3 scripts/validate_pack.py` exit 0, `python3 scripts/simulate_graph.py` exit 0, `git diff --check` exit 0, `.venv-planning/Scripts/python.exe scripts/validate_schemas.py` exit 0. `pnpm typecheck` not run: pnpm is not installed and FND-01 has not created the workspace.
+- Decisions recorded in MEMORY.md: finding identity excludes the revision; executed-check findings become historical, never resolved, without a current passing candidate; only exact paths and trailing `/**` subtrees are supported.
+- Defect found by the tests and fixed: the initial path-safety regex never matched a backslash, so `apps\win` was accepted. Replaced with an explicit character-code scan.
+- Not proven: no TypeScript compiler analysis, no trusted-harness tampering case, no container or integrated runner/server run. The fixture check runs in process and is not product end-to-end evidence.
+- Next: hand the coordinator the readable/JSON report and a Git bundle of the branch; wait for review before ANA-02.
