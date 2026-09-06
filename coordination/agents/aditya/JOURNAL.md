@@ -309,3 +309,43 @@ peer fixture copies whose sha256 the provenance table pins.
 
 Next: Coordinator 1's review. Open decision flagged with a proposed answer and a named safest
 revert.
+
+## 2026-09-06 — C1 found a real one in the matcher boundary
+
+matchFailureClearances({cases:[null]}) threw TypeError instead of returning the typed problem it
+had ALREADY COMPUTED. failureClearanceCaseProblems(null) worked correctly the whole time; the
+matcher collected its problems, then ran the duplicate-identity scan, and only returned
+afterwards. The scan read c.identity?.findingId — optional chaining written on the property after
+the one that is null.
+
+Two lessons worth keeping.
+
+Optional chaining guards the property it is written on, not the ones before it. `c.identity?.x`
+reads as defensive and is not. The real fix was ordering, not more chaining: validate, RETURN,
+then dereference. Once the return moved, the scan needed no chaining at all.
+
+And the reason I did not catch it: my own tests only ever passed malformed rows to
+failureClearanceCaseProblems directly, plus ONE malformed row through the matcher — and that one
+was `{...caseFor(), identity: undefined}`, an object. Objects survive the scan. Never null. I
+tested the validator thoroughly and the path through the validator barely at all.
+
+The sparse-array case is the same shape of blind spot: forEach/map/every/filter all SKIP holes,
+so a sparse array validated clean and produced a records array containing a hole with approved
+quietly empty — an ok:true that was not a result. canonicalJson already refuses array holes for
+exactly this reason and I did not carry the lesson across my own package.
+
+Also fixed in the same boundary: candidateDigest threw on a garbage job before anything validated
+it, and compareSourcePosition reads Object.keys(sequences) unguarded. Reused runnerJobProblems and
+approvedProfileProblems rather than writing new validators.
+
+Kept the parameter typed as ClearanceMatchInputs and validated as unknown inside, so honest
+callers keep compile-time checking and the public signature did not change.
+
+Five mutants, all caught, including one that restores C1's exact bug (8 failures).
+
+Evidence: frozen install, build, typecheck, lint, format exit 0; 401 offline tests (364 contracts
++ 37 server, up from 380); planning/graph/schema pass; report validated against the real
+AgentReport schema; all graph and unrelated golden vectors re-verified from dist. No DB run —
+server, migrations, infra and lockfile byte-identical to accepted e28398ea.
+
+The complete-failed clearance policy is DECIDED. Do not reopen it.

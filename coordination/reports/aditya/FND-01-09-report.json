@@ -1,0 +1,157 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "4c165122b2560c2573c2ee18fb7f2ead1935c82b",
+  "branch": "agent/aditya/w0",
+  "summary": "C1's reported defect reproduced verbatim against the BUILT export at ef1952d before anything changed, then fixed, with four more raw TypeErrors from the same entry point found and fixed in the same boundary. BEFORE: matchFailureClearances({cases:[null]}) threw TypeError: Cannot read properties of null (reading 'identity'). failureClearanceCaseProblems(null) returned [NOT_A_CLEARANCE_CASE] correctly throughout; the matcher collected those problems, then entered the duplicate-identity scan, and only returned afterwards. The scan read c.identity?.findingId - optional chaining written on the property AFTER the one that is null - so the throw happened before the problems it had already produced were ever returned. C1's diagnosis is exactly right and the guarantee documented above the function was false. {cases:[7]} and {cases:['x']} already refused correctly, which is what made it easy to miss: the shape validator worked and only the code running after it was wrong. Four adjacent inputs threw for the same class of reason and were reproduced in the same session: an undefined row; a SPARSE ARRAY, because forEach/map/every/filter all SKIP holes, so it validated clean and then produced a records array containing a hole with approved quietly empty - an ok:true result that was not a result, exactly the silent-ok:true case C1 named; a missing cases; and a non-array cases. Separately, matchFailureClearances(null) threw from input.cases and a malformed job threw from candidateDigest before anything had validated it. AFTER, same probe against the rebuilt export: cases:[null], [undefined] and [7] all return ok:false with NOT_A_CLEARANCE_CASE; a sparse array returns BAD_CLEARANCE_CASES per hole; missing and non-array cases return BAD_CLEARANCE_CASES; null and undefined inputs return NOT_A_CLEARANCE_MATCH. No incidental TypeError on any input a caller can pass. FIX: every gate returns before the next runs, so case validation returns first and the duplicate scan now runs only over rows already known well-formed and needs no optional chaining at all; case rows are walked by INDEX with Object.hasOwn so a hole is a typed problem rather than a skipped element; the whole input is guarded; and the non-case inputs are validated by REUSING the existing runnerJobProblems and approvedProfileProblems rather than writing new validators, plus small shape checks for evidence, ordering and both source positions, since compareSourcePosition reads Object.keys(sequences) unguarded. No candidate digest and no decision is computed until the whole boundary passes, and a refused result carries NO records and no approved array at all rather than empty ones. The parameter stays typed as ClearanceMatchInputs so an honest TypeScript caller is still checked while the body trusts nothing about that annotation, the same arrangement as decideFailureClearing, so the public signature did not change. SCOPE: only the exposed matcher boundary changed; decideFailureClearing, acceptanceCoverage, checkOutcomeProblems and the graph module are untouched this round. The complete-failed clearance policy is DECIDED and is not reopened: the passed-only gate was not restored, the removed duplicate-set check stayed removed, and neither appears among my remaining gaps. Documentation commit a8a836ce802b34c15be846e0920016472974527f records the matcher boundary contract narrowly and adds two package landmines.",
+  "changedPaths": [
+    "packages/contracts/src/clearance.ts",
+    "packages/contracts/test/clearance.test.ts",
+    "packages/contracts/AGENTS.md",
+    "docs/CONTRACTS.md",
+    "coordination/reports/aditya/FND-01-03-adoption-plan.md"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at ef1952d50cf33ff56ffd02731750dc39eba9e373. Nothing reset, no newer or dirty work discarded, all earlier reports preserved."
+    },
+    {
+      "command": "node --input-type=module <C1 probe against dist/clearance.js> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Reproduced at ef1952d before any change. cases:[null] -> TypeError: Cannot read properties of null (reading 'identity'); cases:[undefined] -> same on undefined; a sparse array of length 2 -> same; {} -> TypeError: Cannot read properties of undefined (reading 'forEach'); {cases:'nope'} -> TypeError: input.cases.forEach is not a function; null input -> TypeError reading 'cases'; a missing job -> TypeError reading 'policyVersion' from candidateDigest. failureClearanceCaseProblems(null) returned [NOT_A_CLEARANCE_CASE] correctly the whole time, and cases:[7] and cases:['x'] already refused correctly."
+    },
+    {
+      "command": "node --input-type=module <C1 probe against dist/clearance.js> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Same probe, rebuilt export: cases:[null] ok:false NOT_A_CLEARANCE_CASE; cases:[undefined] ok:false NOT_A_CLEARANCE_CASE; cases:[7] ok:false NOT_A_CLEARANCE_CASE; sparse array ok:false BAD_CLEARANCE_CASES twice, one per hole; cases missing ok:false BAD_CLEARANCE_CASES; cases not an array ok:false BAD_CLEARANCE_CASES; input null ok:false NOT_A_CLEARANCE_MATCH; input undefined ok:false NOT_A_CLEARANCE_MATCH. No throw on any input a caller can pass."
+    },
+    {
+      "command": "pnpm test:contracts (C1 regressions)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Twenty-three new assertions. The exact reported call asserts the reason and no approved clearance. Six row types - null, undefined, number, string, boolean, array - each NOT_A_CLEARANCE_CASE. A sparse array, and a hole BESIDE a genuinely valid case so the hole cannot hide behind a good neighbour. Missing, non-array and null cases. Five whole-input shapes. The offending index is named ('case 1:') and records/approved are asserted ABSENT on a refused result, not empty. Malformed job, profile, ordering, evidence and both source positions including a fractional specRevision and a position missing sequences."
+    },
+    {
+      "command": "pnpm test:contracts (valid multi-case control)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "A matcher that refused everything would pass every negative above, so an ordinary valid two-case call is asserted: records in supplied order, finding.a clears with no reasons, finding.b refuses with exactly FAILURE_VERSION_CHANGED, and approved contains only finding.a. Per-failure version and selection independence is asserted rather than assumed."
+    },
+    {
+      "command": "node <mutation harness>: 5 matcher mutants",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "All caught. Returning problems only after the duplicate scan, which restores C1's exact bug: 8 failures. forEach over cases, skipping holes: 2. Drop the context validation: 3. Drop the input-object guard: 8. Drop the cases-is-array guard: 1."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.20.0, pnpm 10.11.0, own node_modules. Lockfile unchanged; no root dependency, engines or behaviour change."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors. The public signature is unchanged: matchFailureClearances still takes ClearanceMatchInputs."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Prettier clean. No formatting scope beyond the files changed; the .prettierignore entry from the previous round still names only packages/contracts/test/fixtures/graphs/."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "401 offline tests, up from 380: 364 in @cocurrent/contracts and 37 in @cocurrent/server, the server suite unchanged."
+    },
+    {
+      "command": "node --input-type=module <retained-behaviour probe from dist/>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Graph identity literals intact: impact-base 7331 bytes / ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd and populated 6771 bytes / 103a4a3e429149ad5b9cf868abf22da59c929a5ebe66b329dc42d2c48093e93b, with the UTF-16 control 1d1c3543e61387aa5f5a6f8f99f11e9ed4a97ab7ed7d78618fde83376a64443f still not reached. Unrelated vectors intact: candidate 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, profile 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49, snapshot manifest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2. Immutable-input checks, source/attempt/coverage refusals, legitimate complete mixed-result clearance and duplicate-finding rejection all still pass in the suite."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No schema file changed, no public enum or Finding field added."
+    },
+    {
+      "command": "node --input-type=module <validateAgentReport on this report>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report's JSON validates against specs/agent-report.schema.json via the built validateAgentReport export: ok true."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Not rerun, per the dispatch: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY. No DB code changed. The development database was not touched."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to HEAD."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "packages/contracts/**, docs/CONTRACTS.md, coordination/reports/aditya/** and coordination/agents/aditya/** only. No peer package, no server source, no scripts/, no specs/, no coordinator state, no primary checkout, no root behaviour change."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "MATCHER BOUNDARY, no public signature change: matchFailureClearances still takes ClearanceMatchInputs but now validates the whole input at runtime and returns ok:false with typed problems before dereferencing any row or computing any candidate digest or decision. New codes NOT_A_CLEARANCE_MATCH, BAD_CLEARANCE_CASES, BAD_EVIDENCE and BAD_SOURCE_POSITION join NOT_A_CLEARANCE_CASE, DUPLICATE_FAILURE_CASE, MISSING_ORDERING and the reused job/profile codes. A REFUSED RESULT NOW CARRIES NO records AND NO approved ARRAY AT ALL - a consumer must branch on ok before reading either.",
+    "The complete-failed clearance policy is recorded as DECIDED in the adoption plan, not as an open question. The passed-only gate was not restored and the removed duplicate-set check stayed removed.",
+    "CARRIED FORWARD unchanged: the authoritative universe of required acceptance criteria for project-scoped coverage, and the public image-schema tightening migration proposal."
+  ],
+  "remaining": [
+    "Owner acceptance and adoption remain outstanding: Aayush (graphContentHash, the buildContext argument order, the selector migration he owns), Priyanshu (matchFailureClearances), Satyam, Aditya 2 and Aditya 3. Nothing is frozen and no consumer has adopted anything.",
+    "The apply transaction does not exist. A ClearanceRecord is computed from a read; the transaction must re-resolve the current source and attempt and re-read each failure's version before writing.",
+    "Clearance persistence, execution provenance, authentication and the session model are not implemented and not simulated.",
+    "The authoritative universe of required acceptance criteria for project-scoped coverage comes from the approved graph and is not produced by this package.",
+    "The public image-schema tightening remains a coordinated migration proposal; check-profile.schema.json and Candidate.runnerImageDigest still carry minLength:1.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status; the rest of the docs/DATA-MODEL.md schema, since only 0001_projects.sql exists; snapshot admission; candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring and idempotency; root README; retention defaults; FND-03 infra.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. Tested implementation 4c165122b2560c2573c2ee18fb7f2ead1935c82b; a8a836ce802b34c15be846e0920016472974527f is documentation only and leaves every source file byte-identical; a following report-only commit carries this report and the checkpoint. No main push, no force push, no new branch, no cross-agent merge, no foreign branch, no deletion or reset.",
+  "nextAction": "Await Coordinator 1's review. No open approval question from me: the complete-failed clearance policy is decided and implemented, and the remaining items above are actual adoption and implementation gaps rather than decisions. Persistence, provenance, auth and all consumer adoption remain not started."
+}

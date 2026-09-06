@@ -310,7 +310,18 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Await Coordinator 1's review of FND-01-08. Graph content identity and per-persisted-failure
+Await Coordinator 1's review of FND-01-09 (C1 matcher boundary correction, tested implementation
+4c165122). DECIDED BY COORDINATOR 1, do not reopen: a current COMPLETE failed candidate MAY clear
+a specific fully re-proven old failure while an unrelated failure remains, keeping the stronger
+acceptance/participant/attempt gates. The removed duplicate-set check stays removed; do not
+restore unreachable code. The .prettierignore entry is narrow and accepted.
+
+MATCHER BOUNDARY: matchFailureClearances validates its WHOLE input and returns typed problems
+before dereferencing any row or computing any digest or decision. A refused result carries NO
+records and NO approved array — branch on ok first. Case rows are walked by index with
+Object.hasOwn because forEach/map/every/filter all SKIP holes.
+
+Previously: FND-01-08. Graph content identity and per-persisted-failure
 clearance are now BUILT and self-checked (tested implementation 9793e39e; adb23fe1 adds docs
 only). ONE open decision is flagged in the report with a proposed answer: whether a COMPLETE
 failed candidate may clear a fully re-proven prior failure. I implemented it as the dispatch and
