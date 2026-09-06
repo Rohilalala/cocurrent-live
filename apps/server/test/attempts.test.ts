@@ -110,9 +110,13 @@ describe("the ordinal ceiling", () => {
 });
 
 describe("migration history stays append-only", () => {
-  it("adds 0002 after 0001 without touching it", () => {
+  it("keeps 0002 in place as an append after 0001", () => {
+    // Deliberately NOT an equality check on the whole list: freezing it is the
+    // defect that broke three migration tests the moment 0002 was appended, and
+    // this file would have repeated it the moment 0003 landed.
     const files = readMigrations().map((m) => m.filename);
-    expect(files).toEqual(["0001_projects.sql", "0002_attempts.sql"]);
+    expect(files.slice(0, 2)).toEqual(["0001_projects.sql", "0002_attempts.sql"]);
+    expect(files).toEqual(files.toSorted());
   });
 
   it("keeps 0001 byte-identical to what was applied", () => {

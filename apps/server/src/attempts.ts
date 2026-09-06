@@ -262,6 +262,35 @@ export async function allocateAttempt(
   pool: Pool,
   request: AllocateAttemptRequest,
 ): Promise<AllocateAttemptResult> {
+  return allocateWithin(pool, request);
+}
+
+/**
+ * Work performed INSIDE the allocating transaction, once the attempt row and the
+ * current-attempt pointer exist but before the commit.
+ *
+ * This exists so a caller that must persist something atomically with the
+ * allocation can do so without a second copy of the allocator. Returning
+ * problems rolls the whole transaction back, so no attempt, no pointer move and
+ * no dependent row survives a hook that refused.
+ *
+ * The hook is NOT run on a replay: a redelivered dispatch allocated nothing, so
+ * there is nothing new to attach, and the caller reads back what already exists.
+ */
+export type AllocationHook = (
+  client: PoolClient,
+  attempt: PersistedAttempt,
+) => Promise<readonly BoundaryProblem[]>;
+
+/**
+ * The one allocator. `allocateAttempt` is this with no hook; every other caller
+ * passes one rather than reimplementing the locking and replay rules.
+ */
+export async function allocateWithin(
+  pool: Pool,
+  request: AllocateAttemptRequest,
+  hook?: AllocationHook,
+): Promise<AllocateAttemptResult> {
   const shape = allocateRequestProblems(request);
   if (shape.length > 0) return { ok: false, problems: shape };
 
@@ -371,17 +400,31 @@ export async function allocateAttempt(
       [projectId, String(ordinal), attemptId],
     );
 
-    await client.query("COMMIT");
-
     const row = inserted.rows[0];
     if (row === undefined) {
+      await client.query("ROLLBACK");
       return {
         ok: false,
         problems: [{ code: "ALLOCATION_FAILED", detail: "insert returned no row" }],
       };
     }
     const attempt = rowToAttempt(row, problems);
-    return attempt === null ? { ok: false, problems } : { ok: true, attempt, replayed: false };
+    if (attempt === null) {
+      await client.query("ROLLBACK");
+      return { ok: false, problems };
+    }
+
+    if (hook !== undefined) {
+      const hookProblems = await hook(client, attempt);
+      if (hookProblems.length > 0) {
+        // The attempt, the pointer move and whatever the hook wrote all go.
+        await client.query("ROLLBACK");
+        return { ok: false, problems: [...hookProblems] };
+      }
+    }
+
+    await client.query("COMMIT");
+    return { ok: true, attempt, replayed: false };
   } catch (err) {
     await client.query("ROLLBACK").catch(() => undefined);
 
