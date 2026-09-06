@@ -1,6 +1,6 @@
 # Aayush durable memory
 
-Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094 and corrected for IMP1/IMP2 at 91a5092. Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
+Status: CTX-01 milestone 1 ACCEPTED by the coordinator (Q1-Q3 closed at 155cb5a). Milestone 2, bounded optional context, implemented at ef9f248 and corrected for finding O1 at 6c4e17d (optional records now travel with their governing rules). Milestone 2 ACCEPTED with O1 closed. Isolated revision-impact checkpoint implemented at 2ec9094, corrected for IMP1/IMP2 at 91a5092, ACCEPTED. Context-owner interface review delivered at 8b32756 (docs/fixtures only, nothing adopted). Full CTX-01, shared interfaces, TypeScript compilation and integration are not accepted.
 
 ## Authority
 Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages/context/**`, `fixtures/**`, plus `coordination/agents/aayush/**` and `coordination/reports/aayush/**`. Dispatch narrowed W0 to: semantic graph validation + smallest mandatory context selection. Full CTX-01 (provenance/retirement, inverse impact, update identity, task-order prerequisites, executable TS acceptance fixture with Priyanshu) remains open.
@@ -54,6 +54,16 @@ Agent ID: aayush. Ticket: CTX-01 (wave 0). Owned implementation paths: `packages
 - IMP2: first-occurrence map precedence let duplicates flip impact with array order. Now duplicate node IDs and duplicate (from,type,to) triples are REFUSED on either input with `ImpactInputError` code `AMBIGUOUS_IDENTITY` (identical duplicates too). Other semantic defects (dangling edge) still analysable.
 - Same-ID kind replacement keeps BOTH classifications (task/component identity never dropped). Local impact rule only; no retirement authority.
 - Suite is 74 tests. `UNIMPLEMENTED_UPDATE_VALIDATION` still stands; Aditya's interface milestone not consumed.
+
+## Context-owner interface review (2026-09-06), checkpoint `8b3275696142029fe004b2958d486c99f9b3ed18`
+- Reviewed peer source READ-ONLY: Aditya implementation `ce4a4a14e6a828b18eaa2b67a48015514763fb37`, report head `a61579b48c3d75385a3254800d8ec158731d83c9`, fetched into `refs/remotes/origin/*` with `git fetch` + `git show`. No checkout/merge. Review note: `coordination/reports/aayush/CTX-01-007-interface-review.md`.
+- Verdicts: ApprovedSpecRef/approvedRefProblems, DomainContextBundle/ContractBoundarySummary/DomainBlockedReason, ServerResolvedSession, decideCanStart = ACCEPTABLE_AS_PROPOSED. toWireContextBundle, buildContext signature, shared canonicalJson = ACCEPTABLE_WITH_LISTED_CHANGES. **graphHash pre-image = BLOCKED_ON_NAMED_DECISION** (format-checked only, no pre-image rule anywhere at ce4a4a1).
+- Approved signature: `buildContext(graph, approvedRef, intent, limits)` IF it refuses PROJECT_MISMATCH + GRAPH_HASH_MISMATCH as blocked reasons, takes `bundle.revision` only from `approved.specRevision` (into the hash input, one deliberate hash change), and treats a valid-looking ApprovedSpecRef as authoritative input, never proof of approval.
+- Proposed graphHash pre-image + vector: `impact-base.json`, 7331 bytes, `ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd`, `baseRevision` excluded, order-invariant. Asserted by test.
+- My bundle already satisfies DomainContextBundle structurally (mutable arrays fit readonly); server facts (projectId/sessionId/intentRevision/eventCursor/canStart) correctly absent. Intent/ContextLimits stay local.
+- Adoption (NOT done, needs dispatch): own package.json + tsconfig with `workspace:*` + project reference, ask Aditya for the ROOT tsconfig reference, rewrite `./x.ts` to `./x.js`, move tests to Vitest, then retire local `canonical.ts` and re-pin every bundleHash in the same commit. Watch `readonly` arrays and `exactOptionalPropertyTypes`.
+- Fixture `fixtures/graphs/interface-compat.json` (indexed): executable rows asserted literally; pending rows name owner + expected refusal and are NEVER asserted as passing.
+- Correction: the IMP1 half of my CTX-01-006 README edit had silently not applied (no assert on that `str.replace`). Traversal section is now fixed. LESSON: assert every scripted string replacement.
 
 ## Verified facts about the toolchain
 - FND-01 has NOT landed: there is no root package.json, pnpm workspace, lockfile, tsc or Vitest in this baseline. `pnpm typecheck` / `pnpm test` cannot be run and must be reported `not_run`.

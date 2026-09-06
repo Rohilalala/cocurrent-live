@@ -66,3 +66,16 @@ IMP2: duplicate node IDs and duplicate edge triples flipped impact with array or
 Evidence at `91a5092cf8f2c04cbb888e9f81e48dab4aff1859`: 74/74 tests on Node v24.6.0 and v22.20.0 (66 earlier preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..91a5092` all exit 0; CTX-01-006.json validates. `pnpm typecheck`/`lint`/`build` and server/runner/native integration remain not_run.
 
 Next: wait for coordinator review of CTX-01-006.
+
+## 2026-09-06 — context-owner interface review
+Coordinator accepted the isolated revision-impact checkpoint (IMP1/IMP2 closed) and asked for the actual owner review of Aditya's proposed context boundary. Started from clean HEAD `d4b26b37c84487c459c71aca9e24a08e2c98d33e`.
+
+Fetched Aditya's `ce4a4a14e6a828b18eaa2b67a48015514763fb37` and report head `a61579b48c3d75385a3254800d8ec158731d83c9` read-only and read `boundaries.ts`, `canonical.ts`, `index.ts`, the contracts and root manifests/tsconfigs and adoption plan revision 2 with `git show`; no checkout or merge. Wrote `coordination/reports/aayush/CTX-01-007-interface-review.md`: field-by-field compatibility, the approved `buildContext(graph, approvedRef, intent, limits)` signature with its three binding conditions, and the one blocking gap — `ApprovedSpecRef.graphHash` has no pre-image rule at all, so I proposed one with a reproducible vector rather than guessing a second policy.
+
+Added `fixtures/graphs/interface-compat.json` with executable and pending rows, tests that assert the executable ones literally and that pending ones name an owner and expected refusal, a test reproducing the proposed hash vector, and a test that the domain bundle matches `DomainContextBundle` while excluding every server-resolved session fact.
+
+Also corrected the README revision-impact traversal section: the IMP1 half of my CTX-01-006 edit had silently not applied because that scripted replacement had no assertion. Stated plainly in CTX-01-007.
+
+Evidence at `8b3275696142029fe004b2958d486c99f9b3ed18`: 78/78 tests on Node v24.6.0 and v22.20.0 (74 preserved); `validate_pack.py`, `simulate_graph.py`, `validate_schemas.py` and `git diff --check c525557..8b32756` all exit 0; CTX-01-007.json validates. `pnpm typecheck`/`lint`/`build` and server/native integration remain not_run — nothing adopted.
+
+Next: wait for the coordinator's graphHash decision and adoption authorization.

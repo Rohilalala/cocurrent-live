@@ -1,0 +1,99 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aayush",
+  "ticket": "CTX-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "8b3275696142029fe004b2958d486c99f9b3ed18",
+  "branch": "agent/aayush/w0",
+  "summary": "Context-owner review of Aditya's proposed context and canonicalization boundary, read read-only at implementation ce4a4a14e6a828b18eaa2b67a48015514763fb37 and report head a61579b48c3d75385a3254800d8ec158731d83c9; both objects were present, nothing older was substituted. No interface adopted, no dependency added, no production signature changed, no shared schema or root tooling touched, no peer file edited or merged; the tested checkpoint is a documentation and fixture commit. Verdicts: ApprovedSpecRef with approvedRefProblems, DomainContextBundle with ContractBoundarySummary and DomainBlockedReason, ServerResolvedSession and decideCanStart are ACCEPTABLE_AS_PROPOSED; toWireContextBundle, the buildContext signature and replacing my local canonicalizer are ACCEPTABLE_WITH_LISTED_CHANGES; the graphHash pre-image is BLOCKED_ON_NAMED_DECISION because the reviewed source format-checks the digest without defining what is hashed. I approve buildContext(graph, approvedRef, intent, limits) in that argument order on three conditions, all landing in my package: refuse PROJECT_MISMATCH and GRAPH_HASH_MISMATCH as blocked reasons before rendering; take bundle.revision only from approved.specRevision, never graph.baseRevision, and put it in the bundle-hash input as a single deliberate hash change; and treat a syntactically valid ApprovedSpecRef as authoritative server input that never proves approval. Every DomainContextBundle field matches mine by name, type and meaning and my mutable arrays satisfy his readonly ones, while projectId, sessionId, intentRevision, eventCursor and canStart stay server-only and out of the domain bundle, asserted by test. The one genuine gap is that nothing in the reviewed source binds the graph a bundle was built from to approved.projectId or approved.graphHash, which condition one fixes. A concrete pre-image rule and the vector ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd over fixtures/graphs/impact-base.json (7331 pre-image bytes) are proposed and reproduced by test, including invariance to record order and baseRevision. fixtures/graphs/interface-compat.json carries executable and pending rows; pending rows name their owner and expected refusal and are never asserted as passing. The README revision-impact traversal section was corrected: the IMP1 half of the CTX-01-006 README edit had silently not applied, so that report's claim was right about IMP2 and wrong about IMP1. Suite is 78 tests on Node v24.6.0 and v22.20.0 with the 74 earlier checks preserved.",
+  "changedPaths": [
+    "fixtures/graphs/INDEX.json",
+    "fixtures/graphs/interface-compat.json",
+    "packages/context/README.md",
+    "packages/context/test/context.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "/opt/homebrew/bin/node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v24.6.0: tests 78, pass 78, fail 0. New checks: every compatibility row is executable with a literal expectation or explicitly pending with a named owner and expected refusal; the executable rows match the current core exactly (match bundle IDs and boundaries, proposal-base versus approved-revision, context overflow with untruncated mandatory text, unsatisfied prerequisite, and the existing cross-project refusal at the diff boundary); the proposed graph-hash vector is reproducible and invariant to record order and baseRevision; and the domain bundle carries every DomainContextBundle field, none of the server-resolved session facts, and the structural invariants toWireContextBundle enforces. Node 24.20.0 is not installed on this laptop."
+    },
+    {
+      "command": "node --test packages/context/test/context.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node v22.20.0: tests 78, pass 78, fail 0. The 74 checks accepted at 91a5092 are preserved unchanged in meaning."
+    },
+    {
+      "command": "git fetch origin '+refs/heads/*:refs/remotes/origin/*' && git cat-file -e ce4a4a14e6a828b18eaa2b67a48015514763fb37^{commit} && git cat-file -e a61579b48c3d75385a3254800d8ec158731d83c9^{commit}",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both peer objects were available and were read with git show only: packages/contracts/src/boundaries.ts, canonical.ts, index.ts, package.json, tsconfig.json, root tsconfig.json, tsconfig.base.json, root package.json, pnpm-workspace.yaml, .node-version at ce4a4a1, and coordination/reports/aditya/FND-01-03-adoption-plan.md revision 2 at a61579b. No checkout, reset or merge into this worktree."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Python 3.13.13: \"errors\": [], \"allPassed\": true, including the new compatibility fixture and INDEX entry."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Planning reference unchanged by this checkpoint."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "\"validFixtures\": 5, \"negativeControls\": 49, \"allPassed\": true. No requirements-graph fixture changed this iteration."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 8b3275696142029fe004b2958d486c99f9b3ed18",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker defects from the foundation to this checkpoint. Changed paths stay inside packages/context and fixtures/graphs."
+    },
+    {
+      "command": ".venv-planning/bin/python -c \"import json, pathlib; from jsonschema import Draft202012Validator, FormatChecker; from referencing import Registry, Resource; res={p.name: json.loads(p.read_text()) for p in pathlib.Path('specs').glob('*.schema.json')}; reg=Registry().with_resources((n, Resource.from_contents(s)) for n,s in res.items()); data=json.loads(pathlib.Path('coordination/reports/aayush/CTX-01-007.json').read_text()); print([e.message for e in Draft202012Validator(res['agent-report.schema.json'], registry=reg, format_checker=FormatChecker()).iter_errors(data)])\"",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "This report validates against specs/agent-report.schema.json with zero errors."
+    },
+    {
+      "command": "pnpm typecheck && pnpm lint && pnpm build",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite, not a pass: no dependency was adopted and packages/context still has no manifest, tsconfig or project reference. Adding them is the first step of an authorized adoption, not of this review. No node_modules borrowed, no foreign branch merged, and Node type stripping remains runtime execution rather than type checking."
+    },
+    {
+      "command": "server / runner / native-client integration checks",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Out of scope for an interface review and unavailable here."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "BLOCKED_ON_NAMED_DECISION: ApprovedSpecRef.graphHash has no pre-image rule in the reviewed source, only a lowercase-hex format check, so the proposed graph-to-reference binding cannot be implemented consistently. Proposed rule: sha256Hex(canonicalJson({schemaVersion, projectId, sources sorted by id, nodes sorted by id with paths/tags/sourceRefs sorted as sets and other fields verbatim, edges sorted by (from,type,to) with sourceRefs sorted, retiredIds sorted, openQuestions sorted by id, assumptions sorted by id})), excluding baseRevision because it is a proposal ancestor pointer rather than approved content. Vector: fixtures/graphs/impact-base.json, 7331 pre-image bytes, sha256 ad12f39c8a53b7cadacdb9b47f77d78efd794d3b5fd8832abd878dd5a77ccbdd, invariant to record order and baseRevision. Another pre-image is acceptable provided it is written down and pinned to a shared golden vector before either side implements the binding.",
+    "ACCEPTABLE_WITH_LISTED_CHANGES on buildContext(graph, approvedRef, intent, limits): approved in that argument order, conditional on refusing PROJECT_MISMATCH and GRAPH_HASH_MISMATCH as blocked reasons, taking bundle.revision solely from approved.specRevision and placing it in the bundle-hash input in place of baseRevision, and treating a syntactically valid ApprovedSpecRef as authoritative server input that never proves human approval.",
+    "ACCEPTABLE_WITH_LISTED_CHANGES on toWireContextBundle: sound as written, but nothing in the reviewed source binds the graph a bundle was built from to approved.projectId or approved.graphHash. I volunteer buildContext for that binding rather than asking for a mapper change; no change is needed on Aditya's side beyond the graphHash decision.",
+    "ACCEPTABLE_WITH_LISTED_CHANGES on replacing packages/context/src/canonical.ts with the shared canonicalJson: adopt it in one commit together with re-pinned bundleHash expectations, the .js import specifiers required by moduleResolution nodenext, and the move from node --test to Vitest.",
+    "ACCEPTABLE_AS_PROPOSED: ApprovedSpecRef with approvedRefProblems, DomainContextBundle with ContractBoundarySummary and DomainBlockedReason, ServerResolvedSession and the fields deliberately kept out of the domain bundle, and decideCanStart with CanStartInputs. Intent and ContextLimits stay local; the server validates the wire Intent and projects down."
+  ],
+  "remaining": [
+    "Named decision on the graphHash pre-image, then the buildContext signature change under a coordinator authorization.",
+    "Update validation against a previous revision: retirement authorization, provenance continuity, retiredIds bookkeeping and stable-ID meaning. validateProposal still returns UNIMPLEMENTED_UPDATE_VALIDATION and updates stay unapprovable.",
+    "Update identity and REVISION_CONFLICT handling against an authoritative server revision.",
+    "Task-order prerequisites evaluated against accepted completion state; decideCanStart consumes prerequisiteTaskIds but the satisfied set is server-supplied.",
+    "A retrieval path for deferred optional records once such an operation exists.",
+    "Executable TypeScript acceptance fixture under fixtures/ with Priyanshu and an immutable check profile with Aditya 2.",
+    "Dependency adoption itself: package manifest, tsconfig project reference, .js specifiers, Vitest move and the first real type check of packages/context.",
+    "Server-side application of staleness after approval, native delivery and the rest of the W1 integration wave."
+  ],
+  "memoryPath": "coordination/agents/aayush/MEMORY.md",
+  "sourceTransport": "Pushed to origin https://github.com/Rohilalala/cocurrent-live on branch agent/aayush/w0 under the standing per-iteration upload authorization; same branch, no force push, no push to main, no history rewrite, no cross-agent merge. Peer objects were fetched read-only into refs/remotes/origin/* for review. Fetch my work with: git fetch origin agent/aayush/w0. The tested documentation and fixture checkpoint is 8b3275696142029fe004b2958d486c99f9b3ed18; the final pushed HEAD including this report and the memory checkpoint is given in the accompanying chat message and verified with git ls-remote origin refs/heads/agent/aayush/w0.",
+  "nextAction": "Await coordinator authorization before adopting any dependency or implementing the buildContext signature change; the graphHash pre-image decision comes first."
+}
