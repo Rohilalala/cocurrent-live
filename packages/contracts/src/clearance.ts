@@ -1,7 +1,8 @@
 import type { BoundaryProblem } from "./boundaries.js";
 import type { CheckProfile, RunnerJob } from "./runnerjob.js";
-import { candidateDigest } from "./runnerjob.js";
+import { candidateDigest, runnerJobProblems } from "./runnerjob.js";
 import {
+  approvedProfileProblems,
   decideFailureClearing,
   isOrdinal,
   type AttemptOrdering,
@@ -198,6 +199,64 @@ export function failureClearanceCaseProblems(value: unknown): BoundaryProblem[] 
 }
 
 /**
+ * Validate the non-case inputs.
+ *
+ * `decideFailureClearing` and `candidateDigest` both read these directly. A
+ * garbage job reached `candidateDigest` and threw a raw TypeError from a public
+ * entry point, which is the same defect class as the case rows: this package's
+ * convention is a typed problem, never an incidental throw.
+ */
+function contextProblems(input: Record<string, unknown>): BoundaryProblem[] {
+  const problems: BoundaryProblem[] = [];
+  for (const p of runnerJobProblems(input["job"])) {
+    problems.push({ code: p.code, detail: `job: ${p.detail}` });
+  }
+  for (const p of approvedProfileProblems(input["profile"])) {
+    problems.push({ code: p.code, detail: `profile: ${p.detail}` });
+  }
+
+  const evidence = input["evidence"];
+  if (typeof evidence !== "object" || evidence === null || Array.isArray(evidence)) {
+    problems.push({ code: "BAD_EVIDENCE", detail: "evidence must be an object" });
+  }
+
+  const ordering = input["ordering"];
+  if (typeof ordering !== "object" || ordering === null || Array.isArray(ordering)) {
+    problems.push({ code: "MISSING_ORDERING", detail: "ordering must be an object" });
+  } else if (!nonEmptyString((ordering as Record<string, unknown>)["attemptId"])) {
+    problems.push({
+      code: "MISSING_ORDERING",
+      detail: "ordering.attemptId must be a non-empty string",
+    });
+  }
+
+  // compareSourcePosition reads Object.keys(sequences) without guarding it.
+  for (const key of ["evidencePosition", "currentPosition"]) {
+    const position = input[key];
+    if (typeof position !== "object" || position === null || Array.isArray(position)) {
+      problems.push({ code: "BAD_SOURCE_POSITION", detail: `${key} must be an object` });
+      continue;
+    }
+    const p = position as Record<string, unknown>;
+    if (!Number.isSafeInteger(p["specRevision"])) {
+      problems.push({
+        code: "BAD_SOURCE_POSITION",
+        detail: `${key}.specRevision must be a safe integer`,
+      });
+    }
+    const sequences = p["sequences"];
+    if (typeof sequences !== "object" || sequences === null || Array.isArray(sequences)) {
+      problems.push({
+        code: "BAD_SOURCE_POSITION",
+        detail: `${key}.sequences must be an object mapping sessionId to sequence`,
+      });
+    }
+  }
+
+  return problems;
+}
+
+/**
  * Decide every supplied persisted failure against one attempt's evidence.
  *
  * Each case is decided on its OWN facts. Two failures naming the same check get
@@ -205,44 +264,90 @@ export function failureClearanceCaseProblems(value: unknown): BoundaryProblem[] 
  * attempts and record versions differ. A failure whose record moved underneath
  * this computation is refused rather than cleared on stale data.
  *
- * Returns `ok: false` only when an input row is malformed. A well-formed case
- * that simply may not clear appears in `records` with its reasons, so a caller
- * that ignores refusals still cannot mistake one for a clearance.
+ * VALIDATION RUNS TO COMPLETION BEFORE ANYTHING IS DEREFERENCED OR DECIDED.
+ * An earlier revision validated each case, then scanned for duplicate finding
+ * IDs, and only then returned the problems it had collected. The duplicate scan
+ * reached `c.identity?.findingId` — optional chaining that starts one property
+ * too late — so a `null` case threw a raw TypeError before the problems it had
+ * already produced were ever returned, making the guarantee documented here
+ * false. Every gate now returns first, and no candidate digest or decision is
+ * computed until the whole boundary passes.
+ *
+ * Returns `ok: false` when any input is malformed. A well-formed case that
+ * simply may not clear appears in `records` with its reasons, so a caller that
+ * ignores refusals still cannot mistake one for a clearance.
  */
 export function matchFailureClearances(input: ClearanceMatchInputs): ClearanceMatch {
+  // The parameter stays typed so an honest TypeScript caller still gets checked,
+  // but nothing here trusts that annotation: these rows arrive from storage and
+  // from JavaScript consumers of dist/, where the type does not exist.
+  const value: unknown = input;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {
+      ok: false,
+      problems: [{ code: "NOT_A_CLEARANCE_MATCH", detail: "match input must be an object" }],
+    };
+  }
+  const raw = value as Record<string, unknown>;
+
+  const rawCases = raw["cases"];
+  if (!Array.isArray(rawCases)) {
+    return {
+      ok: false,
+      problems: [{ code: "BAD_CLEARANCE_CASES", detail: "cases must be an array" }],
+    };
+  }
+
   const problems: BoundaryProblem[] = [];
-  input.cases.forEach((c, i) => {
-    for (const p of failureClearanceCaseProblems(c)) {
-      problems.push({ code: p.code, detail: `case ${String(i)}: ${p.detail}` });
+  // Indexed rather than forEach/map/every: those all SKIP holes, so a sparse
+  // array would validate clean and then produce a records array with a hole in
+  // it. A hole is not a case.
+  for (let i = 0; i < rawCases.length; i += 1) {
+    if (!Object.hasOwn(rawCases, i)) {
+      problems.push({ code: "BAD_CLEARANCE_CASES", detail: `case ${String(i)}: array hole` });
+      continue;
     }
-  });
-  const seen = new Set<string>();
-  for (const c of input.cases) {
-    const key = (c as FailureClearanceCase).identity?.findingId;
-    if (typeof key === "string") {
-      if (seen.has(key)) {
-        problems.push({
-          code: "DUPLICATE_FAILURE_CASE",
-          detail: `finding ${key} appears more than once; one failure gets one decision`,
-        });
-      }
-      seen.add(key);
+    for (const p of failureClearanceCaseProblems(rawCases[i])) {
+      problems.push({ code: p.code, detail: `case ${String(i)}: ${p.detail}` });
     }
   }
   if (problems.length > 0) return { ok: false, problems };
 
-  const currentCandidateDigest = candidateDigest(input.job);
+  // Only now is every row known to be a well-formed case.
+  const cases = rawCases as readonly FailureClearanceCase[];
+  const seen = new Set<string>();
+  for (const c of cases) {
+    const key = c.identity.findingId;
+    if (seen.has(key)) {
+      problems.push({
+        code: "DUPLICATE_FAILURE_CASE",
+        detail: `finding ${key} appears more than once; one failure gets one decision`,
+      });
+    }
+    seen.add(key);
+  }
+  problems.push(...contextProblems(raw));
+  if (problems.length > 0) return { ok: false, problems };
 
-  const records = input.cases.map((c): ClearanceRecord => {
+  const job = raw["job"] as RunnerJob;
+  const profile = raw["profile"] as CheckProfile;
+  const evidence = raw["evidence"] as ExecutionEvidence;
+  const ordering = raw["ordering"] as AttemptOrdering;
+  const evidencePosition = raw["evidencePosition"] as SourcePosition;
+  const currentPosition = raw["currentPosition"] as SourcePosition;
+
+  const currentCandidateDigest = candidateDigest(job);
+
+  const records = cases.map((c): ClearanceRecord => {
     const decision: ClearingDecision = decideFailureClearing({
-      evidence: input.evidence,
-      job: input.job,
-      profile: input.profile,
+      evidence,
+      job,
+      profile,
       existingFailure: c.failure,
       failureSelection: c.selection,
-      ordering: input.ordering,
-      evidencePosition: input.evidencePosition,
-      currentPosition: input.currentPosition,
+      ordering,
+      evidencePosition,
+      currentPosition,
     });
 
     const reasons = [...decision.reasons];
@@ -259,8 +364,8 @@ export function matchFailureClearances(input: ClearanceMatchInputs): ClearanceMa
       previousCandidateDigest: c.failure.candidateDigest,
       previousAttemptId: c.failure.attemptId,
       currentCandidateDigest,
-      currentAttemptId: input.evidence.attemptId,
-      currentOrdinal: input.ordering.currentOrdinal,
+      currentAttemptId: evidence.attemptId,
+      currentOrdinal: ordering.currentOrdinal,
       cleared: reasons.length === 0,
       reasons,
     };
