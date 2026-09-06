@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "satyam",
+  "ticket": "CAP-01-DEMO",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "7ac235025f20f3daa0b7e2943e8c97033f69dec8",
+  "branch": "agent/satyam/w0",
+  "summary": "Runnable demo slice plus three rounds of transport corrections, across published commits 2105572 (client and stdio entry point), 527c855 and 1b31cda (transport corrections) and 7ac2350 (fixture corrections, tested here). createDemoClient talks to C1's /demo/context and /demo/status over a literal loopback origin with a bearer token read from an owner-only file, used only as a header and never returned, rendered or logged. unwrapDemoEnvelope handles C1's actual {ok:true,context:<inner>} and {ok:true,status:<inner>} shape, validating ok exactly true and the inner object before the existing inner decoders run; this outer unwrapping is client-side and complementary to C1/A1 flattening the inner context and computing server canStart. Refusals cover non-loopback and credentialed URLs, the localhost hostname, redirects, missing binding, missing empty or group-readable token, identity mismatch, malformed or incomplete context, blocked context, canStart truthy but not exactly true, oversized body and oversized rendered text in UTF-8 bytes, HTTP errors, offline, timeout, stalled or broken response bodies, and any response echoing the credential. Corrections reproduced before fixing: a deadline cleared after headers left a stalled body pending at 1503ms and threw a TypeError, now one deadline spans headers, body and decode with a bounded DEMO_TIMEOUT at 64ms; a null frame exited 1 with a stack, now exit 0 with a bounded Invalid Request at null correlation and the next request still served; a 1048470-character id produced 1048600 reply bytes over the cap and echoed the id, now 142 bytes with null correlation and no echo in stdout or stderr; a real closed reader exited 1 with an unhandled stack, now exit 4 with a transport-failure reason; an HTTP error body copied into details reflected the bearer token, now the body is never shown; guardSecret re-read the token file so a rotation between request and reply defeated it, now the credential is read once per request and kept local through decoding and the final check; and stdin EOF ignored accepted async work, exiting 0 with zero replies and zero HTTP requests, now in-flight handlers are counted through a terminal finally so exit 0 happens only once work and writes settle. The fixture corrections in this commit create the transport token file with mode 0600, because a default macOS umask yielded 0644 and stopped every transport case at DEMO_TOKEN_PERMISSIONS before the behaviour under test, and make the resumed-reader control genuinely pause then resume after 250ms and require all 1000 ids exactly once. One limitation is reported rather than fixed: against a consumer that never resumes, Node's pipe write blocks the thread once the OS buffer fills, and an instrumented build showed heartbeat timers stop firing and stdin end is never delivered, so no in-process timer can run on this Windows host. No live C1 endpoint or native interactive evidence exists yet. CAP-01 overall remains PARTIAL.",
+  "changedPaths": [
+    "packages/adapters/package.json",
+    "packages/adapters/src/index.ts",
+    "packages/adapters/src/demo-client.ts",
+    "packages/adapters/src/demo-mcp-server.ts",
+    "packages/adapters/test/demo-client.test.ts",
+    "packages/adapters/test/demo-transport.test.ts",
+    "coordination/agents/satyam/MEMORY.md",
+    "coordination/agents/satyam/STATUS.json",
+    "coordination/agents/satyam/JOURNAL.md",
+    "coordination/reports/satyam/CAP-01-DEMO-01.md",
+    "coordination/reports/satyam/CAP-01-DEMO-01.json"
+  ],
+  "tests": [
+    {
+      "command": "pnpm --filter @cocurrent/adapters test  (composite at 8a2565a, overlay 7ac2350, Node 24.20.0, pnpm 10.11.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "95 passed, 1 skipped across 5 files. Retains the 46 gateway and handler tests and the FIX-01/02 transport regressions. The single skip is the POSIX-only chmod enforcement case; Windows cannot exercise chmod enforcement and no claim is made that it did."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters test -- test/demo-client.test.ts test/demo-transport.test.ts",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "49 passed, 1 skipped, 50 total, matching the coordinator's 50-test count. Before the 0600 fixture correction these two files were the ones reported as 35 pass / 15 fail on macOS, caused by one fixture defect rather than fifteen implementation defects."
+    },
+    {
+      "command": "MOCK LOOPBACK: node:http servers on 127.0.0.1 inside the suite",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Real HTTP framing and a real Authorization header, but a synthetic server. Covers both outer envelopes, eight malformed-envelope refusals, identity mismatch, blocked context, canStart truthy-but-not-true, incomplete mandatory context, oversized body and oversized multibyte rendered text, redirect refusal, HTTP error without token reflection, token rotation and token-file unavailability between request and response, stalled and broken bodies, timeout with a usable client afterwards, and fresh status on each call. Proves nothing about C1's real service."
+    },
+    {
+      "command": "RUNTIME/PIPE: spawned built dist/demo-mcp-server.js child process",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Actual process behaviour, not policy assertions: bare null frame answered with a bounded -32600 at null id and the next request still served; a 1048470-character id bounded to 142 bytes with null correlation and no echo in stdout or stderr; an escape-heavy over-bound id likewise; ordinary id correlation preserved; a real closed reader exits 4 with a transport-failure reason and no stack; queued replies complete on normal EOF; an accepted async context call followed by immediate EOF still produces its reply with exactly one HTTP request; mixed sync and async requests all settle; and the delayed-reader control pauses stdout, consumes nothing during the pause, resumes after 250ms and receives all 1000 ids exactly once with exit 0."
+    },
+    {
+      "command": "instrumented heartbeat build (diagnostic only, never committed)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Used to establish, rather than assume, why a permanently stalled reader hangs on Windows: heartbeat timers stop firing and stdin end is never delivered once the pipe write blocks the thread, from roughly 300 queued replies. This is why the permanent-stall case is documented as a limitation with parent termination rather than claimed as a controlled deadline exit."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b against the pinned candidate's strict tsconfig.base.json."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/adapters typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b --noEmit false --emitDeclarationOnly."
+    },
+    {
+      "command": "pnpm exec oxlint --deny-warnings packages/adapters/src packages/adapters/test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The pinned oxlint 1.81.0 profile with --deny-warnings."
+    },
+    {
+      "command": "node --test packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "42/42 unchanged. The CAP-01 proof fixture remains a separate, explicitly synthetic artefact."
+    },
+    {
+      "command": "python scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_STRUCTURE_ONLY; files 215, allPassed true. python is used because python3 is not on PATH on this Windows host."
+    },
+    {
+      "command": "python scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_REFERENCE_ONLY; 7 positive assertions and 12 negative cases all passed."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "scope PLANNING_SCHEMA_ONLY; allPassed true."
+    },
+    {
+      "command": "git diff --check c525557a59b91c36652052776110afe033afdf37 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace or conflict-marker errors across the whole foundation-to-final-report-HEAD diff, re-run after the report commit."
+    },
+    {
+      "command": "COORDINATOR EVIDENCE, not mine: C2's macOS focused checks and pipe measurements",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Recorded as coordinator evidence rather than claimed as my own. C2 reported both outer envelopes, eight malformed-envelope refusals, token rotation and unavailability, a subsequent successful request, the immediate-EOF context reply, the original timeout, null and huge-id controls and real EPIPE all passing on macOS, a permanently unread pipe exiting 3 in 2051ms, and a reader resumed after 250ms draining 670890 bytes and 1000 replies with exit 0 in 282ms. C2 used Node 24 source stripping for the probes and a separately compiled two-module standalone copy for the 50-test comparison; neither is a whole-workspace build and neither was executed by me."
+    },
+    {
+      "command": "live request against C1's actual /demo/context and /demo/status endpoints",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. Missing prerequisite: C1's real baseUrl and tokenFile, executed on the service host. My Windows localhost cannot reach C1's Mac localhost and I opened no network listener to bridge the machines. Every HTTP result in this report comes from a synthetic loopback server."
+    },
+    {
+      "command": "native interactive session invoking the demo tools",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT_TESTED. No authorized installed client session is available here and Codex is not installed. No model or account was launched, no credentials were inspected, and no Codex flag translation was attempted. The Claude 2.1.241 -e registration is recorded from claude mcp add --help, not from an executed session."
+    },
+    {
+      "command": "bounded in-process termination for a permanently stalled reader on Windows",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NOT FIXED and reported as a limitation. Node's pipe write blocks the thread once the OS buffer fills, so no in-process timer can run; measured with an instrumented heartbeat build. Bounded by a pre-write buffered-output cap where the loop is still alive, and otherwise ended by parent termination. C2 measured macOS exiting 3 in 2051ms for the same scenario; that does not disprove the Windows behaviour and no Windows worker or output framework was built for this demo."
+    }
+  ],
+  "blockers": [
+    "Live C1 endpoint evidence requires the real baseUrl and tokenFile executed on the service host; my Windows localhost cannot reach C1's Mac localhost and no bridging listener was opened.",
+    "Native interactive proof requires an authorized installed client session, which does not exist here; Codex is not installed.",
+    "A permanently stalled reader blocks the pipe write thread on Windows, so no in-process deadline can fire; documented rather than fixed, and bounded by a pre-write output cap where the event loop is still alive."
+  ],
+  "contractRequests": [
+    "Envelope confirmation: inner fields beyond the ten required plus the optional projectId string are currently accepted as data in extra rather than rejected. Confirm whether any additional inner field must become required or validated, and whether the outer envelope will ever carry fields other than ok and the endpoint-specific inner object.",
+    "Division of responsibility recorded so it is not duplicated: C1/A1 flatten the inner context and compute server canStart, while this client performs outer envelope unwrapping only. No server flattening change is needed for this adapter to work."
+  ],
+  "remaining": [
+    "Run the client and entry point against C1's actual endpoint on the service host.",
+    "A human-driven interactive native session invoking cocurrent_demo_context before an edit and cocurrent_demo_status for fresh state.",
+    "Codex skill and MCP mechanism verification on an installed authorized client before any Codex packaging.",
+    "Confirmation of the envelope questions above, which could change decoder strictness.",
+    "The wider CAP-01 gates remain open: hook timing, exact-digest human confirmation and auto-response policy, dual sessions, Unix domain socket IPC, revision refresh and MCP SDK v2 adoption."
+  ],
+  "memoryPath": "coordination/agents/satyam/MEMORY.md",
+  "sourceTransport": "Pushed branch. agent/satyam/w0 on https://github.com/Rohilalala/cocurrent-live, own branch only, no force push, no main push, no amend or history rewrite and no peer edits. Tested implementation commit 7ac235025f20f3daa0b7e2943e8c97033f69dec8: https://github.com/Rohilalala/cocurrent-live/commit/7ac235025f20f3daa0b7e2943e8c97033f69dec8 . Earlier published commits in this slice are 2105572a1d0abe46628aecd86e71f24d2ad0ac84, 527c85575353c63617096f18c2fd331b5ef5d7d0 and 1b31cda07bca6e77ba390e45331a2f27a763467d. The report and memory commit follows the tested SHA and is stated with its link in the chat return, keeping this file out of a circular hash; remote-versus-local equality was verified with git ls-remote before claiming upload.",
+  "nextAction": "C1 can integrate 7ac2350 now. Awaiting the real endpoint run on the service host and answers to the envelope questions. Do not start CAP-02, packaging, hooks, runtime IPC or SDK adoption."
+}
