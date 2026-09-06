@@ -33,6 +33,7 @@ export type {
 
 export { ANALYSIS_NOT_PROVEN, classify } from './classify.js';
 export { projectDemoStatus } from './projection.js';
+export { MAX_DETAIL_CODE_POINTS, renderDemoStatus } from './render-demo-status.js';
 export type {
   DemoCheckResult,
   DemoCurrentIdentity,
