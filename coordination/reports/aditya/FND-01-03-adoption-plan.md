@@ -1,9 +1,9 @@
-# FND-01 shared-interface adoption plan (proposed) — revision 2
+# FND-01 shared-interface adoption plan (proposed) — revision 3
 
 From: aditya (FND-01, branch `agent/aditya/w0`) · To: Coordinator 1, cc Coordinator 2
-Revision 2 rewritten for the FND-01-04 correction. Revision 1 is superseded; its
-`packages/context` and `packages/analysis` rows were written against source I could not
-read at the time and are corrected here.
+Revision 3, for the FND-01-05 final coverage correction. Revisions 1 and 2 are superseded.
+Two consuming signatures changed again in this round; see **Breaking changes** below before
+adapting any caller.
 
 **Status: PROPOSED. Nothing is approved, frozen, or safe to adopt yet.** No consumer manifest
 was edited and no peer source was imported or merged. Adoption requires a coordinator
@@ -17,8 +17,11 @@ Peer checkpoints read **read-only** for this revision, fetched into `refs/remote
 | `packages/context` (Aayush) | `89df9badb5410cf02432149727d17703a38da9ea` | `6c4e17d` |
 | `packages/analysis` (Priyanshu) | `c8cf2db98a77ee805653b2a69da34942e7e9961b` | `2371c6c`, earlier accepted `9542388e` |
 
-Aayush is now on isolated diff/impact work; later commits are not assumed accepted. Runner,
-adapters and companion review stays with Coordinator 2 — Aditya 3 executes the companion
+Priyanshu's I1 correction is accepted at `d23fc9cf2ebff9afddbb776a84da81a61e467aee` /
+`4c1ee857262cd514a3713d7b69d47469d847b8e9`; he is preparing isolated trusted-check fixtures.
+Aayush's later impact checkpoint has separate corrections pending, so accepted context remains
+`6c4e17d` / `89df9ba`. **Neither has adopted these provisional interfaces.** Runner, adapters
+and companion review stays with Coordinator 2 — Aditya 3 executes the companion
 assignment on the existing `agent/aditya-jee/w0` branch and report identity, and **no
 `aditya-3` enum entry is being added**.
 
@@ -39,10 +42,11 @@ package root; deep imports into `dist/` are not supported.
 | `candidatePreImage`, `candidateDigest`, `candidateSnapshotHashes`, `orderParticipants` | `runnerjob` | Candidate identity, ordered by session ID |
 | `CheckProfile`, `checkProfilePreImage`, `checkProfileDigest` | `runnerjob` | Approved profile identity |
 | `IMAGE_DIGEST_PATTERN`, `ImageIdentityKind`, `IMAGE_IDENTITY_KINDS`, `PILOT_IMAGE_IDENTITY_KIND` | `runnerjob` | Image identity policy |
-| `ApprovedCheckMapping`, `approvedMappingFromProfile`, `approvedAcceptanceIds` | `evidence` | The authority for which check proves which criterion |
-| `ExecutionEvidence`, `executionEvidenceProblems`, `checkOutcomeProblems`, `acceptanceCoverage` | `evidence` | A label is not a result |
+| `approvedProfileProblems`, `approvedAcceptanceIds` | `evidence` | Runtime check of the approved profile; the profile IS the authority |
+| `ApprovedCheckMapping`, `approvedMappingFromProfile` | `evidence` | Derivation helper for display/tests — **not** authority |
+| `ExecutionEvidence`, `executionEvidenceProblems`, `checkOutcomeProblems`, `acceptanceCoverage` | `evidence` | A label is not a result; coverage is profile-scoped unless given a universe |
 | `compareSourcePosition`, `SourcePositionRelation` | `evidence` | **Partial** relation only |
-| `decideFailureClearing`, `ExistingFailure`, `AttemptOrdering` | `evidence` | Checked clearing decision |
+| `decideFailureClearing`, `ExistingFailure`, `ResolvedFailureSelection`, `AttemptOrdering` | `evidence` | Checked clearing decision with participant containment |
 | `GOLDEN_*`, `ACCEPTED_SNAPSHOT_MANIFEST_DIGEST`, `GOLDEN_VECTOR_SCOPE` | `fixtures` | Literal vectors, independently computed |
 | `manifestHash`, `signManifest`, `assertCanonicalManifest`, `comparePaths`, `SNAPSHOT_FIXTURE` | `snapshot` | Accepted in milestone 1 |
 
@@ -58,6 +62,9 @@ it assumes the server already authenticated or resolved; none of them authentica
 | `acceptanceCoverage(e, string[]) → {covered,uncovered}` | `(e, job, mapping) → CoverageResult` union |
 | `evidenceCurrency(a, b)` | renamed `compareSourcePosition`, return values renamed |
 | `mayClearFailure(...) → boolean` | **removed**; use `decideFailureClearing` |
+| `executionEvidenceProblems(e, job, ApprovedCheckMapping)` | `(e, job, CheckProfile)` — **revision 3** |
+| `acceptanceCoverage(e, job, ApprovedCheckMapping)` | `(e, job, CheckProfile, allRequiredAcceptanceIds?)`; result gains `scope` and `unmapped` — **revision 3** |
+| `decideFailureClearing({... mapping ...})` | `{... profile, failureSelection ...}` — **revision 3** |
 | `DomainContextBundle` | gained `prerequisiteTaskIds`, `contractBoundaries`, `renderedBytes`, `budgetBytes`; `blockedReasons[].ids` |
 | `CanStartInputs` | gained `satisfiedPrerequisiteTaskIds`, `ambiguousTaskIds`, `scopeEligibility` |
 | `ResolvedSnapshotIdentity` | gained `specRevision`, `intentRevision` |
@@ -65,6 +72,31 @@ it assumes the server already authenticated or resolved; none of them authentica
 
 `mayClearFailure` was removed rather than commented, because it returned `true` for evidence
 whose own validator rejected it and for evidence describing a different candidate.
+
+**Revision 3 removes `ApprovedCheckMapping` as an accepted authority.** Revision 2 claimed a
+caller "cannot pair an unrelated mapping object with a matching digest string". That was
+false: the caller supplied both the content and the string, so cloning a genuine mapping,
+rewriting its `acceptanceIds` and leaving `checkProfileDigest` untouched produced coverage for
+an invented criterion. The consuming functions now take the approved `CheckProfile` and
+recompute its digest, so altered content cannot retain the job's digest, and a raw mapping is
+refused at runtime with `NOT_AN_APPROVED_PROFILE`. `approvedMappingFromProfile` remains as a
+derivation helper only. The profile must come from server approval storage — hashing a
+participant-supplied document does not approve it, and no helper here can tell the difference.
+
+**Coverage is profile-scoped by default.** An empty `uncovered` means every criterion the
+profile mentions was covered; it does **not** mean the project has no uncovered criteria, since
+the approved graph may require criteria the profile never maps. Pass
+`allRequiredAcceptanceIds` for a project-scoped answer, where those gaps appear in `unmapped`.
+Do not report a project as fully covered from a profile-scoped result.
+
+**`decideFailureClearing` now requires `failureSelection`**, the failing candidate's actual
+resolved participant identities read back from trusted storage and bound to
+`existingFailure.candidateDigest`. Revision 2 compared only `excludedSessions` arrays, which
+proves nothing about the universe: a two-participant failure was cleared by a one-participant
+pass with both arrays empty. Session identities are compared, **not** snapshot hashes — a
+repaired source is expected to hash differently, and requiring equality would make it
+impossible for any fix to clear anything. A `null` selection is a visible gap
+(`MISSING_FAILURE_SELECTION`), never an assumed empty set.
 
 ---
 
@@ -119,10 +151,13 @@ that instruction is withdrawn.
    ordering limitation you documented. `ANALYSIS_NOT_PROVEN` should stay as written.
 3. Your `verificationEligibility` says the input "carries no attempt or coverage identity
    that could prove one set contains another, so such evidence stays non-resolving". That is
-   the gap `decideFailureClearing` fills: it takes the `ExistingFailure` (failed check IDs,
-   uncovered criteria, excluded sessions) and a server-assigned `AttemptOrdering`, and
-   refuses on `STALE_ATTEMPT`, `COVERAGE_TOO_NARROW` or `PARTICIPANTS_DROPPED`. Adopt it as
-   the **caller-supplied decision layer above** your eligibility check, not as a replacement.
+   exactly the gap `decideFailureClearing` fills, and revision 3 finally closes it properly:
+   it takes the `ExistingFailure`, the **resolved `failureSelection`** bound to that failure's
+   candidate digest, and a server-assigned `AttemptOrdering`, then refuses on `STALE_ATTEMPT`,
+   `COVERAGE_TOO_NARROW`, `PARTICIPANTS_DROPPED`, `FAILURE_SELECTION_UNBOUND` or
+   `MISSING_FAILURE_SELECTION`. Adopt it as the **caller-supplied decision layer above** your
+   eligibility check, not as a replacement. Your I1 correction is accepted at `d23fc9cf` /
+   `4c1ee857`; nothing here asks you to change it.
 4. `compareSourcePosition` is a low-level partial relation. Do **not** substitute it for your
    `evidenceCurrency`, which checks epoch, revision, profile and snapshot-set identity.
 5. Your local `Finding` reproduces the wire `Finding` exactly; no change, and I have not
@@ -191,17 +226,32 @@ only the internal validator does.
 
 Still open, and none of them blocks this checkpoint:
 
-1. `buildContext` signature change (item 5 under `packages/context`) — Aayush + Coordinator 1.
+**Resolved this round, recorded as the agreed owner boundary:**
+
+- **Per-session intent currency is server-owned.** The server checks each persisted
+  snapshot's `intentRevision` against that session's current intent when it selects
+  participants. The runner preserves the selected facts and never invents one global
+  `intentRevision`; the job deliberately has no such field.
+- **Attempt ordinals are server-assigned**, monotonic within a project, allocated in the
+  attempt-creation transaction *before* dispatch. On result application the server resolves
+  the persisted attempt, the current ordering and the failure data atomically, so a stale read
+  cannot clear a newer observation. No wall clock, and no runner-supplied ordinal, is
+  authority. Only the pure inputs are defined here; the persistence and transactions are later
+  server work.
+
+**Still open:**
+
+1. `buildContext` signature change — remains an **owner-review gate**. Passing authoritative
+   approved identity explicitly is the intended direction, with `graphHash` bound to the graph
+   actually rendered. Reconcile the final signature with Aayush before adoption; nothing in
+   this round edits his package. Meanwhile the server does not paper over the gap:
+   `toWireContextBundle` refuses a revision mismatch rather than stamping a revision on old text.
 2. Whether `Candidate` ever needs a visible attempt identity. Not proposed.
 3. **Execution provenance is not implemented and is not simulated.** `decideFailureClearing`
    decides current-evidence bookkeeping; nothing here attests that the approved image ran or
    that a runner report is honest. That attestation is upstream and pending.
-4. Where `AttemptOrdering.ordinal` is assigned. It must be a server-assigned monotonic value,
-   not a clock; the server component that assigns it does not exist yet.
-5. Who compares each snapshot's `intentRevision` to that session's authoritative current
-   intent. `ResolvedSnapshotIdentity` now carries the field so it is not silently skipped;
-   the **server** must do the comparison at participant selection, since the job deliberately
-   has no single shared intent revision and neither the helper nor the runner holds it.
+4. The authoritative universe of required acceptance criteria, needed for project-scoped
+   coverage, comes from the approved graph and is not produced by this package.
 
 ## What adopting this does NOT give you
 

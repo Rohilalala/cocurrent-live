@@ -1,7 +1,7 @@
 # Aditya durable memory
 
-Status: milestone 1 ACCEPTED (F1-F4 closed). Milestone 2 needed correction; F5-F8 now
-closed in ce4a4a14. Awaiting coordinator acceptance. Last updated: 2026-09-06.
+Status: milestone 1 ACCEPTED (F1-F4 closed). F7/F8 ACCEPTED as closed. F5/F6 each had one
+remaining defect, now closed in d69a8d86. Awaiting acceptance. Last updated: 2026-09-06.
 
 ## Authority
 Agent ID: aditya. Ticket: FND-01 (wave 0), first milestone only — shared bootstrap and
@@ -123,6 +123,39 @@ the coordinator's own unmodified diagnostic:
 - Lesson: search the existing docs for the answer before escalating something as an open
   contract question.
 
+## FND-01-05: the two remaining F5/F6 defects (d69a8d86)
+Both reproduced with the coordinator's script before fixing. The lesson in both: I had written
+a check that LOOKED like enforcement but validated a value the caller also supplied.
+- F5 remaining: `executionEvidenceProblems`/`acceptanceCoverage` took an `ApprovedCheckMapping`
+  and compared only its `checkProfileDigest` STRING. The caller supplied content AND string, so
+  a cloned mapping with rewritten acceptanceIds and an untouched digest returned [] and covered
+  'acc.never-approved'. My revision-2 claim that this was impossible was FALSE.
+  Fix: the consuming APIs now take the approved `CheckProfile` and RECOMPUTE its digest, so
+  altered content cannot keep the job's digest. `approvedProfileProblems` re-validates shape at
+  runtime and refuses an old-style raw mapping (`NOT_AN_APPROVED_PROFILE`).
+  `approvedMappingFromProfile` survives as a DERIVATION HELPER only, never authority.
+  Coverage is now explicitly PROFILE-SCOPED; pass `allRequiredAcceptanceIds` for a
+  project-scoped result whose `unmapped` keeps criteria the profile never maps visible.
+- F6 remaining: `ExistingFailure` held the old candidateDigest but no resolved selection, and
+  the decision never used it — only `excludedSessions` arrays were compared. A two-participant
+  failure was cleared by a ONE-participant pass with both arrays empty. My old test only
+  relabelled an exclusion; it never removed a selected participant.
+  Fix: `decideFailureClearing` now requires `ResolvedFailureSelection` bound to
+  `existingFailure.candidateDigest` and compares actual included session identities.
+  `MISSING_FAILURE_SELECTION` / `FAILURE_SELECTION_UNBOUND` / `PARTICIPANTS_DROPPED`.
+  Compare SESSION IDENTITIES, never snapshot hashes: a repaired source is EXPECTED to hash
+  differently, so requiring equality would make any fix unable to clear anything. Supersets OK.
+
+## Agreed owner boundaries (recorded, server not implemented)
+- Per-session intent currency is SERVER-owned, checked when selecting each persisted snapshot
+  against that session's current intent. The runner never invents one global intentRevision.
+- Attempt ordinals are SERVER-assigned, monotonic per project, allocated in the
+  attempt-creation transaction BEFORE dispatch; on result application the persisted attempt,
+  current ordering and failure data resolve atomically so a stale read cannot clear a newer
+  observation. No wall clock, no runner-supplied ordinal.
+- Context `buildContext` signature stays an OWNER-REVIEW GATE with Aayush. Meanwhile do NOT
+  stamp a revision on old text; `toWireContextBundle` refuses the mismatch.
+
 ## Milestone 2 correction (ce4a4a14) — F5-F8, all reproduced before fixing
 - F5: coverage trusted whatever acceptance IDs a report echoed. Now derived from an
   `ApprovedCheckMapping` built FROM the approved profile (digest computed over the same
@@ -163,9 +196,11 @@ Candidate.runnerImageDigest keep minLength:1 — the INTERNAL validator, not the
 enforces immutable identity today. Preserve public Finding fields and snapshot omission policy.
 
 ## Peer facts (read-only via refs/remotes/peer-review/*, no merge)
-Context accepted 89df9bad (impl 6c4e17d); Aayush now on isolated diff/impact work, later
-commits NOT assumed accepted. Analysis accepted c8cf2db (impl 2371c6c), earlier 9542388e also
-accepted; his `verificationEligibility` / `evidenceProblems` / `evidenceCurrency` safeguards
+Context accepted 89df9bad (impl 6c4e17d); Aayush's LATER impact checkpoint has separate
+corrections pending, so 6c4e17d remains the accepted context. Analysis accepted c8cf2db (impl
+2371c6c), earlier 9542388e also accepted, and his I1 correction is now accepted at d23fc9cf /
+4c1ee857 (he is preparing isolated trusted-check fixtures). NEITHER has adopted my provisional
+interfaces. his `verificationEligibility` / `evidenceProblems` / `evidenceCurrency` safeguards
 are MORE complete than mine — adoption plan revision 1 wrongly told him to replace them, now
 withdrawn. Aditya 3 executes the companion assignment on the EXISTING agent/aditya-jee/w0
 identity; do NOT add an aditya-3 enum entry.
@@ -232,7 +267,7 @@ Do NOT rebase or merge without an explicit coordinator instruction.
    the designated lead's approval. Do not mix a limitations wire format into a fix.
 
 ## Next action
-Wait for Coordinator 1's acceptance of FND-01-04 before any consumer adopts the checkpoint.
+Wait for Coordinator 1's acceptance of FND-01-05 before any consumer adopts the checkpoint.
 Auth/session skeleton is the next separate FND-01 step; FND-02 stays blocked on full
 foundation acceptance. Do NOT merge main or another agent's code. On resume, re-verify
 branch/HEAD/status against STATUS.json first.

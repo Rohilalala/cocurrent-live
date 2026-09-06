@@ -155,3 +155,39 @@ checks. No new DB run — apps/server/src, migrations, infra and the lockfile ar
 to the accepted correction, so the accepted 22 DB checks stand.
 
 Next: Coordinator 1 acceptance. No adoption, no auth/session, no FND-02.
+
+## 2026-09-06 — FND-01-05: the last two coverage boundaries
+
+Resumed at a61579b, clean. Implementation d69a8d86. F7/F8 accepted as closed and preserved.
+
+Both remaining defects were the same error, and it is worth naming precisely: I wrote checks
+that LOOKED like enforcement while validating a value the caller also supplied.
+
+F5 compared a mapping's `checkProfileDigest` STRING against the job. The caller supplied both
+the mapping content and that string, so a clone with rewritten acceptanceIds and an untouched
+digest sailed through and covered an invented criterion. Revision 2 of my adoption plan
+asserted this was impossible; it was false, and I have said so there rather than quietly
+editing it. The fix is to take the approved profile and recompute its digest from its own
+content, so content and identity cannot be decoupled by the caller.
+
+F6 stored the failing candidate's digest and never used it. Only excluded-session arrays were
+compared, which say nothing about the universe: a candidate can carry no exclusions and simply
+select fewer participants. A two-participant failure was cleared by a one-participant pass. My
+own test had relabelled an exclusion rather than actually removing a participant, which is why
+it passed — a test that did not test the thing it claimed.
+
+One judgement worth keeping: containment compares SESSION IDENTITIES, not snapshot hashes. A
+repaired source is expected to hash differently, so requiring hash equality would have made it
+impossible for any fix to ever clear anything. Supersets are accepted.
+
+Also made coverage scope explicit. An empty `uncovered` from a profile-scoped result means
+only that the profile's own criteria were covered; the approved graph can require criteria the
+profile never mentions. Callers now opt into a project-scoped answer and get those gaps back in
+`unmapped`, so nobody reports a clean project from a thin profile.
+
+Evidence: frozen install, build, typecheck, lint, format:check exit 0; 238 offline tests (201
+contracts + 37 server, up from 228); unmodified diagnostic passes its three non-DB checks;
+planning pack/graph/schema pass. No new DB run — server, migrations, infra and lockfile are
+byte-identical to accepted e28398ea.
+
+Next: Coordinator 1 acceptance. No adoption, no auth/session, no FND-02.

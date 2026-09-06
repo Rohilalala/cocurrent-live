@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya",
+  "ticket": "FND-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "d69a8d867607f4a164381200c3bcea69cc67c278",
+  "branch": "agent/aditya/w0",
+  "summary": "FND-01 milestone 2 FINAL COVERAGE CORRECTION. F7 and F8 were accepted as closed and are preserved along with the F1-F4 regressions and the literal candidate/profile/snapshot vectors; this round closes the one remaining defect in each of F5 and F6, both reproduced with the coordinator's script before being fixed. This is not full FND-01 acceptance: no interface freeze, no owner review, no consumer adoption, no auth/session work, no FND-02. apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml remain byte-identical to accepted e28398ea, so no new database execution was performed. F5 remaining: a derivation helper is not enforcement. executionEvidenceProblems and acceptanceCoverage accepted an ordinary ApprovedCheckMapping and compared only its checkProfileDigest STRING; the caller supplied both the content and the string, so cloning the genuine mapping, rewriting its first check's acceptanceIds to ['acc.never-approved'] and leaving the digest untouched returned no problems and reported that criterion as covered. My revision-2 claim that a caller could not pair an unrelated mapping with a matching digest was false, and the adoption plan now says so. The consuming APIs now take the approved CheckProfile itself and RECOMPUTE its digest from its own content, so altered content cannot retain the job's digest; approvedProfileProblems re-establishes the shape at runtime across serialization and refuses an old-style raw mapping with NOT_AN_APPROVED_PROFILE; approvedMappingFromProfile survives as a derivation helper for display and tests only. The profile still comes from server approval storage, and hashing a participant-supplied document does not approve it. Coverage is now explicitly PROFILE-SCOPED, with an optional authoritative universe producing a project-scoped result whose `unmapped` field keeps criteria the profile maps to no check visible as gaps, so a project is never reported clean merely because its profile lists nothing. F6 remaining: excluded-session arrays do not establish the universe. ExistingFailure stored the failing candidate's digest but no resolved selection, and the decision never used that digest to resolve one, so a two-participant failure was cleared by a one-participant pass with both excludedSessions arrays empty; the previous test only relabelled an exclusion and never removed a selected participant. decideFailureClearing now requires a ResolvedFailureSelection read back from trusted storage and bound to existingFailure.candidateDigest, and compares its actual included session identities against the current job's selection: a dropped participant refuses with PARTICIPANTS_DROPPED, an unbound selection with FAILURE_SELECTION_UNBOUND, and an absent one with MISSING_FAILURE_SELECTION rather than an assumed empty set. Session identities are compared rather than snapshot hashes, because a repaired source is expected to hash differently and requiring equality would make any fix unable to clear anything; a legitimate superset is accepted and a newer source position is explicitly not treated as proof of broader coverage. Ownership boundaries recorded without implementing the server: per-session intent currency is server-owned and checked when selecting each persisted snapshot, with the runner never inventing one global intentRevision; attempt ordinals are server-assigned, monotonic within a project and allocated in the attempt-creation transaction before dispatch, with the persisted attempt, current ordering and failure data resolved atomically on result application so a stale read cannot clear a newer observation; and the buildContext signature change remains an owner-review gate with Aayush.",
+  "changedPaths": [
+    "docs/CONTRACTS.md",
+    "packages/contracts/src/evidence.ts",
+    "packages/contracts/test/evidence.test.ts"
+  ],
+  "tests": [
+    {
+      "command": "git --no-optional-locks status --short && git rev-parse HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Resumed clean on agent/aditya/w0 at a61579b48c3d75385a3254800d8ec158731d83c9, matching the reviewed uploaded HEAD; nothing reset. origin already https://github.com/Rohilalala/cocurrent-live.git."
+    },
+    {
+      "command": "node --input-type=module <coordinator reproduction script> (BEFORE)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Both remaining defects reproduced exactly as reported. F5: with a cloned mapping whose first check's acceptanceIds were rewritten to ['acc.never-approved'] and checkProfileDigest untouched, plus a matching forged echo, executionEvidenceProblems returned [] and acceptanceCoverage returned ok:true with covered ['acc.alpha','acc.never-approved','acc.zeta'] and uncovered []. F6: with the golden two-session failure and a correctly identified one-session current job, both excludedSessions [], decideFailureClearing returned {cleared:true, reasons:[]}. The control case validated cleanly."
+    },
+    {
+      "command": "node --input-type=module <same cases> (AFTER)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "F5: a raw mapping is now refused outright with NOT_AN_APPROVED_PROFILE and coverage.ok is false; altering approved profile content yields PROFILE_NOT_FOR_THIS_JOB because the digest is recomputed; a genuine profile with a forged echo yields ACCEPTANCE_MAPPING_MISMATCH. F6: the two-to-one reduction now returns cleared:false with PARTICIPANTS_DROPPED naming session.ui; a null selection returns MISSING_FAILURE_SELECTION; an unbound selection returns FAILURE_SELECTION_UNBOUND. Control: same participants with a valid pass still returns cleared:true with no reasons, and coverage returns scope 'profile' with covered ['acc.alpha','acc.compiles','acc.zeta']."
+    },
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Node 24.20.0, pnpm 10.11.0. Lockfile unchanged; no dependency added."
+    },
+    {
+      "command": "pnpm build",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b for both packages."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No type errors under strict/exactOptionalPropertyTypes/noUncheckedIndexedAccess."
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "oxlint --deny-warnings, zero errors and warnings. It caught a helper defined inside a describe block that captured nothing from its scope, hoisted rather than suppressed."
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "prettier over TypeScript/JSON/YAML source."
+    },
+    {
+      "command": "pnpm test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "238 offline tests, up from 228: 201 in @cocurrent/contracts (8 files) and 37 in @cocurrent/server (3 files). No network, database or containers."
+    },
+    {
+      "command": "pnpm test:contracts (F5 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Retains the genuine-profile case, a mismatched profile (PROFILE_NOT_FOR_THIS_JOB), an invented acceptance ID and a real acceptance ID assigned to the wrong check, and adds: an altered mapping under the original digest refused as NOT_AN_APPROVED_PROFILE with coverage.ok false; altered approved profile CONTENT unable to retain the old job digest; malformed profile input rejected at runtime for null, a number, a string, an array, an empty object and a non-array commands field, while a JSON round trip of the real profile is accepted; and coverage scope, where a profile-scoped result reports uncovered [] while a project-scoped result with an extra required criterion reports it in both uncovered and unmapped. The valid mixed passed/failed-check behaviour and contradictory-exit refusal are unchanged."
+    },
+    {
+      "command": "pnpm test:contracts (F6 controls)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Adds a REAL two-to-one participant reduction with both excluded arrays asserted empty, refusing with PARTICIPANTS_DROPPED naming session.ui; same participants carrying newer, genuinely different snapshot hashes still clearing; a legitimate superset clearing; a resolved selection not bound to the failure digest; a missing selection treated as a gap; and a newer source position explicitly not proving broader coverage. Retains current-candidate, contradictory-exit, epoch/profile/image, stale-attempt, ordering-mismatch, re-proven-check, coverage-width, source-moved and non-pass refusals, plus the genuine clearing control."
+    },
+    {
+      "command": "pnpm test:contracts (F7/F8 and vectors preserved)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Six F8 controls and both F7 refusal controls still present and passing. Literal vectors unchanged and still asserted: candidate 6411cf451572cf4a756506fc813b7ee4627f361bdddd059de2c8d23e211882b9, profile 7e1e4caf62adb463ec78be2a7fef1105a654f0916a9f69d45eb1f26c45e57d49, snapshot manifest 67992f9cb5059ba094319a3e006cc477f73a9273bdcecf03fa06b734a83d93b2, each with Python parity and the session-ID versus bare-hash ordering control."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "37 tests unchanged, including the F1-F4 boundary regressions and the documented HTTP status cases."
+    },
+    {
+      "command": "node outputs/reviews/aditya-FND-01-01-diagnostic.mjs <repo>",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "The coordinator's diagnostic run UNMODIFIED (sha256 022c8469452f0f18d60e06d4b4f2159f757fd5f2c63d2995f6c2295787bfda9d) without --database: all three non-DB checks pass and reportSchemaValid is true. The DB branch was deliberately not run."
+    },
+    {
+      "command": "PostgreSQL integration suite",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "NO NEW DATABASE EXECUTION, and none is required: git diff --name-only e28398ea..HEAD over apps/server/src, apps/server/migrations, infra and pnpm-lock.yaml is EMPTY, so server, migration and infrastructure behaviour is unchanged. The cited evidence remains the accepted FIX-01 correction's 22 integration checks against a newly created disposable database. The development database was not touched."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true. No scripts/ edit in this correction."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Unchanged."
+    },
+    {
+      "command": ".venv-planning/bin/python scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed true: 4 schemas, 5 fixtures, 22 typed requests, 22 typed success results, 22 typed error results, 49 negative controls. No schema file changed."
+    },
+    {
+      "command": "git diff --check 460da925 HEAD",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "No whitespace errors from the foundation to the tested implementation."
+    },
+    {
+      "command": "ownership check over changed paths",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Every changed path is inside the authorized set (packages/contracts, docs/CONTRACTS.md, coordination/{agents,reports}/aditya). No scripts/ edit, no coordinator state, and nothing under packages/context, packages/analysis, apps/runner, apps/companion or packages/adapters."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "API CHANGES in this round, needing consumer awareness before adoption: executionEvidenceProblems(evidence, job, CheckProfile) replaces (\u2026, ApprovedCheckMapping); acceptanceCoverage(evidence, job, CheckProfile, allRequiredAcceptanceIds?) replaces (\u2026, ApprovedCheckMapping) and its success result gains `scope` ('profile' | 'project') and `unmapped`; decideFailureClearing takes `profile` and a new required `failureSelection: ResolvedFailureSelection | null`. ApprovedCheckMapping and approvedMappingFromProfile remain exported as a DERIVATION HELPER but are no longer accepted as authority at any consuming boundary. approvedProfileProblems is new. Adoption plan revision 3 lists all of this.",
+    "RESOLVED and recorded: per-session intent currency is server-owned. The server compares each persisted snapshot's intentRevision against that session's current intent when selecting participants; the runner preserves the selected facts and never invents one global intentRevision, and the job deliberately has no such field.",
+    "RESOLVED and recorded: attempt ordinals are server-assigned, monotonically ordered within a project, allocated in the attempt-creation transaction before dispatch. On result application the server resolves the persisted attempt, the current ordering and the failure data atomically so stale reads cannot clear newer observations. No wall clock and no runner-supplied ordinal is authority. Only the pure inputs (AttemptOrdering, ResolvedFailureSelection) are defined here; persistence and transactions remain later server work.",
+    "STILL AN OWNER-REVIEW GATE: the buildContext signature. Passing authoritative approved identity explicitly is the intended direction, with graphHash bound to the graph actually rendered. It must be reconciled with Aayush before adoption; nothing in this round edits packages/context. Meanwhile the server does not paper over the gap, because toWireContextBundle refuses a revision mismatch rather than stamping a revision onto old text.",
+    "OPEN: the authoritative universe of required acceptance criteria, needed for project-scoped coverage, comes from the approved graph and is not produced by this package. Until a caller supplies it, coverage results are profile-scoped and must not be reported as project-wide.",
+    "NOT PROPOSED, raised only: whether Candidate ever needs a visible attempt identity. Internal reconciliation does not require one.",
+    "UNCHANGED: the public image-schema tightening remains a coordinated migration proposal; check-profile.schema.json and Candidate.runnerImageDigest still carry minLength:1, so the internal validator, not the public schema, enforces immutable identity today. Public Finding fields and the snapshot omission policy are untouched.",
+    "DEPENDENCY DISPATCHES still needed before any consumer adopts: packages/context and packages/analysis via Coordinator 1; apps/runner, packages/adapters and apps/companion via Coordinator 2. Neither Aayush nor Priyanshu has adopted these provisional interfaces."
+  ],
+  "remaining": [
+    "FND-01 acceptance not met: shared interfaces remain UNREVIEWED by Satyam, Priyanshu, Aayush, Aditya 2 and Aditya 3. Everything in packages/contracts is PROVISIONAL; there is no interface freeze and no peer approval.",
+    "Auth/session skeleton remains the next separate FND-01 step and was deliberately not started. No device credential store, membership resolution or session model exists; the server requires a bearer token to be present but cannot verify one.",
+    "Execution provenance is not implemented and not simulated. decideFailureClearing decides current-evidence bookkeeping only; nothing attests that the approved image ran or that a runner report is honest.",
+    "Attempt ordinal allocation, the atomic result-application transaction and the persisted failure/selection reads are defined as pure inputs only; the server components that produce them do not exist.",
+    "FND-01 scope open: shared fixtures for define/context/spec approval/events/candidate status. Snapshot, candidate, profile and coverage vectors exist; the rest do not.",
+    "FND-01 scope open: the rest of the docs/DATA-MODEL.md schema. Only 0001_projects.sql exists and this correction added no tables.",
+    "Snapshot admission remains unimplemented and unclaimed; /v1/snapshots, /v1/events and /v1/sessions/heartbeat still answer CAPABILITY_MISSING.",
+    "No candidate persistence, scheduling, assembly, execution, outbox, SSE, pg-boss wiring or idempotency store.",
+    "Root README with the exact bootstrap commands, required by docs/ENGINEERING.md; README.md remains outside the editable paths.",
+    "Retention defaults (events 7 days, superseded blobs 24h, candidate metadata 7 days) still not proposed.",
+    "infra/compose.yaml still covers only the per-worktree development database; API, runner, blob volume and the Windows/WSL2 host stack remain FND-03.",
+    "computeImpact still has a declared role but no shared implementation or fixture; it stays with packages/context, whose later impact checkpoint has separate corrections pending.",
+    "FND-02 not started and still blocked on full foundation acceptance."
+  ],
+  "memoryPath": "coordination/agents/aditya/MEMORY.md",
+  "sourceTransport": "Local commits on branch agent/aditya/w0, pushed to https://github.com/Rohilalala/cocurrent-live under refs/heads/agent/aditya/w0. History since the foundation: e4e289c3 (milestone 1), 41e2059 (report), ad7a348 (cherry-picked coordinator validator fix 34048787), e28398ea (ACCEPTED FIX-01), fc7e300 (report), 6889480d (milestone 2), 46834de (report), ce4a4a14 (F5-F8 correction), a61579b (report), d69a8d86 (THIS tested implementation), plus a following report-only commit. Peer branches were fetched read-only into refs/remotes/peer-review/* and never merged. No main push, no force push, no new per-iteration branch, no cross-agent merge.",
+  "nextAction": "Wait for Coordinator 1's acceptance of FND-01-05 before any consumer adoption or the next implementation milestone, then route the dependency dispatches in adoption plan revision 3, which now lists three breaking signature changes. The buildContext signature remains an owner-review gate with Aayush, and the authoritative universe of required acceptance criteria is still needed for project-scoped coverage. Auth/session skeleton is the next separate FND-01 step; FND-02 remains blocked and no interface is frozen."
+}
