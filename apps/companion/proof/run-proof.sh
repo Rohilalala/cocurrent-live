@@ -14,6 +14,7 @@ node --test apps/companion/proof/test/capture.test.mjs \
   apps/companion/proof/test/safety.test.mjs \
   apps/companion/proof/test/eligibility.test.mjs \
   apps/companion/proof/test/recapture.test.mjs \
-  apps/companion/proof/test/consistency.test.mjs
+  apps/companion/proof/test/consistency.test.mjs \
+  apps/companion/proof/test/scheduler.test.mjs
 "$PY" apps/companion/proof/validate_snapshot.py \
   "$OUT/session.a.snapshot.json" "$OUT/session.b.snapshot.json"

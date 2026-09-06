@@ -1,7 +1,7 @@
 # Purpose
 Isolated local proof harness for CMP-01 capture behaviour. It exercises baseline-relative overlay
-capture, repeat-capture recovery, capture-interval consistency and participant-state preservation on
-synthetic fixtures. It is NOT the production companion.
+capture, repeat-capture recovery, capture-interval consistency, local capture scheduling and
+participant-state preservation on synthetic fixtures. It is NOT the production companion.
 
 # Ownership
 Aditya 3, successor to Aditya Jee, operating the existing `aditya-jee` assignment. The machine-readable
@@ -10,7 +10,7 @@ enumerates it. Read the root AGENTS.md, docs/SNAPSHOTS.md and docs/REPOSITORY-MA
 
 # Run / test
 From repository root:
-`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs apps/companion/proof/test/recapture.test.mjs apps/companion/proof/test/consistency.test.mjs`
+`node --test apps/companion/proof/test/capture.test.mjs apps/companion/proof/test/safety.test.mjs apps/companion/proof/test/eligibility.test.mjs apps/companion/proof/test/recapture.test.mjs apps/companion/proof/test/consistency.test.mjs apps/companion/proof/test/scheduler.test.mjs`
 `.venv-planning/bin/python apps/companion/proof/validate_snapshot.py "$TMPDIR/cocurrent-cmp01-out"/session.a.snapshot.json "$TMPDIR/cocurrent-cmp01-out"/session.b.snapshot.json`
 Both together: `apps/companion/proof/run-proof.sh`
 The tests must run before the validator; the tests emit the snapshots the validator reads.
@@ -59,6 +59,23 @@ Sequence ORDERING (monotonic, duplicate idempotence, same-sequence conflict) is 
 proof only shows that `sequence` participates in manifest identity; it persists and enforces nothing.
 Barriers in test/consistency.test.mjs fire on a named path's `openSync`/`readSync` via lib/faults.mjs.
 Deterministic by construction — never add wall-clock sleeps to force an ordering.
+`lib/scheduler.mjs` decides WHEN to ask for a capture and nothing else. It does NOT install or wrap
+Chokidar: `notifySaved` is an explicit call and every event in the tests is SYNTHETIC. Watcher-side
+filtering (.git, node_modules, .env variants, caches, build output, the lead's allowlist) happens BEFORE
+this module. It does NOT allocate `sequence` — that would create a second session authority; sequence stays
+at the caller's existing buildSnapshot boundary. It does NOT choose a baseline: a transition reconciles
+against the SAME B and a baseline_mismatch keeps being reported until an explicit authorized `rebind`.
+Events are DIRTY HINTS ONLY; every capture asks for a FULL overlay, because a manifest describes all
+differences from B, not the latest event batch. Never narrow a capture to the event paths.
+One capture at a time, and at most ONE pending reconciliation — a boolean, never a queue. The 2s maximum
+delay bounds when work is REQUESTED, not when a capture STARTS; a 2s start cannot be promised while a
+slower capture is in flight. After a FAILED capture the pending flag is deliberately NOT drained, or a
+failing callback plus arriving events would retry back-to-back; the next explicit trigger or the 30s sweep
+retries instead. An in-flight capture is not cancellable: on stop or rebind it is awaited and its result is
+suppressed by a generation check, so no consumer is called for an obsolete binding.
+Scheduler timing tests use an injected timer boundary (`timers: {now, set, clear}`), never wall-clock
+sleeps and never a global timer patch — lib/faults.mjs already patches `fs`, and stacking global patches
+invites ordering bugs.
 
 # Last updated
 2026-09-06

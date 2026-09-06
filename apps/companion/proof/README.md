@@ -1,4 +1,4 @@
-# CMP-01: baseline-relative capture, repeat-capture recovery and capture-interval consistency proof
+# CMP-01: baseline-relative capture, repeat-capture recovery, capture-interval consistency and local capture scheduling proof
 
 Scope classification: **LOCAL_CAPTURE_PROOF_ONLY**. Synthetic fixtures, offline, no server, no
 network, no native client. It is not product end-to-end evidence.
@@ -46,6 +46,17 @@ network, no native client. It is not product end-to-end evidence.
 | Saved working-tree bytes are captured, never the index, even when staged and saved content differ | `test/consistency.test.mjs` |
 | An UNCHANGED binary or oversize file committed in B keeps every capture permanently ineligible | `test/consistency.test.mjs` |
 | A mid-scan change to a later path, a mid-scan delete, a mid-scan rename and a mid-scan chmod all behave as documented | `test/consistency.test.mjs` |
+| A burst of saves coalesces into one capture after the 300ms quiet period | `lib/scheduler.mjs` |
+| Continuous events still capture at the 2s maximum delay, measured from the burst's FIRST event | `lib/scheduler.mjs` |
+| Reconciliation on start, explicit reconnect, HEAD/branch transition and every 30s while bound | `lib/scheduler.mjs` |
+| Only one capture at a time, with at most ONE retained pending reconciliation — never a queue | `lib/scheduler.mjs` |
+| A save arriving during a capture is not lost: it drives exactly one full follow-up | `lib/scheduler.mjs` |
+| A transition reconciles against the SAME B; `baseline_mismatch` keeps refusing until an authorized rebind | `lib/scheduler.mjs` |
+| A failed capture reports an honest local error and does not retry back-to-back | `lib/scheduler.mjs` |
+| Stop clears every timer, blocks new captures, is repeatable, and no late timer revives it | `lib/scheduler.mjs` |
+| A rebind suppresses the old binding's in-flight result and reconciles the new binding | `lib/scheduler.mjs` |
+| Two scheduler instances share no timers, dirty state or results | `lib/scheduler.mjs` |
+| A synthetic saved-file notification drives a real full `captureOverlay` of a Git fixture | `test/scheduler.test.mjs` |
 
 ## Three skip classes, deliberately not interchangeable
 
@@ -120,6 +131,49 @@ concurrent capture racing a non-atomic writer. The committed gitlink is written 
 `update-index --cacheinfo`, so it is evidence about the tree mode, not about a checked-out submodule.
 A JS proof passing is not a TypeScript typecheck.
 
+## The local capture scheduler
+
+`lib/scheduler.mjs` decides **when** to ask for a capture. It owns nothing else: no filesystem access, no
+snapshot construction, no network.
+
+| Export | Shape |
+|---|---|
+| `createCaptureScheduler({ binding, capture, onResult?, onError?, timers?, timings? })` | scheduler instance |
+| instance | `start()`, `notifySaved(paths)`, `notifyReconnect()`, `notifyTransition()`, `rebind(binding)`, `stop()`, `state()` |
+| `capture(request)` | `request` = `{ binding, reason, dirtyHints, dirtyOverflow, requestedAt }` → any value, may throw |
+| `onResult(result)` | `{ binding, reason, dirtyHints, dirtyOverflow, value, startedAt, finishedAt }` |
+| `onError(failure)` | `{ binding, reason, dirtyHints, dirtyOverflow, error, startedAt, finishedAt }` |
+| `state()` | `{ status, busy, pending, binding, dirtyCount, dirtyOverflow, timers, counters }` |
+| `DEFAULT_TIMINGS` | `{ quietMs: 300, maxDelayMs: 2000, periodicMs: 30_000 }` |
+| `systemTimers` | default `{ now, set, clear }`; inject a fake in tests |
+
+States are `idle → bound → stopped`. `start()` and `rebind()` enter `bound` and reconcile immediately;
+`stop()` is terminal, idempotent, and clears every timer.
+
+**Deliberate non-responsibilities**, each of which would be a bug if added here:
+
+- **No Chokidar.** `notifySaved` is an explicit call; every event in the tests is synthetic. Watcher-side
+  filtering (`.git`, `node_modules`, `.env` variants, caches, build output, the lead's allowlist) belongs
+  *before* this module.
+- **No `sequence` allocation.** A process-local counter would be a second session authority. Sequence stays
+  at the caller's existing `buildSnapshot` boundary, where the server's rules apply.
+- **No baseline selection.** A transition reconciles against the same `B`; a `baseline_mismatch` keeps
+  being reported until an explicit authorized `rebind`.
+- **No server or native-agent claim.** `onResult` is a local capture outcome, nothing more.
+- **Events are dirty hints only.** Every capture asks for a **full** overlay; hints are diagnostics and are
+  bounded at 1000 paths with an explicit `dirtyOverflow` flag rather than growing without limit.
+
+**Honest limit on the 2s target:** the maximum delay bounds when work is *requested*, not when a capture
+*starts*. One capture runs at a time, so a request landing while a slower capture is in flight is held as
+the single pending reconciliation and starts when that capture settles.
+
+**Failure policy:** a failed capture reports an error and does **not** drain the pending flag. Draining it
+would retry back-to-back for as long as events keep arriving. The dirty state is retained and the next
+explicit event, reconnect, transition or 30s sweep retries it.
+
+**Cancellation:** an in-flight capture is not cancellable. On `stop()` or `rebind()` it is awaited and its
+result is dropped by a generation check, so no consumer is ever called for an obsolete binding.
+
 ## Adoption notes for the future shared adapter
 
 **Status of the shared baseline.** There is still no accepted consumer-baseline dispatch. Shared
@@ -180,10 +234,14 @@ precisely because none of that exists in this worktree yet.
 **What later real watcher tests must prove** — none of it is implemented or claimed here:
 
 - *Save coalescing*: a burst of writes to one file, and an editor's write-temp-then-rename, produce one
-  settled capture rather than one per event, within the 300ms quiet period and 2s maximum delay.
+  settled capture rather than one per event, within the 300ms quiet period and 2s maximum delay. The
+  scheduler half of this is now proven against synthetic notifications in `test/scheduler.test.mjs`; what
+  remains unproven is that a real Chokidar v5 watcher *delivers* those notifications correctly, settles
+  atomic saves, and filters what it must.
 - *Dirty tracking and rescan after missed events*: a dropped or never-delivered event still converges,
   via startup/reconnect reconciliation, every HEAD or branch transition, and the 30-second sweep. The
-  full-scan half of this is already proven in `test/recapture.test.mjs`; the *scheduling* half is not.
+  full-scan half is proven in `test/recapture.test.mjs` and the *scheduling* half in
+  `test/scheduler.test.mjs` on an injected clock. What remains is real elapsed time against a real watcher.
 - *Session binding*: events are attributed to the correct worktree binding, and a second worktree of the
   same clone never adopts the first's events or local state.
 - *Actual delivery*: a snapshot reaching the server, with identity reserved and persisted before send, and
