@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { readFile, stat } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { canonicalJson, graphContentHash, checkProfileDigest } from '../packages/contracts/dist/index.js';
+import { validateProposal, selectContext } from '../packages/context/dist/index.js';
+
+if (process.argv.length !== 3) throw new Error('Usage: node demo/verify-preparation.mjs <runtime-directory>');
+const root = resolve(process.argv[2]);
+const json = async path => JSON.parse(await readFile(path, 'utf8'));
+const config = await json(join(root, 'config.json'));
+const graph = await json(config.graphFile);
+const profile = await json(config.profileFile);
+const manifest = await json(config.sourceManifestFile);
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+assert.equal(hash(await readFile(join(root, 'spec/account-demo.md'))), manifest.entries[0].sha256);
+assert.equal(validateProposal(graph, null, manifest).approvable, true);
+assert.equal(graphContentHash(graph), config.graphHash);
+assert.equal(checkProfileDigest(profile), config.checkProfileDigest);
+const inventory = await json(join(root, 'trusted-inventory.json'));
+for (const file of inventory.files) assert.equal(hash(await readFile(join(config.trustedRoot, file.path))), file.sha256);
+assert.equal(hash(canonicalJson(inventory)), profile.fixtureDigest);
+assert.equal((await stat(config.tokenFile)).mode & 0o777, 0o600);
+const results = [];
+for (const binding of config.bindings) {
+  const git = args => execFileSync('git', args, { cwd: binding.worktree, encoding: 'utf8' }).trim();
+  assert.equal(git(['rev-parse', 'HEAD']), config.baseCommit);
+  assert.equal(git(['status', '--porcelain']), '');
+  assert.equal(git(['branch', '--show-current']), binding.sessionId === 'session.api' ? 'demo/api' : 'demo/ui');
+  const bundle = selectContext(graph, { taskIds: [binding.taskId] });
+  assert.equal(bundle.revision, null);
+  assert.equal(bundle.blocked, false);
+  assert.equal(bundle.prerequisiteTaskIds.length, 0);
+  assert(bundle.includedIds.includes('ctr.email'));
+  assert(bundle.includedIds.includes('ac.email'));
+  assert(bundle.includedIds.includes('ac.manual'));
+  const counterpart = binding.taskId === 'task.ui' ? 'task.api' : 'task.ui';
+  assert(!bundle.includedIds.includes(counterpart));
+  results.push({ sessionId: binding.sessionId, includedIds: bundle.includedIds, bundleHash: bundle.bundleHash });
+}
+console.log(JSON.stringify({ preparationVerified: true, approvalState: config.approvalState, graphHash: config.graphHash, profileHash: config.checkProfileDigest, previews: results, finalScenarioExecuted: false }, null, 2));

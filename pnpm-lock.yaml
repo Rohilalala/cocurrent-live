@@ -40,6 +40,28 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/adapters:
+    dependencies:
+      '@cocurrent/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@cocurrent/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+
+  packages/analysis:
+    dependencies:
+      '@cocurrent/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  packages/context:
+    dependencies:
+      '@cocurrent/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/contracts:
     dependencies:
       ajv:

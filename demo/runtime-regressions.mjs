@@ -1,0 +1,78 @@
+// Explicit PostgreSQL integration test. Injected runners test orchestration only;
+// these results are never evidence of actual candidate/container execution.
+import { readFile } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createPool } from '../apps/server/dist/pool.js';
+import { migrate } from '../apps/server/dist/migrate.js';
+import { createDemoRuntime } from '../apps/server/dist/demo-runtime.js';
+import { signManifest } from '../packages/contracts/dist/index.js';
+const root = resolve(process.argv[2]);
+const config = JSON.parse(await readFile(join(root, 'config.json'), 'utf8'));
+const profile = JSON.parse(await readFile(config.profileFile, 'utf8'));
+const pool = createPool((await readFile(join(root, 'database-url'), 'utf8')).trim());
+const checks = [];
+const check = (name, passed, actual) => checks.push({ name, passed, actual });
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+try {
+  await migrate(pool);
+  async function setup(runner, projector) {
+    const projectId = `test.${randomUUID()}`;
+    await pool.query('INSERT INTO projects (id,name,lead_member_id,epoch_id) VALUES ($1,$1,$2,$3)', [projectId, 'lead.integration', 'epoch.demo']);
+    const runtime = createDemoRuntime({ pool, projectId, epochId: 'epoch.demo', baseCommit: config.baseCommit, specRevision: 1,
+      bindings: config.bindings, approved: { graph: {}, approvedRef: {}, profile, checkProfileDigest: config.checkProfileDigest, runnerImageDigest: profile.runnerImageDigest, imageIdentityKind: 'registry-manifest', policyVersion: '0.2.0' },
+      runDemoCandidate: runner, projectDemoStatus: projector });
+    async function capture(sessionId, sequence) {
+      const manifest = signManifest({ protocolVersion: '0.2.0', projectId, sessionId, epochId: 'epoch.demo', baseCommit: config.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [] });
+      const result = await runtime.ingestSnapshot({ manifest, blobsDir: join(root, 'empty-test-blobs') });
+      if (!result.ok) throw new Error(JSON.stringify(result));
+    }
+    await capture('session.api', 1);
+    await capture('session.ui', 1);
+    await runtime.prepareCurrent();
+    return { runtime, capture };
+  }
+  const outcome = (input, status = 'failed') => ({ attemptId: input.attemptId, candidateDigest: input.digest ?? input.jobDigest, status, checks: [{ checkId: 'check.email', result: status, exitCode: status === 'passed' ? 0 : 1 }] });
+  const { candidateDigest } = await import('../packages/contracts/dist/index.js');
+  let active = 0, maxActive = 0, calls = 0, entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const concurrency = await setup(async input => {
+    calls++; active++; maxActive = Math.max(maxActive, active);
+    if (calls === 1) { entered(); await gate; } else await delay(20);
+    active--;
+    return outcome({ ...input, digest: candidateDigest(input.job) });
+  });
+  const first = concurrency.runtime.runCurrent();
+  await started;
+  const second = concurrency.runtime.runCurrent(), third = concurrency.runtime.runCurrent();
+  release();
+  await Promise.all([first, second, third]);
+  await concurrency.runtime.runCurrent();
+  check('one worker and no completed-attempt rerun', maxActive === 1 && calls === 1, { maxActive, calls });
+
+  let exactInputs = false;
+  const exact = await setup(async input => {
+    exactInputs = input.job.participants.every(p => input.snapshots.some(s => s.manifest.sessionId === p.sessionId && s.manifest.sequence === p.sequence && s.manifest.manifestHash === p.manifestHash));
+    return outcome({ ...input, digest: candidateDigest(input.job) });
+  });
+  await exact.capture('session.api', 2);
+  await exact.runtime.runCurrent();
+  check('runner inputs match dispatched job after newer capture', exactInputs, { exactInputs });
+
+  let projectionInput;
+  const stale = await setup(async input => outcome({ ...input, digest: candidateDigest(input.job) }), input => { projectionInput = input; return {}; });
+  const old = await stale.runtime.buildJob();
+  const oldAttempt = (await stale.runtime.prepareCurrent()).attemptId;
+  await stale.capture('session.api', 2);
+  await stale.runtime.prepareCurrent();
+  const oldResult = outcome({ attemptId: oldAttempt, digest: candidateDigest(old.job) });
+  await stale.runtime.recordResult(oldResult);
+  check('historical projection receives real current identity and old source', projectionInput.currentIdentity.attemptId !== oldAttempt && projectionInput.sourcePosition.sequences['session.api'] === 1, { currentIdentity: projectionInput.currentIdentity, oldAttempt, sourcePosition: projectionInput.sourcePosition });
+  const events = [];
+  stale.runtime.events.on('result', data => events.push(data));
+  const duplicate = await stale.runtime.recordResult({ ...oldResult, status: 'passed', checks: [{ checkId: 'check.email', result: 'passed', exitCode: 0 }] });
+  check('contradictory duplicate result refused and not broadcast', !duplicate.ok && events.length === 0, { duplicate, events });
+  console.log(JSON.stringify({ kind: 'orchestration-integration-with-injected-runner', checks, allPassed: checks.every(check => check.passed) }, null, 2));
+  process.exitCode = checks.every(check => check.passed) ? 0 : 1;
+} finally { await pool.end(); }
