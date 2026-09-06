@@ -1,12 +1,12 @@
 {
   "agent": "aditya",
-  "status": "NOT_STARTED",
+  "status": "READY_FOR_REVIEW",
   "ticket": "FND-01",
-  "baseCommit": null,
-  "headCommit": null,
-  "branch": null,
-  "lastCheckpoint": null,
-  "nextAction": "Verify human-supplied foundation SHA and read initial prompt.",
+  "baseCommit": "460da9252808ad564384b509b48eef2218b08c5c",
+  "headCommit": "PENDING_COMMIT",
+  "branch": "agent/aditya/w0",
+  "lastCheckpoint": "2026-09-06 FND-01 first milestone",
+  "nextAction": "Await coordinator review of the FND-01 first-milestone report. Do not start FND-02 or integrate another branch.",
   "uncommittedPaths": [],
   "blockers": []
 }

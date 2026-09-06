@@ -1,0 +1,34 @@
+# Development database for one worktree. Always select the project name so two
+# worktrees on the shared laptop cannot share volumes or containers:
+#   docker compose -p cc-aditya -f infra/compose.yaml up -d
+# Ports come from .env (coordination/WORKTREES.md reserves 5433 for aditya,
+# 5434 for aditya-jee). The product host stack is a separate FND-03 deliverable.
+name: cocurrent
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in infra/.env}
+    ports:
+      # Bound to loopback only; docs/SECURITY.md keeps the pilot off the LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+
+volumes:
+  pgdata:

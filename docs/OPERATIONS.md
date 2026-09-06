@@ -11,7 +11,19 @@ Initial allocation target: 8GB total WSL budget; PostgreSQL 1GB, API 512MB, runn
 ## Deployment deliverable
 Aditya provides infra/compose.yaml, .env.example with variable names only, healthchecks, migrations, named volumes, image digests and local setup instructions. Priyanshu supplies a constrained runner image/profile and validates isolation. The operator configures local secrets outside Git. API listens only on the private interface; TLS certificate trust must be installed on clients. No model API key field is needed.
 
-Required operator commands after implementation: `docker compose -f infra/compose.yaml config`, `docker compose -f infra/compose.yaml up -d`, and the shipped local health/doctor command. These commands are implementation targets; infra/compose.yaml does not exist until the assigned work lands. Do not instruct the user to run nonexistent infrastructure as if ready now.
+Required operator commands after implementation: `docker compose -f infra/compose.yaml config`, `docker compose -f infra/compose.yaml up -d`, and the shipped local health/doctor command. The product host stack remains an FND-03 deliverable and does not exist yet; do not instruct the user to run nonexistent infrastructure as if ready now.
+
+As of FND-01 infra/compose.yaml exists but describes the per-worktree DEVELOPMENT database only: one PostgreSQL 17.6-alpine service, bound to 127.0.0.1, with a healthcheck, a named volume and a 1GB/1CPU limit. It does not yet run the API, the runner or blob storage. Always pass a per-agent project name, because two worktrees on the shared laptop would otherwise share containers and volumes:
+
+```sh
+cp infra/.env.example infra/.env      # fill in locally; infra/.env is gitignored
+docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml config
+docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml up -d
+docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml ps   # wait for healthy
+COCURRENT_DATABASE_URL=postgresql://USER:PASSWORD@127.0.0.1:5433/DATABASE pnpm migrate
+```
+
+The API exposes `GET /healthz` (process alive, touches no dependency) and `GET /readyz` (503 with a per-check breakdown of config, database and migrations until every prerequisite is present). A shipped `doctor` command is still an adapter deliverable and does not exist; readiness is the operator's current check.
 
 ## Recovery and backup
 Before migrations take a PostgreSQL backup plus a reference-consistent blob backup. Test restore into a separate namespace, never overwrite the only copy. API startup checks migration version; runner waits for a healthy DB and profile. An API restart replays outbox; a worker restart retries leased jobs idempotently. On disk pressure refuse new snapshots with an actionable error and preserve referenced data. Cleanup defaults to dry-run; no automatic destructive pruning in pilot setup.

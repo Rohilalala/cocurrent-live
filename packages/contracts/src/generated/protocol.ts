@@ -1,0 +1,1452 @@
+/**
+ * GENERATED FILE - do not edit by hand.
+ * Source: specs/protocol.schema.json (protocol version 0.2.0)
+ * Regenerate: pnpm --filter @cocurrent/contracts generate
+ */
+
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "OperationResult".
+ */
+export type OperationResult =
+  | ResultProjectCreate
+  | ResultProjectJoin
+  | ResultProjectInspect
+  | ResultProjectLeave
+  | ResultSpecPrepare
+  | ResultSpecValidate
+  | ResultSpecPropose
+  | ResultSpecReview
+  | ResultSpecApprove
+  | ResultSpecReject
+  | ResultTasksList
+  | ResultTasksInspect
+  | ResultDefine
+  | ResultChange
+  | ResultResume
+  | ResultContext
+  | ResultStatus
+  | ResultPause
+  | ResultHandoff
+  | ResultFinish
+  | ResultDoctor
+  | ResultProjectConfigure;
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_project_create".
+ */
+export type ResultProjectCreate =
+  | {
+      operation: "project.create";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataProjectCreate;
+      error: null;
+    }
+  | {
+      operation: "project.create";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_project_join".
+ */
+export type ResultProjectJoin =
+  | {
+      operation: "project.join";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataProjectJoin;
+      error: null;
+    }
+  | {
+      operation: "project.join";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_project_inspect".
+ */
+export type ResultProjectInspect =
+  | {
+      operation: "project.inspect";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataProjectInspect;
+      error: null;
+    }
+  | {
+      operation: "project.inspect";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_project_leave".
+ */
+export type ResultProjectLeave =
+  | {
+      operation: "project.leave";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataProjectLeave;
+      error: null;
+    }
+  | {
+      operation: "project.leave";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_prepare".
+ */
+export type ResultSpecPrepare =
+  | {
+      operation: "spec.prepare";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecPrepare;
+      error: null;
+    }
+  | {
+      operation: "spec.prepare";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_validate".
+ */
+export type ResultSpecValidate =
+  | {
+      operation: "spec.validate";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecValidate;
+      error: null;
+    }
+  | {
+      operation: "spec.validate";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_propose".
+ */
+export type ResultSpecPropose =
+  | {
+      operation: "spec.propose";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecPropose;
+      error: null;
+    }
+  | {
+      operation: "spec.propose";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_review".
+ */
+export type ResultSpecReview =
+  | {
+      operation: "spec.review";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecReview;
+      error: null;
+    }
+  | {
+      operation: "spec.review";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_approve".
+ */
+export type ResultSpecApprove =
+  | {
+      operation: "spec.approve";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecApprove;
+      error: null;
+    }
+  | {
+      operation: "spec.approve";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_spec_reject".
+ */
+export type ResultSpecReject =
+  | {
+      operation: "spec.reject";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataSpecReject;
+      error: null;
+    }
+  | {
+      operation: "spec.reject";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_tasks_list".
+ */
+export type ResultTasksList =
+  | {
+      operation: "tasks.list";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataTasksList;
+      error: null;
+    }
+  | {
+      operation: "tasks.list";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_tasks_inspect".
+ */
+export type ResultTasksInspect =
+  | {
+      operation: "tasks.inspect";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataTasksInspect;
+      error: null;
+    }
+  | {
+      operation: "tasks.inspect";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_define".
+ */
+export type ResultDefine =
+  | {
+      operation: "define";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataDefine;
+      error: null;
+    }
+  | {
+      operation: "define";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_change".
+ */
+export type ResultChange =
+  | {
+      operation: "change";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataChange;
+      error: null;
+    }
+  | {
+      operation: "change";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_resume".
+ */
+export type ResultResume =
+  | {
+      operation: "resume";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataResume;
+      error: null;
+    }
+  | {
+      operation: "resume";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_context".
+ */
+export type ResultContext =
+  | {
+      operation: "context";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataContext;
+      error: null;
+    }
+  | {
+      operation: "context";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_status".
+ */
+export type ResultStatus =
+  | {
+      operation: "status";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataStatus;
+      error: null;
+    }
+  | {
+      operation: "status";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_pause".
+ */
+export type ResultPause =
+  | {
+      operation: "pause";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataPause;
+      error: null;
+    }
+  | {
+      operation: "pause";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_handoff".
+ */
+export type ResultHandoff =
+  | {
+      operation: "handoff";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataHandoff;
+      error: null;
+    }
+  | {
+      operation: "handoff";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_finish".
+ */
+export type ResultFinish =
+  | {
+      operation: "finish";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataFinish;
+      error: null;
+    }
+  | {
+      operation: "finish";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_doctor".
+ */
+export type ResultDoctor =
+  | {
+      operation: "doctor";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataDoctor;
+      error: null;
+    }
+  | {
+      operation: "doctor";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_project_configure".
+ */
+export type ResultProjectConfigure =
+  | {
+      operation: "project.configure";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataProjectConfigure;
+      error: null;
+    }
+  | {
+      operation: "project.configure";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+
+export interface CocurrentWireDefinitionsV02 {
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Error".
+ */
+export interface Error {
+  code:
+    | "INVALID_INPUT"
+    | "UNAUTHENTICATED"
+    | "FORBIDDEN"
+    | "NOT_FOUND"
+    | "REVISION_CONFLICT"
+    | "AMBIGUOUS_INTENT"
+    | "SCOPE_CONFLICT"
+    | "STALE_CONTEXT"
+    | "CAPABILITY_MISSING"
+    | "SETUP_REQUIRED"
+    | "RATE_LIMITED"
+    | "OFFLINE"
+    | "INTERNAL";
+  message: string;
+  retryable: boolean;
+  details: string[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Intent".
+ */
+export interface Intent {
+  taskIds: string[];
+  requirementIds: string[];
+  contractIds: string[];
+  plannedPaths: string[];
+  summary: string;
+  expectedSpecRevision: number;
+  expectedIntentRevision: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "ContextBundle".
+ */
+export interface ContextBundle {
+  projectId: string;
+  sessionId: string;
+  specRevision: number;
+  intentRevision: number;
+  bundleHash: string;
+  mandatoryIds: string[];
+  includedIds: string[];
+  deferredIds: string[];
+  blocked: boolean;
+  reasons: string[];
+  renderedContext: string;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Snapshot".
+ */
+export interface Snapshot {
+  protocolVersion: "0.2.0";
+  projectId: string;
+  sessionId: string;
+  epochId: string;
+  baseCommit: string;
+  sequence: number;
+  specRevision: number;
+  intentRevision: number;
+  manifestHash: string;
+  files: {
+    path: string;
+    operation: "upsert" | "delete";
+    sha256: string | null;
+    size: number;
+    mode: "100644" | "100755";
+  }[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Event".
+ */
+export interface Event {
+  protocolVersion: "0.2.0";
+  projectId: string;
+  sequence: number;
+  type:
+    | "spec.approved"
+    | "intent.changed"
+    | "snapshot.accepted"
+    | "context.stale"
+    | "finding.updated"
+    | "candidate.updated"
+    | "session.offline"
+    | "project.configured";
+  subjectId: string;
+  revision: number;
+  createdAt: string;
+  summary: string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Candidate".
+ */
+export interface Candidate {
+  id: string;
+  epochId: string;
+  specRevision: number;
+  snapshotHashes: string[];
+  checkProfileDigest: string;
+  policyVersion: "0.2.0";
+  status:
+    | "queued"
+    | "assembling"
+    | "conflict"
+    | "checking"
+    | "passed"
+    | "failed"
+    | "cancelled"
+    | "superseded"
+    | "incomplete"
+    | "setup_required";
+  coverage: string[];
+  excludedSessions: string[];
+  createdAt: string;
+  runnerImageDigest: string;
+}
+export interface AgentReport {
+  schemaVersion: "0.2.0";
+  agent: "aditya" | "aditya-jee" | "satyam" | "priyanshu" | "aayush";
+  ticket: string;
+  status: "READY_FOR_REVIEW" | "BLOCKED" | "PAUSED_LIMIT" | "NEEDS_DECISION" | "NEEDS_DISPATCH";
+  baseCommit: string;
+  headCommit: string;
+  branch: string;
+  summary: string;
+  changedPaths: string[];
+  tests: {
+    command: string;
+    exitCode: number | null;
+    result: "passed" | "failed" | "not_run";
+    evidence: string;
+  }[];
+  blockers: string[];
+  contractRequests: string[];
+  remaining: string[];
+  memoryPath: string;
+  sourceTransport: string;
+  nextAction: string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_project_create".
+ */
+export interface InputProjectCreate {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    name: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_project_join".
+ */
+export interface InputProjectJoin {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    projectId: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_project_inspect".
+ */
+export interface InputProjectInspect {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {};
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_project_leave".
+ */
+export interface InputProjectLeave {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {};
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_prepare".
+ */
+export interface InputSpecPrepare {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {};
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_validate".
+ */
+export interface InputSpecValidate {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    proposal: CocurrentApprovedSpecificationProposalV02;
+  };
+}
+export interface CocurrentApprovedSpecificationProposalV02 {
+  schemaVersion: "0.2.0";
+  projectId: string;
+  baseRevision: number;
+  sources: {
+    id: string;
+    path: string;
+    sha256: string;
+  }[];
+  nodes: {
+    id: string;
+    kind:
+      | "requirement"
+      | "constraint"
+      | "component"
+      | "contract"
+      | "task"
+      | "acceptance"
+      | "check"
+      | "decision";
+    title: string;
+    description: string;
+    sourceRefs: string[];
+    paths: string[];
+    tags: string[];
+    priority: "must" | "should" | "could";
+    verification: "automated" | "manual" | "not_applicable";
+    details: {
+      contractText: string;
+      checkProfileId: string;
+      acceptanceText: string;
+    };
+  }[];
+  edges: {
+    from: string;
+    type:
+      | "implements"
+      | "affects"
+      | "depends_on"
+      | "provides"
+      | "consumes"
+      | "governed_by"
+      | "accepted_by"
+      | "verified_by";
+    to: string;
+    rationale: string;
+    sourceRefs: string[];
+  }[];
+  retiredIds: string[];
+  openQuestions: {
+    id: string;
+    question: string;
+    blocking: boolean;
+    affectedIds: string[];
+  }[];
+  assumptions: {
+    id: string;
+    text: string;
+    affectedIds: string[];
+    requiresLeadReview: true;
+  }[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_propose".
+ */
+export interface InputSpecPropose {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    proposal: CocurrentApprovedSpecificationProposalV021;
+  };
+}
+export interface CocurrentApprovedSpecificationProposalV021 {
+  schemaVersion: "0.2.0";
+  projectId: string;
+  baseRevision: number;
+  sources: {
+    id: string;
+    path: string;
+    sha256: string;
+  }[];
+  nodes: {
+    id: string;
+    kind:
+      | "requirement"
+      | "constraint"
+      | "component"
+      | "contract"
+      | "task"
+      | "acceptance"
+      | "check"
+      | "decision";
+    title: string;
+    description: string;
+    sourceRefs: string[];
+    paths: string[];
+    tags: string[];
+    priority: "must" | "should" | "could";
+    verification: "automated" | "manual" | "not_applicable";
+    details: {
+      contractText: string;
+      checkProfileId: string;
+      acceptanceText: string;
+    };
+  }[];
+  edges: {
+    from: string;
+    type:
+      | "implements"
+      | "affects"
+      | "depends_on"
+      | "provides"
+      | "consumes"
+      | "governed_by"
+      | "accepted_by"
+      | "verified_by";
+    to: string;
+    rationale: string;
+    sourceRefs: string[];
+  }[];
+  retiredIds: string[];
+  openQuestions: {
+    id: string;
+    question: string;
+    blocking: boolean;
+    affectedIds: string[];
+  }[];
+  assumptions: {
+    id: string;
+    text: string;
+    affectedIds: string[];
+    requiresLeadReview: true;
+  }[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_review".
+ */
+export interface InputSpecReview {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    proposalId: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_approve".
+ */
+export interface InputSpecApprove {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    proposalId: string;
+    expectedRevision: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_spec_reject".
+ */
+export interface InputSpecReject {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    proposalId: string;
+    reason: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_tasks_list".
+ */
+export interface InputTasksList {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    query: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_tasks_inspect".
+ */
+export interface InputTasksInspect {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    ids: string[];
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_define".
+ */
+export interface InputDefine {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    intent: Intent;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_context".
+ */
+export interface InputContext {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    knownBundleHash: string | null;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_status".
+ */
+export interface InputStatus {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {};
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_change".
+ */
+export interface InputChange {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    intent: Intent;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_pause".
+ */
+export interface InputPause {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    reason: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_resume".
+ */
+export interface InputResume {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    expectedSpecRevision: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_handoff".
+ */
+export interface InputHandoff {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    summary: string;
+    nextTaskIds: string[];
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_finish".
+ */
+export interface InputFinish {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    candidateId: string;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_doctor".
+ */
+export interface InputDoctor {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {};
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_project_create".
+ */
+export interface DataProjectCreate {
+  binding: null | Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Binding".
+ */
+export interface Binding {
+  projectId: string;
+  sessionId: string;
+  deviceId: string;
+  worktreeId: string;
+  leadMemberId: string;
+  epochId: null | string;
+  state: "ready" | "active" | "paused" | "context_stale" | "agent_done" | "unbound";
+  specRevision: number;
+  intentRevision: number;
+  setupState: "ready" | "setup_required";
+  configurationRevision: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_project_join".
+ */
+export interface DataProjectJoin {
+  binding: null | Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_project_inspect".
+ */
+export interface DataProjectInspect {
+  binding: null | Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_project_leave".
+ */
+export interface DataProjectLeave {
+  binding: null | Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_prepare".
+ */
+export interface DataSpecPrepare {
+  schemaVersion: "0.2.0";
+  activeRevision: number;
+  schemaPath: string;
+  templatePath: string;
+  promptPath: string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_validate".
+ */
+export interface DataSpecValidate {
+  valid: boolean;
+  approvable: boolean;
+  proposalHash: null | string;
+  diagnostics: Diagnostic[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Diagnostic".
+ */
+export interface Diagnostic {
+  code: string;
+  path: string;
+  message: string;
+  blocking: boolean;
+  affectedIds: string[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_propose".
+ */
+export interface DataSpecPropose {
+  proposalId: string;
+  proposalHash: string;
+  baseRevision: number;
+  diff: Diff;
+  diagnostics: Diagnostic[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Diff".
+ */
+export interface Diff {
+  addedIds: string[];
+  changedIds: string[];
+  retiredIds: string[];
+  affectedTaskIds: string[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_review".
+ */
+export interface DataSpecReview {
+  proposalId: string;
+  proposalHash: string;
+  baseRevision: number;
+  diff: Diff;
+  graph: CocurrentApprovedSpecificationProposalV022;
+  diagnostics: Diagnostic[];
+}
+export interface CocurrentApprovedSpecificationProposalV022 {
+  schemaVersion: "0.2.0";
+  projectId: string;
+  baseRevision: number;
+  sources: {
+    id: string;
+    path: string;
+    sha256: string;
+  }[];
+  nodes: {
+    id: string;
+    kind:
+      | "requirement"
+      | "constraint"
+      | "component"
+      | "contract"
+      | "task"
+      | "acceptance"
+      | "check"
+      | "decision";
+    title: string;
+    description: string;
+    sourceRefs: string[];
+    paths: string[];
+    tags: string[];
+    priority: "must" | "should" | "could";
+    verification: "automated" | "manual" | "not_applicable";
+    details: {
+      contractText: string;
+      checkProfileId: string;
+      acceptanceText: string;
+    };
+  }[];
+  edges: {
+    from: string;
+    type:
+      | "implements"
+      | "affects"
+      | "depends_on"
+      | "provides"
+      | "consumes"
+      | "governed_by"
+      | "accepted_by"
+      | "verified_by";
+    to: string;
+    rationale: string;
+    sourceRefs: string[];
+  }[];
+  retiredIds: string[];
+  openQuestions: {
+    id: string;
+    question: string;
+    blocking: boolean;
+    affectedIds: string[];
+  }[];
+  assumptions: {
+    id: string;
+    text: string;
+    affectedIds: string[];
+    requiresLeadReview: true;
+  }[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_approve".
+ */
+export interface DataSpecApprove {
+  proposalId: string;
+  approvedHash: string;
+  newRevision: number;
+  auditId: string;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_spec_reject".
+ */
+export interface DataSpecReject {
+  proposalId: string;
+  state: "rejected";
+  reason: string;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_tasks_list".
+ */
+export interface DataTasksList {
+  items: {
+    id: string;
+    title: string;
+    description: string;
+    paths: string[];
+    requirementIds: string[];
+  }[];
+  nextCursor: null | string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_tasks_inspect".
+ */
+export interface DataTasksInspect {
+  records: {
+    id: string;
+    kind:
+      | "requirement"
+      | "constraint"
+      | "component"
+      | "contract"
+      | "task"
+      | "acceptance"
+      | "check"
+      | "decision";
+    title: string;
+    description: string;
+    sourceRefs: string[];
+    paths: string[];
+    tags: string[];
+    priority: "must" | "should" | "could";
+    verification: "automated" | "manual" | "not_applicable";
+    details: {
+      contractText: string;
+      checkProfileId: string;
+      acceptanceText: string;
+    };
+  }[];
+  edges: {
+    from: string;
+    type:
+      | "implements"
+      | "affects"
+      | "depends_on"
+      | "provides"
+      | "consumes"
+      | "governed_by"
+      | "accepted_by"
+      | "verified_by";
+    to: string;
+    rationale: string;
+    sourceRefs: string[];
+  }[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_define".
+ */
+export interface DataDefine {
+  context: ContextBundle;
+  canStart: boolean;
+  intentRevision: number;
+  leaseId: null | string;
+  conflicts: Finding[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Finding".
+ */
+export interface Finding {
+  id: string;
+  category: "scope" | "context" | "assembly" | "contract" | "test" | "coverage";
+  severity: "info" | "warning" | "blocking";
+  summary: string;
+  affectedIds: string[];
+  paths: string[];
+  candidateId: null | string;
+  revision: number;
+  evidenceRefs: string[];
+  state: "open" | "resolved" | "historical";
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_change".
+ */
+export interface DataChange {
+  context: ContextBundle;
+  canStart: boolean;
+  intentRevision: number;
+  leaseId: null | string;
+  conflicts: Finding[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_resume".
+ */
+export interface DataResume {
+  context: ContextBundle;
+  canStart: boolean;
+  intentRevision: number;
+  leaseId: null | string;
+  conflicts: Finding[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_context".
+ */
+export interface DataContext {
+  bundle: ContextBundle;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_status".
+ */
+export interface DataStatus {
+  binding: Binding;
+  taskIds: string[];
+  candidate: null | Candidate;
+  findings: Finding[];
+  participants: {
+    sessionId: string;
+    fresh: boolean;
+    included: boolean;
+    reason: string;
+    snapshotSequence: null | number;
+  }[];
+  coverage: string[];
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_pause".
+ */
+export interface DataPause {
+  binding: Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_handoff".
+ */
+export interface DataHandoff {
+  binding: Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_finish".
+ */
+export interface DataFinish {
+  binding: Binding;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_doctor".
+ */
+export interface DataDoctor {
+  checks: {
+    name: string;
+    status: "passed" | "failed" | "not_tested";
+    detail: string;
+  }[];
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_project_configure".
+ */
+export interface DataProjectConfigure {
+  epochId: string;
+  configurationRevision: number;
+  profileId: string;
+  profileDigest: string;
+  baselineCommit: string;
+  eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_project_configure".
+ */
+export interface InputProjectConfigure {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    baselineCommit: string;
+    profileId: string;
+    expectedConfigurationRevision: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Heartbeat".
+ */
+export interface Heartbeat {
+  projectId: string;
+  sessionId: string;
+  epochId: string | null;
+  specRevision: number;
+  intentRevision: number;
+  lastSnapshotSequence: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "EventPage".
+ */
+export interface EventPage {
+  items: Event[];
+  nextCursor: number;
+  resetRequired: boolean;
+}

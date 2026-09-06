@@ -1,0 +1,99 @@
+import ajv2020Module from "ajv/dist/2020.js";
+import type { ErrorObject, ValidateFunction } from "ajv";
+import ajvFormatsModule from "ajv-formats";
+
+// ajv 8 ships CommonJS whose `module.exports` is the class itself while also
+// setting `exports.default`. Reading `.default` is the one spelling that is
+// correct both at runtime and under moduleResolution: nodenext.
+const Ajv2020 = ajv2020Module.default;
+const addFormats = ajvFormatsModule.default;
+import { PROTOCOL_SCHEMA_ID, protocolSchema } from "./schemas.js";
+import { defNameFor, isOperation } from "./operations.js";
+
+export interface ValidationIssue {
+  /** JSON Pointer into the value that failed, e.g. `/args/intent/taskIds/0`. */
+  readonly path: string;
+  readonly message: string;
+  readonly keyword: string;
+}
+
+export type ValidationOutcome =
+  { readonly ok: true } | { readonly ok: false; readonly issues: readonly ValidationIssue[] };
+
+const ajv = new Ajv2020({
+  strict: true,
+  allErrors: true,
+  allowUnionTypes: true,
+  // The wire contract rejects unknown request fields (docs/CONTRACTS.md); every
+  // object in protocol.schema.json states additionalProperties explicitly, so
+  // no global coercion or removal is applied here.
+  removeAdditional: false,
+  coerceTypes: false,
+  useDefaults: false,
+});
+addFormats(ajv, ["date-time", "uri", "uri-reference", "email", "regex"]);
+ajv.addSchema(protocolSchema, PROTOCOL_SCHEMA_ID);
+
+const compiled = new Map<string, ValidateFunction>();
+
+function validatorForDef(def: string): ValidateFunction {
+  const existing = compiled.get(def);
+  if (existing) return existing;
+  if (!Object.hasOwn(protocolSchema.$defs, def)) {
+    throw new Error(`protocol.schema.json has no definition named ${def}`);
+  }
+  const fn = ajv.compile({ $ref: `${PROTOCOL_SCHEMA_ID}#/$defs/${def}` });
+  compiled.set(def, fn);
+  return fn;
+}
+
+function toIssues(errors: ErrorObject[] | null | undefined): ValidationIssue[] {
+  return (errors ?? []).map((e) => ({
+    path: e.instancePath,
+    message: e.message ?? "invalid value",
+    keyword: e.keyword,
+  }));
+}
+
+/** Validate `value` against a named `$defs` entry of protocol.schema.json. */
+export function validateDef(def: string, value: unknown): ValidationOutcome {
+  const fn = validatorForDef(def);
+  return fn(value) ? { ok: true } : { ok: false, issues: toIssues(fn.errors) };
+}
+
+export function validateOperationInput(operation: string, value: unknown): ValidationOutcome {
+  if (!isOperation(operation)) {
+    return {
+      ok: false,
+      issues: [{ path: "", message: `unknown operation ${operation}`, keyword: "operation" }],
+    };
+  }
+  return validateDef(defNameFor(operation, "Input"), value);
+}
+
+export function validateOperationResult(operation: string, value: unknown): ValidationOutcome {
+  if (!isOperation(operation)) {
+    return {
+      ok: false,
+      issues: [{ path: "", message: `unknown operation ${operation}`, keyword: "operation" }],
+    };
+  }
+  return validateDef(defNameFor(operation, "Result"), value);
+}
+
+export const validateSnapshot = (value: unknown): ValidationOutcome =>
+  validateDef("Snapshot", value);
+export const validateEvent = (value: unknown): ValidationOutcome => validateDef("Event", value);
+export const validateEventPage = (value: unknown): ValidationOutcome =>
+  validateDef("EventPage", value);
+export const validateHeartbeat = (value: unknown): ValidationOutcome =>
+  validateDef("Heartbeat", value);
+export const validateAgentReport = (value: unknown): ValidationOutcome =>
+  validateDef("AgentReport", value);
+export const validateContextBundle = (value: unknown): ValidationOutcome =>
+  validateDef("ContextBundle", value);
+
+/** Human-readable one-line rendering used in error `details` arrays. */
+export function describeIssues(issues: readonly ValidationIssue[], limit = 10): string[] {
+  return issues.slice(0, limit).map((i) => `${i.path || "/"}: ${i.message}`);
+}

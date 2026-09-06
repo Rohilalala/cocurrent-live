@@ -1,0 +1,27 @@
+{
+  "name": "cocurrent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.11.0",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "scripts": {
+    "build": "pnpm -r --sequential build",
+    "typecheck": "pnpm -r --sequential typecheck",
+    "lint": "oxlint --deny-warnings apps packages",
+    "format:check": "prettier --check \"**/*.{ts,mts,cts}\" \"*.{json,yaml}\" \"apps/**/*.json\" \"packages/**/*.json\" \"infra/*.yaml\"",
+    "test": "pnpm -r --sequential test",
+    "test:contracts": "pnpm --filter @cocurrent/contracts test",
+    "test:integration": "pnpm --filter @cocurrent/server test:integration",
+    "migrate": "pnpm --filter @cocurrent/server migrate"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "oxlint": "1.81.0",
+    "prettier": "3.9.6",
+    "typescript": "5.9.3",
+    "vitest": "5.0.0"
+  }
+}

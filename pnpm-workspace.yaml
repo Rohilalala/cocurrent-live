@@ -1,0 +1,6 @@
+# Only directories containing a package.json participate. The globs cover the
+# future package directories named in docs/REPOSITORY-MAP.md so their owners can
+# add a manifest without a root change; empty directories are ignored by pnpm.
+packages:
+  - apps/*
+  - packages/*

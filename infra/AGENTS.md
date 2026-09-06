@@ -1,22 +1,28 @@
 # Purpose
-Owns infra responsibilities defined in docs/REPOSITORY-MAP.md.
+Local development infrastructure. compose.yaml runs one isolated PostgreSQL per worktree.
+The product host deployment for the Windows/WSL2 machine is a separate FND-03 deliverable.
 
 # Ownership
 Aditya. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
 
 # Run / test
-From repository root: `python3 scripts/validate_pack.py` and `git diff --check`.
-Full schema checks: `python3 scripts/validate_schemas.py` after installing requirements-planning.txt in a virtual environment.
-Runtime package commands are targets in docs/ENGINEERING.md; they become available after FND-01.
+Copy .env.example to infra/.env and fill it in locally, then from the repository root:
+- `docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml config`
+- `docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml up -d`
+- `docker compose -p cc-aditya --env-file infra/.env -f infra/compose.yaml down`
+Always pass `-p cc-<agent>`. coordination/WORKTREES.md reserves cc-aditya/5433 and
+cc-aditya-jee/5434; two worktrees sharing a project name would share containers and volumes.
 
 # Debug
-Read evidence/STATUS.md, your own coordination/agents memory, and the exact failing command output.
-Keep source, credentials, local paths, and native transcripts out of committed diagnostics.
+`docker compose -p cc-<agent> ... ps` shows the healthcheck state; the database is not
+usable until it reports `healthy`. `docker compose -p cc-<agent> ... logs postgres` has the
+startup detail.
 
 # Landmines
-Only edit dispatched paths. Never treat examples, simulated results, or a plan as implemented behavior.
-Do not publish, push, deploy remotely, delete data, or merge a PR without the authorization described in your dispatch.
-Create a directory guide before adding source in a new directory. Keep per-agent reports separate.
+- infra/.env is gitignored and must stay that way. Only .env.example is committed, and it
+  carries variable names, never values.
+- The database port is bound to 127.0.0.1 on purpose; do not expose it on the LAN.
+- Changing the project name orphans the previous named volume rather than migrating it.
 
 # Last updated
 2026-09-06
