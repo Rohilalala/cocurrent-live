@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-01",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "02393e3f79723653689377e88a5af46c8cbef388",
+  "headCommit": "f4bb081fc8225dee8a0586b60066c38119539fcc",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 RUN-01 milestone 1 correction FIX-02 complete: A4 Unicode code-point manifest path order, refusal without silent sorting, semantic duplicate-path reason, unpaired-surrogate refusal, full sorting audit. 80/80 tests, schema parity 39 fixtures 38 agreements, FIX-01 diagnostic still 6/6. A1-A3 accepted in tested proof scope. Pushed to origin agent/aditya-2/w0.",
-  "nextAction": "Wait for Coordinator 2 review. Do not start RUN-02, Docker, scheduler, cancellation, findings classification, TypeScript migration or another wave. Next proposed bounded milestone: linked-worktree baseline source plus rename/rename and directory-versus-file assembly cases.",
+  "lastCheckpoint": "2026-09-06 RUN-01 milestone 2 complete on Node 24.20.0: real linked-worktree baseline source, preservation through that layout for both linked participants and the primary, rename controls including a genuine rename/rename conflict, file-versus-directory controls, and assembly determinism under input reordering. Fixed participantState locating a linked worktree's private index, which previously threw ENOTDIR. 98/98 tests, parity 39/38, original A1-A3 diagnostic still 6/6. A1-A4 accepted and closed. Pushed to origin agent/aditya-2/w0.",
+  "nextAction": "Wait for Coordinator 2 review. Do not start RUN-02, containers, trusted acceptance execution, cancellation, result-to-Finding integration, scheduler, TypeScript migration or any dependency adoption.",
   "uncommittedPaths": [],
   "blockers": []
 }

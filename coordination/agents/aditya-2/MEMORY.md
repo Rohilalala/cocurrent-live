@@ -1,6 +1,6 @@
 # aditya-2 durable memory
 
-Status: RUN-01 first milestone CORRECTION FIX-02 (A4) complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A3 ACCEPTED in tested proof scope. Do not start RUN-02 or W1.
+Status: RUN-01 MILESTONE 2 complete, READY_FOR_REVIEW, awaiting Coordinator 2. A1-A4 ALL ACCEPTED and CLOSED in tested proof scope. Do not start RUN-02, containers, cancellation, findings integration, TypeScript port or any dependency adoption.
 
 ## Source identity (verified 2026-09-06)
 - Worktree: `outputs/cocurrent-aditya-2` on the coordinator laptop, shares the primary repository.
@@ -10,14 +10,20 @@ Status: RUN-01 first milestone CORRECTION FIX-02 (A4) complete, READY_FOR_REVIEW
 - `69f8de447350c180d101342c374f7862145f9492` — first report commit / FIX-01 continuation point.
 - `5fb5a7ecb7f8598f450dd302c09fda3cf79a6194` — FIX-01 implementation (A1/A2/A3). ACCEPTED in tested proof scope.
 - `4ede1e39a12ddbec992c597e7ccf88723af08f1b` — FIX-01 report commit / FIX-02 continuation point.
-- `02393e3f79723653689377e88a5af46c8cbef388` — FIX-02 implementation HEAD (A4). Tested.
+- `02393e3f79723653689377e88a5af46c8cbef388` — FIX-02 implementation (A4). ACCEPTED; A1-A4 now CLOSED.
+- `e258d5021ffffbed212dbd526f7f94a71c24a1c8` — FIX-02 report commit / milestone-2 continuation point.
+- `f4bb081fc8225dee8a0586b60066c38119539fcc` — MILESTONE 2 implementation HEAD. Tested on Node 24.20.0.
 - Report-only commits follow on the same branch; they are not the tested implementation commits.
 - PUSH IS NOW AUTHORIZED (supersedes the old no-push text): own branch `agent/aditya-2/w0` only,
   after every iteration. `origin` = https://github.com/Rohilalala/cocurrent-live.git, verified with
   `git remote get-url origin` before pushing. Never force-push, push main, merge another agent's
   branch or rewrite history. Confirm `git ls-remote origin refs/heads/agent/aditya-2/w0` equals local
   HEAD before claiming upload. `.venv-planning/` is local and gitignored.
-- Coordinator 2 now owns my review; Coordinator 1 retains shared contracts through Aditya.
+- Coordinator 2 owns my review + Satyam adapters + the companion (now Aditya 3, successor to
+  Aditya Jee, keeping technical ID/branch `aditya-jee`). Coordinator 1 retains Aditya (server/shared
+  contracts/toolchain), Aayush (context), Priyanshu (analysis) and integration decisions.
+- Node 24.20.0 lives at `/Users/adityarohilla/.nvm/versions/node/v24.20.0/bin/node`. Coordinator runs
+  on Node 24; record which Node was used, do NOT treat a Node 26 result as equivalent.
 
 ## Ownership
 `apps/runner/**`, `coordination/agents/aditya-2/**`, `coordination/reports/aditya-2/**`. Nothing else.
@@ -139,11 +145,48 @@ ASCII per docs/CONTRACTS.md, so both orders coincide. Also unchanged: `candidate
   message-wording differences where behaviour was already correct, 1 was the missing export. Do not
   inflate the count.
 
+## MILESTONE 2 (verified 2026-09-06, Node 24.20.0)
+Authorized after A1-A4 acceptance. 98/98 tests (80 retained + 18 new). Suites: assembly, admission,
+layout. Entry point `apps/runner/proof/run-proof.sh <python>`.
+- IMPLEMENTATION DEFECT found + fixed: `participantState` read `<root>/.git/index`. A linked worktree's
+  `.git` is a FILE (`gitdir: <common>/worktrees/<name>`), so its index is at
+  `<commonDir>/worktrees/<name>/index`. Old code threw ENOTDIR on EVERY linked participant — i.e. the
+  preservation gate could never have run on the shared-laptop layout. `resolveGitDirs()` now asks Git.
+  Replayed old-vs-new on the same fixture: ENOTDIR before, OK after.
+- Linked-worktree baseline imported from a WORKTREE path (not the primary). Committed descendant +
+  saved dirty changes both survive relative to B.
+- SURPRISE, recorded not glossed: `importBaseline` names `refs/heads/main`, so a worktree branch
+  advanced past B NEVER enters the private store. My first draft asserted the tip WOULD be present;
+  corrected the test to observed behaviour. Admission refuses on the pin regardless.
+- Renames need NO new wire op: `delete` source + `upsert` destination with same bytes. Git rename
+  detection DOES see it through synthetic commits. Different destinations -> real
+  `CONFLICT (rename/rename)`, no tree, all 3 paths named.
+- file<->directory works in a single overlay both directions. Cross-participant -> conflict, no tree.
+- Determinism: reversing the participant list changes nothing (order, tree, commit; or the conflict
+  classification).
+
+## Hard-won facts from milestone 2
+- On a file/directory conflict Git relocates the loser to `<path>~<commit sha>`. That name embeds a
+  SHA and is NOT stable across runs. Assert the base-path prefix + conflict class, never the name.
+- Rename detection needs real content to match on; 40 deterministic lines with byte-identical
+  destination content gives an EXACT rename, not a similarity guess.
+- Shell probes are unreliable for this work: an earlier zsh `mk()` helper silently failed with
+  `bad substitution`, making synthetic commits equal to B and producing bogus "clean merge" results.
+  Probe through the real proof modules in Node instead. Do not trust a shell probe's happy path.
+- Same lesson as FIX-02: a new export breaks linking when replaying a suite against an older SHA.
+  For milestone-2 the honest old-behaviour evidence is the targeted `participantState` replay.
+
+## Open shared items (do NOT infer adoption from a request or a dispatch)
+J1-J5 carried forward. Plus two A4 requests already with Coordinator 1: code-point comparator golden
+BMP/astral vector; unpaired-surrogate refusal at the shared path boundary. Two NEW from milestone 2:
+the `<path>~<sha>` conflict-name instability, and the linked-worktree private-index location.
+FND-01 `6889480dd5de69900be2ccbac548587b5aa7ddea` is NOT adopted — needs F5-F8 first. Coordinator 1's
+RunnerJob/attempts-internal and per-platform registry manifest choices are coordination decisions, not
+reviewed implementations.
+
 ## Next action
-Wait for Coordinator 2 review of FIX-02, and Aditya/Coordinator 1 on J1-J5 plus the two NEW A4
-contract requests (code-point comparator golden fixture; unpaired-surrogate refusal at the shared path
-boundary). Remaining independent work with no shared dependency, proposed as the next bounded
-milestone: linked-worktree (`.git` as a FILE) baseline source, and rename/rename plus
-directory-vs-file assembly cases. Do not start RUN-02, Docker, scheduler, cancellation, findings
-classification, TypeScript migration or another wave; do not import Aditya's FND-01 bootstrap; do not
-advance the shared baseline before a new dispatch.
+Wait for Coordinator 2 review of milestone 2. Uncovered runner-side work I could propose next:
+symlink/submodule overlay entries, and a dedicated executable-mode (100755) change/conflict control.
+Do not start RUN-02, containers, trusted acceptance execution, cancellation, result-to-Finding
+integration, scheduler, TypeScript migration or any dependency adoption; do not advance the shared
+baseline before a new dispatch.

@@ -139,3 +139,44 @@ No force push, no main push, no history rewrite, no cross-agent merge.
 
 Next: wait for Coordinator 2. Next proposed bounded milestone is the linked-worktree baseline source
 plus the rename/rename and directory-versus-file assembly cases.
+
+## 2026-09-06 — RUN-01 milestone 2 — READY_FOR_REVIEW (this milestone only)
+
+Foundation `c525557a59b91c36652052776110afe033afdf37`, branch `agent/aditya-2/w0`. Continued from the
+ACCEPTED A1-A4 implementation `02393e3f` and report HEAD `e258d502`, both verified clean before editing.
+Milestone-2 implementation commit `f4bb081fc8225dee8a0586b60066c38119539fcc`; report commit follows.
+Ran and recorded on Node v24.20.0 explicitly rather than reusing the earlier Node 26 result.
+
+Probed Git's real semantics before designing any fixture, which was the right call twice over:
+
+- An early zsh probe helper silently failed with `bad substitution`, so its synthetic commits were
+  identical to B and it reported a rename/rename as a clean merge. Re-probing through the actual proof
+  modules in Node showed the opposite: Git detects renames through delete+add synthetic commits and
+  produces a genuine `CONFLICT (rename/rename)`. I nearly recorded a fabricated Git behaviour from a
+  broken shell probe.
+- The file/directory conflict relocates the loser to `<path>~<commit sha>`. That name is not stable
+  across runs, so the test asserts the base-path prefix and the conflict class instead of pinning it.
+
+Found and fixed one real implementation defect that this layout reproduces: `participantState` read the
+private index at `<root>/.git/index`, but a linked worktree's `.git` is a file, so the index is at
+`<commonDir>/worktrees/<name>/index`. It threw ENOTDIR on every linked participant, meaning the
+preservation gate could never have run on the shared-laptop layout the pilot actually targets. Replayed
+old versus corrected on the same fixture and recorded both outcomes.
+
+Corrected my own assumption mid-work rather than bending the test: I expected an advanced worktree branch
+tip to be present in the private store after import. It is not — the import names `refs/heads/main`, so
+that tip never arrives at all. The test now asserts the observed behaviour, which is stronger than what I
+had assumed, and admission still refuses on the pin regardless of what the fetch brought.
+
+18 new cases across linked-worktree baseline, preservation, renames, file-versus-directory and
+determinism; all 80 previously accepted tests retained. 98/98 pass. Parity unchanged at 39 compared and
+38 agreements with the disclosed stricter-JS newline rejection untouched. Original A1-A3 diagnostic still
+6/6. validate_pack, simulate_graph, validate_schemas and `git diff --check c525557..HEAD` all exit 0.
+pnpm/TypeScript, Docker/image/resource/cancellation/check execution and end-to-end all stay `not_run`.
+
+Kept scope honest: the capture helper is synthetic proof support and is NOT the product companion, which
+Aditya 3 owns. FND-01 `6889480d` is not adopted; it needs F5-F8. Coordinator 1's RunnerJob and image
+decisions are coordination decisions, not reviewed implementations, and none was consumed.
+
+Next: wait for Coordinator 2. Uncovered runner-side work worth proposing later: symlink and submodule
+overlay entries, and a dedicated executable-mode change and conflict control.
