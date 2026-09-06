@@ -19,6 +19,8 @@ import {
   buildContext,
   canonicalJson,
   parseProposal,
+  pathsRelated,
+  rankOptionalCandidates,
   RELATION_RULES,
   validateProposal,
 } from '../src/index.ts';
@@ -493,4 +495,180 @@ test('a larger mandatory description is accounted for at the byte-budget boundar
   assert.equal(underBudget.blocked, true);
   assert.deepEqual(underBudget.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
   assert.equal(underBudget.renderedContext, exact.renderedContext, 'still no truncation');
+});
+
+// --- Milestone 2: bounded optional context ----------------------------------
+
+const OPTIONAL_GRAPH = readJson('fixtures/graphs/valid-optional-context.json') as RequirementsGraph;
+const OPTIONAL_INTENT = { taskIds: ['task.ui'] };
+const MANDATORY_ONLY_SET = [
+  'ac.email',
+  'check.email',
+  'cmp.ui',
+  'con.lead',
+  'ctr.email',
+  'req.email',
+  'task.ui',
+];
+
+/** Rendering when the budget forces a blocked mandatory-only result. */
+function mandatoryOnlyText(graph: RequirementsGraph): string {
+  const blocked = buildContext(graph, OPTIONAL_INTENT, { budgetBytes: 1 });
+  assert.equal(blocked.blocked, true);
+  return blocked.renderedContext;
+}
+
+test('every valid fixture still validates with prepared source facts', () => {
+  const manifest = preparedManifest();
+  for (const entry of INDEX.valid) {
+    const result = validateProposal(readJson(entry.file), null, manifest);
+    assert.deepEqual(result.diagnostics, [], `${entry.file} must validate`);
+    assert.equal(result.approvable, true);
+  }
+});
+
+test('optional context never changes the mandatory set or imports counterparts', () => {
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.deepEqual(bundle.mandatoryIds, MANDATORY_ONLY_SET);
+  assert.equal(bundle.blocked, false);
+
+  for (const id of ['cmp.api', 'task.api']) {
+    assert.ok(!bundle.includedIds.includes(id), `${id} must never be optional context`);
+    assert.ok(!bundle.deferredIds.includes(id), `${id} must not even be deferred`);
+  }
+  for (const id of bundle.includedIds) {
+    const kind = OPTIONAL_GRAPH.nodes.find((node) => node.id === id)?.kind;
+    if (!bundle.mandatoryIds.includes(id)) {
+      assert.ok(
+        ['requirement', 'constraint', 'decision', 'acceptance', 'check'].includes(kind ?? ''),
+        `${id} has kind ${kind}, which is not an optional candidate kind`,
+      );
+    }
+  }
+});
+
+test('unrelated and out-of-distance records are excluded, not deferred', () => {
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const reported = [...bundle.includedIds, ...bundle.deferredIds];
+  for (const id of ['req.billing', 'ac.billing', 'con.billing']) {
+    assert.ok(!reported.includes(id), `${id} is a disconnected record and must not be reported at all`);
+  }
+  assert.ok(!reported.includes('req.audit.export'), 'a record three hops away is outside the candidate scope');
+  assert.ok(!bundle.renderedContext.includes('Change billing plan'));
+  assert.ok(!bundle.renderedContext.includes('Export the audit log'));
+});
+
+test('optional ranking follows tag, path, distance and stable ID tie-break', () => {
+  const ranked = rankOptionalCandidates(OPTIONAL_GRAPH, MANDATORY_ONLY_SET);
+  assert.deepEqual(
+    ranked.map((candidate) => [candidate.id, candidate.score, candidate.distance]),
+    [
+      ['req.email.audit', 8, 1],
+      ['ac.audit', 2, 2],
+      ['dec.a11y', 2, 2],
+      ['dec.forms', 2, 2],
+    ],
+  );
+  const top = ranked[0];
+  assert.deepEqual(top?.sharedTags, ['account']);
+  assert.equal(top?.pathRelated, true);
+  // The last three tie on score and distance, so only the ID breaks the tie.
+  assert.deepEqual(ranked.slice(1).map((candidate) => candidate.id), ['ac.audit', 'dec.a11y', 'dec.forms']);
+
+  const rendered = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT).renderedContext;
+  const positions = ranked.map((candidate) => rendered.indexOf(`\n${candidate.id} [`));
+  assert.ok(positions.every((position) => position > 0));
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'optional records render in ranking order');
+});
+
+test('path relatedness supports equality, containment and a trailing wildcard only', () => {
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/frontend/**'), true);
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/frontend/email/Form.ts'), true);
+  assert.equal(pathsRelated('apps/frontend', 'apps/frontend/email/Form.ts'), true);
+  assert.equal(pathsRelated('apps/frontend/**', 'apps/backend/**'), false);
+  assert.equal(pathsRelated('apps/*/email', 'apps/frontend/email'), false, 'inner globs are not interpreted');
+  assert.equal(pathsRelated('apps/front?nd/**', 'apps/frontend/Form.ts'), false);
+  assert.equal(pathsRelated('apps/[a-z]/x', 'apps/a/x'), false);
+  assert.equal(pathsRelated('', 'apps/frontend/**'), false);
+});
+
+test('each rendered optional unit is complete', () => {
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const optionalIds = bundle.includedIds.filter((id) => !bundle.mandatoryIds.includes(id));
+  assert.deepEqual(optionalIds, ['ac.audit', 'dec.a11y', 'dec.forms', 'req.email.audit']);
+  for (const id of optionalIds) {
+    const node = OPTIONAL_GRAPH.nodes.find((candidate) => candidate.id === id);
+    assert.ok(node);
+    assert.ok(bundle.renderedContext.includes(`${id} [${node.priority}/${node.verification}] ${node.title}`));
+    assert.ok(bundle.renderedContext.includes(node.description), `${id} description must be complete`);
+    assert.match(bundle.renderedContext, new RegExp(`relevance: kind=${node.kind} distance=[12] score=\\d+`));
+  }
+  assert.match(bundle.renderedContext, /acceptance: After a successful change, the audit list shows actor and timestamp\./);
+  assert.match(bundle.renderedContext, /manual criterion: no automated check can report this as verified\./);
+  assert.match(bundle.renderedContext, /not task seeds, not prerequisites and not authorization to edit anything/);
+});
+
+test('optional selection is independent of node, edge and intent order', () => {
+  const shuffled = structuredClone(OPTIONAL_GRAPH);
+  shuffled.nodes.reverse();
+  shuffled.edges.reverse();
+  const forward = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  const reversed = buildContext(shuffled, OPTIONAL_INTENT);
+  assert.deepEqual(reversed, forward);
+  assert.equal(reversed.bundleHash, forward.bundleHash);
+
+  const tight = Math.floor((forward.renderedBytes + Buffer.byteLength(mandatoryOnlyText(OPTIONAL_GRAPH), 'utf8')) / 2);
+  const forwardTight = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: tight });
+  const reversedTight = buildContext(shuffled, OPTIONAL_INTENT, { budgetBytes: tight });
+  assert.deepEqual(reversedTight, forwardTight, 'a partially deferred bundle is order independent too');
+});
+
+test('an exact byte budget includes every optional record, one byte less defers the last', () => {
+  const full = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT);
+  assert.deepEqual(full.deferredIds, []);
+  assert.equal(full.renderedBytes, Buffer.byteLength(full.renderedContext, 'utf8'));
+  assert.ok(full.renderedBytes > full.renderedContext.length, 'the fixture carries multibyte text');
+
+  const exact = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes });
+  assert.equal(exact.blocked, false);
+  assert.deepEqual(exact.includedIds, full.includedIds);
+  assert.deepEqual(exact.deferredIds, []);
+
+  const oneLess = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: full.renderedBytes - 1 });
+  assert.equal(oneLess.blocked, false, 'an optional omission never blocks');
+  assert.deepEqual(oneLess.deferredIds, ['dec.forms'], 'the lowest ranked record is the one deferred');
+  assert.ok(oneLess.renderedBytes <= full.renderedBytes - 1);
+  assert.match(oneLess.renderedContext, /# DEFERRED RELEVANT RECORDS \(NOT INCLUDED\)/);
+  assert.match(oneLess.renderedContext, /dec\.forms \[decision\] Shared form primitives/);
+  assert.ok(!oneLess.renderedContext.includes('データ入力'), 'a deferred record contributes a hint, not its prose');
+  assert.match(oneLess.renderedContext, /no retrieval operation exists yet/);
+});
+
+test('when only mandatory text fits, hints are dropped but deferred IDs are still reported', () => {
+  const mandatoryBytes = Buffer.byteLength(mandatoryOnlyText(OPTIONAL_GRAPH), 'utf8');
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: mandatoryBytes });
+  assert.equal(bundle.blocked, false);
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, ['ac.audit', 'dec.a11y', 'dec.forms', 'req.email.audit']);
+  assert.equal(bundle.renderedBytes, mandatoryBytes, 'no mandatory byte was given up for a hint');
+  assert.ok(!bundle.renderedContext.includes('DEFERRED RELEVANT RECORDS'));
+  assert.match(bundle.renderedContext, /PATCH \/account\/email/);
+});
+
+test('mandatory overflow still blocks with no optional selection at all', () => {
+  const bundle = buildContext(OPTIONAL_GRAPH, OPTIONAL_INTENT, { budgetBytes: 200 });
+  assert.equal(bundle.blocked, true);
+  assert.deepEqual(bundle.blockedReasons.map((reason) => reason.code), ['CONTEXT_TOO_LARGE']);
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, []);
+  assert.equal(bundle.renderedContext, mandatoryOnlyText(OPTIONAL_GRAPH), 'mandatory text stays complete');
+  assert.match(bundle.renderedContext, /invalid input shows an editable field error/);
+});
+
+test('a graph with no optional candidates renders no optional or deferred section', () => {
+  const bundle = buildContext(EXAMPLE, { taskIds: ['task.ui'] });
+  assert.deepEqual(bundle.includedIds, bundle.mandatoryIds);
+  assert.deepEqual(bundle.deferredIds, []);
+  assert.ok(!bundle.renderedContext.includes('OPTIONAL CONTEXT'));
+  assert.ok(!bundle.renderedContext.includes('DEFERRED RELEVANT RECORDS'));
 });

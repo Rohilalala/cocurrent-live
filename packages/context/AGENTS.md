@@ -4,6 +4,8 @@ Owns packages/context responsibilities defined in docs/REPOSITORY-MAP.md.
 # Ownership
 Aayush. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
 
+Ranking policy and bundle semantics: README.md in this directory.
+
 # Run / test
 From repository root: `python3 scripts/validate_pack.py` and `git diff --check`.
 Full schema checks: `python3 scripts/validate_schemas.py` after installing requirements-planning.txt in a virtual environment.

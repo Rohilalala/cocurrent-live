@@ -8,6 +8,10 @@
     {
       "file": "fixtures/graphs/valid-account-global.json",
       "description": "Same graph plus a global-tagged constraint, an architecture decision and an approved task-order edge."
+    },
+    {
+      "file": "fixtures/graphs/valid-optional-context.json",
+      "description": "Account graph plus optional-context candidates: a sibling requirement at distance 1 sharing the account tag and frontend path, two decisions and an audit criterion at distance 2 that tie on score, one multibyte description, a requirement three hops away that falls outside the distance scope, and a disconnected billing island that must never be ranked or deferred."
     }
   ],
   "invalid": [

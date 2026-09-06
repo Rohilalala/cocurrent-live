@@ -172,9 +172,15 @@ export interface BlockedReason {
 export interface ContextBundle {
   revision: number;
   renderingVersion: string;
+  /** The mandatory closure. Never reduced by a budget and never truncated. */
   mandatoryIds: string[];
+  /** Exactly the records rendered here: mandatory plus the optional records that fit. */
   includedIds: string[];
-  /** Optional relevance ranking is CTX-02 scope; always empty in this revision. */
+  /**
+   * Optional records judged relevant that did not fit. Unrelated records are
+   * never listed. A deferred record is a hint, not a task seed, a prerequisite
+   * or authorization to edit; no retrieval operation exists yet.
+   */
   deferredIds: string[];
   prerequisiteTaskIds: string[];
   contractBoundaries: ContractBoundary[];

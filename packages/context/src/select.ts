@@ -11,6 +11,8 @@
  */
 import { createHash } from 'node:crypto';
 import { canonicalJson } from './canonical.ts';
+import { rankOptionalCandidates } from './optional.ts';
+import type { OptionalCandidate } from './optional.ts';
 import { isSafePath } from './validate.ts';
 import type {
   BlockedReason,
@@ -24,7 +26,7 @@ import type {
 } from './types.ts';
 
 /** Bump when the rendered layout changes; it is part of the bundle hash. */
-export const RENDERING_VERSION = 'ctx-render-0.2.0';
+export const RENDERING_VERSION = 'ctx-render-0.3.0';
 
 /** docs/CONTEXT-ENGINE.md default: 24KiB of rendered UTF-8. */
 export const DEFAULT_BUDGET_BYTES = 24576;
@@ -248,7 +250,7 @@ export function buildContext(
     });
   }
 
-  const renderedContext = render(index, {
+  const mandatoryText = render(index, {
     tasks,
     requirements,
     components,
@@ -259,16 +261,43 @@ export function buildContext(
     prerequisiteTaskIds,
     contractBoundaries,
   });
-  const renderedBytes = Buffer.byteLength(renderedContext, 'utf8');
-  if (renderedBytes > budgetBytes) {
-    // Never truncate: a half interface or a dropped must constraint is worse
-    // than a blocked result the human can narrow.
+  const mandatoryBytes = Buffer.byteLength(mandatoryText, 'utf8');
+
+  // Mandatory content is budgeted first and is never truncated: a half
+  // interface or a dropped must constraint is worse than a blocked result the
+  // human can narrow. Optional records only use what is left over, and an
+  // optional omission never blocks.
+  let includedOptional: OptionalCandidate[] = [];
+  let deferredOptional: OptionalCandidate[] = [];
+  let renderedContext = mandatoryText;
+  if (mandatoryBytes > budgetBytes) {
     blockedReasons.push({
       code: 'CONTEXT_TOO_LARGE',
-      message: `Mandatory context is ${renderedBytes} rendered UTF-8 bytes, above the ${budgetBytes} byte budget. Narrow the task scope or approve a concise reviewed contract; mandatory records are not truncated.`,
+      message: `Mandatory context is ${mandatoryBytes} rendered UTF-8 bytes, above the ${budgetBytes} byte budget. Narrow the task scope or approve a concise reviewed contract; mandatory records are not truncated.`,
       ids: mandatoryIds,
     });
+  } else {
+    const ranked = rankOptionalCandidates(approvedGraph, mandatoryIds);
+    const assemble = (included: OptionalCandidate[], deferred: OptionalCandidate[]): string =>
+      mandatoryText + renderOptional(index, included) + renderDeferred(deferred);
+    for (let count = 1; count <= ranked.length; count += 1) {
+      const trial = ranked.slice(0, count);
+      const rest = ranked.slice(count);
+      if (Buffer.byteLength(assemble(trial, rest), 'utf8') > budgetBytes) break;
+      includedOptional = trial;
+    }
+    deferredOptional = ranked.slice(includedOptional.length);
+    renderedContext = assemble(includedOptional, deferredOptional);
+    if (Buffer.byteLength(renderedContext, 'utf8') > budgetBytes) {
+      // Even the hint list does not fit beside the mandatory text. Drop the
+      // rendered hints rather than any mandatory byte; deferredIds still
+      // reports the relevant records.
+      renderedContext = assemble(includedOptional, []);
+    }
   }
+  const renderedBytes = Buffer.byteLength(renderedContext, 'utf8');
+  const includedIds = sortedIds([...mandatoryIds, ...includedOptional.map((candidate) => candidate.id)]);
+  const deferredIds = sortedIds(deferredOptional.map((candidate) => candidate.id));
 
   const bundleHash = createHash('sha256')
     .update(
@@ -277,6 +306,8 @@ export function buildContext(
         projectId: approvedGraph.projectId,
         revision: approvedGraph.baseRevision,
         mandatoryIds,
+        includedIds,
+        deferredIds,
         prerequisiteTaskIds,
         contractBoundaries: contractBoundaries.map((boundary) => ({ ...boundary })),
         renderedContext,
@@ -288,10 +319,8 @@ export function buildContext(
     revision: approvedGraph.baseRevision,
     renderingVersion: RENDERING_VERSION,
     mandatoryIds,
-    includedIds: mandatoryIds,
-    // Optional relevance ranking and deferral is CTX-02 scope; this revision
-    // selects mandatory records only and reports nothing as deferred.
-    deferredIds: [],
+    includedIds,
+    deferredIds,
     prerequisiteTaskIds,
     contractBoundaries,
     renderedContext,
@@ -418,5 +447,54 @@ function render(index: GraphIndex, input: RenderInput): string {
   lines.push('', '# FINDINGS');
   lines.push('none supplied: live findings are delivered by packages/analysis after integration.');
 
+  return lines.join('\n');
+}
+
+/**
+ * Optional records, rendered in ranking order as complete units.
+ *
+ * Each unit carries everything needed to read the record: header, description,
+ * why it ranked, declared paths, source references and the kind-specific
+ * detail. A partial unit is never emitted.
+ */
+function renderOptional(index: GraphIndex, candidates: OptionalCandidate[]): string {
+  if (candidates.length === 0) return '';
+  const lines = ['', '', '# OPTIONAL CONTEXT (RANKED, NOT MANDATORY)'];
+  for (const candidate of candidates) {
+    const node = index.nodes.get(candidate.id);
+    if (!node) continue;
+    lines.push(renderNodeHeader(node), `  ${node.description}`);
+    lines.push(
+      `  relevance: kind=${candidate.kind} distance=${candidate.distance} score=${candidate.score}` +
+        ` sharedTags=${candidate.sharedTags.join('|') || 'none'} pathRelated=${candidate.pathRelated ? 'yes' : 'no'}`,
+    );
+    lines.push(...renderPaths(node));
+    if (node.kind === 'acceptance' && node.details.acceptanceText.length > 0) {
+      lines.push(`  acceptance: ${node.details.acceptanceText}`);
+      if (node.verification === 'manual') {
+        lines.push('  manual criterion: no automated check can report this as verified.');
+      }
+    }
+    if (node.kind === 'check') {
+      lines.push(`  profile: ${node.details.checkProfileId || 'NONE'}`);
+    }
+    lines.push(...renderSources(node));
+  }
+  lines.push(
+    'Optional records are related background. They are not mandatory context, not task seeds, not prerequisites and not authorization to edit anything.',
+  );
+  return lines.join('\n');
+}
+
+/** Relevant records that did not fit, identified by readable hint only. */
+function renderDeferred(candidates: OptionalCandidate[]): string {
+  if (candidates.length === 0) return '';
+  const lines = ['', '', '# DEFERRED RELEVANT RECORDS (NOT INCLUDED)'];
+  for (const candidate of candidates) {
+    lines.push(`${candidate.id} [${candidate.kind}] ${candidate.title}`);
+  }
+  lines.push(
+    'These related records did not fit the byte budget. They are identified by ID only; no retrieval operation exists yet, so ask the human or narrow the task scope.',
+  );
   return lines.join('\n');
 }
