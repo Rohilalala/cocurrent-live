@@ -8,9 +8,12 @@ import {
   assertCanonicalManifest,
   canonicalHash,
   candidateDigest,
+  decideCanStart,
   manifestHash,
   validateSnapshot,
   type BoundaryProblem,
+  type CanStartInputs,
+  type DomainContextBundle,
   type RunnerJob,
   type RunnerJobParticipant,
 } from "@cocurrent/contracts";
@@ -63,6 +66,36 @@ export interface DemoRunnerResult {
   readonly setupReason?: string;
 }
 
+/**
+ * Server-resolved eligibility facts, supplied by TRUSTED BOOTSTRAP only.
+ *
+ * Exactly `CanStartInputs` minus the two things this component already holds:
+ * the domain bundle it just built, and the approved reference it was configured
+ * with. Everything else here is a fact only the server knows.
+ *
+ * These are configured in server code by C1. They are NEVER accepted from an
+ * HTTP request or read off a model-supplied bundle: a caller that could assert
+ * its own scope lease or prerequisite completion could authorize itself.
+ */
+export type ContextEligibilityFacts = Omit<CanStartInputs, "bundle" | "approved">;
+
+export type GetContextEligibility = (input: {
+  readonly sessionId: string;
+  readonly taskId: string;
+}) => Promise<ContextEligibilityFacts | null> | ContextEligibilityFacts | null;
+
+/**
+ * Capture activation, run ONLY after a positive server decision.
+ *
+ * C1's `activate(binding)` owns idempotent watcher startup, including concurrent
+ * calls. Nothing here starts a watcher or caches an authorization: eligibility is
+ * re-evaluated on every deliberate context request.
+ */
+export type OnContextReady = (input: {
+  readonly sessionId: string;
+  readonly taskId: string;
+}) => Promise<void> | void;
+
 /** Aayush context helper. Absent means an explicit capability refusal. */
 export type ResolveDemoContext = (input: {
   readonly graph: unknown;
@@ -114,6 +147,8 @@ export interface DemoBinding {
 export interface DemoApproved {
   readonly graph: unknown;
   readonly approvedRef: unknown;
+  /** When set, the approved reference's graphHash must match it. */
+  readonly graphHash?: string;
   readonly profile: unknown;
   readonly checkProfileDigest: string;
   readonly runnerImageDigest: string;
@@ -139,6 +174,10 @@ export interface DemoRuntimeOptions {
   readonly runDemoCandidate?: RunDemoCandidate | undefined;
   readonly resolveDemoContext?: ResolveDemoContext | undefined;
   readonly projectDemoStatus?: ProjectDemoStatus | undefined;
+  /** Trusted bootstrap only. Absent means context cannot authorize coding. */
+  readonly getContextEligibility?: GetContextEligibility | undefined;
+  /** Awaited only after canStart === true, before an authorized response. */
+  readonly onContextReady?: OnContextReady | undefined;
 }
 
 export interface DemoSourcePosition {
@@ -1064,9 +1103,135 @@ export class DemoRuntime {
       };
     }
 
-    // Only the bundle is published, under the identity the SERVER resolved.
-    // canStart stays a server decision and is not taken from the bridge.
-    return { ok: true, context: { sessionId, taskId, bundle } };
+    const domainBundle = bundle as unknown as DomainContextBundle;
+
+    // The runtime project and the approved reference must agree BEFORE any graph
+    // text is released. A mismatch is not a warning to attach to the payload.
+    const approvedRef = this.options.approved.approvedRef as {
+      projectId?: unknown;
+      specRevision?: unknown;
+      graphHash?: unknown;
+    } | null;
+    if (typeof approvedRef !== "object" || approvedRef === null) {
+      return {
+        ok: false,
+        problems: [problem("APPROVED_REF_UNRESOLVED", "no approved reference is configured")],
+      };
+    }
+    if (approvedRef.projectId !== this.options.projectId) {
+      return {
+        ok: false,
+        problems: [
+          problem(
+            "PROJECT_MISMATCH",
+            `approved reference is for ${String(approvedRef.projectId)}, not ${this.options.projectId}`,
+          ),
+        ],
+      };
+    }
+    if (!Number.isSafeInteger(approvedRef.specRevision)) {
+      return {
+        ok: false,
+        problems: [
+          problem(
+            "APPROVED_REVISION_UNRESOLVED",
+            "approved reference carries no usable specRevision",
+          ),
+        ],
+      };
+    }
+    const expectedGraphHash = this.options.approved.graphHash;
+    if (
+      expectedGraphHash !== undefined &&
+      typeof approvedRef.graphHash === "string" &&
+      approvedRef.graphHash !== expectedGraphHash
+    ) {
+      return {
+        ok: false,
+        problems: [
+          problem(
+            "GRAPH_HASH_MISMATCH",
+            "the approved reference does not describe the bound graph",
+          ),
+        ],
+      };
+    }
+
+    // Eligibility is a SERVER fact. Absent means we cannot authorize, and we
+    // refuse rather than assuming scope granted or prerequisites complete.
+    const getEligibility = this.options.getContextEligibility;
+    if (getEligibility === undefined) {
+      return {
+        ok: false,
+        problems: [
+          problem(
+            "ELIGIBILITY_UNAVAILABLE",
+            "getContextEligibility is not wired; coding cannot be authorized without server-resolved eligibility",
+          ),
+        ],
+      };
+    }
+    const facts = await getEligibility({ sessionId, taskId });
+    if (facts === null || typeof facts !== "object") {
+      return {
+        ok: false,
+        problems: [
+          problem("ELIGIBILITY_UNAVAILABLE", `no eligibility could be resolved for ${sessionId}`),
+        ],
+      };
+    }
+
+    // The SHARED decision, over the actual domain bundle and the runtime
+    // approved reference. A canStart arriving on the bundle is ignored.
+    const decision = decideCanStart({
+      bundle: domainBundle,
+      approved: approvedRef as unknown as CanStartInputs["approved"],
+      expectedSpecRevision: facts.expectedSpecRevision,
+      expectedIntentRevision: facts.expectedIntentRevision,
+      currentIntentRevision: facts.currentIntentRevision,
+      satisfiedPrerequisiteTaskIds: facts.satisfiedPrerequisiteTaskIds,
+      ambiguousTaskIds: facts.ambiguousTaskIds,
+      scopeEligibility: facts.scopeEligibility,
+      scopeConflicts: facts.scopeConflicts,
+      verificationSetupComplete: facts.verificationSetupComplete,
+    });
+
+    // Capture is activated only by a positive decision, and only before an
+    // authorized response is returned.
+    if (decision.canStart) {
+      const activate = this.options.onContextReady;
+      if (activate !== undefined) {
+        try {
+          await activate({ sessionId, taskId });
+        } catch (err) {
+          return {
+            ok: false,
+            problems: [
+              problem(
+                "CAPTURE_ACTIVATION_FAILED",
+                `capture could not be activated: ${err instanceof Error ? err.message : "unknown"}`,
+              ),
+            ],
+          };
+        }
+      }
+    }
+
+    // FLAT payload: the domain bundle's own fields, the identity the SERVER
+    // resolved, and the decision. `canStart` comes from the decision alone, and
+    // spreading the bundle first means a spoofed one cannot overwrite it.
+    return {
+      ok: true,
+      context: {
+        ...(domainBundle as unknown as Record<string, unknown>),
+        projectId: this.options.projectId,
+        sessionId,
+        taskId,
+        canStart: decision.canStart,
+        reasons: decision.reasons,
+        verificationState: decision.verificationState,
+      },
+    };
   }
 }
 
