@@ -1,0 +1,167 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "priyanshu",
+  "ticket": "ANA-01",
+  "status": "READY_FOR_REVIEW",
+  "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
+  "headCommit": "d5043e2b191fb4478a55c25a8cea60eeb6848bb9",
+  "branch": "agent/priyanshu/w0",
+  "summary": "Controlled integration of packages/analysis against the pinned shared checkpoint 8a2565aa25f4a8b9c8113a7747af6c4707df55d4, verified in a separate detached worktree that overlays only this package onto that tree. Composite source identity: shared 8a2565aa plus analysis implementation d5043e2b191fb4478a55c25a8cea60eeb6848bb9. Node 24.20.0 was installed side by side from the official zip with its published SHA-256 verified before extraction, pnpm 10.11.0 into the same prefix, activated by a session-local PATH only; the pre-existing Node v25.5.0 is untouched, root engines were not widened, no Node 25 exemption was introduced and no global tsc was installed. Classification identity now comes from the server-resolved RunnerJob and the approved CheckProfile carried on CandidateInputs instead of two digest strings: evidenceCurrency compares the session-ordered hash sequence element-wise through candidateSnapshotHashes, the whole-candidate digest through candidateDigest and the image through executedImageMatchesApproved, so the two previously disclosed identityGaps are enforced rather than reported and identityGaps is empty on the normal path. A reordered record is refused as SNAPSHOT_ORDER_MISMATCH and is never reordered under its old candidate identity, and the session-to-snapshot association is checked against observed source as PARTICIPANT_SNAPSHOT_MISMATCH. Evidence consistency now runs the shared executionEvidenceProblems as the primary gate; nine local rules were removed as duplication ONLY after test/shared-equivalence.test.ts proved the shared layer refuses each original counterexample, and the two rules it does not cover are kept with their non-coverage asserted. A failed check with a null exit now requires a bounded termination record, so a check that never started stays not_run and no exit code is invented. Reconciliation no longer accepts a check-id list as authority: ReconcileContext takes per-persisted-failure clearance records produced by the shared matchFailureClearances, plus re-read finding versions and the current candidate, attempt and server-assigned ordinal. No second clearance algorithm is implemented; the local boundary re-validates each record and refuses forged, stale, duplicated, self-referential, unknown, scope-only-finding and mismatched ones, and every refusal preserves the failure. reconcileFindings now returns findings plus refusedClearances so a refusal is visible rather than silent. Authoritative coverage is reported as coveredAcceptanceIds separately from observedPassedAcceptanceIds, so a coverage-limited record's real observations stay visible and clear nothing. Finding identity was pinned BEFORE the canonical encoder was replaced: fixtures/finding-identity/vector.json records the literal pre-image, digest and id of all 16 subject shapes computed at 0a37da7b by the old UTF-16 encoder, and every id is reproduced byte for byte by the shared code-point encoder. The single genuine migration, coverage.inconsistent, is recorded with both concrete subjects. Runtime JSON-schema validation of emitted Findings was retained and caught a real defect that compiler compatibility alone would not: the approved Finding.candidateId pattern requires a leading letter, so a bare 64-hex candidate digest is not a legal wire value; it is written through candidateRef as candidate dot digest, which stays inside the pattern and the bound and leaves finding identity untouched, and no schema change is requested. Tests were migrated from node --test to the pinned Vitest with node:assert assertions preserved verbatim; Vitest discovered exactly the 113 previously accepted tests immediately after the runner swap, and 19 were added for a total of 132 passing on Node 24.20.0. The three trusted harness sources and their digests are unchanged and all ten trusted-check cases still execute in real child processes on process.execPath with bounded argv, output and time; three candidate-root parameters were renamed to satisfy oxlint --deny-warnings and their three candidate digests were deliberately regenerated, with the scenario and every control untouched. The conformance corpus was migrated to the shared identity and all four previously pending gates are now closed and executed, including one whose outcome legitimately changed from resolved to historical. Actual Node 24 build, typecheck, lint and Vitest all exit 0, as do the planning, graph and schema validators. Runner provenance, containment, image immutability, private Git assembly, the database apply transaction and real client acceptance remain not_run and are not claimed.",
+  "changedPaths": [
+    "packages/analysis/package.json",
+    "packages/analysis/tsconfig.json",
+    "packages/analysis/vitest.config.ts",
+    "packages/analysis/.gitignore",
+    "packages/analysis/AGENTS.md",
+    "packages/analysis/README.md",
+    "packages/analysis/src/types.ts",
+    "packages/analysis/src/canonical.ts",
+    "packages/analysis/src/evidence.ts",
+    "packages/analysis/src/consistency.ts",
+    "packages/analysis/src/findings.ts",
+    "packages/analysis/src/classify.ts",
+    "packages/analysis/src/input.ts",
+    "packages/analysis/src/index.ts",
+    "packages/analysis/src/graph.ts",
+    "packages/analysis/src/paths.ts",
+    "packages/analysis/test/clearance.test.ts",
+    "packages/analysis/test/finding-identity.test.ts",
+    "packages/analysis/test/shared-equivalence.test.ts",
+    "packages/analysis/test/helpers.ts",
+    "packages/analysis/test/evidence.test.ts",
+    "packages/analysis/test/consistency.test.ts",
+    "packages/analysis/test/reconcile.test.ts",
+    "packages/analysis/test/conformance.test.ts",
+    "packages/analysis/test/classify.test.ts",
+    "packages/analysis/test/canonical.test.ts",
+    "packages/analysis/test/contract-fixture.test.ts",
+    "packages/analysis/test/manifest-identity.test.ts",
+    "packages/analysis/test/paths.test.ts",
+    "packages/analysis/test/trusted-check.test.ts",
+    "packages/analysis/test/wire-compatibility.test.ts",
+    "packages/analysis/fixtures/finding-identity/vector.json",
+    "packages/analysis/fixtures/conformance/index.json",
+    "packages/analysis/fixtures/conformance/cases (16 case files)",
+    "packages/analysis/fixtures/trusted-check/index.json",
+    "packages/analysis/fixtures/trusted-check/candidates/acceptance-always-invalid/src/producer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/acceptance-silent-consumer/src/consumer.ts",
+    "packages/analysis/fixtures/trusted-check/candidates/acceptance-unrelated-consumer/src/consumer.ts",
+    "coordination/reports/priyanshu/ANA-01-8.md",
+    "coordination/reports/priyanshu/ANA-01-8.json",
+    "coordination/agents/priyanshu/MEMORY.md",
+    "coordination/agents/priyanshu/STATUS.json",
+    "coordination/agents/priyanshu/JOURNAL.md"
+  ],
+  "tests": [
+    {
+      "command": "curl the official node-v24.20.0-win-x64.zip and SHASUMS256.txt, then sha256sum",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "SHA-256 6cac9ffbca8f6a47091e4b5c772e0606049c3871cb67d900c0cedde630e545ba verified EQUAL to the published SHASUMS256.txt entry before extraction. Extracted to C:/Users/PRIYANSHU/Music/cocurrent/.toolchain/node-v24.20.0-win-x64; the pre-existing C:/Program Files/nodejs still reports v25.5.0. Session-local PATH only; no registry, profile or system PATH change."
+    },
+    {
+      "command": "node --version && pnpm --version && tsc --version (same shell as every check below)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "v24.20.0, 10.11.0, Version 5.9.3. pnpm 10.11.0 installed via that Node's npm into the same prefix. No global tsc installed; the pinned workspace TypeScript and Vitest are used throughout."
+    },
+    {
+      "command": "git cat-file -t 8a2565aa25f4a8b9c8113a7747af6c4707df55d4 ; git worktree add --detach <sibling> 8a2565aa",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Pinned object verified as a commit after a read-only fetch into refs/peer/aditya/w0. The branch tip had already moved to 357ec20 and was NOT consumed. Detached worktree cocurrent-integration-8a2565a created in a new uniquely named sibling directory containing no one else's work."
+    },
+    {
+      "command": "pnpm install (composite integration worktree)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "116 packages. DISCLOSED: pnpm-lock.yaml was regenerated because packages/analysis is a new workspace importer depending on @cocurrent/contracts workspace:*. This is NOT a frozen-lockfile install and is not claimed as one; no dependency version was changed. The lockfile change exists only in the temporary integration worktree and is not committed to agent/priyanshu/w0."
+    },
+    {
+      "command": "pnpm -r --sequential build   (tsc -b, Node 24.20.0)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "contracts, server and analysis all build. FIRST successful compile of packages/analysis, under strict plus noUncheckedIndexedAccess plus exactOptionalPropertyTypes. No root tsconfig change was required: the package references ../contracts from its own tsconfig and pnpm orders the workspace topologically."
+    },
+    {
+      "command": "pnpm typecheck",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "tsc -b --emitDeclarationOnly across the workspace. Node type stripping established nothing about type correctness and is no longer the test path."
+    },
+    {
+      "command": "pnpm lint   (oxlint --deny-warnings apps packages)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean. Required replacing mutating sort/reverse with toSorted/toReversed, hoisting four test helpers to module scope, replacing new Array(n) with an explicit length assignment that still produces real holes, and renaming three deliberately unused fixture parameters to _request and _response."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/analysis test   (vitest run)",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "14 files, 132 passed / 0 failed on Node 24.20.0. All 113 previously accepted assertions preserved: Vitest discovered exactly 113 tests immediately after the runner swap and before any behavioural change, which is the mapping evidence that nothing was dropped. 19 added: 8 clearance integration cases, 5 finding-identity cases, 4 shared-equivalence cases, 2 evidence cases."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/contracts test",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "364 passed. The peer suite is unaffected by the overlay, which adds no file outside packages/analysis."
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exitCode": 1,
+      "result": "failed",
+      "evidence": "PEER FAILURE, not mine and not caused by the overlay. apps/server test/migrate.test.ts case 'resolves its directory relative to the built module, not the process cwd' asserts the resolved path ends with a forward-slash migrations segment, but Windows fileURLToPath yields a backslash separator. 36 of 37 server tests pass. Present at the pinned checkpoint 8a2565aa and independent of packages/analysis. Reported to Aditya, not touched."
+    },
+    {
+      "command": "python3 scripts/validate_pack.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed; the new report, corpus and fixtures parse and every documentation link resolves."
+    },
+    {
+      "command": "python3 scripts/simulate_graph.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed; unchanged planning reference."
+    },
+    {
+      "command": ".venv-planning/Scripts/python.exe scripts/validate_schemas.py",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "allPassed with 49 negative controls."
+    },
+    {
+      "command": "git diff --check",
+      "exitCode": 0,
+      "result": "passed",
+      "evidence": "Clean. git diff --name-only from the foundation to d5043e2b touches only packages/analysis, coordination/agents/priyanshu and coordination/reports/priyanshu."
+    },
+    {
+      "command": "runner, container, native client and database integration",
+      "exitCode": null,
+      "result": "not_run",
+      "evidence": "Missing prerequisite: those components do not exist in this worktree and nothing was substituted. Execution provenance, hostile-code containment, image immutability, private Git assembly, the apply transaction and real client acceptance remain pending with named owners."
+    }
+  ],
+  "blockers": [],
+  "contractRequests": [
+    "Root tsconfig reference (to Aditya, OPTIONAL, not applied by me). Add a references entry for ./packages/analysis in the root tsconfig.json. It is NOT required: build, typecheck, lint and test all pass without it because the package references ../contracts from its own tsconfig and pnpm -r orders topologically. It would only make a root-level tsc -b include this package.",
+    "Lockfile importer entry (to Aditya). packages/analysis is a new workspace importer with @cocurrent/contracts workspace:* as its only dependency, so pnpm-lock.yaml gains an importer entry. I regenerated it in the temporary integration worktree only and did not commit it to my branch. No dependency version changed.",
+    "Finding.candidateId cannot carry a bare candidate digest (to Aditya, consumer observation, no change requested). The approved identifier pattern requires a leading letter and a 64-hex digest often starts with a digit. I write a candidate-prefixed form through candidateRef, which stays inside the pattern and the 96-character bound. Flagged only because another consumer writing the raw digest would emit an object the approved schema does not define.",
+    "matchFailureClearances result naming (to Aditya, minor). It returns both records, which includes refusals, and approved, the cleared subset. A caller that passes records to reconciliation would hand it refusal rows; my input boundary refuses them with NOT_CLEARED, but the shape invites the mistake at every consumer.",
+    "apps/server migrate test is Windows-hostile (to Aditya, peer finding). It asserts a forward-slash migrations path while fileURLToPath yields a backslash on Windows, so 1 of 37 server tests fails at the pinned checkpoint independently of my package."
+  ],
+  "remaining": [
+    "Execution provenance: nothing here attests that the image with the approved digest actually ran. Matching a digest proves the runner was CONFIGURED with the approved identity. Runner-owned and unimplemented.",
+    "The database apply transaction that re-resolves current source position, current attempt ordinal and each persisted failure version inside the same transaction that writes. Server-owned; this adapter proposes a transition and persists nothing, and never claims that transaction exists.",
+    "Container isolation, hostile-code containment, image immutability, private Git assembly and participant path-collision rejection: owned by Aditya 2 in RUN-02, still pending with named owners in fixtures/trusted-check/index.json.",
+    "TypeScript compiler analysis of candidate source through the compiler API: still deferred, still an ANA ticket requirement.",
+    "Real acceptance evidence beyond the function level for ac.email: browser interactivity, focus, persistence and authentication need a real client and human acceptance.",
+    "Integrated runner and server evidence for G10, G11, G12, G13 and G18.",
+    "A dispatch describing a demo context bridge in packages/context on branch agent/aayush/w0 arrived mid-iteration and was NOT acted on: that is Aayush's ownership and branch, and no coordinator ownership decision named me. No file outside packages/analysis and my own memory and report directories was read or written for it."
+  ],
+  "memoryPath": "coordination/agents/priyanshu/MEMORY.md",
+  "sourceTransport": "Branch agent/priyanshu/w0 pushed to the authorized remote https://github.com/Rohilalala/cocurrent-live after confirming the destination with git remote get-url origin. The tested implementation d5043e2b191fb4478a55c25a8cea60eeb6848bb9 was pushed first and git ls-remote origin refs/heads/agent/priyanshu/w0 returned exactly that SHA; the report and memory commit follows it and its SHA is stated in the chat return. Only this branch was pushed: no main push, no force push, no new iteration branch, no peer merge, no deployment, no history rewrite and no AI commit trailers. Aditya's branch was fetched READ-ONLY into refs/peer/aditya/w0 and never merged or pushed; only the pinned object 8a2565aa was read, not the moving tip 357ec20. The composite integration worktree cocurrent-integration-8a2565a is a local detached worktree at the pinned shared SHA: it is not a branch, is not pushed, and its root pnpm-lock.yaml change is not committed.",
+  "nextAction": "Await coordinator review of this controlled integration checkpoint. Do not treat it as acceptance of the shared foundation. If a context-bridge task is genuinely intended for me, it needs an explicit coordinator ownership decision naming the previous owner; I will not write packages/context without one."
+}
