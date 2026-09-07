@@ -5,7 +5,13 @@ Run on 2026-09-07 against Aditya 1's implemented pilot slice at `1f8f823`
 PostgreSQL 16 container.
 
 **Integration tested** below means: exercised against the real backend over HTTP
-with a real device credential. **Human-Claude verified** means a person drove it
+with a real device credential.
+
+Rows marked **(hook executable)** were produced by invoking the connector's hook
+binary directly with a simulated stdin payload. They show what the connector
+emits and what exit status it returns. They do **not** show how Claude Code
+reacts to that output — injection, and blocking on exit 2, inside a running
+session remain unverified. **Human-Claude verified** means a person drove it
 in a real `claude` session — that is still empty and is tracked separately at
 the end of this file.
 
@@ -28,7 +34,33 @@ database on `15451` were all left alone. No password appears in this file, any
 log, or shell history; the two account passwords were generated into 0600
 scratch files and used only through `--data-binary @<(...)`.
 
-## Blocker 1 — the shipped CLI never mounts `/pilot/v1`
+## Blocker 1 — RESOLVED at `8169a34` by `pilot-serve-cli.js`
+
+`8169a34` adds `apps/server/src/pilot-serve-cli.ts`, a supported entry point that
+serves `/pilot/v1` plus the dashboard on one loopback origin. Re-verified on the
+same isolated runtime, with the scaffolding launcher stopped first:
+
+```
+COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15453/pilot \
+COCURRENT_PILOT_ENABLED=1 \
+COCURRENT_PILOT_DATA_DIR=$HOME/cocurrent-a3-pilot-data \
+COCURRENT_PILOT_WEB_DIR=<repo>/apps/web \
+COCURRENT_PILOT_PORT=14320 \
+  node apps/server/dist/pilot-serve-cli.js
+# pilot API on http://127.0.0.1:14320/pilot/v1
+# dashboard on http://127.0.0.1:14320/
+```
+
+`GET /pilot/v1/device/me` answers `401 UNAUTHENTICATED` (the routes exist), and
+`cocurrent-pilot smoke` returns **RESULT: PASS** through this entry point for
+both rehearsal workspaces. The scaffolding launcher is no longer used and is not
+committed.
+
+The original finding stands as a note about `demo-cli.js` specifically, which
+still does not mount pilot — `pilot-serve-cli.js` is the supported path, and the
+runbook's §5 `demo-cli.js` instruction remains misleading for a pilot bring-up.
+
+### Original finding (superseded for startup purposes)
 
 `docs/demo-platform/RUNBOOK.md` §5 says to start the service with
 `COCURRENT_PILOT_ENABLED=1 node apps/server/dist/demo-cli.js`. Doing exactly
@@ -101,16 +133,18 @@ member has no working write path.
 | 17 | Role-scoped inclusion | **PASS** — `req-refund` included for `backend` with `{"rule":"role_match"}` |
 | 18 | Wrong-audience content absent | **PASS** — frontend device sees 5 items, backend 7; `req-refund` and the backend-shared file absent for frontend |
 | 19 | Member denied publication accurately | **PASS** — "only a PM or Product Admin may publish here" |
-| 20 | SessionStart delivers full context | **PASS** — 2042 chars, contains the published note and the backend-only requirement |
-| 21 | Same session, second prompt | **PASS** — compact receipt, 399 chars |
-| 22 | Second fresh session | **PASS** — full 2042 chars again |
-| 23 | Prompt text and transcript path never leave the machine | **PASS** — full `pg_dump` grep for the prompt string and transcript path returns **0** |
+| 20 | SessionStart delivers full context | **PASS (hook executable)** — 2042 chars, contains the published note and the backend-only requirement |
+| 21 | Same session, second prompt | **PASS (hook executable)** — compact receipt, 399 chars |
+| 22 | Second fresh session | **PASS (hook executable)** — full 2042 chars again |
+| 23 | Prompt text and transcript path absent from stored server state | **PASS, NARROW** — a full `pg_dump` grep for the prompt string and transcript path returns **0**. This proves those bytes are not in the database dump. It does **not** prove no network transmission occurred: nothing captured the outbound request bodies in this run. The stronger claim is covered only by the loopback test that inspects recorded request bodies (`test/pilot-connector.test.ts`, "never sends prompt text or the transcript path anywhere") |
 | 24 | Session activity recorded | **PASS** — `preparedRevision 5`, `preparedRole backend`, `contextStale false`, labelled device-level |
-| 25 | Role change reflected on the next prompt, no restart | **PASS** — `taskRole: frontend`, backend-only requirement gone |
+| 25 | Role change reflected on the **next hook invocation**, no restart | **PASS (hook executable)** — `taskRole: frontend`, backend-only requirement gone. This ran the connector's hook binary with simulated stdin, NOT a running Claude session; behaviour inside a live Claude session is unverified |
 | 26 | `changes` reports a role move at the same revision | **PASS** — `revision 5 -> 5`, `task role changed: backend -> frontend`, removals described generically with no titles or bodies |
-| 27 | Revoked device blocks the next prompt | **PASS** — exit 2, **empty stdout**, recovery on stderr, no credential in the message |
+| 27 | Revoked device blocks the next prompt | **PASS (hook executable)** — exit 2, **empty stdout**, recovery on stderr, no credential in the message. Exit-2 blocking was observed from the hook binary; that Claude Code actually refuses the prompt on exit 2 is NOT verified here |
 | 28 | `logout` then re-pair | **PASS** — new credential, `smoke` PASS |
 | 29 | `propose` | **FAIL — blocked**, route 404 (Blocker 2) |
+| 30 | Startup through the supported `pilot-serve-cli.js` | **PASS** — routes mounted, `smoke` PASS on both workspaces |
+| 31 | Installed hook command runs from `.claude/settings.local.json` | **PASS (hook executable)** — both workspaces, valid JSON stdout, `sessionKey` published |
 
 ## Bug this run found in my own client
 
