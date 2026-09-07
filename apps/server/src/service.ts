@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -48,13 +49,24 @@ export type ServiceState =
   | "draining"
   | "stopped";
 
-/** Error identity without leaking a connection string or credentials. */
+/**
+ * BOUNDED, credential-safe error identity.
+ *
+ * Never the raw `message`. A driver puts whatever it likes in there — a
+ * connection string, a failing statement, a token echoed back by a server — and
+ * this string is surfaced in `currentState().problems` and in emitted
+ * diagnostics. Only a short identifier-shaped `code` or `name` is accepted, so
+ * a value carrying spaces, punctuation or a URL cannot pass through at all.
+ */
+const SAFE_ERROR_IDENTITY = /^[A-Za-z0-9_.-]{1,40}$/;
+
 function describeError(err: unknown): string {
   if (typeof err === "object" && err !== null) {
-    const e = err as { code?: unknown; name?: unknown; message?: unknown };
-    if (typeof e.code === "string") return e.code;
-    if (typeof e.message === "string") return e.message.slice(0, 160);
-    if (typeof e.name === "string") return e.name;
+    const e = err as { code?: unknown; name?: unknown };
+    if (typeof e.code === "string" && SAFE_ERROR_IDENTITY.test(e.code)) return e.code;
+    if (typeof e.code === "number" && Number.isFinite(e.code)) return String(e.code);
+    if (typeof e.name === "string" && SAFE_ERROR_IDENTITY.test(e.name)) return e.name;
+    return "unidentified error";
   }
   return "unknown error";
 }
@@ -67,10 +79,18 @@ function describeError(err: unknown): string {
  * then fails at the first capture.
  */
 export async function storageProbe(dir: string): Promise<{ ok: boolean; detail: string }> {
-  const probe = join(dir, `.cocurrent-write-probe-${String(process.pid)}`);
+  // UNIQUE PER INVOCATION. A pid-only name made every concurrent probe after the
+  // first fail with EEXIST against a perfectly writable directory, and made the
+  // path collide with anything already sitting there.
+  const probe = join(dir, `.cocurrent-write-probe-${String(process.pid)}-${randomUUID()}`);
   let handle;
+  // Only an artifact THIS call created may be removed. The previous `finally`
+  // unlinked the path even when open() had failed, so a probe deleted a
+  // pre-existing file it never created.
+  let created = false;
   try {
     handle = await open(probe, "wx");
+    created = true;
     await handle.write("probe");
   } catch (err) {
     const code = describeError(err);
@@ -80,7 +100,7 @@ export async function storageProbe(dir: string): Promise<{ ok: boolean; detail: 
     };
   } finally {
     await handle?.close().catch(() => undefined);
-    await unlink(probe).catch(() => undefined);
+    if (created) await unlink(probe).catch(() => undefined);
   }
   return { ok: true, detail: "present and writable (verified by write)" };
 }
@@ -105,8 +125,10 @@ export class ServiceScheduler {
   private jobAbort = new AbortController();
   /** Set when a cycle is requested while one is already running. */
   private requested = false;
-  /** The source position of the attempt currently executing, or null. */
+  /** The DISPATCHED position of the attempt currently executing, or null. */
   private inFlight: { attemptId: string; sequences: Record<string, number> } | null = null;
+  /** Highest sequence admitted per session, including while nothing is in flight. */
+  private admitted: Record<string, number> = {};
 
   constructor(options: ServiceSchedulerOptions) {
     this.o = options;
@@ -151,18 +173,76 @@ export class ServiceScheduler {
    * cancelling there would abort the very work the save was meant to trigger.
    */
   supersede(sessionId: string, sequence: number): boolean {
-    if (this.inFlight === null) return false;
+    // RECORD FIRST, unconditionally. A save can be admitted while preparation is
+    // still awaiting, when there is no in-flight job to compare against yet.
+    // Dropping it there let a job that was already superseded before it started
+    // run to completion with a live signal.
+    const seen = this.admitted[sessionId];
+    if (seen === undefined || sequence > seen) this.admitted[sessionId] = sequence;
+    return this.supersedeCheck();
+  }
+
+  /**
+   * Abort the in-flight attempt if any admitted sequence is ahead of the
+   * position THAT ATTEMPT was dispatched against.
+   *
+   * Compared against the immutable participant positions of the persisted job,
+   * never against whatever source happens to be latest now.
+   */
+  private supersedeCheck(): boolean {
+    const flight = this.inFlight;
+    if (flight === null) return false;
     if (this.jobAbort.signal.aborted) return false;
-    const running = this.inFlight.sequences[sessionId];
-    if (running === undefined || !(sequence > running)) return false;
-    this.emit("superseded", {
-      sessionId,
-      admittedSequence: sequence,
-      runningSequence: running,
-      attemptId: this.inFlight.attemptId,
-    });
-    this.jobAbort.abort();
-    return true;
+    for (const [sessionId, sequence] of Object.entries(this.admitted)) {
+      const running = flight.sequences[sessionId];
+      // A session the running job does not cover supersedes nothing: an
+      // admission that merely completes the participant set must not cancel the
+      // very work it was meant to trigger.
+      if (running === undefined || !(sequence > running)) continue;
+      this.emit("superseded", {
+        sessionId,
+        admittedSequence: sequence,
+        runningSequence: running,
+        attemptId: flight.attemptId,
+      });
+      this.jobAbort.abort();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * True once the lifecycle has ended, so a late result may not overwrite it.
+   *
+   * `ownership_lost`, `draining` and `stopped` are terminal. A success or an
+   * exception that lands after one of them must not report a healthy state.
+   */
+  private terminal(): boolean {
+    return this.state === "ownership_lost" || this.state === "draining" || this.state === "stopped";
+  }
+
+  /**
+   * Re-check lifecycle and ownership after an await. Returns true when the
+   * caller must stop immediately without touching state further.
+   */
+  private lifecycleEnded(): boolean {
+    if (this.terminal()) return true;
+    if (this.stopping) {
+      this.state = "draining";
+      return true;
+    }
+    if (!this.o.ownership.held()) {
+      this.state = "ownership_lost";
+      this.lastProblems = [
+        {
+          code: "OWNERSHIP_LOST",
+          detail: "ownership ended while a cycle was in flight; this process must not keep working",
+        },
+      ];
+      this.emit("ownership", { state: this.state, reason: this.lastProblems[0]?.detail });
+      return true;
+    }
+    return false;
   }
 
   currentState(): { state: ServiceState; problems: readonly BoundaryProblem[] } {
@@ -190,6 +270,7 @@ export class ServiceScheduler {
     this.chain = this.chain
       .then(() => this.drain(reason))
       .catch((err: unknown) => {
+        if (this.terminal()) return;
         this.state = "degraded";
         this.lastProblems = [{ code: "SCHEDULER_EXCEPTION", detail: describeError(err) }];
         this.emit("degraded", { problems: ["SCHEDULER_EXCEPTION"], detail: describeError(err) });
@@ -215,13 +296,9 @@ export class ServiceScheduler {
     const sleep = this.o.sleep ?? defaultSleep;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      if (this.stopping) return;
-      // Ownership is re-checked every cycle. A process that lost the lock must
-      // not schedule, however healthy it looks locally.
-      if (!this.o.ownership.held()) {
-        this.state = "ownership_lost";
-        return;
-      }
+      // Ownership and lifecycle are re-checked every cycle. A process that lost
+      // the lock must not schedule, however healthy it looks locally.
+      if (this.lifecycleEnded()) return;
 
       this.state = "scheduling";
       this.emit("scheduling", { reason, attempt });
@@ -234,18 +311,31 @@ export class ServiceScheduler {
       let executed;
       try {
         prepared = await this.o.runtime.prepareCurrent();
+        // Preparation is an await. Ownership may have ended inside it, and a
+        // process that no longer owns the project must not start a runner.
+        if (this.lifecycleEnded()) return;
         if (prepared.ok) {
-          // Record what THIS job is running against, so supersession can tell a
-          // genuinely newer save from one that merely completes the set.
-          const position = await this.o.runtime.sourcePosition();
-          this.inFlight = { attemptId: prepared.attemptId, sequences: { ...position.sequences } };
+          // What THIS job is running against comes from the job that was
+          // persisted, so supersession compares against the attempt actually
+          // dispatched rather than against whatever source is latest now.
+          this.inFlight = {
+            attemptId: prepared.attemptId,
+            sequences: { ...prepared.position.sequences },
+          };
+          // A save admitted while preparation was awaiting is already recorded;
+          // apply it now, before this job starts, rather than losing it.
+          this.supersedeCheck();
           try {
             executed = await this.o.runtime.runCurrent();
           } finally {
             this.inFlight = null;
           }
+          if (this.lifecycleEnded()) return;
         }
       } catch (err) {
+        // An exception raised because the lifecycle ended must not be reported
+        // as a transient scheduler failure over the terminal state.
+        if (this.lifecycleEnded()) return;
         // A THROWN transient failure is retried on the same bounded budget as a
         // returned one, and ends visibly degraded rather than silently idle.
         this.lastProblems = [{ code: "SCHEDULER_EXCEPTION", detail: describeError(err) }];
@@ -255,6 +345,7 @@ export class ServiceScheduler {
           const wait = Math.min(cap, base * 2 ** (attempt - 1));
           this.emit("retrying", { attempt, waitMs: wait, problems: ["SCHEDULER_EXCEPTION"] });
           await sleep(wait);
+          if (this.lifecycleEnded()) return;
           continue;
         }
         this.state = "degraded";
@@ -300,6 +391,7 @@ export class ServiceScheduler {
         const wait = Math.min(cap, base * 2 ** (attempt - 1));
         this.emit("retrying", { attempt, waitMs: wait, problems: codes });
         await sleep(wait);
+        if (this.lifecycleEnded()) return;
         continue;
       }
 

@@ -40,11 +40,43 @@ if (config.host !== '127.0.0.1') fail('HOST_NOT_LOOPBACK', 'only literal 127.0.0
 const port = Number(config.port);
 if (!Number.isSafeInteger(port) || port < 1 || port > 65535) fail('BAD_PORT', 'port must be 1..65535');
 
+// STRUCTURE FIRST. Everything below iterates bindings and reads nested
+// properties; `bindings: null` used to throw a TypeError before its own named
+// validation could refuse it, so the operator got a stack trace instead of a
+// diagnosis.
+const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
+if (!Array.isArray(config.bindings) || config.bindings.length !== 2) {
+  fail('BINDINGS_INVALID', 'exactly two session/task bindings are required');
+}
+for (const binding of config.bindings) {
+  if (!isObject(binding) || typeof binding.sessionId !== 'string' || typeof binding.taskId !== 'string') {
+    fail('BINDINGS_INVALID', 'every binding must name a string sessionId and taskId');
+  }
+}
+if (new Set(config.bindings.map(b => b.sessionId)).size !== 2 ||
+    new Set(config.bindings.map(b => b.taskId)).size !== 2) {
+  fail('BINDINGS_INVALID', 'the two bindings must be distinct in both session and task');
+}
+
 const graph = await readJson(config.graphFile);
 const sourceManifest = await readJson(config.sourceManifestFile);
 const profile = await readJson(config.profileFile);
 const approval = await readJson(config.approvalFile);
 const trustedInventory = await readJson(join(root, 'trusted-inventory.json'));
+
+if (!isObject(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) {
+  fail('GRAPH_INVALID', 'the approved graph must carry node and edge arrays');
+}
+if (!isObject(sourceManifest) || !Array.isArray(sourceManifest.entries)) {
+  fail('SOURCE_MANIFEST_INVALID', 'the source manifest must carry an entries array');
+}
+if (!isObject(profile) || !isObject(profile.limits)) {
+  fail('PROFILE_INVALID', 'the check profile must carry a limits object');
+}
+if (!isObject(approval)) fail('APPROVAL_INVALID', 'the approval must be an object');
+if (!isObject(trustedInventory) || !Array.isArray(trustedInventory.files)) {
+  fail('TRUSTED_INVENTORY_INVALID', 'the trusted inventory must carry a files array');
+}
 
 let bootstrapDetail = 'explicit lead approval matches the prepared graph and profile';
 let bootstrapOk = true;
@@ -105,26 +137,69 @@ if (bootstrapOk) {
     }
   }
 
-  // Pinned image identity and platform. The job pins a digest; imageRef must
-  // carry the SAME digest, and the host platform must be the pinned one.
+  // Pinned image identity and platform, enforced with the CONFIGURED RUNNER'S
+  // OWN policy rather than a private copy of it. A launcher that invents its own
+  // weaker rules accepts inputs the runner will later refuse.
   const pinned = String(profile.runnerImageDigest ?? '');
-  const refDigest = String(config.imageRef ?? '').split('@')[1] ?? '';
+  const approvedPlatform = String(profile.limits?.platform ?? '');
   if (!/^sha256:[0-9a-f]{64}$/.test(pinned)) problems.push('profile carries no resolved runner image digest');
-  else if (refDigest !== pinned) problems.push('imageRef does not carry the profile\'s pinned image digest');
-  if (config.platform !== undefined) {
-    const hostPlatform = `${process.platform === 'darwin' ? 'linux' : process.platform}/${process.arch === 'arm64' ? 'arm64' : 'amd64'}`;
-    if (config.platform !== hostPlatform) problems.push(`pinned platform ${config.platform} does not match this host (${hostPlatform})`);
+
+  // EXACT grammar, the runner's: <name>@<digest>, exactly one '@'. Reading
+  // split('@')[1] accepted `node@<pinned digest>@unexpected`, because the extra
+  // segment simply moved to index 2 and was never looked at.
+  const refParts = String(config.imageRef ?? '').split('@');
+  if (refParts.length !== 2 || refParts[1] !== pinned) {
+    problems.push(`imageRef must be exactly <name>@${pinned || '<pinned digest>'}`);
+  }
+
+  // The approved platform is the profile's. A config that names a different one
+  // is a disagreement about what was approved, not a preference.
+  if (config.platform !== undefined && config.platform !== approvedPlatform) {
+    problems.push(`config platform ${config.platform} disagrees with the approved profile platform ${approvedPlatform}`);
+  }
+
+  const runnerSpec = config.capabilities?.runDemoCandidate;
+  if (runnerSpec) {
+    // The runner needs a baseline to resolve; requiring it only when it happens
+    // to be configured meant a missing one silently skipped baseline checking.
+    if (!config.baselineRepository) {
+      problems.push('the configured runner requires baselineRepository to resolve the pinned baseline commit');
+    }
+    let runner = null;
+    try {
+      runner = await import(runnerSpec.module.startsWith('.') ? resolve(root, runnerSpec.module) : runnerSpec.module);
+    } catch {
+      problems.push('the configured runner module could not be loaded, so its platform policy cannot be enforced');
+    }
+    if (runner?.DEMO_NODE_IMAGES) {
+      if (!Object.hasOwn(runner.DEMO_NODE_IMAGES, approvedPlatform)) {
+        problems.push(`approved platform ${approvedPlatform || '(absent)'} is not supported by the configured runner`);
+      } else if (runner.DEMO_NODE_IMAGES[approvedPlatform] !== pinned) {
+        problems.push(`approved digest is not the runner's image for ${approvedPlatform}`);
+      }
+    }
+    if (typeof runner?.demoRuntimeViolation === 'function') {
+      // Actual daemon and image metadata. process.arch describes THIS Node
+      // process, not the Docker daemon that will run the candidate.
+      const { execFileSync } = await import('node:child_process');
+      const dockerOut = argv => {
+        try { return execFileSync('docker', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
+        catch { return null; }
+      };
+      const daemon = dockerOut(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
+      const image = dockerOut(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', String(config.imageRef ?? '')]);
+      if (daemon === null || image === null) {
+        problems.push('Docker daemon or pinned image metadata is unavailable, so the approved platform cannot be verified');
+      } else {
+        const violation = runner.demoRuntimeViolation(approvedPlatform, daemon, image);
+        if (violation) problems.push(violation);
+      }
+    }
   }
 
   if (problems.length > 0) reject(problems.join('; '));
 }
 if (!bootstrapOk) fail('BOOTSTRAP_INVALID', bootstrapDetail);
-
-if (!Array.isArray(config.bindings) || config.bindings.length !== 2 ||
-    new Set(config.bindings.map(b => b.sessionId)).size !== 2 ||
-    new Set(config.bindings.map(b => b.taskId)).size !== 2) {
-  fail('BINDINGS_INVALID', 'exactly two distinct session/task bindings are required');
-}
 
 const approvedRef = { projectId: config.projectId, specRevision: approval.specRevision, graphHash: config.graphHash };
 const approvedGraph = { projectId: graph.projectId, specRevision: approval.specRevision, nodes: graph.nodes, edges: graph.edges };

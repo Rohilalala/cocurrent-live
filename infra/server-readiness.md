@@ -190,6 +190,50 @@ this directly (`svc-c.log`: `state":"ownership_lost"` at `.871`, then `capture_a
 and re-checks `ownership.held()` once startup completes, because an event nobody was listening for
 is not evidence of anything. Lifecycle case 10 covers exactly this window.
 
+## 4d. Corrections from coordinator review of REPORT-03 (2026-09-07)
+
+Five acceptance gaps, each reproduced by the coordinator against `f7489f7` before being fixed.
+
+**Storage probing is per-invocation.** The probe file was named from `process.pid` alone, so 20
+concurrent probes on a healthy directory produced 1 pass and 19 `EEXIST` failures — a readiness
+check reporting a writable directory as unwritable. Worse, `finally` unlinked that path even when
+`open(wx)` had failed, so a probe **deleted a pre-existing file it never created**. The name now
+carries a per-call UUID and the artifact is removed only when this call demonstrably created it.
+
+**Supersession tracks the dispatched job.** Tracking called `sourcePosition()`, which independently
+reads the *latest* source, so a save admitted between preparing and tracking was recorded against
+the older attempt and `supersede()` then refused to cancel it. Tracking now uses the participant
+positions of the job that was actually persisted (`prepareCurrent` returns them). An admission that
+arrives while preparation is still awaiting is recorded and applied the moment the job starts,
+rather than dropped because nothing was in flight yet.
+
+**Lifecycle state survives awaits.** Ownership lost inside `prepareCurrent` still produced one
+`runCurrent` call and then reported `idle` with problems cleared. Ownership and lifecycle are now
+re-checked after every await, and `ownership_lost` / `draining` / `stopped` are terminal: a late
+success or a late exception cannot overwrite them with a healthy state. This is a *scheduler*
+guarantee; process-level fail-closed remains the real-process exit-3 lifecycle cases.
+
+**Bootstrap validates what the runner actually requires.** Structure is checked before anything
+iterates (`bindings: null` threw a `TypeError` ahead of its own named refusal). The image reference
+must satisfy the runner's exact `<name>@<digest>` grammar — reading `split('@')[1]` accepted
+`node@<pinned digest>@unexpected`. A configured runner now requires `baselineRepository`. Platform
+agreement is decided by the runner's own `demoRuntimeViolation` against real `docker info` and
+`docker image inspect` metadata; `process.arch` describes this Node process, not the daemon that
+will run the candidate.
+
+**Diagnostics carry no raw error text.** `describeError` fell back to `Error.message`, and a
+synthetic private marker appeared verbatim in `currentState().problems`. Only an
+identifier-shaped `code` or `name` is now accepted, so a message-shaped value cannot pass through.
+`SCHEDULER_EXCEPTION`, bounded retry and degraded visibility are unchanged.
+
+Run the probes with:
+
+```
+node demo/service/bootstrap.mjs                              # refusal identity, real launcher
+node demo/service/lifecycle.mjs <private-db-url-file>        # real processes, signals, Docker
+node demo/service/integration.mjs <private-db-url-file>      # six-check service integration
+```
+
 ## 4a. Service readiness (the pilot service)
 
 `GET /readyz` on the pilot service checks database, migrations, bootstrap identity, worker

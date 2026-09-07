@@ -196,7 +196,13 @@ function throwingRuntime(failTimes: number, error = new Error("connection termin
       prepareCurrent: async () => {
         calls += 1;
         if (calls <= failTimes) throw error;
-        return { ok: true, attemptId: "att.x", ordinal: 1, replayed: false };
+        return {
+          ok: true,
+          attemptId: "att.x",
+          ordinal: 1,
+          replayed: false,
+          position: { specRevision: 1, sequences: {} },
+        };
       },
       sourcePosition: async () => ({ specRevision: 1, sequences: {} }),
       runCurrent: async () => ({ ok: true, attemptId: "att.x", status: "passed" }),
@@ -253,7 +259,13 @@ describe("scheduler exceptions are bounded and visible", () => {
       runtime: {
         prepareCurrent: async () => {
           prepares += 1;
-          return { ok: true, attemptId: "att.same", ordinal: 1, replayed: true };
+          return {
+            ok: true,
+            attemptId: "att.same",
+            ordinal: 1,
+            replayed: true,
+            position: { specRevision: 1, sequences: {} },
+          };
         },
         sourcePosition: async () => ({ specRevision: 1, sequences: {} }),
         runCurrent: async () => ({ ok: true, attemptId: "att.same", status: "passed" }),
@@ -275,7 +287,13 @@ describe("scheduler exceptions are bounded and visible", () => {
 
 function slowRuntime(signalSink: { signal?: AbortSignal }) {
   return {
-    prepareCurrent: async () => ({ ok: true, attemptId: "att.slow", ordinal: 1, replayed: false }),
+    prepareCurrent: async () => ({
+      ok: true,
+      attemptId: "att.slow",
+      ordinal: 1,
+      replayed: false,
+      position: { specRevision: 1, sequences: {} },
+    }),
     runCurrent: async () => {
       signalSink.signal = undefined;
       return { ok: true, attemptId: "att.slow", status: "passed" };
@@ -288,7 +306,13 @@ describe("per-attempt supersession cancellation", () => {
     const seen: AbortSignal[] = [];
     const s = new ServiceScheduler({
       runtime: {
-        prepareCurrent: async () => ({ ok: true, attemptId: "att.n", ordinal: 1, replayed: false }),
+        prepareCurrent: async () => ({
+          ok: true,
+          attemptId: "att.n",
+          ordinal: 1,
+          replayed: false,
+          position: { specRevision: 1, sequences: {} },
+        }),
         sourcePosition: async () => ({ specRevision: 1, sequences: {} }),
         runCurrent: async () => {
           seen.push(s.currentJobSignal());
@@ -327,8 +351,13 @@ describe("per-attempt supersession cancellation", () => {
     const held = gate.promise;
     const s = new ServiceScheduler({
       runtime: {
-        prepareCurrent: async () => ({ ok: true, attemptId: "att.f", ordinal: 1, replayed: false }),
-        sourcePosition: async () => ({ specRevision: 1, sequences: { "s.a": 3, "s.b": 3 } }),
+        prepareCurrent: async () => ({
+          ok: true,
+          attemptId: "att.f",
+          ordinal: 1,
+          replayed: false,
+          position: { specRevision: 1, sequences: { "s.a": 3, "s.b": 3 } },
+        }),
         runCurrent: async () => {
           await held;
           return { ok: true, attemptId: "att.f", status: "passed" };
