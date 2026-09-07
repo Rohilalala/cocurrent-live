@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Logo, ModeSwitch } from './ui';
 import { Menu, Close } from './Icons';
 
-export default function Nav({ theme, onToggleTheme, onOpenAuth, active, goTo }) {
+export default function Nav({ theme, onToggleTheme, active, goTo }) {
   const [open, setOpen] = useState(false);
   const nav = (e, id) => { e.preventDefault(); setOpen(false); goTo(id); };
   return (
@@ -10,7 +10,6 @@ export default function Nav({ theme, onToggleTheme, onOpenAuth, active, goTo }) 
       <Logo onClick={e => nav(e, 'home')} />
       <div className={`nav__right ${open ? 'is-open glass' : ''}`}>
         <a className={`nav__item ${active === 'home' ? 'nav__item--active' : ''}`} href="#home" onClick={e => nav(e, 'home')}>Home</a>
-        <button className="nav__item" type="button" onClick={() => { setOpen(false); onOpenAuth('login'); }}>Login / Sign Up</button>
         <a className={`nav__item ${active === 'contact' ? 'nav__item--active' : ''}`} href="#contact" onClick={e => nav(e, 'contact')}>Contact Us</a>
         <span className="nav__divider" />
         <ModeSwitch theme={theme} onToggle={onToggleTheme} />

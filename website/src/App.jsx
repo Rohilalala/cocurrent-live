@@ -56,7 +56,7 @@ export default function App() {
 
   return (
     <>
-      <Nav theme={theme} onToggleTheme={toggleTheme} onOpenAuth={setAuth} active={active} goTo={goTo} />
+      <Nav theme={theme} onToggleTheme={toggleTheme} active={active} goTo={goTo} />
       <nav className="dots" aria-label="Pages">
         {PAGES.map(p => (
           <button key={p.id} type="button" className={`dots__dot ${active === p.id ? 'is-active' : ''}`} title={p.label} aria-label={p.label} aria-current={active === p.id ? 'page' : undefined} onClick={() => goTo(p.id)} />
