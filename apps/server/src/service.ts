@@ -1,3 +1,5 @@
+import { open, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import type { Pool } from "pg";
 import type { BoundaryProblem } from "@cocurrent/contracts";
 import type { DemoRuntime } from "./demo-runtime.js";
@@ -46,6 +48,43 @@ export type ServiceState =
   | "draining"
   | "stopped";
 
+/** Error identity without leaking a connection string or credentials. */
+function describeError(err: unknown): string {
+  if (typeof err === "object" && err !== null) {
+    const e = err as { code?: unknown; name?: unknown; message?: unknown };
+    if (typeof e.code === "string") return e.code;
+    if (typeof e.message === "string") return e.message.slice(0, 160);
+    if (typeof e.name === "string") return e.name;
+  }
+  return "unknown error";
+}
+
+/**
+ * Storage readiness proven by WRITING, not by existence.
+ *
+ * `existsSync` was previously reported as "present and writable", which is a
+ * claim the check never made. A read-only or full directory exists happily and
+ * then fails at the first capture.
+ */
+export async function storageProbe(dir: string): Promise<{ ok: boolean; detail: string }> {
+  const probe = join(dir, `.cocurrent-write-probe-${String(process.pid)}`);
+  let handle;
+  try {
+    handle = await open(probe, "wx");
+    await handle.write("probe");
+  } catch (err) {
+    const code = describeError(err);
+    return {
+      ok: false,
+      detail: code === "ENOENT" ? "directory is absent" : `not writable: ${code}`,
+    };
+  } finally {
+    await handle?.close().catch(() => undefined);
+    await unlink(probe).catch(() => undefined);
+  }
+  return { ok: true, detail: "present and writable (verified by write)" };
+}
+
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -56,9 +95,18 @@ export class ServiceScheduler {
   private consecutiveFailures = 0;
   private chain: Promise<void> = Promise.resolve();
   private stopping = false;
+  /** Lifecycle: ownership loss and shutdown. Never reset. */
   private readonly abort = new AbortController();
+  /**
+   * Per-job cancellation. Superseding aborts ONLY this, so a newer save can
+   * cancel the in-flight attempt without stopping the service. A fresh
+   * controller is minted for every job: an aborted one is never reused.
+   */
+  private jobAbort = new AbortController();
   /** Set when a cycle is requested while one is already running. */
   private requested = false;
+  /** The source position of the attempt currently executing, or null. */
+  private inFlight: { attemptId: string; sequences: Record<string, number> } | null = null;
 
   constructor(options: ServiceSchedulerOptions) {
     this.o = options;
@@ -73,14 +121,48 @@ export class ServiceScheduler {
       ];
       this.stopping = true;
       // Abort bounded in-flight execution rather than letting a zombie finish.
+      // Ownership loss cancels BOTH the lifecycle and the current job.
       this.abort.abort();
+      this.jobAbort.abort();
       this.emit("ownership", { state: this.state, reason: this.lastProblems[0]?.detail });
     });
   }
 
-  /** Passed to runners so aborting ownership aborts bounded execution. */
+  /** Lifecycle signal: aborted by ownership loss or shutdown. */
   get signal(): AbortSignal {
     return this.abort.signal;
+  }
+
+  /**
+   * The signal for the CURRENT job. Read at call time by the launcher's runner
+   * wrapper, so each attempt receives its own cancellation scope.
+   */
+  currentJobSignal(): AbortSignal {
+    return this.jobAbort.signal;
+  }
+
+  /**
+   * Newer valid source has been persisted for one session.
+   *
+   * Aborts the in-flight attempt ONLY when that attempt is actually superseded,
+   * i.e. the admitted sequence is ahead of the sequence the running job was
+   * dispatched against. An admission that merely completes the participant set,
+   * or that repeats a sequence the job already covers, cancels nothing —
+   * cancelling there would abort the very work the save was meant to trigger.
+   */
+  supersede(sessionId: string, sequence: number): boolean {
+    if (this.inFlight === null) return false;
+    if (this.jobAbort.signal.aborted) return false;
+    const running = this.inFlight.sequences[sessionId];
+    if (running === undefined || !(sequence > running)) return false;
+    this.emit("superseded", {
+      sessionId,
+      admittedSequence: sequence,
+      runningSequence: running,
+      attemptId: this.inFlight.attemptId,
+    });
+    this.jobAbort.abort();
+    return true;
   }
 
   currentState(): { state: ServiceState; problems: readonly BoundaryProblem[] } {
@@ -101,7 +183,17 @@ export class ServiceScheduler {
   request(reason: string): void {
     if (this.stopping) return;
     this.requested = true;
-    this.chain = this.chain.then(() => this.drain(reason)).catch(() => undefined);
+    // An exception must NOT vanish here. The old `.catch(() => undefined)`
+    // discarded a thrown database or runtime error, so it bypassed retry and
+    // left the state looking idle. drain() now owns bounded handling and this
+    // catch only records what escaped it.
+    this.chain = this.chain
+      .then(() => this.drain(reason))
+      .catch((err: unknown) => {
+        this.state = "degraded";
+        this.lastProblems = [{ code: "SCHEDULER_EXCEPTION", detail: describeError(err) }];
+        this.emit("degraded", { problems: ["SCHEDULER_EXCEPTION"], detail: describeError(err) });
+      });
   }
 
   /** Await whatever is currently scheduled. Test/shutdown helper. */
@@ -134,7 +226,45 @@ export class ServiceScheduler {
       this.state = "scheduling";
       this.emit("scheduling", { reason, attempt });
 
-      const prepared = await this.o.runtime.prepareCurrent();
+      // Every job gets a FRESH cancellation scope. Reusing an aborted
+      // controller would make the next attempt start already cancelled.
+      if (this.jobAbort.signal.aborted) this.jobAbort = new AbortController();
+
+      let prepared;
+      let executed;
+      try {
+        prepared = await this.o.runtime.prepareCurrent();
+        if (prepared.ok) {
+          // Record what THIS job is running against, so supersession can tell a
+          // genuinely newer save from one that merely completes the set.
+          const position = await this.o.runtime.sourcePosition();
+          this.inFlight = { attemptId: prepared.attemptId, sequences: { ...position.sequences } };
+          try {
+            executed = await this.o.runtime.runCurrent();
+          } finally {
+            this.inFlight = null;
+          }
+        }
+      } catch (err) {
+        // A THROWN transient failure is retried on the same bounded budget as a
+        // returned one, and ends visibly degraded rather than silently idle.
+        this.lastProblems = [{ code: "SCHEDULER_EXCEPTION", detail: describeError(err) }];
+        this.consecutiveFailures += 1;
+        if (attempt < maxAttempts) {
+          this.state = "retrying";
+          const wait = Math.min(cap, base * 2 ** (attempt - 1));
+          this.emit("retrying", { attempt, waitMs: wait, problems: ["SCHEDULER_EXCEPTION"] });
+          await sleep(wait);
+          continue;
+        }
+        this.state = "degraded";
+        this.emit("degraded", {
+          problems: ["SCHEDULER_EXCEPTION"],
+          consecutiveFailures: this.consecutiveFailures,
+        });
+        return;
+      }
+
       if (!prepared.ok) {
         // Not an error: usually "no complete participant set yet".
         this.state = "idle";
@@ -143,7 +273,7 @@ export class ServiceScheduler {
         return;
       }
 
-      const executed = await this.o.runtime.runCurrent();
+      if (executed === undefined) return;
       if (executed.ok) {
         this.consecutiveFailures = 0;
         this.lastProblems = [];
@@ -188,7 +318,10 @@ export class ServiceScheduler {
     this.stopping = true;
     this.state = "draining";
     this.emit("draining", { abortInFlight: opts.abortInFlight === true });
-    if (opts.abortInFlight === true) this.abort.abort();
+    if (opts.abortInFlight === true) {
+      this.abort.abort();
+      this.jobAbort.abort();
+    }
     // Wait for the scheduling chain to unwind rather than cutting it mid-write.
     await this.chain.catch(() => undefined);
     await this.o.ownership.release();
@@ -212,8 +345,11 @@ export interface ReadinessInputs {
    */
   readonly capabilities: Readonly<Record<string, boolean>>;
   readonly requiredCapabilities: readonly string[];
-  /** Directory the launcher stages captured blobs into. */
-  readonly blobRootExists: () => boolean;
+  /**
+   * Actual writability of the capture/blob root. Existence is not proof; the
+   * launcher supplies a probe that writes and removes a file.
+   */
+  readonly storageOk: () => Promise<{ ok: boolean; detail: string }>;
   readonly migrationsOk: () => Promise<{ ok: boolean; detail: string }>;
   readonly bootstrapOk: { ok: boolean; detail: string };
 }
@@ -262,29 +398,29 @@ export async function serviceReadiness(inputs: ReadinessInputs): Promise<DemoRea
       : "ownership is not held; this process must not schedule work",
   });
 
-  // Capabilities. Absent ones are named; nothing is substituted.
-  const absent = Object.entries(inputs.capabilities)
-    .filter(([, present]) => !present)
+  // Capabilities. Required keys are ENUMERATED, so a key the launcher never
+  // reported counts as missing. The old calculation iterated only the entries
+  // present in the map, which let an omitted required capability look wired.
+  const missing = inputs.requiredCapabilities.filter((name) => inputs.capabilities[name] !== true);
+  const optionalAbsent = Object.entries(inputs.capabilities)
+    .filter(([name, present]) => present !== true && !inputs.requiredCapabilities.includes(name))
     .map(([name]) => name);
-  const missing = absent.filter((name) => inputs.requiredCapabilities.includes(name));
-  const optionalAbsent = absent.filter((name) => !inputs.requiredCapabilities.includes(name));
   checks.push({
     name: "capabilities",
     ok: missing.length === 0,
+    // Report only what was CHECKED. There is no list of optional capabilities to
+    // enumerate, so "all capabilities wired" would over-claim: an optional key
+    // the launcher never mentioned was never examined.
     detail:
       missing.length === 0
         ? optionalAbsent.length === 0
-          ? "all capabilities wired"
-          : `required wired; optional absent: ${optionalAbsent.join(", ")}`
+          ? `required capabilities verified: ${inputs.requiredCapabilities.join(", ")}`
+          : `required verified; optional reported absent: ${optionalAbsent.join(", ")}`
         : `required missing: ${missing.join(", ")}`,
   });
 
-  const blobs = inputs.blobRootExists();
-  checks.push({
-    name: "source_blob_storage",
-    ok: blobs,
-    detail: blobs ? "capture/blob root present and writable" : "capture/blob root is absent",
-  });
+  const storage = await inputs.storageOk();
+  checks.push({ name: "source_blob_storage", ok: storage.ok, detail: storage.detail });
 
   // Sessions bound is a FACT to report, not a readiness gate: the service is
   // ready to accept a context request before either agent has captured.
@@ -307,22 +443,37 @@ export async function serviceReadiness(inputs: ReadinessInputs): Promise<DemoRea
   });
 
   const scheduler = inputs.scheduler.currentState();
+  const unhealthy = ["ownership_lost", "degraded", "draining", "stopped"];
   checks.push({
     name: "scheduler",
-    ok: scheduler.state !== "ownership_lost" && scheduler.state !== "degraded",
+    ok: !unhealthy.includes(scheduler.state),
     detail:
       scheduler.problems.length === 0
         ? `state ${scheduler.state}`
         : `state ${scheduler.state}: ${scheduler.problems.map((p) => p.code).join(", ")}`,
   });
 
-  const hard = ["database", "migrations", "bootstrap", "worker_ownership", "source_blob_storage"];
+  // Every required fact gates the answer, including the scheduler. Previously
+  // the scheduler check could read false while the state stayed "ready",
+  // because only the hard-fact list was consulted.
+  const hard = [
+    "database",
+    "migrations",
+    "bootstrap",
+    "worker_ownership",
+    "source_blob_storage",
+    "scheduler",
+  ];
   const hardOk = checks.filter((c) => hard.includes(c.name)).every((c) => c.ok);
   const capabilitiesOk = missing.length === 0;
 
-  // setup_required is DISTINCT: the service is correctly configured and owns the
-  // project, but a capability the workflow needs is not wired, so it cannot
-  // verify anything yet. That is not "ready" for this workflow.
+  // setup_required is DISTINCT: the service is correctly configured, owns the
+  // project and is operationally sound, but a capability the workflow needs is
+  // not wired, so it cannot verify anything yet. Not "ready" for this workflow.
+  //
+  // This says nothing about context: an unconfigured check profile leaves
+  // canStart and the context hashes exactly as the shared policy computes them
+  // (R13). Readiness never rewrites them to hide its own gaps.
   const state = !hardOk ? "not_ready" : capabilitiesOk ? "ready" : "setup_required";
   return { ready: state === "ready", state, checks };
 }

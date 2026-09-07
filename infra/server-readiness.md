@@ -27,6 +27,33 @@ runner answers and before the result commits; that attempt is simply re-run. `re
 a contradictory second answer for the same attempt, so a duplicate run cannot rewrite a stored one.
 **Exactly-once physical execution is NOT claimed.**
 
+**Exact runnable commands** (Node 24.20.0, pnpm 10.11.0, private `node_modules` in the worktree):
+
+```
+pnpm install --frozen-lockfile
+pnpm build
+node demo/service/start.mjs --config <prepared-config.json>      # the service
+
+# committed checks
+pnpm --filter @cocurrent/server test                              # offline
+COCURRENT_TEST_DATABASE_URL=<new empty db> \
+  pnpm --filter @cocurrent/server test:integration                # DROPs schema
+node demo/service/integration.mjs <private-db-url-file>           # real container path
+node demo/service/lifecycle.mjs  <private-db-url-file>            # ownership/crash lifecycle
+```
+
+Both `.mjs` probes create a fresh synthetic project per run and require a **newly created,
+explicitly verified** database. Never point them at preserved demo or runtime data.
+
+**Startup preflight.** Before readiness is reported the launcher validates, and refuses on failure:
+binding/project/epoch/spec-revision coherence; a 40-character `baseCommit` that the baseline
+repository actually resolves; every source-manifest entry's bytes; the trusted inventory hashing to
+`profile.fixtureDigest` and each trusted file matching; a pinned `sha256:` image digest that
+`imageRef` carries; the configured platform matching this host; and a writable capture root. It
+also **reads the project row back** and refuses `PROJECT_IDENTITY_MISMATCH` or
+`INCOMPATIBLE_HISTORY` rather than relying on `ON CONFLICT DO NOTHING`. No candidate code runs
+during preflight and no approval is manufactured.
+
 **Supervised-process contract** (no installer, no login service, nothing global installed):
 
 - Run `pnpm --filter @cocurrent/server migrate` to completion FIRST; the service does apply
@@ -134,6 +161,35 @@ Evidence: seven crash cases under real `SIGKILL` (section 3 of the report), all 
   failures with bounded backoff, and holds a project-scoped ownership lock. `index.js` on its own
   still has none of that.
 
+## 4b. Restart resumes watching, not only pending work (2026-09-07)
+
+A restart that resumes only *persisted pending work* is not restart recovery. Capture normally
+starts through an eligible context activation, so a replacement process that never received one
+came up healthy, owned the project, served `/readyz` as `ready` — and silently stopped noticing
+saved edits. The lifecycle probe reproduced exactly that: after two service replacements, later
+real edits produced no snapshot rows at all.
+
+`demo/service/start.mjs` now also resumes capture at startup for every bound session that already
+has at least one admitted snapshot. An admitted snapshot is proof the session was activated
+before, so resuming manufactures no approval that did not already exist; a session that was never
+activated still waits for a real context activation.
+
+Limitation: edits saved while no service is running are not captured. Capture is a live watcher,
+not a scan of the worktree on boot, so the window between processes is lost by design.
+
+## 4c. Fail-closed must be armed at acquisition, not after startup (2026-09-07)
+
+Ownership loss was handled by a listener registered at the END of startup. Startup is a long
+window — migrate, bootstrap preflight, HTTP bind, capture resume — and a loss inside it was
+emitted to an emitter with no listener: nothing exited, and the process carried on binding,
+activating capture and scheduling work **without owning the project**. The lifecycle probe caught
+this directly (`svc-c.log`: `state":"ownership_lost"` at `.871`, then `capture_activated` at
+`.877`, no exit).
+
+`demo/service/start.mjs` now arms the fail-closed handler on the line after ownership is acquired,
+and re-checks `ownership.held()` once startup completes, because an event nobody was listening for
+is not evidence of anything. Lifecycle case 10 covers exactly this window.
+
 ## 4a. Service readiness (the pilot service)
 
 `GET /readyz` on the pilot service checks database, migrations, bootstrap identity, worker
@@ -170,6 +226,22 @@ Use `/healthz` for restart decisions and `/readyz` for traffic admission. Never 
   invisible unless something queries `pending_dispatches`. Retention and GC do not exist (case
   4.4): `attempts`, `attempt_results` and `session_snapshots` grow without bound, as does the blob
   directory, and `manifest`/`result` JSONB columns have no size cap.
+
+## 5b. Readiness is gated on every required fact
+
+`/readyz` returns `ready` only when database, migrations, bootstrap validation, worker ownership,
+**writable** storage, the **enumerated** required capabilities and a healthy scheduler all hold.
+
+- Required capability keys are enumerated, so a key the launcher never reported counts as
+  **missing** rather than silently wired.
+- Storage is proven by writing and removing a probe file. Directory existence is not writability.
+- A `degraded`, `draining`, `stopped` or `ownership_lost` scheduler is **not ready**.
+- The capabilities detail names only what was actually checked; it does not claim "all
+  capabilities" when only the required ones were verified.
+
+Readiness never alters `canStart` or the context hashes. Per R13 a project may hold usable approved
+context while verification is `setup_required`; hiding a readiness gap by changing context would be
+the wrong layer.
 
 ## 6a. Restore portability gap
 
