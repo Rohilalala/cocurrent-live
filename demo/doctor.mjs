@@ -48,7 +48,6 @@ function normalizePlatform(os, arch, source) {
 }
 
 const showPlatform = (p) => (p === null ? 'unrecognised' : `${p.os}/${p.arch}`);
-const samePlatform = (a, b) => a !== null && b !== null && a.os === b.os && a.arch === b.arch;
 
 /** Refuse to parse an unbounded body from a service that may not be the one we expect. */
 const MAX_BODY_BYTES = 64 * 1024;
@@ -60,46 +59,132 @@ const RECOGNISED_READY_STATES = new Set(['ready', 'setup_required', 'not_ready']
 const sanitize = (value, max = 60) =>
   String(value).replace(/[^\x20-\x7E]/g, '?').slice(0, max);
 
+/** Fixed vocabulary for a JSON document's root type. Never echoes the document's own content. */
+const describeJsonRoot = (value) =>
+  value === null ? 'null' : Array.isArray(value) ? 'an array' : `a ${typeof value}`;
+
+/**
+ * The readiness inventory the service actually publishes (`serviceReadiness` in
+ * apps/server/src/service.ts, served by apps/server/src/demo-server.ts).
+ *
+ * Counting entries was not a contract check: `checks: []` and a lone unrelated `db` entry both
+ * satisfied "ready with N consistent check(s)". A response that omits any of these has not answered
+ * the contract, however cheerful its `ready` flag is.
+ */
+const REQUIRED_READINESS_CHECKS = Object.freeze([
+  'database', 'migrations', 'bootstrap', 'worker_ownership',
+  'capabilities', 'source_blob_storage', 'bound_sessions', 'scheduler',
+]);
+const REQUIRED_READINESS_SET = new Set(REQUIRED_READINESS_CHECKS);
+
+/**
+ * Read at most `max` BYTES from a response, counting UTF-8 bytes as they arrive and cancelling the
+ * stream the instant the bound is crossed.
+ *
+ * `await res.text()` buffered the entire body and then measured `String.length`, which counts
+ * UTF-16 code units: a complete response padded with 30,000 CJK characters is 90,556 bytes but only
+ * 30,556 code units, so an over-sized body was read in full and accepted. Content-Length is never
+ * consulted - it comes from the same service whose body is in question, and is absent under chunked
+ * transfer encoding.
+ *
+ * The caller's AbortSignal still governs: aborting errors the body stream, so the timeout applies
+ * to the whole read and not merely to the response headers.
+ */
+async function readBoundedBody(res, max) {
+  if (!res.body) return { overLimit: false, bytes: 0, buffer: Buffer.alloc(0) };
+  const reader = res.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > max) {
+      // Stop consuming. Nothing read so far is decoded or parsed.
+      await reader.cancel('body exceeds the preflight bound');
+      return { overLimit: true, bytes };
+    }
+    chunks.push(Buffer.from(value)); // copies; the stream may reuse `value`'s backing store
+  }
+  return { overLimit: false, bytes, buffer: Buffer.concat(chunks) };
+}
+
 /**
  * Validate the readiness response against the service's actual contract:
  * `{ status: "ready"|"setup_required"|"not_ready", ready: boolean, checks: [{name, ok, detail}] }`.
  *
  * READY requires ALL of: ready === true (strictly boolean), a recognised state, that state being
- * exactly "ready", a checks array, every entry well formed, and every entry ok. A 200 carrying
- * ready:false, a contradictory check, a missing field or arbitrary text is never READY.
+ * exactly "ready", a checks array, every entry well formed, the complete required inventory present
+ * exactly once, no entries outside the contract, and every entry ok. A 200 carrying ready:false, a
+ * contradictory check, an empty inventory or arbitrary text is never READY.
  *
- * @returns {string[]} bounded, sanitized problem descriptions; empty means the body is ready.
+ * DIAGNOSTICS ARE FIXED TEXT. Service-supplied strings are never quoted back, not even sanitized:
+ * a printable-ASCII marker survives `sanitize` unchanged, so echoing an unrecognised state under a
+ * sanitization claim puts service-chosen text into an operator's report. Only names drawn from the
+ * fixed required inventory, and the three literal state words, are ever printed.
+ *
+ * @returns {string[]} bounded problem descriptions; empty means the body meets the contract.
  */
 function validateReadiness(body) {
   const problems = [];
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return ['response is not a JSON object'];
+    return [`response root is ${describeJsonRoot(body)}, not a JSON object`];
   }
   if (body.ready !== true) {
     problems.push(typeof body.ready === 'boolean'
       ? 'ready is false'
-      : `ready is missing or not a boolean (${sanitize(typeof body.ready, 20)})`);
+      : 'ready is missing or not a boolean');
   }
-  if (typeof body.status !== 'string' || !RECOGNISED_READY_STATES.has(body.status)) {
-    problems.push(`state is missing or unrecognised: ${sanitize(body.status, 32)}`);
+  if (typeof body.status !== 'string') {
+    problems.push('state is missing or not a string');
+  } else if (!RECOGNISED_READY_STATES.has(body.status)) {
+    // The value itself is deliberately NOT reported.
+    problems.push(`state is not one of: ${[...RECOGNISED_READY_STATES].join(', ')}`);
   } else if (body.status !== 'ready') {
-    problems.push(`state is "${sanitize(body.status, 32)}", not "ready"`);
+    problems.push(`state is "${body.status}", not "ready"`); // one of three known literals
   }
   if (!Array.isArray(body.checks)) {
     problems.push('checks is missing or not an array');
     return problems.slice(0, MAX_REPORTED_CHECKS);
   }
-  const malformed = body.checks.filter(
-    (c) => c === null || typeof c !== 'object'
-      || typeof c.name !== 'string' || typeof c.ok !== 'boolean' || typeof c.detail !== 'string',
-  );
-  if (malformed.length > 0) problems.push(`${malformed.length} check(s) are malformed`);
-  // Only NAMES are reported, sanitized. Details are service-supplied text and are never echoed.
-  const failing = body.checks
-    .filter((c) => c !== null && typeof c === 'object' && c.ok !== true && typeof c.name === 'string')
-    .map((c) => sanitize(c.name, 40));
+
+  const wellFormed = [];
+  let malformed = 0;
+  for (const entry of body.checks) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)
+      || typeof entry.name !== 'string' || typeof entry.ok !== 'boolean'
+      || typeof entry.detail !== 'string') {
+      malformed += 1;
+    } else {
+      wellFormed.push(entry);
+    }
+  }
+  if (malformed > 0) problems.push(`${malformed} check(s) are malformed`);
+
+  // Inventory. Names are matched against the fixed list, and only names from that list are printed.
+  const counts = new Map();
+  for (const entry of wellFormed) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+  const absent = REQUIRED_READINESS_CHECKS.filter((name) => !counts.has(name));
+  const duplicated = REQUIRED_READINESS_CHECKS.filter((name) => (counts.get(name) ?? 0) > 1);
+  let unrelated = 0;
+  for (const [name, n] of counts) if (!REQUIRED_READINESS_SET.has(name)) unrelated += n;
+  if (absent.length > 0) {
+    problems.push(`${absent.length} required check(s) absent: ${absent.join(', ')}`);
+  }
+  if (duplicated.length > 0) {
+    problems.push(`${duplicated.length} required check(s) reported more than once: ${duplicated.join(', ')}`);
+  }
+  if (unrelated > 0) {
+    problems.push(`${unrelated} entr${unrelated === 1 ? 'y is' : 'ies are'} not part of the readiness contract`);
+  }
+
+  const failing = wellFormed.filter((entry) => entry.ok !== true);
   if (failing.length > 0) {
-    problems.push(`${failing.length} check(s) not ok: ${failing.slice(0, MAX_REPORTED_CHECKS).join(', ')}`);
+    const named = failing.filter((entry) => REQUIRED_READINESS_SET.has(entry.name)).map((entry) => entry.name);
+    problems.push(named.length === failing.length
+      ? `${failing.length} check(s) not ok: ${named.slice(0, MAX_REPORTED_CHECKS).join(', ')}`
+      : `${failing.length} check(s) not ok, ${named.length} of them within the contract`
+        + (named.length > 0 ? `: ${named.slice(0, MAX_REPORTED_CHECKS).join(', ')}` : ''));
   }
   return problems.slice(0, MAX_REPORTED_CHECKS);
 }
@@ -147,11 +232,20 @@ const configFile = resolve(configPath);
 const root = dirname(configFile);
 try {
   config = JSON.parse(await readFile(configFile, 'utf8'));
-  add('config.readable', 'pass', `prepared config parsed`, { configFile, root });
 } catch (error) {
   add('config.readable', 'fail', `cannot read or parse the prepared config: ${error.code ?? error.name}`, { configFile });
   await emit();
 }
+// The ROOT must be an object before any property is read. `null`, an array, a string, a number and
+// a boolean are all valid JSON documents: `config[field]` throws a TypeError on null and silently
+// yields undefined on the rest, so a hand-edited config produced a stack trace and no JSON report
+// instead of a named refusal. Only the root TYPE is described; its content is never echoed.
+if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+  add('config.readable', 'fail',
+    `the prepared config must be a JSON object; its root is ${describeJsonRoot(config)}`, { configFile });
+  await emit();
+}
+add('config.readable', 'pass', 'prepared config parsed', { configFile, root });
 
 for (const field of ['projectId', 'epochId', 'baseCommit', 'bindings', 'graphFile', 'profileFile', 'tokenFile', 'host', 'port']) {
   if (config[field] === undefined) add('config.shape', 'fail', `config is missing required field: ${field}`);
@@ -214,6 +308,15 @@ try {
 } catch {
   add('profile.readable', 'fail', 'check profile is unreadable', { profileFile: config.profileFile });
 }
+
+// The RUNNER owns the supported-platform policy. Importing `demoRuntimeViolation` keeps one
+// decision in one place: a second copy here would drift, and doctor passing what the runner refuses
+// is exactly the failure being corrected. The runner is not modified to suit doctor. If the module
+// cannot be loaded the comparison is UNKNOWN, never a pass.
+let demoRuntimeViolation = null;
+try {
+  ({ demoRuntimeViolation } = await import('../apps/runner/src/demo-runner.ts'));
+} catch { /* reported at the point of use */ }
 try {
   const { stdout: ver } = await run(
     'docker', ['version', '--format', '{{.Server.Version}}|{{.Server.Os}}|{{.Server.Arch}}'], { timeout: 20_000 },
@@ -233,15 +336,27 @@ try {
   if (typeof imageRef !== 'string' || imageRef === '') {
     add('docker.image', 'fail', 'config.imageRef is missing, so the runner image cannot be identified');
   } else {
-    // The profile pins the digest; the config names the ref. If they disagree the operator would
-    // run something other than what was approved.
+    // The profile pins the digest; the config names the ref. The runner's rule
+    // (apps/runner/src/demo-runner.ts, verifyDemoJob) is an EXACT digest reference:
+    // `imageRef.split('@').length !== 2 || imageRef.split('@')[1] !== runnerImageDigest` refuses.
+    //
+    // `includes()` was strictly weaker and accepted references the runner refuses:
+    //   example/sha256:<approved hex>   - a mutable TAG that merely looks like a digest
+    //   node@<approved digest>-suffix   - a different digest with the approved one as a prefix
+    // Doctor must not pass what the runner will refuse, and the runner is not relaxed to match.
     const pinned = profile?.runnerImageDigest;
-    const refCarriesPinnedDigest = typeof pinned === 'string' && imageRef.includes(pinned);
-    add('docker.imageRefMatchesProfile', refCarriesPinnedDigest ? 'pass' : 'fail',
-      refCarriesPinnedDigest
-        ? 'config.imageRef carries the digest pinned by the approved profile'
-        : 'config.imageRef does NOT carry the digest pinned by the approved profile',
-      { imageRef, pinnedDigest: pinned ?? null });
+    const pinnedValid = typeof pinned === 'string' && /^sha256:[a-f0-9]{64}$/.test(pinned);
+    const refParts = imageRef.split('@');
+    const exactRef = pinnedValid && refParts.length === 2 && refParts[1] === pinned;
+    add('docker.imageRefMatchesProfile', exactRef ? 'pass' : 'fail',
+      exactRef
+        ? 'config.imageRef is an exact digest reference to the digest pinned by the approved profile'
+        : !pinnedValid
+          ? 'the approved profile does not pin a well-formed sha256:<64 hex> digest, so no reference can match it'
+          : refParts.length !== 2
+            ? 'config.imageRef is not a digest reference: it must carry exactly one "@" followed by the pinned digest'
+            : 'config.imageRef names a different digest than the approved profile pins',
+      { imageRef, pinnedDigest: pinnedValid ? pinned : null, atSigns: refParts.length - 1 });
 
     try {
       // Inspect only. Never pulls: an absent image is a reportable state, not something to fix.
@@ -254,22 +369,37 @@ try {
       add('docker.image', 'pass', `pinned runner image present locally (${showPlatform(image)})`,
         { imageRef, resolvedDigest, raw: `${String(imgOs)}/${String(imgArch)}` });
 
+      // THREE-WAY agreement, not two. Comparing only daemon against image let a matched pair of
+      // the WRONG platform pass: an AMD64 daemon with an AMD64 image satisfied an unchanged
+      // linux/arm64 approved profile, as did a windows/arm64 pair against a linux profile. The
+      // approved profile decides what may run; the daemon and the image must both satisfy IT.
+      //
+      // Alias normalization is kept and applied first, so x64/x86_64/amd64 and aarch64/arm64 are
+      // recognised as the same architecture before the runner's policy sees them.
+      const approvedPlatform = typeof profile?.limits?.platform === 'string' ? profile.limits.platform : null;
       if (image === null) {
         add('docker.imagePlatform', 'unknown',
-          `the pinned image reported an unrecognised platform (${String(imgOs)}/${String(imgArch)})`);
+          `the pinned image reported an unrecognised platform (${sanitize(`${String(imgOs)}/${String(imgArch)}`, 40)})`);
       } else if (daemon === null) {
         add('docker.imagePlatform', 'unknown',
           `image platform ${showPlatform(image)} could not be compared: the daemon platform is unrecognised`);
-      } else if (samePlatform(image, daemon)) {
-        add('docker.imagePlatform', 'pass',
-          `image and daemon platforms agree: ${showPlatform(image)}`,
-          { image: showPlatform(image), daemon: showPlatform(daemon),
-            note: 'metadata agreement on this host; NOT evidence that Linux AMD64 execution works here' });
+      } else if (approvedPlatform === null) {
+        add('docker.imagePlatform', 'unknown',
+          'the approved profile declares no limits.platform, so there is nothing to compare the daemon and image against',
+          { daemon: showPlatform(daemon), image: showPlatform(image) });
+      } else if (typeof demoRuntimeViolation !== 'function') {
+        add('docker.imagePlatform', 'unknown',
+          "the runner's platform policy could not be loaded, so agreement could not be decided",
+          { daemon: showPlatform(daemon), image: showPlatform(image) });
       } else {
-        add('docker.imagePlatform', 'fail',
-          `image platform ${showPlatform(image)} does not match the daemon platform ${showPlatform(daemon)}; `
-          + 'checks would run emulated or fail',
-          { image: showPlatform(image), daemon: showPlatform(daemon) });
+        // Returns null when the approved platform is supported AND both observations equal it.
+        const violation = demoRuntimeViolation(approvedPlatform, showPlatform(daemon), showPlatform(image));
+        add('docker.imagePlatform', violation === null ? 'pass' : 'fail',
+          violation === null
+            ? `approved profile, docker daemon and pinned image all agree: ${sanitize(approvedPlatform, 32)}`
+            : `daemon or image do not satisfy the approved platform: ${sanitize(violation, 120)}`,
+          { approved: sanitize(approvedPlatform, 32), daemon: showPlatform(daemon), image: showPlatform(image),
+            note: 'metadata agreement on this host; NOT evidence that Linux AMD64 execution works here' });
       }
     } catch {
       add('docker.image', 'fail',
@@ -476,13 +606,14 @@ if (running && portValid && portBusy) {
       // HTTP 200 alone proves only that something answered. The response SHAPE and its content
       // decide readiness. An untrusted body is never echoed: only counts, and the names of failing
       // checks, bounded and sanitized.
-      const raw = await res.text();
-      if (raw.length > MAX_BODY_BYTES) {
+      const read = await readBoundedBody(res, MAX_BODY_BYTES);
+      if (read.overLimit) {
         add('server.readyz', 'fail',
-          `/readyz returned ${raw.length} bytes, over the ${MAX_BODY_BYTES} byte bound; refusing to parse it`);
+          `/readyz sent more than the ${MAX_BODY_BYTES} byte bound; the read was cancelled and nothing was decoded`,
+          { status: res.status, bytesBeforeCancel: read.bytes });
       } else {
         let body = null;
-        try { body = JSON.parse(raw); } catch { body = undefined; }
+        try { body = JSON.parse(read.buffer.toString('utf8')); } catch { body = undefined; }
         if (body === undefined) {
           add('server.readyz', 'fail', `/readyz answered ${res.status} with a body that is not valid JSON`);
         } else {

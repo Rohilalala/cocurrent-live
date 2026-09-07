@@ -9,8 +9,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -22,6 +23,60 @@ if (!databaseFile || !workRoot) {
 }
 
 const { graphContentHash } = await import(pathToFileURL(join(repo, 'packages/contracts/dist/index.js')).href);
+const { createPool } = await import(pathToFileURL(join(repo, 'apps/server/dist/pool.js')).href);
+
+/**
+ * The readiness inventory demo/doctor.mjs enforces. Asserted against the REAL service below so the
+ * doctor's constant cannot drift away from what the service actually publishes: a doctor that
+ * demanded names the service never emits would refuse every healthy server, and one that demanded
+ * too few is the defect being corrected.
+ */
+const REQUIRED_READINESS_CHECKS = ['database', 'migrations', 'bootstrap', 'worker_ownership',
+  'capabilities', 'source_blob_storage', 'bound_sessions', 'scheduler'];
+
+/** Snapshot a directory tree: relative path -> {mode, sha256}. */
+function snapshotTree(root) {
+  const out = {};
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) { walk(abs); continue; }
+      if (!entry.isFile()) continue;
+      const st = statSync(abs);
+      out[abs.slice(root.length + 1)] = {
+        mode: (st.mode & 0o777).toString(8),
+        sha256: createHash('sha256').update(readFileSync(abs)).digest('hex'),
+      };
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** Every public table and its row count, so a read-only claim can be checked rather than asserted. */
+async function snapshotDatabase(databaseUrl) {
+  const pool = createPool(databaseUrl);
+  try {
+    const client = await pool.connect();
+    try {
+      const { rows } = await client.query(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename",
+      );
+      const counts = {};
+      for (const { tablename } of rows) {
+        // eslint-disable-next-line no-await-in-loop
+        const c = await client.query(`SELECT count(*)::text AS n FROM "${tablename}"`);
+        counts[tablename] = c.rows[0].n;
+      }
+      const who = await client.query('SELECT current_database() AS db');
+      return { database: who.rows[0].db, counts };
+    } finally {
+      client.release();
+    }
+  } finally {
+    await pool.end().catch(() => {});
+  }
+}
 
 const cases = [];
 const record = (name, expected, observed, passed, evidence) => cases.push({ name, expected, observed, passed, evidence });
@@ -77,7 +132,7 @@ async function fixture(label, options = {}) {
   }
   const dbBytes = options.databaseUrl ?? (await readFile(databaseFile));
   await writeFile(join(root, 'database-url'), dbBytes, { mode: 0o600 });
-  return { root, configFile, config, port };
+  return { root, configFile, config, port, databaseUrl: String(dbBytes).trim() };
 }
 
 /** Start the real service and wait for its listening event. */
@@ -165,6 +220,38 @@ const checkOf = (report, id) => report?.checks?.find((c) => c.id === id) ?? null
         && typeof first.context?.bundleHash === 'string'
         && first.context.bundleHash === second.context.bundleHash,
       'REAL service, REAL loopback HTTP');
+
+    // The doctor's required inventory must be exactly what the live service publishes.
+    const liveBody = await (await fetch(`http://127.0.0.1:${f.port}/readyz`)).json();
+    const liveNames = (liveBody.checks ?? []).map((c) => c.name);
+    const missingFromLive = REQUIRED_READINESS_CHECKS.filter((n) => !liveNames.includes(n));
+    const extraInLive = liveNames.filter((n) => !REQUIRED_READINESS_CHECKS.includes(n));
+    record("the doctor's required readiness inventory is exactly what the real service publishes",
+      'the live /readyz check names equal the enforced inventory, in count and membership',
+      { liveNames, missingFromLive, extraInLive, liveState: liveBody.status, liveReady: liveBody.ready },
+      missingFromLive.length === 0 && extraInLive.length === 0
+        && liveNames.length === REQUIRED_READINESS_CHECKS.length,
+      'REAL service, REAL loopback HTTP');
+
+    // Read-only preservation, measured rather than claimed: the prepared root and every public
+    // table are snapshotted around both doctor modes.
+    const treeBefore = snapshotTree(f.root);
+    const dbBefore = await snapshotDatabase(f.databaseUrl);
+    doctor(f.configFile);
+    doctor(f.configFile, ['--running']);
+    const treeAfter = snapshotTree(f.root);
+    const dbAfter = await snapshotDatabase(f.databaseUrl);
+    const changedFiles = Object.keys({ ...treeBefore, ...treeAfter }).filter(
+      (k) => JSON.stringify(treeBefore[k]) !== JSON.stringify(treeAfter[k]),
+    );
+    record('doctor against the real service and its database changes nothing',
+      'every prepared file byte-identical with an unchanged mode, and every table row count unchanged',
+      { database: dbBefore.database, changedFiles: changedFiles.slice(0, 5),
+        fileCount: Object.keys(treeBefore).length, tableCount: Object.keys(dbBefore.counts).length,
+        countsEqual: JSON.stringify(dbBefore.counts) === JSON.stringify(dbAfter.counts) },
+      changedFiles.length === 0 && dbBefore.database === dbAfter.database
+        && JSON.stringify(dbBefore.counts) === JSON.stringify(dbAfter.counts),
+      'REAL service, REAL PostgreSQL, REAL prepared root');
   } finally {
     await stopService(service);
   }
