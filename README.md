@@ -1,15 +1,168 @@
-# Cocurrent Live
+# Cocurrent
 
-Cocurrent gives human-operated coding agents approved shared context before execution and verifies their combined saved work during execution. Reasoning stays in the user's existing Claude Code or Codex CLI session; the coordination service does not call a model.
+Cocurrent gives every human-operated coding session the part of a project's
+approved knowledge that its owner is actually allowed to see, before the model
+answers — and records what was delivered, to whom, and when.
 
-**This repository contains a working local pilot and its implementation foundation.** The operational service joins approved context, saved-file capture, private Git assembly, constrained container checks, durable results and restart recovery. It is currently one operator, one prepared project and loopback only.
+The reasoning stays in the person's own Claude Code or Codex session. Cocurrent
+never calls a model and holds no model credential of its own. It supplies
+shared context and keeps the record; the human still tells Claude what to do.
 
-A concrete product trace is in [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md). Read [evidence/STATUS.md](evidence/STATUS.md) for verified planning scope and remaining runtime gates.
+## What it does
 
-Use Node 24.20.0 and pnpm 10.11.0. Run `pnpm install --frozen-lockfile` and `pnpm build`. The service entrypoint is `node demo/service/start.mjs --config <prepared-config.json>`; preparation, private database configuration and explicit project approval are described in [the service runbook](infra/server-readiness.md).
+A project lead publishes the project's knowledge once — requirements, contracts,
+notes, documents. Every teammate then runs an ordinary `claude` in their own
+workspace. Before each prompt, Cocurrent injects the slice of that knowledge
+their role is authorised to receive. When the lead publishes a change, the next
+prompt in every bound session carries it; when someone's role changes or their
+device is revoked, the next prompt reflects that too.
 
-Run `node demo/doctor.mjs --config <prepared-config.json> --running` against a started service. Readiness means configured capability, not a passing application check. Windows/WSL2 deployment and multi-machine acceptance are still unverified; capture/assembly responsiveness at repository scale remains an open server-readiness gate.
+### Organizations, projects, roles and devices
 
-Checks: `pnpm test`, `pnpm test:integration` against a dedicated disposable database, `pnpm typecheck`, `pnpm lint`, and `pnpm format:check`. Some package tests execute real containers. The combined runtime tests pass; whole-repository formatting currently reports existing issues. Planning checks remain `python3 scripts/validate_pack.py`, `python3 scripts/simulate_graph.py` and `git diff --check`.
+* **Organizations and projects** are created by a **Product Admin**, the single
+  global authority that also creates users and memberships.
+* Each membership carries two independent things: an **authority** (`pm` or
+  `member`) and one **task role** (`backend`, `frontend`, `reviewer`, … —
+  free-form, normalised to lowercase). A PM publishes and manages task roles
+  inside their own project; a PM may never change the authority axis.
+* Neither axis is ever read from a request body. Every request re-resolves
+  identity and membership server-side from the credential alone.
+* A laptop becomes an **authenticated device** through pairing: the connector
+  asks for a pairing, a signed-in member of that project approves the shown code
+  and device name in the browser, and the connector — not the browser — receives
+  a device credential exactly once. Revoking a device takes effect on its next
+  request.
 
-No open-source license has been selected by the owner.
+Full matrix: [docs/demo-platform/API-CONTRACT.md §2](docs/demo-platform/API-CONTRACT.md).
+
+### Knowledge graph, hierarchy, Context Inspector, documents
+
+The browser dashboard is served from the same loopback origin as the API:
+
+* **Hierarchy** — organizations, projects, members and their two axes.
+* **Knowledge** — the project's typed graph of requirements and relationships.
+  An import **replaces** the current document in full against an expected
+  revision, and earlier revisions survive. Validation runs server-side and
+  returns the replacement impact, including what would be removed, before
+  anything is written.
+* **Context Inspector** — exactly what a chosen member's session would receive,
+  printed as the server returned it, with the rule that included each item
+  (`project_wide`, `role_match`, `relationship_endpoints_included`, …). The
+  selection rules are not reimplemented in the browser, so the inspector cannot
+  disagree with what a device is actually served.
+* **Files and notes** — uploading and sharing are deliberately separate acts. A
+  private upload is in nobody's bundle, not even its uploader's. Sharing is a
+  PM/Admin publication with an audience, attributed to the sharer, and only then
+  is a document eligible for audience-filtered inclusion.
+* **Proposals** — a member's write path: proposed, reviewed with a recorded
+  reason, then published in one transaction.
+* **Devices** and **Activity** — pairing approval, revocation, the audit trail
+  and per-session delivery records.
+
+### Ordinary Claude Code, and `/co-current`
+
+Once per workspace:
+
+```sh
+node packages/adapters/dist/pilot-cli.js pair --project <projectId> --origin http://127.0.0.1:<port>
+node packages/adapters/dist/pilot-cli.js install
+```
+
+Then, from that workspace, forever after:
+
+```sh
+claude
+```
+
+No `--mcp-config`, no `--plugin-dir`, no wrapper around the `claude` binary.
+Installation is workspace-scoped: hooks in `<workspace>/.claude/settings.local.json`,
+the skill in `<workspace>/.claude/skills/`, the MCP server in `<workspace>/.mcp.json`.
+Global configuration is never rewritten, and Claude started anywhere else is
+unaffected.
+
+Inside the session, `/co-current` covers `status`, `context`, `changes`,
+`publish`, `publish-knowledge`, `files`, `upload`, `share`, `propose`,
+`explain`, `convert`, `check` and `handoff`. Proposal review, another member's
+context preview and the project activity feed are browser-only by contract, and
+the skill says so rather than pretending.
+
+Command matrix and pairing guide:
+[docs/demo-platform/CLIENT-CONNECTOR.md](docs/demo-platform/CLIENT-CONNECTOR.md).
+
+## Published project knowledge is not approved verification
+
+These are two different systems in one repository, and the boundary is
+deliberate.
+
+| | Pilot knowledge (`/pilot/v1`) | Approved verification (`/demo/*`) |
+|---|---|---|
+| what it holds | a project's published requirements, notes and documents | a lead-approved graph, check profile and spec revision, with recorded digests |
+| who advances it | a PM or Product Admin, from the dashboard or `/co-current` | only an explicit human lead approval record naming the exact digests |
+| what it starts | `pilot-serve-cli.js` — no verification runtime at all | `demo-cli.js` plus a trusted bootstrap, a private Git assembly and a constrained container runner |
+
+Publishing pilot knowledge never approves, replaces or advances a verification
+specification, profile or spec revision. The standalone pilot server is not able
+to fabricate approval state, because it carries no verification runtime.
+
+The pilot quickstart below starts the **pilot** only. The approved-verification
+demo needs additional setup — preparation, an explicit lead approval record, its
+own PostgreSQL database and a container runtime — described in
+[demo/README.md](demo/README.md).
+
+## Getting started
+
+* **[Quickstart](docs/demo-platform/RUNBOOK.md)** — clone to a signed-in
+  browser and a paired device, on one machine, loopback only.
+* **[Configuration reference](docs/CONFIGURATION.md)** — every environment
+  variable the product reads, and how configuration is loaded.
+* **[Claude setup, pairing and commands](docs/demo-platform/CLIENT-CONNECTOR.md)**
+* **[Architecture](docs/SYSTEM-DESIGN.md)** and
+  **[authorization model](docs/demo-platform/API-CONTRACT.md)**
+* **[Development and testing](CONTRIBUTING.md)**
+* **[Troubleshooting](docs/demo-platform/RUNBOOK.md#11-troubleshooting)**
+
+Planning material — the PRD, decision records, contracts, delivery prompts and
+the original session plan — is kept and indexed in
+[docs/REPOSITORY-MAP.md](docs/REPOSITORY-MAP.md) and [prompts/INDEX.md](prompts/INDEX.md).
+
+## Verification status
+
+Recorded evidence, not intent. Each row links the document that contains the
+commands and results.
+
+| area | status |
+|---|---|
+| Pilot API, auth, pairing, context delivery, knowledge import, proposals | implemented, with unit and PostgreSQL integration suites |
+| Dashboard against the real backend | 33 browser checks against a running server — [DASH-03](coordination/reports/aditya-2/DASH-03-INTEGRATED-BROWSER-RUN.md) |
+| Dashboard through the supported entry point | load and sign-in confirmed — [DASH-04](coordination/reports/aditya-2/DASH-04-SERVE-CLI-CHECK.md) |
+| Connector against the real backend | 31 numbered results, including pairing, byte-fidelity publication, role-scoped inclusion and revocation — [CLIENT-INTEGRATION-EVIDENCE.md](docs/demo-platform/CLIENT-INTEGRATION-EVIDENCE.md) |
+| Human-driven Claude session | publication in one session and retrieval in a fresh session, **on the same Mac**, confirmed by the repository owner |
+
+### Limitations
+
+* **One machine.** Every result above was produced on a single Mac over
+  loopback. Cross-laptop operation is designed for and documented, but it has
+  **not** been established by any recorded run.
+* **No native-client verification beyond the above.** Several connector results
+  are marked *hook executable*: the hook binary was invoked directly with a
+  simulated payload. They show what the connector emits and what it exits with.
+  They do **not** show how Claude Code reacts inside a running session —
+  injection, and blocking on exit 2, remain unverified there.
+* **Proposals are not yet exercised end to end.** The routes landed after the
+  dashboard and connector evidence runs, so neither has driven the
+  pending → accepted → published path against a server.
+* **Not production-hardened.** Loopback only, no TLS termination, no email,
+  OAuth, password recovery, SSO, file deletion or websockets. Do not deploy this
+  as it stands.
+* **Preparing context is not evidence a model used it.** `context.prepared`
+  means the connector prepared and delivered a bundle, and nothing more. A role
+  change or a revocation takes effect on the *next* prompt, and never erases
+  what is already in a conversation's history.
+* `pnpm format:check` fails on 108 files. That is a pre-existing repository
+  condition, unrelated to any recent change.
+
+## Licensing
+
+**No open-source license has been selected by the owner.** Nothing here is
+published to npm, and every package is marked `private`. Choose licensing before
+representing this as an open-source project.

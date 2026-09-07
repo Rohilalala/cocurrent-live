@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "1",
+  "title": "Synthetic example — Orchid checkout service",
+  "nodes": [
+    {
+      "id": "req-checkout-idempotent",
+      "kind": "requirement",
+      "title": "Checkout submission is idempotent",
+      "body": "A repeated submission carrying the same client request id must resolve to the same order and must not charge twice. LABEL: project-wide, visible to every member because roleKeys is empty.",
+      "roleKeys": [],
+      "sourceRefs": ["prd#3.2"]
+    },
+    {
+      "id": "cmp-order-service",
+      "kind": "component",
+      "title": "Order service",
+      "body": "Owns order rows and the idempotency ledger. LABEL: project-wide.",
+      "roleKeys": [],
+      "sourceRefs": ["design#services"]
+    },
+    {
+      "id": "con-orders-post",
+      "kind": "contract",
+      "title": "POST /orders",
+      "body": "Request carries clientRequestId; a duplicate returns the original order with status 200. LABEL: backend-only, visible only to members whose taskRole is backend.",
+      "roleKeys": ["backend"],
+      "sourceRefs": ["openapi#/paths/~1orders/post"]
+    },
+    {
+      "id": "con-checkout-screen",
+      "kind": "contract",
+      "title": "Checkout screen states",
+      "body": "Idle, submitting, duplicate-resolved and failed are the four rendered states. LABEL: frontend-only.",
+      "roleKeys": ["frontend"],
+      "sourceRefs": ["figma#checkout"]
+    },
+    {
+      "id": "dec-ledger-in-postgres",
+      "kind": "decision",
+      "title": "Idempotency ledger lives in Postgres",
+      "body": "A unique index on (project, clientRequestId) is the whole mechanism; no cache is authoritative. LABEL: backend and reviewer.",
+      "roleKeys": ["backend", "reviewer"],
+      "sourceRefs": ["adr-0004"]
+    },
+    {
+      "id": "task-write-replay-test",
+      "kind": "task",
+      "title": "Write the concurrent replay test",
+      "body": "Fire two identical submissions concurrently and assert one order row. LABEL: reviewer-only.",
+      "roleKeys": ["reviewer"],
+      "sourceRefs": ["ticket#ORD-118"]
+    },
+    {
+      "id": "doc-runbook",
+      "kind": "document",
+      "title": "Checkout runbook",
+      "body": "Where the logs are and what a duplicate-charge report looks like. LABEL: project-wide.",
+      "roleKeys": [],
+      "sourceRefs": ["runbook#checkout"]
+    }
+  ],
+  "edges": [
+    { "id": "e1", "source": "cmp-order-service", "target": "req-checkout-idempotent", "type": "satisfies" },
+    { "id": "e2", "source": "con-orders-post", "target": "cmp-order-service", "type": "exposed_by" },
+    { "id": "e3", "source": "dec-ledger-in-postgres", "target": "req-checkout-idempotent", "type": "decides" },
+    { "id": "e4", "source": "task-write-replay-test", "target": "req-checkout-idempotent", "type": "verifies" },
+    { "id": "e5", "source": "con-checkout-screen", "target": "con-orders-post", "type": "calls" },
+    { "id": "e6", "source": "doc-runbook", "target": "cmp-order-service", "type": "documents" }
+  ]
+}

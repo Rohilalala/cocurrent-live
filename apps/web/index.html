@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <!--
+      Same-origin only. The dashboard is served by the Fastify service that owns
+      /pilot/v1, so `connect-src 'self'` is the whole allowance it needs. A meta
+      policy and a header policy intersect, so this must not be stricter than the
+      dashboard actually requires. frame-ancestors, nosniff and Referrer-Policy
+      are response headers the server sets; a meta tag cannot express them.
+      API-CONTRACT.md §10.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'"
+    />
+    <!-- frame-ancestors is header-only; it belongs in the serving response, not here. -->
+    <title>Cocurrent</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23111'/%3E%3Ctext x='8' y='11' font-family='sans-serif' font-size='8' fill='%23fff' text-anchor='middle'%3ECo%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles/tokens.css" />
+    <link rel="stylesheet" href="./styles/app.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <p style="padding: 24px; font-family: system-ui">
+        This interface needs JavaScript. Cocurrent's supported workflow runs in your native coding
+        session; this surface is a read-only companion view.
+      </p>
+    </noscript>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
