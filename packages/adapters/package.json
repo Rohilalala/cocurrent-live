@@ -10,7 +10,9 @@
     }
   },
   "bin": {
-    "cocurrent-demo-mcp": "./dist/demo-mcp-server.js"
+    "cocurrent-demo-mcp": "./dist/demo-mcp-server.js",
+    "cocurrent-pilot": "./dist/pilot-cli.js",
+    "cocurrent-pilot-mcp": "./dist/pilot-mcp-server.js"
   },
   "scripts": {
     "build": "tsc -b",
