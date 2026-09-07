@@ -939,6 +939,22 @@ export interface PilotCreateProposalRequest {
   readonly unresolvedQuestions?: readonly string[];
 }
 
+/**
+ * One recorded review. Appended, never rewritten, so a refreshed review adds a
+ * row rather than replacing what the previous reviewer saw.
+ */
+export interface PilotProposalReview {
+  readonly id: string;
+  readonly reviewerUserId: string;
+  readonly reviewerUsername: string;
+  readonly reviewerAuthority: PilotPublisherAuthority;
+  readonly decision: "accept" | "reject";
+  readonly reason: string | null;
+  readonly reviewedAgainstContextRevision: number;
+  readonly reviewedAgainstKnowledgeRevision: number | null;
+  readonly createdAt: string;
+}
+
 export interface PilotProposal {
   readonly id: string;
   readonly projectId: string;
@@ -962,6 +978,7 @@ export interface PilotProposal {
   readonly baseContextRevision: number;
   readonly baseKnowledgeRevision: number | null;
 
+  /** These mirror the LATEST review; `reviews` holds the full history. */
   readonly reviewerUserId: string | null;
   readonly reviewerUsername: string | null;
   readonly reviewedAt: string | null;
@@ -970,6 +987,8 @@ export interface PilotProposal {
   readonly reviewedAgainstKnowledgeRevision: number | null;
   /** Required on a rejection. */
   readonly reviewReason: string | null;
+  /** Oldest first. A refreshed review appends; nothing is ever overwritten. */
+  readonly reviews: readonly PilotProposalReview[];
 
   readonly publishedAt: string | null;
   readonly publishedNoteId: string | null;
@@ -980,6 +999,12 @@ export interface PilotProposal {
  * `POST /pilot/v1/projects/:projectId/proposals/:proposalId/review`.
  * Browser session only, PM/Admin, with the §3.1 Origin check. A device
  * credential is refused here: the human review transition is a browser act.
+ *
+ * Accepted on a `pending` proposal, and on an `accepted` one whose project has
+ * moved on — that second case is the REFRESHED review, and it is the only way
+ * to unblock publication after intervening knowledge landed. Publication never
+ * refreshes a review by itself. `published` and `rejected` are terminal and a
+ * review on either is CONFLICT.
  */
 export interface PilotReviewProposalRequest {
   readonly decision: "accept" | "reject";
