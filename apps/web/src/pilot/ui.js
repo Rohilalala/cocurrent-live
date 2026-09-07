@@ -131,7 +131,21 @@ export function asyncBlock(spec) {
   };
 
   void reload();
-  if (spec.pollMs) onCleanup(poll(() => void reload(), spec.pollMs));
+  if (spec.pollMs) {
+    // A background refresh replaces this whole block, which would throw away a
+    // half-typed form and — worse — the error the server just returned. While
+    // the user is working inside it, hold the refresh; the next tick after they
+    // move on picks the new state up.
+    const userIsWorkingHere = () => {
+      const active = document.activeElement;
+      return active !== null && active !== document.body && host.contains(active);
+    };
+    onCleanup(
+      poll(() => {
+        if (!userIsWorkingHere()) void reload();
+      }, spec.pollMs),
+    );
+  }
   /** @type {any} */ (host).reload = () => void reload();
   return /** @type {HTMLElement & {reload:() => void}} */ (/** @type {any} */ (host));
 }
