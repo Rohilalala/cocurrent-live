@@ -719,6 +719,9 @@ export const PILOT_ACTIVITY_ACTIONS = [
   "session.started",
   "session.context_prepared",
   "session.ended",
+  "proposal.submitted",
+  "proposal.reviewed",
+  "proposal.published",
 ] as const;
 
 export type PilotActivityAction = (typeof PILOT_ACTIVITY_ACTIONS)[number];

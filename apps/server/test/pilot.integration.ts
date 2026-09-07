@@ -73,6 +73,12 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
     const created = createPool(DATABASE_URL);
     if (created === null) throw new Error("no database");
     pool = created;
+    // Same convention as the other integration suites: one database serves
+    // them all and the migrate suite deliberately leaves a synthetic appended
+    // migration in the ledger, which the real migrator then rightly refuses.
+    // Reset the schema so this file starts from a known-empty database.
+    await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
+    await pool.query("CREATE SCHEMA public");
     await migrate(pool);
     dataDir = mkdtempSync(join(tmpdir(), "pilot-files-"));
 

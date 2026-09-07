@@ -26,6 +26,7 @@ import {
   requireProjectAccess,
 } from "./auth.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
+import { registerProposalRoutes } from "./proposal-routes.js";
 import {
   type ContextFileSource,
   type ContextNoteSource,
@@ -155,7 +156,7 @@ export async function resolveProjectActor(
   };
 }
 
-function requirePublish(actor: ProjectActor): PilotPublisherAuthority {
+export function requirePublish(actor: ProjectActor): PilotPublisherAuthority {
   if (!actor.isProductAdmin && actor.access.membership?.authority !== "pm") {
     throw forbidden("only a PM or Product Admin may publish here");
   }
@@ -164,7 +165,7 @@ function requirePublish(actor: ProjectActor): PilotPublisherAuthority {
 
 /* ------------------------------------------------------------- audiences */
 
-function parseAudience(raw: unknown): PilotAudience {
+export function parseAudience(raw: unknown): PilotAudience {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw invalid("audience is required");
   }
@@ -230,7 +231,10 @@ function revisionPayload(r: KnowledgeRow, projectId: string): Record<string, unk
   };
 }
 
-async function currentKnowledge(pool: Pool, projectId: string): Promise<KnowledgeRow | null> {
+export async function currentKnowledge(
+  pool: Pool,
+  projectId: string,
+): Promise<KnowledgeRow | null> {
   const res = await pool.query<KnowledgeRow>(
     `${KNOWLEDGE_SELECT} ORDER BY k.revision DESC LIMIT 1`,
     [projectId],
@@ -328,7 +332,10 @@ async function loadContextSources(
 }
 
 /** Advance the project's context revision in the caller's transaction. */
-async function bumpRevision(client: { query: Pool["query"] }, projectId: string): Promise<number> {
+export async function bumpRevision(
+  client: { query: Pool["query"] },
+  projectId: string,
+): Promise<number> {
   const res = await client.query<{ context_revision: number }>(
     `UPDATE pilot_projects SET context_revision = context_revision + 1
       WHERE id = $1 RETURNING context_revision`,
@@ -464,6 +471,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: PilotDeps): vo
   registerKnowledgeRoutes(app, deps);
   registerNoteRoutes(app, deps);
   registerFileRoutes(app, deps);
+  registerProposalRoutes(app, deps);
 }
 
 /* ----------------------------------------------------------------- context */
@@ -1147,7 +1155,7 @@ function registerKnowledgeRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
 /* ------------------------------------------------------------------ notes */
 
-interface NoteRow {
+export interface NoteRow {
   readonly id: string;
   readonly project_id: string;
   readonly title: string;
@@ -1160,7 +1168,7 @@ interface NoteRow {
   readonly created_at: Date;
 }
 
-function notePayload(r: NoteRow): Record<string, unknown> {
+export function notePayload(r: NoteRow): Record<string, unknown> {
   return {
     id: r.id,
     projectId: r.project_id,
@@ -1174,7 +1182,7 @@ function notePayload(r: NoteRow): Record<string, unknown> {
   };
 }
 
-const NOTE_SELECT = `
+export const NOTE_SELECT = `
   SELECT n.id, n.project_id, n.title, n.body, n.audience_kind, n.audience_role_keys,
          n.author_id, u.username AS author_username, n.author_authority, n.created_at
     FROM pilot_notes n JOIN pilot_users u ON u.id = n.author_id
