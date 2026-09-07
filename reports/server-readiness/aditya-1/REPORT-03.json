@@ -1,0 +1,140 @@
+{
+  "assignment": "server-readiness-03",
+  "agent": "aditya-1",
+  "branch": "codex/aditya-1-server-check-20260907",
+  "baselineCommit": "0bf930eff28dd359f29746a47ee58bf609664265",
+  "testedCommit": "f7489f7ab270b7b27071504acef13046c289cdbe",
+  "finalCommit": "f7489f7ab270b7b27071504acef13046c289cdbe",
+  "pushed": false,
+  "label": "bounded pilot candidate; NOT production-ready",
+  "priorReportsPreserved": ["REPORT.md", "REPORT.json", "REPORT-02.md", "REPORT-02.json"],
+  "items": {
+    "1_truthfulReadiness": {
+      "requiredCapabilitiesEnumerated": ["runDemoCandidate", "startDemoCapture"],
+      "optionalCapabilities": ["projectDemoStatus"],
+      "omittedKeyIsMissing": true,
+      "unhealthySchedulerStatesBlockingReady": ["ownership_lost", "degraded", "draining", "stopped"],
+      "storageProvenBy": "write probe (open wx, write, unlink); directory existence is not accepted",
+      "contextPolicyUnchanged": "canStart and shared context hash unchanged; usable approved context preserved while verificationState is setup_required (R13)"
+    },
+    "2_bootstrapPreflight": {
+      "checks": [
+        "binding/project/epoch/baseline/specRevision coherence and usable intentRevision",
+        "baseCommit is 40 hex and resolves via git rev-parse --verify <commit>^{commit}",
+        "every source-manifest entry re-hashed against its recorded sha256",
+        "trusted inventory hashed to profile.fixtureDigest and each trusted file re-hashed",
+        "pinned sha256 image digest carried by imageRef; pinned platform matches",
+        "storage usable"
+      ],
+      "projectIdentityReadBack": true,
+      "refusalCodes": ["BOOTSTRAP_INVALID", "PROJECT_IDENTITY_MISMATCH", "INCOMPATIBLE_HISTORY", "PROJECT_IDENTITY_UNVERIFIED"],
+      "executesCandidateCodeDuringPreflight": false,
+      "manufacturesApproval": false
+    },
+    "3_schedulerExceptions": {
+      "previously": "request() caught and discarded drain exceptions",
+      "now": "SCHEDULER_EXCEPTION recorded, bounded retry with backoff, then a visible degraded state",
+      "pollingAllocatesNoAttempt": true
+    },
+    "4_supersession": {
+      "api": "supersede(sessionId, sequence)",
+      "comparesAgainst": "the sequences the in-flight job actually started from",
+      "abortsOnlySupersededAttempt": true,
+      "ownershipAndShutdownCancellationRetained": true,
+      "abortedControllerNeverReused": true,
+      "runnerAbortSignalInterfaceUnchanged": true
+    },
+    "5_lifecycleTests": {
+      "offline": "apps/server/test/service-readiness.test.ts (25 cases)",
+      "real": "demo/service/lifecycle.mjs (10 cases)",
+      "serviceLogsPersisted": true
+    }
+  },
+  "gates": [
+    { "command": "pnpm --filter @cocurrent/server build", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/server typecheck", "exit": 0 },
+    { "command": "oxlint --deny-warnings apps/server demo/service", "exit": 0, "note": "verified live with a canary that it detects violations" },
+    { "command": "prettier --check apps/server/src/**/*.ts apps/server/test/**/*.ts", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/server test", "exit": 0, "tests": 131, "files": 7 },
+    { "command": "pnpm --filter @cocurrent/server test:integration", "exit": 0, "tests": 129, "files": 5, "database": "cc_sr_a1_vitest_03_1788765034" },
+    { "command": "node demo/service/integration.mjs <db-url-file>", "exit": 0, "checks": 6, "database": "cc_sr_a1_integ_03_1788765015" },
+    { "command": "node demo/service/lifecycle.mjs <db-url-file>", "exit": 0, "cases": 10, "failed": 0, "database": "cc_sr_a1_lifecycle_1788765054" },
+    { "command": "git diff --check", "exit": 0 }
+  ],
+  "nodeVersion": "24.20.0",
+  "lifecycleCases": [
+    { "id": "1 genuine constrained runner produces a real container outcome", "observed": "stored=[\"cancelled\",\"passed\"]; terminal=1", "pass": true, "realRunner": true },
+    { "id": "2 readiness reports every required fact", "observed": "200 ready; database,migrations,bootstrap,worker_ownership,capabilities,source_blob_storage,bound_sessions,scheduler all true", "pass": true },
+    { "id": "3 a second service for the same project refuses", "observed": "PROJECT_ALREADY_OWNED; exit=1; never binds", "pass": true },
+    { "id": "4 replacement takes over after SIGKILL, unattended", "observed": "owner signal=SIGKILL; replacement listening=true; the test never calls runCurrent", "pass": true },
+    { "id": "5 owned candidate containers after an abrupt service death", "observed": "no owned cc-demo-<attemptId>-* container survived; nothing outside that prefix inspected or touched", "pass": true, "observational": true },
+    { "id": "6 losing the ownership session stops the service", "observed": "terminated=1; lost=true; exit=3; healthz=0", "pass": true },
+    { "id": "7 SIGTERM during real work drains and releases ownership", "observed": "captureResumed=true; workStartedAfterEdit=true; exit=0; reacquired=true", "pass": true },
+    { "id": "8 a contradictory duplicate result is refused", "observed": "RESULT_ALREADY_RECORDED; stored=[\"passed\"]", "pass": true },
+    { "id": "9 newer saved source supersedes rather than overwriting", "observed": "attempt moved att.2a556214a1af6be5271bda4f891cf096 -> att.88b2381c4adb0ef802b0a5b3431e6d24", "pass": true },
+    { "id": "10 ownership lost during startup still fails closed", "observed": "exit=3; declared=true", "pass": true }
+  ],
+  "defectsFoundByTheseTests": [
+    {
+      "id": "D1",
+      "title": "a restarted service resumed pending work but never resumed watching for saves",
+      "evidence": "after two replacements, later real edits produced no session_snapshots rows at all",
+      "fix": "resume capture at startup for every bound session that already has an admitted snapshot"
+    },
+    {
+      "id": "D2",
+      "title": "ownership loss during startup was dropped, leaving a service running without ownership",
+      "evidence": "svc-c.log: scheduler state ownership_lost at .871, capture_activated at .877, no exit",
+      "fix": "arm fail-closed immediately after acquisition and re-check ownership.held() when startup completes"
+    },
+    {
+      "id": "D3",
+      "title": "the fail-closed handler ended the pool under in-flight startup queries",
+      "evidence": "Cannot use a pool after calling end on the pool -> exit 1 instead of exit 3",
+      "fix": "close the HTTP server and exit; do not end the pool on a fail-closed abort"
+    }
+  ],
+  "evidenceKind": {
+    "real": [
+      "HTTP on loopback",
+      "PostgreSQL incl. advisory locks, pg_terminate_backend, pg_stat_activity",
+      "child processes under real SIGKILL and SIGTERM",
+      "Git",
+      "the genuine apps/runner/src/demo-runner.ts executing in the pinned image against a real trusted tree"
+    ],
+    "seams": [
+      "apps/server/test/service-readiness.test.ts: 25 offline cases with labelled control-flow doubles for runner and capture"
+    ],
+    "notRun": [
+      "integrated mid-assembly supersession (depends on Aditya 2)",
+      "Windows/WSL2 portability",
+      "native client invocation"
+    ]
+  },
+  "dependentCheckNotRun": {
+    "id": "integrated mid-assembly supersession",
+    "status": "not_run",
+    "reason": "depends on Aditya 2's correction making the preparation pipeline responsive to the AbortSignal",
+    "observedDependencyState": "codex/aditya-2-server-check-20260907 is at 0bf930eff28dd359f29746a47ee58bf609664265, identical to my baseline; no correction exists to test against",
+    "provenInIsolation": ["supersede selectivity unit tests", "lifecycle case 9"]
+  },
+  "blockers": [
+    { "id": "B1", "severity": "high", "title": "integrated mid-assembly supersession not_run", "detail": "Aditya 2 dependency unavailable; abort taking effect mid-preparation is unproven" },
+    { "id": "B2", "severity": "medium", "title": "edits saved while no service runs are never captured", "detail": "capture is a live watcher, not a boot-time scan; the between-processes window is lost by design" },
+    { "id": "B3", "severity": "medium", "title": "Windows/WSL2 portability unexecuted", "detail": "local macOS only" },
+    { "id": "B4", "severity": "medium", "title": "no retention or GC", "detail": "unchanged by decision; growth is a stated gate for longer pilots" },
+    { "id": "B5", "severity": "medium", "title": "restore portability", "detail": "session_snapshots.blobs_dir is an absolute path; a database-only restore leaves unresolvable rows" },
+    { "id": "B6", "severity": "low", "title": "advisory lock is per PostgreSQL instance", "detail": "two services on different databases for one project id would both believe they own it" },
+    { "id": "B7", "severity": "medium", "title": "a service killed outside the probe flow can leave an exited candidate container", "detail": "cc-demo-att.2621943223b27841554d47bf0732126e-mtqvw8sk, Exited (0), traced to my own database cc_sr_a1_lifecycle_1788763988; left in place as evidence. No reaper was added: sweeping by name prefix could hit another agent's containers and the prefix alone does not establish ownership" }
+  ],
+  "executionGuarantee": "at-least-once with idempotent persisted results; exactly-once physical execution after a crash is NOT claimed",
+  "safety": {
+    "databasesCreatedForThisAssignment": true,
+    "existingOrRuntimeDatabasesTargeted": false,
+    "secretsInOutputOrReports": false,
+    "dockerSettingsChanged": false,
+    "otherRunsResourcesTouched": false,
+    "pruneOrVolumeDeletion": false
+  },
+  "notDone": ["push", "UI", "production-ready claim"]
+}
