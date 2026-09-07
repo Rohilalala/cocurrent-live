@@ -1,0 +1,334 @@
+/**
+ * Bounded HTTP access to `/pilot/v1`, carrying an individual device credential.
+ *
+ * Every request here is finite by construction: one deadline, one response byte cap, no
+ * redirect following and no retry loop. A hook runs in front of a human's keystroke, so an
+ * unbounded wait is a product failure, not merely a slow call.
+ *
+ * The credential is passed as an `Authorization: Bearer` header and nowhere else. It is not
+ * placed in a URL, a query parameter, a log line or a returned object, and no function in this
+ * module returns it to a caller.
+ */
+
+import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import type {
+  PilotCurrentContext,
+  PilotDevicePairingCreated,
+  PilotDevicePairingStatus,
+  PilotFile,
+  PilotNote,
+  PilotSessionEvent,
+  PilotSessionEventAccepted,
+} from "@cocurrent/contracts";
+
+/** Default deadline for a single request. Short: a hook blocks a prompt. */
+export const PILOT_REQUEST_TIMEOUT_MS = 5_000;
+
+/** Hard cap on a response body. The largest legitimate bundle is far below this. */
+export const PILOT_MAX_RESPONSE_BYTES = 1_048_576;
+
+export interface PilotHttpOptions {
+  readonly origin: string;
+  /** Bearer device credential. Never logged, never returned. */
+  readonly credential?: string;
+  /** Poll secret for pairing status. Never logged, never returned. */
+  readonly pairingSecret?: string;
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+interface PilotEnvelopeError {
+  readonly code?: unknown;
+  readonly message?: unknown;
+  readonly details?: unknown;
+}
+
+/**
+ * Read a response body under a hard byte cap.
+ *
+ * Streaming rather than `response.text()` so an oversized or endless body is refused after a
+ * bounded number of bytes instead of being buffered in full.
+ */
+async function readCapped(response: Response, maxBytes: number): Promise<string> {
+  const body = response.body;
+  if (body === null) return "";
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new PilotRefusal(
+          "RESPONSE_TOO_LARGE",
+          `the server response exceeded the ${maxBytes} byte client cap`,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+    await body.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8");
+}
+
+/**
+ * Perform one `/pilot/v1` request and decode the shared envelope.
+ *
+ * A non-envelope body, an envelope without `ok`, or `ok: true` without `data` is refused rather
+ * than coerced: a malformed response must never be presented as authorized context.
+ */
+export async function pilotRequest<T>(
+  options: PilotHttpOptions,
+  method: "GET" | "POST",
+  routePath: string,
+  body?: unknown,
+): Promise<T> {
+  const origin = canonicalLoopbackOrigin(options.origin);
+  if (!routePath.startsWith("/pilot/v1/")) {
+    throw new PilotRefusal("INVALID_ROUTE", "refusing a request outside the /pilot/v1 surface");
+  }
+  const target = new URL(`${origin}${routePath}`);
+  if (target.origin !== new URL(origin).origin) {
+    throw new PilotRefusal("INVALID_ROUTE", "the resolved request origin did not match the binding");
+  }
+
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (options.credential !== undefined) headers.authorization = `Bearer ${options.credential}`;
+  if (options.pairingSecret !== undefined) headers["x-cocurrent-pairing-secret"] = options.pairingSecret;
+  if (body !== undefined) headers["content-type"] = "application/json";
+
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const doFetch = options.fetchImpl ?? fetch;
+
+  const init: RequestInit = { method, headers, redirect: "error", signal: controller.signal };
+  if (body !== undefined) init.body = JSON.stringify(body);
+
+  let response: Response;
+  try {
+    response = await doFetch(target, init);
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw new PilotRefusal("TIMEOUT", `the server did not answer within ${timeoutMs}ms`);
+    }
+    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached on the bound loopback origin");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server response was not valid JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server response was not a result envelope");
+  }
+  const envelope = parsed as { ok?: unknown; data?: unknown; error?: PilotEnvelopeError };
+
+  if (envelope.ok === false) {
+    const error = envelope.error ?? {};
+    const code = typeof error.code === "string" ? error.code : "INTERNAL";
+    const message = typeof error.message === "string" ? error.message : "the server refused the request";
+    const details = Array.isArray(error.details)
+      ? (error.details as unknown[]).filter((entry): entry is string => typeof entry === "string")
+      : [];
+    throw new PilotRefusal(code, message, details);
+  }
+  if (envelope.ok !== true) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server response envelope had no ok flag");
+  }
+  if (envelope.data === undefined || envelope.data === null) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server reported success with no data");
+  }
+  return envelope.data as T;
+}
+
+/* ------------------------------------------------------------------ pairing */
+
+export async function createDevicePairing(
+  options: PilotHttpOptions,
+  deviceName: string,
+  projectId: string,
+): Promise<PilotDevicePairingCreated> {
+  return pilotRequest<PilotDevicePairingCreated>(options, "POST", "/pilot/v1/device-pairings", {
+    deviceName,
+    projectId,
+  });
+}
+
+export async function readDevicePairing(
+  options: PilotHttpOptions,
+  pairingId: string,
+): Promise<PilotDevicePairingStatus> {
+  if (!/^[A-Za-z0-9._-]{1,128}$/.test(pairingId)) {
+    throw new PilotRefusal("INVALID_INPUT", "the pairing id is not a usable identifier");
+  }
+  return pilotRequest<PilotDevicePairingStatus>(
+    options,
+    "GET",
+    `/pilot/v1/device-pairings/${encodeURIComponent(pairingId)}`,
+  );
+}
+
+/* ------------------------------------------------------------------ context */
+
+/**
+ * Fetch the caller's own current context.
+ *
+ * There is no member selector by design: the server resolves the member from the credential, so
+ * a client cannot read another member's bundle by asking differently.
+ */
+export async function fetchCurrentContext(
+  options: PilotHttpOptions,
+  knownBundleHash: string | null,
+): Promise<PilotCurrentContext> {
+  const query =
+    knownBundleHash === null || knownBundleHash === ""
+      ? ""
+      : `?knownBundleHash=${encodeURIComponent(knownBundleHash)}`;
+  const context = await pilotRequest<PilotCurrentContext>(
+    options,
+    "GET",
+    `/pilot/v1/context/current${query}`,
+  );
+  if (typeof context !== "object" || context === null || typeof context.unchanged !== "boolean") {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the context response did not match the contract");
+  }
+  if (context.unchanged === false && context.bundle === null) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the server reported changed context but sent no bundle");
+  }
+  return context;
+}
+
+/* --------------------------------------------------------- session activity */
+
+/**
+ * Report one bounded lifecycle event. Best effort by contract: the caller must treat a failure
+ * here as non-fatal, because activity reporting must never break a working context fetch.
+ *
+ * `context.prepared` asserts only that this connector prepared and injected that bundle. It is
+ * not a claim that the model read or followed it.
+ *
+ * Only allowlisted fields are ever sent. No prompt text, transcript, response, environment or
+ * path is included, and there is no free-text field through which one could travel.
+ */
+export async function reportSessionEvent(
+  options: PilotHttpOptions,
+  event: PilotSessionEvent,
+  sessionKey: string,
+  bundleHash?: string,
+): Promise<PilotSessionEventAccepted> {
+  const payload: Record<string, unknown> = {
+    sessionKey,
+    event,
+    observedAt: new Date().toISOString(),
+    client: "claude-code",
+  };
+  if (event === "context.prepared") {
+    if (bundleHash === undefined || bundleHash === "") {
+      throw new PilotRefusal("INVALID_INPUT", "context.prepared requires the issued bundleHash");
+    }
+    /*
+     * The hash alone identifies the delivery. `contextRevision` is deliberately NOT sent: the
+     * server reads the prepared role and revision out of its own delivery record for this hash,
+     * and an echo that disagreed with that record would be rejected. Omitting it removes the
+     * only field through which this connector could misstate what was prepared.
+     */
+    payload.bundleHash = bundleHash;
+  }
+  return pilotRequest<PilotSessionEventAccepted>(options, "POST", "/pilot/v1/sessions/events", payload);
+}
+
+/* -------------------------------------------------------------- notes/files */
+
+/** List the shared files this member is authorized to see. Audience is enforced server-side. */
+export async function listAuthorizedFiles(
+  options: PilotHttpOptions,
+  projectId: string,
+): Promise<readonly PilotFile[]> {
+  const files = await pilotRequest<PilotFile[]>(
+    options,
+    "GET",
+    `/pilot/v1/projects/${encodeURIComponent(projectId)}/files`,
+  );
+  return Array.isArray(files) ? files : [];
+}
+
+/**
+ * Fetch one authorized file's text by its SERVER-issued id.
+ *
+ * There is deliberately no local-path parameter anywhere in this module: a model can ask for a
+ * file the server already told it about, and nothing else. The download route answers raw bytes
+ * rather than the JSON envelope, so it is read here under the same byte cap.
+ */
+export async function fetchAuthorizedFileText(
+  options: PilotHttpOptions,
+  projectId: string,
+  fileId: string,
+): Promise<string> {
+  if (!/^[A-Za-z0-9._-]{1,128}$/.test(fileId)) {
+    throw new PilotRefusal("INVALID_INPUT", "the file id is not a usable identifier");
+  }
+  const origin = canonicalLoopbackOrigin(options.origin);
+  const target = new URL(
+    `${origin}/pilot/v1/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/download`,
+  );
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const doFetch = options.fetchImpl ?? fetch;
+  let response: Response;
+  try {
+    response = await doFetch(target, {
+      method: "GET",
+      headers:
+        options.credential === undefined ? {} : { authorization: `Bearer ${options.credential}` },
+      redirect: "error",
+      signal: controller.signal,
+    } satisfies RequestInit);
+  } catch {
+    if (controller.signal.aborted) throw new PilotRefusal("TIMEOUT", "the file download timed out");
+    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+  } finally {
+    clearTimeout(timer);
+  }
+  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  if (!response.ok) {
+    /* An error on this route still arrives as the shared envelope. */
+    try {
+      const envelope = JSON.parse(raw) as { error?: PilotEnvelopeError };
+      const code = typeof envelope.error?.code === "string" ? envelope.error.code : "INTERNAL";
+      const message =
+        typeof envelope.error?.message === "string" ? envelope.error.message : "the file could not be read";
+      throw new PilotRefusal(code, message);
+    } catch (cause) {
+      if (cause instanceof PilotRefusal) throw cause;
+      throw new PilotRefusal("INTERNAL", `the server refused the download (HTTP ${response.status})`);
+    }
+  }
+  return raw;
+}
+
+/** Publish a note. The server enforces PM/Admin authority; this client cannot grant it. */
+export async function publishNote(
+  options: PilotHttpOptions,
+  projectId: string,
+  body: string,
+  audience: { kind: "project" } | { kind: "roles"; roleKeys: readonly string[] },
+): Promise<PilotNote> {
+  return pilotRequest<PilotNote>(
+    options,
+    "POST",
+    `/pilot/v1/projects/${encodeURIComponent(projectId)}/notes`,
+    { body, audience },
+  );
+}

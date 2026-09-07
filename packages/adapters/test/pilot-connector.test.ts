@@ -1,0 +1,560 @@
+/**
+ * Connector behaviour, proven against a real loopback HTTP server and the real built CLI.
+ *
+ * No model is invoked anywhere in this file. The hook cases spawn the actual executable that
+ * Claude Code would run and assert on its real stdout, stderr and exit status, so a pass means
+ * the shipped entry point behaves — not that a mock agreed with itself.
+ */
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.resolve(HERE, "..", "dist", "pilot-cli.js");
+
+/* ------------------------------------------------------------- fake server */
+
+interface Recorded {
+  method: string;
+  url: string;
+  authorization: string | undefined;
+  pairingSecret: string | undefined;
+  body: string;
+}
+
+let server: Server;
+let origin: string;
+let requests: Recorded[] = [];
+
+/** Mutable state the individual tests steer. */
+const state = {
+  taskRole: "backend",
+  contextRevision: 3,
+  notes: [] as string[],
+  credential: "device-credential-aaaaaaaaaaaaaaaaaaaa",
+  revoked: false,
+  pairingApproved: false,
+  pairingClaimed: false,
+  pairingExpired: false,
+  delayMs: 0,
+  malformed: false,
+  oversized: false,
+};
+
+function bundleFor(): { rendered: string; hash: string } {
+  const rendered = [
+    "## Knowledge (authority: pm)",
+    `requirement: build the ${state.taskRole} slice`,
+    ...state.notes.map((note) => `note: ${note}`),
+  ].join("\n");
+  const hash = createHash("sha256")
+    .update(`${state.taskRole}|${String(state.contextRevision)}|${state.notes.join("|")}`)
+    .digest("hex");
+  return { rendered, hash };
+}
+
+function send(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(body);
+}
+
+beforeAll(async () => {
+  server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      requests.push({
+        method: req.method ?? "",
+        url: req.url ?? "",
+        authorization: req.headers.authorization,
+        pairingSecret: req.headers["x-cocurrent-pairing-secret"] as string | undefined,
+        body,
+      });
+      const respond = (): void => {
+        const url = req.url ?? "";
+
+        if (url === "/pilot/v1/device-pairings" && req.method === "POST") {
+          send(res, 200, {
+            ok: true,
+            data: {
+              pairingId: "pair-1",
+              userCode: "ABCD-EFGH",
+              pollSecret: "poll-secret-zzzzzzzzzzzzzzzz",
+              expiresAt: new Date(Date.now() + (state.pairingExpired ? -1000 : 600_000)).toISOString(),
+              verificationPath: "/devices/pair",
+            },
+          });
+          return;
+        }
+        if (url.startsWith("/pilot/v1/device-pairings/")) {
+          if (req.headers["x-cocurrent-pairing-secret"] !== "poll-secret-zzzzzzzzzzzzzzzz") {
+            send(res, 401, { ok: false, error: { code: "UNAUTHENTICATED", message: "bad poll secret" } });
+            return;
+          }
+          if (state.pairingExpired) {
+            send(res, 200, { ok: true, data: { pairingId: "pair-1", state: "expired", deviceName: "d", projectId: "p1", projectName: "Proj", expiresAt: new Date().toISOString(), deviceId: null, deviceCredential: null } });
+            return;
+          }
+          const claimedNow = state.pairingApproved && !state.pairingClaimed;
+          if (claimedNow) state.pairingClaimed = true;
+          send(res, 200, {
+            ok: true,
+            data: {
+              pairingId: "pair-1",
+              state: state.pairingApproved ? "claimed" : "pending",
+              deviceName: "test-device",
+              projectId: "p1",
+              projectName: "Proj",
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+              deviceId: state.pairingApproved ? "dev-1" : null,
+              deviceCredential: claimedNow ? state.credential : null,
+            },
+          });
+          return;
+        }
+
+        /* everything below is device-credential authenticated */
+        const auth = req.headers.authorization;
+        if (state.revoked || auth !== `Bearer ${state.credential}`) {
+          send(res, 401, { ok: false, error: { code: "UNAUTHENTICATED", message: "device credential is not valid" } });
+          return;
+        }
+
+        if (url.startsWith("/pilot/v1/context/current")) {
+          if (state.malformed) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{not json");
+            return;
+          }
+          if (state.oversized) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(`{"ok":true,"data":{"x":"${"A".repeat(2_000_000)}"}}`);
+            return;
+          }
+          const { rendered, hash } = bundleFor();
+          const known = new URL(url, origin).searchParams.get("knownBundleHash");
+          const receipt = {
+            projectId: "p1",
+            memberId: "m1",
+            taskRole: state.taskRole,
+            contextRevision: state.contextRevision,
+            bundleHash: hash,
+            renderedCharacters: rendered.length,
+            itemCount: 1 + state.notes.length,
+          };
+          if (known === hash) {
+            send(res, 200, { ok: true, data: { unchanged: true, receipt, bundle: null } });
+            return;
+          }
+          send(res, 200, {
+            ok: true,
+            data: {
+              unchanged: false,
+              receipt,
+              bundle: { renderedContext: rendered, items: [], omittedOptionalItems: [] },
+            },
+          });
+          return;
+        }
+        if (url === "/pilot/v1/sessions/events" && req.method === "POST") {
+          send(res, 200, { ok: true, data: { sessionKey: "k", event: "ok", receivedAt: new Date().toISOString() } });
+          return;
+        }
+        send(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "no such route" } });
+      };
+      if (state.delayMs > 0) setTimeout(respond, state.delayMs);
+      else respond();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  origin = `http://127.0.0.1:${String(port)}`;
+});
+
+afterAll(async () => {
+  /* The timeout case deliberately abandons a slow request, so a lingering socket would keep
+     server.close() pending forever. Drop connections first. */
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+/* ----------------------------------------------------------- test harness */
+
+let home: string;
+let workspace: string;
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-home-"));
+  workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-ws-"));
+  requests = [];
+  Object.assign(state, {
+    taskRole: "backend",
+    contextRevision: 3,
+    notes: [],
+    revoked: false,
+    pairingApproved: false,
+    pairingClaimed: false,
+    pairingExpired: false,
+    delayMs: 0,
+    malformed: false,
+    oversized: false,
+  });
+});
+
+afterEach(() => {
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+function run(args: readonly string[], stdin = "", extraEnv: Record<string, string> = {}): Promise<RunResult> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      env: { ...process.env, COCURRENT_PILOT_HOME: home, ...extraEnv },
+      cwd: workspace,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.stdin.end(stdin);
+    child.on("close", (code) => resolve({ code: code ?? 0, stdout, stderr }));
+  });
+}
+
+/** Write a binding + credential directly, the state a completed pairing leaves behind. */
+function bindWorkspace(): string {
+  const credentialFile = path.join(home, "credentials", "dev-1.cred");
+  fs.mkdirSync(path.dirname(credentialFile), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(credentialFile, state.credential, { mode: 0o600 });
+  const real = fs.realpathSync(workspace);
+  fs.writeFileSync(
+    path.join(home, "bindings.json"),
+    JSON.stringify([
+      {
+        workspaceRoot: real,
+        origin,
+        projectId: "p1",
+        deviceId: "dev-1",
+        deviceName: "test-device",
+        credentialFile,
+        pairedAt: new Date().toISOString(),
+      },
+    ]),
+  );
+  return credentialFile;
+}
+
+function hookInput(sessionId: string, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    session_id: sessionId,
+    cwd: fs.realpathSync(workspace),
+    hook_event_name: "UserPromptSubmit",
+    prompt: "SECRETPROMPTTEXT do the thing",
+    transcript_path: "/tmp/should-never-be-read.jsonl",
+    ...extra,
+  });
+}
+
+/* ------------------------------------------------------------------ tests */
+
+describe("pairing", () => {
+  it("stores the credential owner-only and never prints it or the poll secret", async () => {
+    state.pairingApproved = true;
+    const result = await run(["pair", "--project", "p1", "--origin", origin, "--name", "test-device"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("ABCD-EFGH");
+    expect(result.stdout).not.toContain(state.credential);
+    expect(result.stdout).not.toContain("poll-secret");
+    expect(result.stderr).not.toContain(state.credential);
+
+    const credentialFile = path.join(home, "credentials", "dev-1.cred");
+    expect(fs.readFileSync(credentialFile, "utf8")).toBe(state.credential);
+    expect(fs.statSync(credentialFile).mode & 0o077).toBe(0);
+  });
+
+  it("sends the poll secret only in its header, never in a URL", async () => {
+    state.pairingApproved = true;
+    await run(["pair", "--project", "p1", "--origin", origin]);
+    const polls = requests.filter((entry) => entry.url.startsWith("/pilot/v1/device-pairings/"));
+    expect(polls.length).toBeGreaterThan(0);
+    for (const poll of polls) {
+      expect(poll.pairingSecret).toBe("poll-secret-zzzzzzzzzzzzzzzz");
+      expect(poll.url).not.toContain("poll-secret");
+    }
+  });
+
+  it("refuses an expired pairing instead of waiting forever", async () => {
+    state.pairingExpired = true;
+    const result = await run(["pair", "--project", "p1", "--origin", origin]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("expired");
+  });
+
+  it("refuses a non-loopback origin", async () => {
+    const result = await run(["pair", "--project", "p1", "--origin", "http://example.com"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("loopback");
+  });
+
+  it("refuses the localhost hostname so name resolution cannot move the target", async () => {
+    const result = await run(["pair", "--project", "p1", "--origin", "http://localhost:14317"]);
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("loopback");
+  });
+});
+
+describe("credential handling", () => {
+  it("refuses a group-readable credential file", async () => {
+    const credentialFile = bindWorkspace();
+    fs.chmodSync(credentialFile, 0o644);
+    const result = await run(["status"]);
+    expect(result.stdout).toContain("INSECURE_CREDENTIAL_PATH");
+  });
+
+  it("fails visibly when the device has been revoked", async () => {
+    bindWorkspace();
+    state.revoked = true;
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("UNAUTHENTICATED");
+    expect(result.stderr).toContain("cocurrent-pilot pair");
+  });
+
+  it("sends the credential as a bearer header and to the bound origin only", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-auth"));
+    const contextCalls = requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current"));
+    expect(contextCalls.length).toBe(1);
+    expect(contextCalls[0]?.authorization).toBe(`Bearer ${state.credential}`);
+    expect(contextCalls[0]?.url).not.toContain(state.credential);
+  });
+});
+
+describe("hooks", () => {
+  it("SessionStart delivers the full bundle", async () => {
+    bindWorkspace();
+    const result = await run(["hook", "session-start"], JSON.stringify({ session_id: "s1", cwd: fs.realpathSync(workspace), source: "startup" }));
+    expect(result.code).toBe(0);
+    const parsed = JSON.parse(result.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+    expect(parsed.hookSpecificOutput.hookEventName).toBe("SessionStart");
+    expect(parsed.hookSpecificOutput.additionalContext).toContain("build the backend slice");
+  });
+
+  it("every UserPromptSubmit contacts the server", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s2"));
+    await run(["hook", "user-prompt-submit"], hookInput("s2"));
+    await run(["hook", "user-prompt-submit"], hookInput("s2"));
+    const contextCalls = requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current"));
+    expect(contextCalls.length).toBe(3);
+  });
+
+  it("returns a compact receipt when the hash is unchanged in the same session", async () => {
+    bindWorkspace();
+    const first = await run(["hook", "user-prompt-submit"], hookInput("s3"));
+    const second = await run(["hook", "user-prompt-submit"], hookInput("s3"));
+    const firstText = (JSON.parse(first.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    const secondText = (JSON.parse(second.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    expect(firstText).toContain("build the backend slice");
+    expect(secondText).toContain("unchanged");
+    expect(secondText.length).toBeLessThan(firstText.length);
+  });
+
+  it("gives a second fresh session its own full initial bundle", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("session-A"));
+    const otherSession = await run(["hook", "user-prompt-submit"], hookInput("session-B"));
+    const text = (JSON.parse(otherSession.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    expect(text).toContain("build the backend slice");
+    expect(text).not.toContain("unchanged");
+  });
+
+  it("reflects a role change on the next prompt without restarting Claude", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s4"));
+    state.taskRole = "frontend";
+    const after = await run(["hook", "user-prompt-submit"], hookInput("s4"));
+    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    expect(text).toContain("build the frontend slice");
+    expect(text).not.toContain("build the backend slice");
+  });
+
+  it("reflects a published note on the next prompt", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s5"));
+    const exact = "Judge note: ship it by 18:00 — exact bytes ✓";
+    state.notes.push(exact);
+    const after = await run(["hook", "user-prompt-submit"], hookInput("s5"));
+    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    expect(text).toContain(exact);
+  });
+
+  it("never sends prompt text or the transcript path anywhere", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s6"));
+    for (const entry of requests) {
+      expect(entry.url).not.toContain("SECRETPROMPTTEXT");
+      expect(entry.body).not.toContain("SECRETPROMPTTEXT");
+      expect(entry.body).not.toContain("should-never-be-read");
+      expect(entry.url).not.toContain("should-never-be-read");
+    }
+  });
+
+  it("blocks a bound prompt on timeout, with recovery instructions", async () => {
+    bindWorkspace();
+    state.delayMs = 9_000;
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s7"));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("TIMEOUT");
+    expect(result.stderr).toContain("Recovery");
+    expect(result.stdout).toBe("");
+  }, 20_000);
+
+  it("leaves an unbound workspace completely alone", async () => {
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s8"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(requests.length).toBe(0);
+  });
+
+  it("refuses a malformed response rather than injecting it", async () => {
+    bindWorkspace();
+    state.malformed = true;
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s9"));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("MALFORMED_RESPONSE");
+  });
+
+  it("refuses an oversized response", async () => {
+    bindWorkspace();
+    state.oversized = true;
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s10"));
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("RESPONSE_TOO_LARGE");
+  });
+
+  it("writes only valid JSON to stdout", async () => {
+    bindWorkspace();
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s11"));
+    expect(() => JSON.parse(result.stdout)).not.toThrow();
+  });
+
+  it("reports context.prepared with the issued bundleHash and no contextRevision", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s12"));
+    const events = requests.filter((entry) => entry.url === "/pilot/v1/sessions/events");
+    const prepared = events.map((entry) => JSON.parse(entry.body) as Record<string, unknown>).find((entry) => entry.event === "context.prepared");
+    expect(prepared).toBeDefined();
+    expect(typeof prepared?.bundleHash).toBe("string");
+    expect(prepared).not.toHaveProperty("contextRevision");
+    expect(prepared?.client).toBe("claude-code");
+  });
+
+  it("SessionEnd never blocks and never fails the session", async () => {
+    bindWorkspace();
+    const result = await run(["hook", "session-end"], JSON.stringify({ session_id: "s13", cwd: fs.realpathSync(workspace), reason: "exit" }));
+    expect(result.code).toBe(0);
+  });
+});
+
+describe("installer", () => {
+  it("preserves existing hooks and MCP servers, and is idempotent", async () => {
+    bindWorkspace();
+    const claudeDir = path.join(workspace, ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(claudeDir, "settings.local.json"),
+      JSON.stringify({
+        model: "opus",
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo pre-existing" }] }] },
+      }),
+    );
+    fs.writeFileSync(path.join(workspace, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "true" } } }));
+
+    const first = await run(["install"]);
+    expect(first.code).toBe(0);
+    const afterFirst = fs.readFileSync(path.join(claudeDir, "settings.local.json"), "utf8");
+    const secondRun = await run(["install"]);
+    expect(secondRun.code).toBe(0);
+    const afterSecond = fs.readFileSync(path.join(claudeDir, "settings.local.json"), "utf8");
+
+    expect(afterFirst).toBe(afterSecond); /* idempotent */
+
+    const settings = JSON.parse(afterSecond) as { model: string; hooks: Record<string, unknown[]> };
+    expect(settings.model).toBe("opus"); /* unrelated settings preserved */
+    expect(JSON.stringify(settings.hooks.UserPromptSubmit)).toContain("pre-existing");
+    expect(JSON.stringify(settings.hooks.UserPromptSubmit)).toContain("user-prompt-submit");
+    expect(settings.hooks.SessionStart).toBeDefined();
+    expect(settings.hooks.SessionEnd).toBeDefined();
+
+    const mcp = JSON.parse(fs.readFileSync(path.join(workspace, ".mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+    expect(mcp.mcpServers.other).toBeDefined();
+    expect(mcp.mcpServers["cocurrent-pilot"]).toBeDefined();
+
+    expect(fs.existsSync(path.join(claudeDir, "skills", "co-current", "SKILL.md"))).toBe(true);
+  });
+
+  it("installs the skill under the bare /co-current name", async () => {
+    bindWorkspace();
+    await run(["install"]);
+    const skill = fs.readFileSync(path.join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "utf8");
+    expect(skill).toContain("name: co-current");
+    expect(skill).toContain("disable-model-invocation: true");
+    /* share must route to the dashboard, never retype the note through a model */
+    expect(skill).toContain("Do NOT retype the note");
+  });
+
+  it("refuses to install into an unpaired workspace", async () => {
+    const result = await run(["install"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("not paired");
+  });
+});
+
+describe("diagnostics", () => {
+  it("status on an unbound workspace says so without failing", async () => {
+    const result = await run(["status"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("not bound");
+  });
+
+  it("whoami reports the server's answer and never the credential", async () => {
+    bindWorkspace();
+    const result = await run(["whoami"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("taskRole:        backend");
+    expect(result.stdout).not.toContain(state.credential);
+  });
+
+  it("smoke passes end to end without invoking a model", async () => {
+    bindWorkspace();
+    const result = await run(["smoke"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("RESULT: PASS");
+    expect(result.stdout).not.toContain(state.credential);
+  });
+
+  it("logout removes the binding and the stored credential", async () => {
+    const credentialFile = bindWorkspace();
+    const result = await run(["logout"]);
+    expect(result.code).toBe(0);
+    expect(fs.existsSync(credentialFile)).toBe(false);
+    const after = await run(["status"]);
+    expect(after.stdout).toContain("not bound");
+  });
+});
