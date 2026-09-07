@@ -65,19 +65,19 @@ describe("upload validation", () => {
   });
 });
 
-describe("context delta", () => {
-  const snapshot = (
-    revision: number,
-    role: string,
-    items: [string, string, string][],
-  ): PilotSnapshot => ({
-    bundleHash: `h${String(revision)}`,
-    contextRevision: revision,
-    taskRole: role,
-    items: fingerprintItems(items.map(([id, kind, body]) => ({ id, kind, body }))),
-    capturedAt: new Date().toISOString(),
-  });
+const snapshot = (
+  revision: number,
+  role: string,
+  items: [string, string, string][],
+): PilotSnapshot => ({
+  bundleHash: `h${String(revision)}`,
+  contextRevision: revision,
+  taskRole: role,
+  items: fingerprintItems(items.map(([id, kind, body]) => ({ id, kind, body }))),
+  capturedAt: new Date().toISOString(),
+});
 
+describe("context delta", () => {
   it("reports added, changed and removed by logical identity", () => {
     const before = snapshot(1, "backend", [
       ["a", "knowledge", "one"],

@@ -908,30 +908,30 @@ describe("knowledge drafts are validated with the shared validator", () => {
   });
 });
 
-describe("knowledge publication is separate from note publication", () => {
-  const draft = (dir: string): string => {
-    const file = path.join(dir, "graph.json");
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        schemaVersion: "1",
-        title: "Replacement",
-        nodes: [
-          {
-            id: "keep",
-            kind: "requirement",
-            title: "Keep",
-            body: "same",
-            roleKeys: [],
-            sourceRefs: [],
-          },
-        ],
-        edges: [],
-      }),
-    );
-    return file;
-  };
+const draft = (dir: string): string => {
+  const file = path.join(dir, "graph.json");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      schemaVersion: "1",
+      title: "Replacement",
+      nodes: [
+        {
+          id: "keep",
+          kind: "requirement",
+          title: "Keep",
+          body: "same",
+          roleKeys: [],
+          sourceRefs: [],
+        },
+      ],
+      edges: [],
+    }),
+  );
+  return file;
+};
 
+describe("knowledge publication is separate from note publication", () => {
   it("shows replacement impact and refuses to replace without an explicit flag", async () => {
     bindWorkspace();
     const file = draft(workspace);
