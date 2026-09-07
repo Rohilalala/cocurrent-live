@@ -341,7 +341,16 @@ export interface PilotFile {
   readonly uploaderUsername: string;
   readonly uploadedAt: string;
   readonly sharedAt: string | null;
+  readonly sharedByUserId: string | null;
   readonly sharedByUsername: string | null;
+  /**
+   * Publishing authority of whoever SHARED the file, recorded at share time.
+   * Deliberately separate from the uploader: a member may upload, and only a
+   * PM or Admin can publish, so these are two different actors with two
+   * different authorities and the bundle must attribute the publication to the
+   * sharer.
+   */
+  readonly sharedByAuthority: PilotPublisherAuthority | null;
 }
 
 export interface PilotShareFileRequest {
@@ -399,8 +408,34 @@ export interface PilotDevicePairingPreview {
   readonly expiresAt: string;
 }
 
-export interface PilotApproveDevicePairingRequest {
+/**
+ * Body for BOTH the browser preview and the browser approval. The connector's
+ * pollSecret is never required, accepted or useful here: a browser user
+ * approves with the short human code alone, and the secret stays in the
+ * connector's private storage.
+ */
+export interface PilotDevicePairingCodeRequest {
   readonly userCode: string;
+}
+
+/** Kept as an alias so existing consumer code keeps compiling. */
+export type PilotApproveDevicePairingRequest = PilotDevicePairingCodeRequest;
+
+/** Result of `POST /pilot/v1/device-pairings/approve`. */
+export interface PilotDevicePairingApproved {
+  readonly pairingId: string;
+  readonly userCode: string;
+  readonly deviceName: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly state: PilotPairingState;
+  readonly approvedAt: string;
+  readonly approvedByUsername: string;
+  /**
+   * No credential is ever returned here. The device credential is issued to
+   * the connector on its next poll, once, and only against the pollSecret.
+   */
+  readonly deviceCredential: null;
 }
 
 export interface PilotDevice {
@@ -442,8 +477,7 @@ export type PilotInclusionReason =
   | { readonly rule: "note_audience_project" }
   | { readonly rule: "note_audience_role"; readonly roleKey: string }
   | { readonly rule: "file_shared_project" }
-  | { readonly rule: "file_shared_role"; readonly roleKey: string }
-  | { readonly rule: "uploader_own_file" };
+  | { readonly rule: "file_shared_role"; readonly roleKey: string };
 
 export interface PilotContextItem {
   readonly id: string;
@@ -451,7 +485,10 @@ export interface PilotContextItem {
   readonly title: string;
   /** Stable provenance, e.g. "knowledge:rev:3#node-a", "note:<id>". */
   readonly sourceRef: string;
-  /** Publishing authority recorded at publication time. */
+  /**
+   * Publishing authority recorded at publication time. For a file excerpt this
+   * is the authority of the actor who SHARED the file, not of its uploader.
+   */
   readonly authority: PilotPublisherAuthority;
   readonly inclusionReason: PilotInclusionReason;
   readonly body: string;
@@ -546,16 +583,23 @@ export type PilotSessionEvent = (typeof PILOT_SESSION_EVENTS)[number];
  * `observedAt` is the CLIENT's clock and is untrusted — it is recorded for
  * display beside, never instead of, the server receipt time.
  *
- * `contextRevision` and `bundleHash` are required on `context.prepared` and
- * rejected on every other event: they state exactly what was injected into that
- * session, which is not the same fact as the project's current revision.
+ * `bundleHash` is required on `context.prepared` and rejected on every other
+ * event. It names a bundle the SERVER issued to this device, and the server
+ * reads the prepared task role and revision out of its own delivery record for
+ * that hash — the connector does not report a role and could not spoof one. An
+ * unrecognised hash is INVALID_INPUT.
+ *
+ * `context.prepared` means the connector reports it PREPARED and injected that
+ * bundle. It is not evidence that Claude read, understood or followed it.
  */
 export interface PilotSessionEventRequest {
   readonly sessionKey: string;
   readonly event: PilotSessionEvent;
   readonly observedAt?: string;
-  readonly contextRevision?: number;
+  /** Required on `context.prepared`, rejected otherwise. */
   readonly bundleHash?: string;
+  /** Optional echo; must equal the server's record for `bundleHash` if sent. */
+  readonly contextRevision?: number;
   /** Short client label such as "claude-code". Bounded, no free text. */
   readonly client?: string;
 }
@@ -565,10 +609,10 @@ export const PILOT_SESSION_LIMITS = Object.freeze({
   maxClientChars: 64,
   /** Events accepted per device per minute before RATE_LIMITED. */
   maxEventsPerDevicePerMinute: 60,
-  /** Last receipt newer than this reads as "live". */
-  liveWithinSeconds: 30,
-  /** Last receipt newer than this reads as "idle". */
-  idleWithinSeconds: 300,
+  /** Last receipt newer than this reads as "recent". */
+  recentWithinSeconds: 30,
+  /** Last receipt newer than this reads as "earlier". */
+  earlierWithinSeconds: 300,
 });
 
 export interface PilotSessionEventAccepted {
@@ -579,14 +623,17 @@ export interface PilotSessionEventAccepted {
 }
 
 /**
- * Liveness as OBSERVED, never as asserted.
+ * RECENT ACTIVITY only — a statement about when the server last received an
+ * event, and nothing else.
  *
- * `unknown` means no event has arrived recently. It is NOT proof that the
- * Claude process exited, and no consumer may render it as one. Only an
- * explicit `session.ended` produces `ended`.
+ * This is not a process state. `recent` does not mean a Claude process is
+ * online, `earlier` does not mean it is idle, and `none` does not mean it
+ * exited: a paused laptop, a dropped tunnel and a closed session are
+ * indistinguishable from the server's side. Only an explicit `session.ended`
+ * event produces `ended`.
  */
-export const PILOT_SESSION_LIVENESS = ["live", "idle", "unknown", "ended"] as const;
-export type PilotSessionLiveness = (typeof PILOT_SESSION_LIVENESS)[number];
+export const PILOT_SESSION_RECENCY = ["recent", "earlier", "none", "ended"] as const;
+export type PilotSessionRecency = (typeof PILOT_SESSION_RECENCY)[number];
 
 /**
  * One observed session, as the dashboard reads it.
@@ -596,7 +643,10 @@ export type PilotSessionLiveness = (typeof PILOT_SESSION_LIVENESS)[number];
  *   currentTaskRole / currentContextRevision / currentBundleHash
  *       what the member's authorized context IS right now;
  *   preparedTaskRole / preparedContextRevision / preparedBundleHash
- *       what was actually prepared for this session, when it was prepared;
+ *       what the server actually issued for this session, taken from its own
+ *       delivery record and FROZEN at that moment. A later role change never
+ *       rewrites it: the whole point is to show what was prepared, not what
+ *       would be prepared now;
  *   contextStale
  *       whether those two differ. A role change alone makes a session stale
  *       without the project's contextRevision moving, which is why the hash is
@@ -612,7 +662,8 @@ export interface PilotSessionActivity {
   readonly username: string;
   readonly client: string | null;
 
-  readonly liveness: PilotSessionLiveness;
+  /** Freshness of the last received event. Never a process state. */
+  readonly recentActivity: PilotSessionRecency;
   readonly lastEvent: PilotSessionEvent;
   /** Server receipt of the most recent event. Authoritative. */
   readonly lastEventReceivedAt: string;
@@ -626,12 +677,19 @@ export interface PilotSessionActivity {
   readonly currentContextRevision: number;
   readonly currentBundleHash: string;
 
+  /**
+   * The role the prepared bundle was built for, from the server's delivery
+   * record. Never replaced by the member's current role.
+   */
   readonly preparedTaskRole: PilotTaskRole | null;
   readonly preparedContextRevision: number | null;
   readonly preparedBundleHash: string | null;
   readonly preparedAt: string | null;
 
-  /** True when prepared !== current. Null when nothing was ever prepared. */
+  /**
+   * True when the prepared bundle hash differs from the member's current one.
+   * Null when this session has never reported a preparation.
+   */
   readonly contextStale: boolean | null;
 }
 

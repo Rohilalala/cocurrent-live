@@ -136,6 +136,7 @@ A revoked device fails its **next** request with `UNAUTHENTICATED`.
 ```
 POST /pilot/v1/device-pairings          (connector, unauthenticated)
 GET  /pilot/v1/device-pairings/:id      (connector, poll secret header)
+POST /pilot/v1/device-pairings/preview  (browser session)
 POST /pilot/v1/device-pairings/approve  (browser session)
 GET  /pilot/v1/devices                  (browser session)
 POST /pilot/v1/devices/:id/revoke       (browser session)
@@ -151,11 +152,11 @@ POST /pilot/v1/devices/:id/revoke       (browser session)
 2. The connector polls `GET /pilot/v1/device-pairings/:id` with header
    `x-cocurrent-pairing-secret: <pollSecret>`. Response is
    `PilotDevicePairingStatus`.
-3. A signed-in user who belongs to that project posts
-   `{ "userCode": "XXXX-XXXX" }` to `/device-pairings/approve`. The dashboard
-   shows `deviceName`, `projectName` and `organizationName` (from
-   `PilotDevicePairingPreview`) before the user confirms. Approval by a
-   non-member is `NOT_FOUND`. Approve is throttled per session.
+3. The dashboard first posts `{ "userCode": "XXXX-XXXX" }` to
+   `/device-pairings/preview` and shows `deviceName`, `projectName` and
+   `organizationName` from the returned `PilotDevicePairingPreview`, so the
+   user sees what they are about to authorise. Then, on confirmation, it posts
+   the same body to `/device-pairings/approve`. Details in §4.1.
 4. The **first** poll after approval returns `state: "claimed"` with
    `deviceId` and a `deviceCredential`. Every later poll returns
    `state: "claimed"` with `deviceCredential: null`. The credential is issued
@@ -164,6 +165,48 @@ POST /pilot/v1/devices/:id/revoke       (browser session)
    `CONFLICT`. A pairing already approved cannot be approved again
    (`CONFLICT`). A `pollSecret` that does not match is `UNAUTHENTICATED`, and
    an unknown `pairingId` is `NOT_FOUND` regardless of the secret.
+
+### 4.1 Preview and approve
+
+Both routes take the same body — `{ "userCode": "XXXX-XXXX" }` — and are
+authenticated by the browser session cookie plus the §3.1 `Origin` check. Both
+are `POST` so the code never lands in a URL, a proxy log or browser history.
+
+**The connector's `pollSecret` is never sent to, accepted by, or useful at
+either route.** It exists only so the connector can prove it is the process
+that requested the pairing. A browser user approves with the short human code
+alone. A request carrying a `pollSecret` field is `INVALID_INPUT`.
+
+```
+POST /pilot/v1/device-pairings/preview   → PilotDevicePairingPreview
+POST /pilot/v1/device-pairings/approve   → PilotDevicePairingApproved
+```
+
+Preview is read-only: it records no audit event, changes no state, and cannot
+approve anything.
+
+Authorisation, identical for both:
+
+* The caller must be a **member of the pairing's project** (any authority) or a
+  Product Admin. A non-member gets `NOT_FOUND`, never `FORBIDDEN` — a
+  non-member must not be able to learn that a code exists.
+* An unknown, malformed or expired code is `NOT_FOUND`, with one exception: a
+  code that exists and has expired answers `NOT_FOUND` on preview and
+  `CONFLICT` on approve, because by then the caller has already been shown it.
+* Approving a pairing that is already `approved` or `claimed` is `CONFLICT`. A
+  pairing cannot be approved twice.
+
+Throttling, per browser session and per client address: **10 code submissions
+per 5 minutes across preview and approve combined**, then `RATE_LIMITED`. The
+counter is shared so preview cannot be used to brute-force a code that approve
+would have refused. Codes are 8 characters from a 32-symbol unambiguous
+alphabet and expire in 10 minutes.
+
+`PilotDevicePairingApproved` carries `pairingId`, `userCode`, `deviceName`,
+`projectId`, `projectName`, `state`, `approvedAt`, `approvedByUsername`, and
+`deviceCredential: null` — a constant reminder that **no credential is ever
+returned to the browser**. The credential is issued to the connector on its
+next poll, once, against the `pollSecret`.
 
 `GET /pilot/v1/devices` lists the caller's own devices; a PM or Admin sees all
 devices in projects they may administer. `POST /pilot/v1/devices/:id/revoke`
@@ -291,7 +334,14 @@ Rules:
   caller-influenced path.
 * `sha256` is computed over the actual stored bytes.
 * An upload starts `visibility: "private"` — readable only by its uploader and
-  by a Product Admin. Sharing is the separate `POST .../share` mutation.
+  by a Product Admin, and **never included in any context bundle**, not even
+  the uploader's own. Sharing is the separate `POST .../share` mutation and is
+  what makes a file eligible for audience-filtered context inclusion.
+* `POST .../share` is PM/Admin only. The sharing actor is recorded separately
+  from the uploader: `sharedByUserId`, `sharedByUsername` and
+  `sharedByAuthority`. A member may upload a file that a PM later publishes, so
+  these are two different actors, and the bundle attributes the publication to
+  the **sharer**, not the uploader.
 * Uploads never overwrite. A second upload of the same filename is a new file
   with a new id.
 * Download and context inclusion enforce the file's **current** audience at
@@ -300,7 +350,9 @@ Rules:
 ### 7.2 Effects
 
 Publishing a note, and sharing a file, advance the project's `contextRevision`.
-A private upload does not (it is in nobody's bundle yet). Every mutation writes
+A private upload does not, and this is now exact rather than nearly-true: a
+private file is in **nobody's** bundle, including its uploader's, so nothing
+about a context bundle can change when one is created. Every mutation writes
 an activity event recording who, what and which subject — never a document
 body, note text, file content or secret.
 
@@ -332,15 +384,19 @@ membership, project, current `taskRole`.
    silently; it is not a dangling reference in the bundle.
 3. **Notes** — audience `project`, or audience `roles` containing the member's
    `taskRole`.
-4. **File excerpts** — shared files whose current audience matches, plus the
-   member's own private uploads (reason `uploader_own_file`), included as the
-   first `PILOT_FILE_LIMITS.contextExcerptChars` characters.
+4. **File excerpts** — **shared** files whose current audience matches,
+   included as the first `PILOT_FILE_LIMITS.contextExcerptChars` characters.
+   Private uploads are excluded unconditionally, including the caller's own:
+   only an explicit PM/Admin share makes a file eligible. The excerpt's
+   `authority` is the **sharing** actor's `sharedByAuthority`, not the
+   uploader's.
 
 Ordering is deterministic: knowledge by `(kind, id)`, relationships by `id`,
 notes by `(createdAt, id)`, files by `(filename, id)`.
 
-Every item carries `authority` (`"admin"` or `"pm"` — the publisher's authority
-recorded at publication time) and `sourceRef` (`knowledge:rev:<n>#<nodeId>`,
+Every item carries `authority` (`"admin"` or `"pm"` — the publishing actor's
+authority recorded at publication time; for a file excerpt that is the actor
+who **shared** it) and `sourceRef` (`knowledge:rev:<n>#<nodeId>`,
 `edge:rev:<n>#<edgeId>`, `note:<id>`, `file:<id>`).
 
 No embeddings. No model call. No ranking heuristic.
@@ -399,14 +455,15 @@ project-scoped and requires membership; a non-member gets `NOT_FOUND`.
 ```json
 { "sessionKey": "…", "event": "context.prepared",
   "observedAt": "2026-09-07T15:04:05.000Z",
-  "contextRevision": 7, "bundleHash": "…", "client": "claude-code" }
+  "bundleHash": "…", "client": "claude-code" }
 ```
 
 * `event` is one of `session.started`, `context.prepared`, `session.active`,
   `session.ended`.
 * `sessionKey` is opaque, connector-generated, ≤128 chars, unique per device.
-* `contextRevision` and `bundleHash` are **required** on `context.prepared` and
-  **rejected** on every other event.
+* `bundleHash` is **required** on `context.prepared` and **rejected** on every
+  other event. `contextRevision` is an optional echo and must match the
+  server's record if sent.
 * `observedAt` is the client's clock. It is recorded for display and is never
   treated as evidence. The response returns `receivedAt`, the server clock,
   which is the only authoritative timestamp.
@@ -414,6 +471,29 @@ project-scoped and requires membership; a non-member gets `NOT_FOUND`.
   free-text field: prompts, transcripts, assistant responses, file content and
   secrets have nowhere to go and must never be sent.
 * Throttle: 60 events per device per minute, then `RATE_LIMITED`.
+
+Errors on this route: `UNAUTHENTICATED` (no or revoked device credential),
+`INVALID_INPUT` (bad event name, unknown property, missing or unrecognised
+`bundleHash`, `bundleHash` on the wrong event, mismatched `contextRevision`
+echo), `RATE_LIMITED`, `INTERNAL`. There is no `FORBIDDEN`: a device's project
+is fixed at pairing, so there is no other project it could be refused from.
+
+**The prepared role is taken from the server's own delivery record.** When
+`GET /pilot/v1/context/current` issues a bundle, the server stores
+`(deviceId, bundleHash) → (taskRole, contextRevision, issuedAt)`. A
+`context.prepared` event is resolved against that record, so:
+
+* the connector never reports a role and therefore cannot spoof one;
+* an unrecognised `bundleHash` is `INVALID_INPUT` — a session cannot claim a
+  preparation the server never issued;
+* `preparedTaskRole` is **frozen at issue time**. If the member's role changes
+  afterwards, the row still shows the role the bundle was actually built for,
+  and `contextStale` becomes true. The current role is never substituted into
+  the prepared fields.
+
+`context.prepared` records that the **connector reports having prepared and
+injected** that bundle. It is not evidence that Claude read it, understood it or
+followed it, and no view may present it as such.
 
 `session.started`, `context.prepared` and `session.ended` also write an audit
 event (`session.started`, `session.context_prepared`, `session.ended`).
@@ -432,23 +512,34 @@ Each row keeps three facts apart and never collapses them:
 | group | fields | meaning |
 |---|---|---|
 | current | `currentTaskRole`, `currentContextRevision`, `currentBundleHash` | what this member's authorized context **is now** |
-| prepared | `preparedTaskRole`, `preparedContextRevision`, `preparedBundleHash`, `preparedAt` | what was actually injected into **that session** |
+| prepared | `preparedTaskRole`, `preparedContextRevision`, `preparedBundleHash`, `preparedAt` | what the server issued for **that session**, frozen at issue time and never rewritten by a later role change |
 | derived | `contextStale` | `preparedBundleHash !== currentBundleHash`; null if nothing was ever prepared |
 
 Staleness is decided by the **hash**, not the revision number: a task-role
 change alters a member's bundle without moving the project's `contextRevision`,
 so comparing revisions alone would report a stale session as current.
 
-### 8bis.4 Liveness is observation, not proof
+### 8bis.4 Recent activity, not process state
 
-`liveness` is `live` (last receipt within 30 s), `idle` (within 5 min),
-`unknown` (older), or `ended`.
+The field is `recentActivity` and it answers exactly one question: how long ago
+did the server last receive an event for this session?
 
-**`ended` is produced only by an explicit `session.ended` event.** `unknown`
-means no event has arrived recently and nothing more. It is not evidence that
-the Claude process exited, and the dashboard must not render it as one — a
-paused laptop, a lost tunnel and a closed session are indistinguishable from the
-server's side. Missing events mean unknown or stale, never proof of exit.
+| value | meaning |
+|---|---|
+| `recent` | an event was received within 30 s |
+| `earlier` | within 5 minutes |
+| `none` | longer ago than that |
+| `ended` | an explicit `session.ended` event was received |
+
+This is **not** a process state. `recent` does not mean a Claude process is
+online. `earlier` does not mean it is idle. `none` does not mean it exited — a
+paused laptop, a dropped tunnel, a killed connector and a finished session are
+indistinguishable from the server's side. Missing events mean unknown or stale
+information, never proof of exit.
+
+Label these in the UI as observed activity ("last event 4 minutes ago"), not as
+agent status ("idle", "offline"). Only `ended` is a statement about the session
+itself, and only because the connector said so explicitly.
 
 ### 8bis.5 Separation from verification state
 
