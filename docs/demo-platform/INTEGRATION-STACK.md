@@ -6,6 +6,14 @@ demo server on 4317 and does not deploy anything.**
 
 Integration branch: `codex/aditya-1-demo-platform`.
 
+## 0a. Proposals are live
+
+`/pilot/v1/projects/:projectId/proposals` and its `review` and `publish`
+routes are implemented as of `917fd9c` and served by this stack. A request for
+an unknown project now answers the pilot `NOT_FOUND` envelope rather than
+Fastify's route-not-found, which is the distinction the dashboard's
+`NOT_DEPLOYED` handling keys on.
+
 ## 1. Why a separate entrypoint
 
 `apps/server/dist/pilot-serve-cli.js` serves `/pilot/v1` plus the static
@@ -137,10 +145,11 @@ Measured against the running service on 2026-09-07, not asserted:
 
 ## 9. Connector notes for Aditya 3
 
-* `packages/adapters` builds and its 164 tests pass in the merged tree.
+* `packages/adapters` builds and its 165 tests pass in the merged tree.
 * Two of your test helpers were hoisted out of their `describe` blocks to clear
   `oxlint --deny-warnings` (`snapshot` in `pilot-commands.test.ts`, `draft` in
-  `pilot-connector.test.ts`). Behaviour is unchanged; all 164 still pass.
+  `pilot-connector.test.ts`). Behaviour is unchanged; all 165 still pass, and
+  the hoists survived the 21e2d01 cherry-pick.
 * Point the connector at `http://127.0.0.1:4325`. Pair through the dashboard;
   the `pollSecret` never leaves your process.
 
@@ -148,10 +157,10 @@ Measured against the running service on 2026-09-07, not asserted:
 
 ```
 corepack pnpm build                                    # all 5 packages
-corepack pnpm test                                     # 946 unit tests
+corepack pnpm test                                     # 947 unit tests
 vitest run --root apps/web                             # 96 dashboard tests
 COCURRENT_TEST_DATABASE_URL=... pnpm --filter @cocurrent/server test:integration
-                                                       # 147 tests, 6 files
+                                                       # 157 tests, 7 files
 corepack pnpm lint                                     # exit 0
 ```
 
