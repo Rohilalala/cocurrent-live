@@ -5,7 +5,40 @@ Written from executed evidence against commit `b9fbde4` (see
 `reports/server-readiness/aditya-1/REPORT.md`). This describes an integration candidate; it is not
 an approved release.
 
-## 1. Entrypoint
+## 0. The deployment unit (updated 2026-09-07)
+
+**`node demo/service/start.mjs --config <prepared-config.json>`** is the LOCAL PILOT SERVICE and
+the deployment unit. It composes the existing runtime, the context/status/events surface and
+same-service `/healthz` + `/readyz` into one foreground process, enforces one owner per project,
+resumes pending work on startup, and drains on SIGTERM.
+
+One operator, one prepared project, loopback only. No LAN, no public listener, no multi-tenant
+claim. `demo/launch.mjs` remains a reference and is unmodified.
+
+**Lock / worker policy.** Exactly ONE active service per project, enforced across processes by a
+project-scoped PostgreSQL **session advisory lock** held on a dedicated connection. A second
+instance refuses with `PROJECT_ALREADY_OWNED` and names the holding pid, before it binds a port or
+writes a token. If that connection is lost, the service reports `ownership_lost`, stops serving and
+exits `3` — it does not continue as a zombie. Bounded in-flight execution is aborted through an
+`AbortSignal` passed to the runner.
+
+**Execution guarantee: at-least-once with idempotent persisted results.** A process can die after a
+runner answers and before the result commits; that attempt is simply re-run. `recordResult` refuses
+a contradictory second answer for the same attempt, so a duplicate run cannot rewrite a stored one.
+**Exactly-once physical execution is NOT claimed.**
+
+**Supervised-process contract** (no installer, no login service, nothing global installed):
+
+- Run `pnpm --filter @cocurrent/server migrate` to completion FIRST; the service does apply
+  migrations itself on start, but ordering it explicitly keeps schema change out of a restart loop.
+- Start in the foreground. Restart on non-zero exit. Do not restart on exit `0` (deliberate SIGTERM).
+- Exit `1` = startup refused (bootstrap, ownership, database, bind). Exit `3` = ownership lost.
+- Gate restarts on `/healthz`, never `/readyz`: a database outage would restart-loop a healthy
+  process.
+- Token rotation is **restart-required**. There is no hot rotation; clients read the current file
+  on their next call.
+
+## 1. Underlying API entrypoint
 
 `node apps/server/dist/index.js` — built by `pnpm build`, run from a directory whose
 `../../specs/` is present (schemas are read at runtime by relative URL from `dist/`).
@@ -98,7 +131,23 @@ Evidence: seven crash cases under real `SIGKILL` (section 3 of the report), all 
   pending dispatch is only retried because a later call reads it, so an unattended deployment
   needs something to make that call.
 
-## 5. Readiness probe
+## 4a. Service readiness (the pilot service)
+
+`GET /readyz` on the pilot service checks database, migrations, bootstrap identity, worker
+ownership, required capabilities and blob storage, and reports how many bound sessions have
+admitted source. Three distinct states:
+
+- `ready` — everything above holds and the required capabilities are wired.
+- `setup_required` — correctly configured and owning the project, but a required capability
+  (`runDemoCandidate`, `startDemoCapture`) is absent. **Not ready for this workflow.** A missing
+  projection is optional and does not block; status is served with `projection: null`.
+- `not_ready` — database, migrations, bootstrap, ownership or blob storage failed.
+
+`/healthz` means the process is alive and touches no dependency. Both are unauthenticated on
+purpose: a supervisor must be able to restart a process whose credential it cannot read, and
+neither response carries project data or secrets. The `/demo/*` routes remain token-gated.
+
+## 5. Readiness probe (underlying API)
 
 `GET /readyz` — 200 only when config, database and migrations all pass; 503 otherwise, with a
 per-check breakdown. Verified against: unmigrated database, missing URL, unreachable/wrong URL,
@@ -118,6 +167,17 @@ Use `/healthz` for restart decisions and `/readyz` for traffic admission. Never 
   invisible unless something queries `pending_dispatches`. Retention and GC do not exist (case
   4.4): `attempts`, `attempt_results` and `session_snapshots` grow without bound, as does the blob
   directory, and `manifest`/`result` JSONB columns have no size cap.
+
+## 6a. Restore portability gap
+
+A restore needs a **consistent DB + blob set**: `session_snapshots.blobs_dir` stores an absolute
+path recorded at capture time. Restoring the database onto a machine where that path does not exist,
+or into a differently-rooted checkout, leaves rows whose bytes cannot be resolved even though the
+database restores cleanly. Nothing rewrites those paths today. Treat the pair as one backup unit and
+restore to the same absolute layout, or accept that assembly for historical attempts will fail.
+
+Destructive GC and retention deletion are deliberately **not implemented** in this slice. File and
+row growth remains a stated gate for longer pilots.
 
 ## 7. What this plan does not claim
 

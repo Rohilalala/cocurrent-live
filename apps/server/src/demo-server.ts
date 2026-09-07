@@ -20,12 +20,44 @@ import type { DemoRuntime } from "./demo-runtime.js";
 
 export const DEMO_ROUTES = ["POST /demo/context", "GET /demo/status", "GET /demo/events"] as const;
 
+/**
+ * Optional probe seam.
+ *
+ * Narrow on purpose: the pilot launcher needs health and readiness on the SAME
+ * listening service, but the demo server's existing behaviour and tests must not
+ * change when it is absent. When `probes` is not supplied nothing is registered
+ * and this file behaves exactly as before.
+ *
+ * `/healthz` means the process is alive and nothing more. `/readyz` is the
+ * launcher's answer, because only it knows about ownership, capabilities and
+ * bootstrap identity.
+ */
+export interface DemoProbes {
+  /** Full readiness answer. `ready:false` must carry actionable checks. */
+  readiness: () => Promise<DemoReadiness> | DemoReadiness;
+}
+
+export interface DemoReadinessCheck {
+  readonly name: string;
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+export interface DemoReadiness {
+  readonly ready: boolean;
+  /** "ready" | "setup_required" | "not_ready" - explicit, never inferred. */
+  readonly state: string;
+  readonly checks: readonly DemoReadinessCheck[];
+}
+
 export interface DemoServerOptions {
   readonly runtime: DemoRuntime;
   /** Where to write the owner-only credential. */
   readonly tokenFile: string;
   readonly host?: string;
   readonly port?: number;
+  /** When present, /healthz and /readyz are served by this same instance. */
+  readonly probes?: DemoProbes | undefined;
 }
 
 /** The one host this server may ever bind. */
@@ -95,6 +127,26 @@ export function buildDemoServer(
     const header = req.headers["authorization"];
     return typeof header === "string" && header === `Bearer ${token}`;
   };
+
+  // Liveness and readiness are UNAUTHENTICATED on purpose: a supervisor must be
+  // able to restart a process whose credential file it cannot read, and neither
+  // response carries project data, identity or secrets.
+  if (options.probes !== undefined) {
+    const { probes } = options;
+    app.get("/healthz", async (_req, reply) =>
+      // Process alive. Touches no dependency, so a database outage never
+      // restart-loops a healthy process.
+      reply.code(200).send({ status: "alive" }),
+    );
+    app.get("/readyz", async (_req, reply) => {
+      const report = await probes.readiness();
+      return reply.code(report.ready ? 200 : 503).send({
+        status: report.state,
+        ready: report.ready,
+        checks: report.checks,
+      });
+    });
+  }
 
   app.post("/demo/context", async (req, reply) => {
     if (!authed(req as never)) return unauthorized(reply as never);
