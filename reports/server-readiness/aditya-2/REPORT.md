@@ -8,7 +8,7 @@ approved release.
 | Worktree | `.cocurrent-local/server-check-aditya-2` |
 | Branch | `codex/aditya-2-server-check-20260907` |
 | Baseline (assigned) | `b9fbde491f8927f135334353295c22719073d98d` — worktree was clean at exactly this commit |
-| Tested commit | `d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e` |
+| Tested commit | `b7c2ac950f5d7767027409b9608b1c09a091e43c` (image fix at `d92eb38`) |
 | Toolchain | Node v24.20.0, pnpm 10.11.0, Docker 29.5.2, git 2.50.1 (Apple Git-155) |
 | Host | Apple Silicon macOS; Docker Desktop ~5.8 GiB shared with 8 pre-existing containers |
 | Resource prefix | `cc-sr-a2` |
@@ -37,7 +37,7 @@ All commands from the worktree root. Durations are wall time.
 | `pnpm build` | 0 | 2.7s | all packages |
 | `pnpm --filter @cocurrent/companion test` | 0 | 54s | 36 pass, 0 fail, **0 skipped** |
 | `pnpm --filter @cocurrent/runner test` (baseline) | 0 | 12s | 234 pass, 0 fail, **0 skipped** |
-| `pnpm --filter @cocurrent/runner test` (tested commit) | 0 | 14s | **238 pass**, 0 fail, 0 skipped |
+| `pnpm --filter @cocurrent/runner test` (tested commit) | 0 | 16s | **241 pass**, 0 fail, 0 skipped |
 | `pnpm --filter @cocurrent/runner typecheck` | 0 | 1s | 0 errors |
 | `pnpm --filter @cocurrent/companion typecheck` | 0 | 0s | **NO-OP — see below** |
 | `pnpm typecheck` (root) | 0 | 1s | 0 errors |
@@ -98,6 +98,19 @@ which accounts for the entire curve. This is a *known* ceiling: the source alrea
 stream if a baseline with thousands of touched files becomes a real workload"). This report is the
 evidence that the workload has arrived.
 
+**The cost is subprocess spawn, not computation.** Measuring `process.cpuUsage()` alongside wall time
+for a capture with one changed file:
+
+| tracked files | wall | this process's CPU | ratio |
+|---|---|---|---|
+| 106 | 1,158 ms | 103 ms | **0.09** |
+| 1,006 | 10,595 ms | 888 ms | **0.08** |
+
+Only ~8–9% of wall time is local CPU; the rest is fork/exec and waiting on child `git` processes.
+Local work is ~0.9 ms per file against ~10 ms of wall time, so batching should recover most of the
+gap rather than merely shifting it. That is the strongest argument for the `--batch` change, and it
+also means the bottleneck will **not** improve with a faster CPU.
+
 **Against the product's own budget:** `docs/PRD.md` declares "lightweight feedback p95 ≤3 seconds".
 An idle no-change capture crosses that at **~306 tracked files**. Cocurrent's own repository is far
 larger than that. I did not fix this: it is a companion change whose ownership is contested (below),
@@ -125,11 +138,19 @@ repositories every observed field is genuinely private. 9/9 cases pass.
 |---|---|---|
 | disjoint overlay composition | all three edits present | `assembled`, all three present |
 | same-line conflict | `conflict` naming the path | `conflict`, `["packages/core/src/shared.ts"]` |
-| binary content | recorded, not silently dropped | recorded as `upsert size=7` |
+| binary content (runner fixture) | recorded, not silently dropped | recorded as `upsert size=7` |
 | rename + delete | delete + add; deleted path absent from tree | exactly that |
 | baseline mismatch | explicit refusal | `AdmissionError baseline_mismatch`, names both commits |
 | participant omission | assembles only what was submitted | `assembled`; completeness enforced elsewhere |
 | staged entries preserved ×3 | staged entry survives; branch unchanged | preserved on all three |
+
+Binary and unsupported content **policy** lives in the companion capture, not in that runner fixture,
+and it is already covered there: `capture.test.mjs`, `eligibility.test.mjs`, `consistency.test.mjs`,
+`recapture.test.mjs` and `safety.test.mjs` exercise `binary`, `file_too_large`, `symlink`,
+`baseline_symlink` and `submodule`, asserting that such a capture is *complete* (state was determined)
+but **not eligible** for the wire, because v0.2.0 `Snapshot` has no field to say a path was omitted and
+an omitted path is indistinguishable from an unchanged one. I added nothing there rather than
+duplicate existing coverage.
 
 Two honesty notes. First, `assemble()` does **not** enforce selection completeness — that is the
 demo-runner's bijection, a different layer; the case above records what this layer does, not a
@@ -190,9 +211,32 @@ preceding tag still passes, so the demo path is unchanged. Now refused; 238/238 
 Also added: output beyond the configured cap is truncated **and visibly marked**; a blob that is
 **absent** (not merely corrupted) is refused before execution rather than treated as empty.
 
-**`superseded` queued work: not_run.** `apps/runner` contains no queue, scheduler or supersession —
-that logic lives in `apps/server/src/dispatch.ts` and `packages/*`, outside my ownership. I did not
-simulate it, because a fake queue would prove nothing about the real one.
+**Corrupted manifest identity: refused cleanly.** A manifest whose content no longer matches its
+declared hash — with the blob and declared size made consistent with the new bytes, so the length gate
+cannot be what refuses, and the job's selection tuple still matching — is refused as `setup_required`.
+Worth pinning because `validateSnapshot` raises a **TypeError**, not an `AdmissionError`, for that
+mismatch; the test proves it surfaces as a refusal rather than escaping to the caller as a crash.
+
+**`superseded` queued work: partly covered, and it exposed a real limit.** `apps/runner` holds no
+queue or scheduler — that lives in `apps/server/src/dispatch.ts` and `packages/*`, outside my
+ownership — so I did not simulate one. What I *could* test is the mechanism a scheduler would use, and
+that revealed a boundary I had not reported in the first pass:
+
+> **The pre-container pipeline is synchronous and blocks the event loop.** The first `await` in
+> `runDemoCandidate` is the container call itself (line 625). Admission, private assembly,
+> materialization and trusted verification all run synchronously before it. The `isAborted(signal)`
+> guards around them are real, but **nothing yields between them**, so a supersede delivered by a
+> timer cannot run and the abort is undeliverable until the container stage.
+
+A supersede arriving *before* the flow starts is honoured (cancelled, no container). One arriving
+*during* assembly is not. Measured on the 3-file demo fixture: **zero** heartbeats elapse before the
+container call, and the prefix blocks ~250–440 ms. That figure scales with participant file count, so
+on repository-sized input it is far larger. The earlier async work made *container execution*
+non-blocking; everything before it still holds the loop. For an embedding HTTP server this means a
+request handler blocks for the whole assembly, not merely for the container.
+
+This is recorded as a test that asserts the *current* boundary (`reachedContainerAfter === 0`). If the
+pipeline is ever made to yield, that test fails, which is the intent.
 
 Executions were kept sequential. Zero `cc-demo-*` containers survived any run.
 

@@ -8,7 +8,7 @@
   "branch": "codex/aditya-2-server-check-20260907",
   "baseCommit": "b9fbde491f8927f135334353295c22719073d98d",
   "baselineCleanAtAssignedCommit": true,
-  "testedCommit": "d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e",
+  "testedCommit": "b7c2ac950f5d7767027409b9608b1c09a091e43c",
   "priorSessionUntouched": {
     "worktree": "outputs/cocurrent-aditya-2",
     "branch": "agent/aditya-2/w0",
@@ -76,12 +76,12 @@
       "evidence": "real containers; 0 skipped proves the Docker cases actually ran"
     },
     {
-      "command": "pnpm --filter @cocurrent/runner test (tested commit d92eb38)",
+      "command": "pnpm --filter @cocurrent/runner test (tested commit b7c2ac9)",
       "exit": 0,
-      "durationSec": 14,
+      "durationSec": 16,
       "result": "passed",
-      "tests": 238,
-      "pass": 238,
+      "tests": 241,
+      "pass": 241,
       "fail": 0,
       "skipped": 0
     },
@@ -215,7 +215,34 @@
       "capturedIgnoredPaths": 0,
       "evidence": "node_modules/, dist/, coverage/ are TRACKED in the fixtures (no .gitignore), so exclusion is proven at the capture layer rather than borrowed from Git"
     },
-    "queueDelay": "not_applicable at this layer; the proof capture path is synchronous with no scheduler binding. A real figure needs the server."
+    "queueDelay": "not_applicable at this layer; the proof capture path is synchronous with no scheduler binding. A real figure needs the server.",
+    "cpuVsWall": {
+      "method": "process.cpuUsage() user+system delta alongside monotonic wall time, capture with one changed file; child git process CPU is NOT counted",
+      "samples": [
+        {
+          "trackedFiles": 106,
+          "wallMs": 1158.2,
+          "localCpuMs": 103.0,
+          "ratio": 0.09
+        },
+        {
+          "trackedFiles": 1006,
+          "wallMs": 10595.2,
+          "localCpuMs": 888.3,
+          "ratio": 0.08
+        }
+      ],
+      "conclusion": "only ~8-9% of wall time is local CPU; the rest is fork/exec and waiting on child git processes. Local work is ~0.9ms/file against ~10ms wall, so batching should recover most of the gap rather than shifting it, and a faster CPU will NOT help."
+    },
+    "captureToResultLatency": {
+      "runnerPhaseSplit": {
+        "realContainerEndToEnd_ms": 983.9,
+        "spyOnlySyncPrefix_ms": 437.7,
+        "containerStage_ms": "~550",
+        "fixture": "3-file demo fixture, 2 participants"
+      },
+      "note": "the sync prefix scales with participant file count; the container stage does not"
+    }
   },
   "assemblyCases": {
     "passed": 9,
@@ -277,6 +304,18 @@
       "repro": "pass imageRef 'myrepo/sha256:<pinned hex>' with a container-creation spy; before the fix the spy FIRES, so the reference was accepted and container creation reached",
       "fix": "the reference must terminate in `@<pinned digest>`; a digest reference with or without a preceding tag still passes, so the demo path is unchanged",
       "evidenceKind": "pre-execution spy (no container run on an unpinned image)"
+    },
+    {
+      "id": "SR-A2-02",
+      "severity": "high",
+      "area": "apps/runner/src/demo-runner.ts",
+      "status": "REPORTED_NOT_FIXED",
+      "title": "pre-container pipeline is synchronous, so a mid-assembly supersede or cancel is undeliverable",
+      "detail": "The first `await` in runDemoCandidate is the container call (line 625). Admission, private assembly, materialization and trusted verification all run synchronously before it. The isAborted(signal) guards are real, but nothing yields between them, so a supersede or cancel delivered by a timer cannot run until the container stage. The earlier async work made CONTAINER EXECUTION non-blocking; everything before it still holds the event loop. For an embedding HTTP server a request handler blocks for the whole assembly.",
+      "measured": "zero heartbeats elapse before the container call; prefix blocks ~250-440ms on the 3-file demo fixture, and scales with participant file count",
+      "repro": "apps/runner/src/demo-runner.test.mjs :: 'LIMIT: the pre-container pipeline is synchronous, so a mid-assembly supersede cannot be delivered'",
+      "whyNotFixed": "making the prefix yield is a design change to assembly/materialization (currently sync git calls), not a minimal fix, and it interacts with the same batching decision as the capture curve",
+      "evidenceKind": "in-process heartbeat measurement plus a container-creation spy"
     }
   ],
   "selfInflictedCorrections": [
@@ -299,8 +338,8 @@
   ],
   "notRun": [
     {
-      "item": "superseded queued work",
-      "reason": "apps/runner has no queue, scheduler or supersession; that logic is in apps/server/src/dispatch.ts and packages/*, outside my ownership. Not simulated, because a fake queue proves nothing about the real one."
+      "item": "superseded queued work (real scheduler)",
+      "reason": "apps/runner holds no queue or scheduler; that is apps/server/src/dispatch.ts and packages/*, outside my ownership. Not simulated. The MECHANISM a scheduler would use IS now tested, and it exposed the synchronous-prefix limit below."
     },
     {
       "item": "apps/server integration suite",
@@ -387,6 +426,47 @@
       "issue": "supersession/queue behaviour and a real queue-delay figure require the server"
     }
   ],
-  "nextIntegrationAction": "Decide the capture-batching change for apps/companion (single `git cat-file --batch` stream, or cache baseline blob digests per baseline commit) with an explicit owner, then re-measure the section-2 curve against the ~306-file crossover. That one change stands between current component evidence and a repository-scale pilot. The image-identity fix at d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e is independently reviewable and needs no call-site change.",
-  "reportPath": "reports/server-readiness/aditya-2/REPORT.md"
+  "nextIntegrationAction": "Two changes now share one decision and one owner: batch the companion's per-path `git cat-file blob` spawns (the capture curve, ~8-9% CPU means the win is real), and make the runner's pre-container pipeline yield so a supersede or cancel is deliverable during assembly. Both are the same underlying issue -- synchronous per-path git subprocesses -- and both are design changes rather than minimal fixes. Re-measure section 2 against the ~306-file crossover afterwards. The image-identity fix at d92eb38 is independently reviewable and needs no call-site change.",
+  "reportPath": "reports/server-readiness/aditya-2/REPORT.md",
+  "commitsOnBranch": [
+    "d92eb3813d8f9e9b90d201b57e6572f33aa8ef6e runner: pin the container image by digest reference, not substring containment",
+    "d911970b7448355f8398a088959a4fffb6dd5329 reports: aditya-2 server-readiness result",
+    "b7c2ac950f5d7767027409b9608b1c09a091e43c runner: cover corrupted manifest identity and superseded queued work"
+  ],
+  "coverageAdded": [
+    {
+      "case": "corrupted manifest identity",
+      "observed": "setup_required refusal; validateSnapshot raises a TypeError for the hash mismatch, and the test pins that it surfaces as a refusal rather than escaping as a crash",
+      "pass": true
+    },
+    {
+      "case": "supersede before flow start",
+      "observed": "cancelled, no container created",
+      "pass": true
+    },
+    {
+      "case": "LIMIT: mid-assembly supersede undeliverable",
+      "observed": "0 heartbeats before the container call",
+      "pass": true,
+      "note": "asserts the CURRENT boundary; fails deliberately if the pipeline is ever made to yield"
+    }
+  ],
+  "companionUnsupportedContent": {
+    "verdict": "already covered upstream; nothing added rather than duplicate",
+    "reasonsExercised": [
+      "binary",
+      "file_too_large",
+      "symlink",
+      "baseline_symlink",
+      "submodule"
+    ],
+    "files": [
+      "capture.test.mjs",
+      "eligibility.test.mjs",
+      "consistency.test.mjs",
+      "recapture.test.mjs",
+      "safety.test.mjs"
+    ],
+    "semantics": "such a capture is COMPLETE (state was determined) but NOT eligible for the wire, because v0.2.0 Snapshot has no field to say a path was omitted and an omitted path is indistinguishable from an unchanged one"
+  }
 }
