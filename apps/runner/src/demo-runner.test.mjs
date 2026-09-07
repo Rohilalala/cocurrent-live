@@ -733,3 +733,72 @@ describe('output cap and missing inputs', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
+
+describe('corrupted identity and superseded queued work', () => {
+  test('a manifest whose content no longer matches its declared hash is refused cleanly', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      // Corrupt the CONTENT after hashing and leave the declared hash stale, so
+      // the job's selection tuple still matches while the manifest lies about
+      // itself. The declared size is kept consistent with the new bytes so the
+      // length gate cannot be what refuses.
+      const bytes = Buffer.from('export const tampered = 1;\n');
+      const digest = sha256Hex(bytes);
+      writeFileSync(path.join(snap.blobsDir, digest), bytes);
+      snap.manifest.files[0].sha256 = digest;
+      snap.manifest.files[0].size = bytes.byteLength;
+
+      const result = await run(s, [snap], { containerRunner: forbidden });
+      // The contract is a REFUSAL, not a thrown TypeError escaping to the caller.
+      assert.equal(result.status, 'setup_required',
+        `a self-inconsistent manifest must refuse, got ${result.status}`);
+      assert.ok(result.setupReason, 'the refusal must name a reason');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a candidate superseded BEFORE the flow starts creates no container', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const controller = new AbortController();
+      controller.abort();
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      assert.equal(result.status, 'cancelled');
+      assert.deepEqual(result.checks, []);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('LIMIT: the pre-container pipeline is synchronous, so a mid-assembly supersede cannot be delivered', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const controller = new AbortController();
+
+      // A scheduler delivering supersession would abort from a timer. Nothing
+      // between the entry guard and the container call yields, so that timer
+      // cannot run: the abort is undeliverable until the container stage.
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 5);
+      setTimeout(() => controller.abort(), 1);
+
+      let reachedContainerAfter = null;
+      const spy = () => {
+        reachedContainerAfter = heartbeats;
+        return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
+                 truncated: false, containerId: 'spy', cleanupFailed: false };
+      };
+      const t0 = process.hrtime.bigint();
+      await run(s, [snap], { signal: controller.signal, containerRunner: spy });
+      const blockedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      clearInterval(beat);
+
+      // This asserts the CURRENT boundary rather than a desired one: zero
+      // heartbeats before the container stage means the event loop was held for
+      // the whole assembly, so neither a supersede nor any other timer ran.
+      assert.equal(reachedContainerAfter, 0,
+        'expected the pre-container pipeline to block the loop; if this now fails the pipeline yields and this limit is fixed');
+      assert.ok(blockedMs > 0, `pre-container pipeline blocked for ${blockedMs.toFixed(1)}ms`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
