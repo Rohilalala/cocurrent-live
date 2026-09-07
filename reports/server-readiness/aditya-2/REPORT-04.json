@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "assignment": "server-readiness REPORT-04 (review corrections)",
+  "status": "READY_FOR_REVIEW",
+  "candidateLabel": "component evidence on one Mac ARM64 host; not server acceptance and not a release claim",
+  "branch": "codex/aditya-2-server-check-20260907",
+  "baseCommit": "0bf930eff28dd359f29746a47ee58bf609664265",
+  "reviewedImplementation": "beb4cdc19bb5beaca4134796039f55eb8758eb12",
+  "testedImplementation": "4ff3a05698cdc879136a930dff6b83496b9f5fc2",
+  "preservedReports": [
+    "REPORT.md/json (01)",
+    "REPORT-03.md/json"
+  ],
+  "corrections": [
+    {
+      "id": 1,
+      "title": "cancellation now interrupts work inside a participant",
+      "status": "FIXED",
+      "confirmedDefect": "writeSnapshotCommit hashed every upserted file in one uninterruptible burst and the runner yielded only after the whole participant; a 400-file snapshot admitted all 400 objects before a 1ms abort timer could fire, holding the event loop ~4.8s",
+      "myReportingWeakness": "REPORT-03's heartbeat assertion was `> 0`, which one yield per participant satisfies, so it could not catch this",
+      "fix": "admission and blob loading are generators yielding periodically inside the per-file loops; synchronous entry points drain them unchanged; interruptible entry points drive the SAME generators so validation, private index, baseline identity and written bytes have one implementation",
+      "materializationAudit": "materialization yielded only BETWEEN batches, and one batch holds up to 4096 entries or 8 MiB, so the whole supported 2000-file fixture fitted in one chunk and never yielded; it now yields WITHIN a chunk too",
+      "measured": {
+        "fixture": "400 files, unique content, abort armed 150ms into admission",
+        "beb4cdc_ms": 6792,
+        "corrected_ms": 704,
+        "heartbeats_before_container": {
+          "beb4cdc": 4,
+          "corrected": "passes >= 5"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "admitted large-file materialization preserved",
+      "status": "FIXED",
+      "confirmedRegression": "mine; the batch reader sized its output cap from the 8 MiB batching TARGET rather than the content a chunk actually holds, so a 12 MiB blob permitted by the caller's 16 MiB maxFileBytes failed with ENOBUFS AFTER the destination was created; the baseline materialized the same tree correctly",
+      "scope": "public materialization primitive, outside the demo's narrower 4 MiB per-file cap",
+      "fix": "cap derived from the chunk's real content size plus per-object protocol framing; the batching target stays an internal chunking decision; no caller limit lowered; over-limit content still refused before the destination exists"
+    },
+    {
+      "id": 3,
+      "title": "the constant-seven claim is withdrawn",
+      "status": "CORRECTED",
+      "whatIClaimed": "REPORT-03 said subprocesses were 'constant at 7 regardless of repository size'",
+      "whyItWasWrong": "false; I measured only 100 and 1,000 files, which both land in one chunk, and generalised from two points sharing a chunk boundary",
+      "correctClaim": "subprocess count no longer grows one per tracked file; it grows with the number of CHUNKS, driven by unique object count and content bytes. Not a constant."
+    }
+  ],
+  "subprocessMeasurements": {
+    "method": "execFileSync/spawnSync wrapped and forwarding the original call unchanged; UNIQUE content per file so no two files share an object id",
+    "rows": [
+      {
+        "label": "small files",
+        "files": 100,
+        "baselineBytes": 5580,
+        "gitSubprocesses": 7,
+        "wallMs": 124.1,
+        "overlayFiles": 0
+      },
+      {
+        "label": "small files",
+        "files": 1000,
+        "baselineBytes": 57780,
+        "gitSubprocesses": 7,
+        "wallMs": 207.1,
+        "overlayFiles": 0
+      },
+      {
+        "label": "small files",
+        "files": 5000,
+        "baselineBytes": 297780,
+        "gitSubprocesses": 9,
+        "wallMs": 954.2,
+        "overlayFiles": 0
+      },
+      {
+        "label": "small files",
+        "files": 10000,
+        "baselineBytes": 597780,
+        "gitSubprocesses": 11,
+        "wallMs": 1444.9,
+        "overlayFiles": 0
+      },
+      {
+        "label": "large files, crosses the byte budget",
+        "files": 400,
+        "baselineBytes": 26211780,
+        "gitSubprocesses": 10,
+        "wallMs": 235.2,
+        "overlayFiles": 0
+      }
+    ],
+    "independentAgreement": "the 100-file (7) and 5,000-file (9) rows reproduce the coordinator's counts",
+    "costModelStatedSeparately": "5 fixed Git calls (rev-parse, merge-base, ls-tree, ls-files, ls-files --others) + ceil(objects/4096) batch-check chunks + content chunks bounded by BOTH 4096 objects and 8 MiB; reproduces all five measured rows exactly, including the byte-boundary row. A model fitted to five points, not a proof."
+  },
+  "redGreenEvidence": {
+    "method": "restored ONLY the four implementation files to beb4cdc while keeping the new tests, then restored the corrected implementation from a saved copy",
+    "rows": [
+      {
+        "regression": "permitted blob larger than the batching target",
+        "beb4cdc": "FAIL materialization_failed / ENOBUFS",
+        "corrected": "pass"
+      },
+      {
+        "regression": "timer fires many times during one participant",
+        "beb4cdc": "FAIL saw 4 heartbeats",
+        "corrected": "pass"
+      },
+      {
+        "regression": "cancellation stops admission part way through",
+        "beb4cdc": "FAIL took 6792ms",
+        "corrected": "pass at 704ms"
+      },
+      {
+        "regression": "cancelled participant leaves the repository untouched",
+        "beb4cdc": "pass",
+        "corrected": "pass",
+        "note": "already passing; not presented as proof of the fix"
+      },
+      {
+        "regression": "several chunks / repeated object id / over-limit refusal",
+        "beb4cdc": "pass",
+        "corrected": "pass",
+        "note": "already passing"
+      }
+    ]
+  },
+  "testDesignCorrection": "one new cancellation test initially passed on BOTH implementations: armed at 1ms the abort landed on a stage boundary before admission began, which beb4cdc also honoured. Arming it at 150ms puts it genuinely inside admission, and it then discriminates. The test was fixed rather than accepted.",
+  "gates": [
+    {
+      "command": "pnpm --filter @cocurrent/runner test",
+      "exit": 0,
+      "durationSec": 32,
+      "tests": 266,
+      "pass": 266,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/companion test",
+      "exit": 0,
+      "durationSec": 49,
+      "tests": 41,
+      "pass": 41,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm typecheck (root)",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "pnpm lint (root)",
+      "exit": 0,
+      "findings": 0
+    },
+    {
+      "command": "node --test apps/runner/src/batch-boundaries.test.mjs",
+      "exit": 0,
+      "tests": 4,
+      "pass": 4
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0
+    }
+  ],
+  "evidenceKinds": {
+    "realGitAndFilesystem": "every admission, materialization and capture measurement, on fresh synthetic repositories with unique content",
+    "realContainers": "pre-existing Docker cases in the runner suite still run and pass",
+    "containerSpy": "the within-participant cancellation cases, whose claim is that no container is created",
+    "instrumentation": "subprocess wrappers forward the original call unchanged; they count, they do not simulate"
+  },
+  "remainingLimits": [
+    "verifyMaterialized remains a synchronous directory walk, bounded by maxFiles; not made cooperative and not claimed fixed",
+    "captureOverlay is still a synchronous call with an unchanged public signature",
+    "the subprocess cost model is fitted to five measured points on one host; not proven for other chunk boundaries or object mixes",
+    "absolute timings come from one Mac ARM64 host shared with peer sessions and ~12 unrelated containers",
+    "HTTP/SSE integration, Windows/WSL2 and AMD64 execution remain UNPROVEN; none was tested here",
+    "cancellation contract unchanged from REPORT-03 section 4; A1 needs no call-site change"
+  ],
+  "resources": {
+    "databasesCreated": [],
+    "portsBound": [],
+    "dockerSettingsChanged": false,
+    "pruned": false,
+    "myStrayContainers": 0,
+    "otherRunContainerLeftUntouched": "cc-demo-att.2621943223b27841554d47bf0732126e-mtqvw8sk (exited; att.<hex> naming this session does not produce)",
+    "fixtures": ".cocurrent-local/server-readiness/ (gitignored)",
+    "push": false,
+    "mainWrite": false,
+    "peerWorktreeTouched": false,
+    "sharedSchemaChanged": false
+  },
+  "nextAction": "Re-review 4ff3a05698cdc879136a930dff6b83496b9f5fc2. Stopped for review.",
+  "reportPath": "reports/server-readiness/aditya-2/REPORT-04.md"
+}

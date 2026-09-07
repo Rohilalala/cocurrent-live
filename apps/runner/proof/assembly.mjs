@@ -208,7 +208,7 @@ export function importBaseline(store, sourceRepoPath, ref, expectedCommit, bindi
  *
  * @returns {{sessionId:string, commit:string, tree:string, manifestHash:string}}
  */
-export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
+function* writeSnapshotCommitSteps(store, snapshot, blobs, indexFile) {
   validateSnapshot(snapshot, blobs);
 
   const context = readRunnerContext(store);
@@ -240,13 +240,22 @@ export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
   // first character is a double quote. `-z` disables quoting on both sides, so
   // the declared bytes are the bytes written. `--force-remove`/`--cacheinfo`
   // are not usable here: both demand a work tree a bare store does not have.
-  const records = snapshot.files.map((file) => {
+  // One `hash-object` per upsert is unavoidable here: the content is in memory,
+  // not on disk, and each object must be written to the private store. What was
+  // wrong was doing all of them in one uninterruptible burst -- 400 files held
+  // the event loop for ~4.8s, so a 1ms abort timer could not fire until the
+  // whole participant was admitted. The loop now yields periodically, so an
+  // interruptible caller observes cancellation PART WAY THROUGH a participant.
+  const records = [];
+  for (let i = 0; i < snapshot.files.length; i += 1) {
+    if (i > 0 && i % ADMISSION_BATCH_SIZE === 0) yield i;
+    const file = snapshot.files[i];
     const head = file.operation === 'delete'
       ? `0 ${'0'.repeat(40)} 0\t`
       : `${file.mode} ${gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'],
           { ...opts, input: blobs.get(file.sha256) })} 0\t`;
-    return Buffer.concat([Buffer.from(head, 'utf8'), Buffer.from(file.path, 'utf8'), Buffer.from([0])]);
-  });
+    records.push(Buffer.concat([Buffer.from(head, 'utf8'), Buffer.from(file.path, 'utf8'), Buffer.from([0])]));
+  }
   if (records.length > 0) {
     git(store, ['update-index', '-z', '--index-info'], { ...opts, input: Buffer.concat(records) });
   }
@@ -256,6 +265,38 @@ export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
     input: `cocurrent snapshot ${snapshot.sessionId} seq ${snapshot.sequence}\n`,
   });
   return { sessionId: snapshot.sessionId, commit, tree, manifestHash: snapshot.manifestHash };
+}
+
+/** Files admitted between yields. */
+const ADMISSION_BATCH_SIZE = 32;
+
+/**
+ * Admit one participant synchronously. Unchanged public behaviour: the
+ * generator is drained without ever returning to the event loop.
+ */
+export function writeSnapshotCommit(store, snapshot, blobs, indexFile) {
+  const steps = writeSnapshotCommitSteps(store, snapshot, blobs, indexFile);
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Admit one participant interruptibly, driving the SAME generator so
+ * validation, the private index, baseline identity and the written bytes are
+ * identical. The event loop is handed back periodically, so cancellation is
+ * observed part way through a participant rather than only after it.
+ *
+ * `onProgress` is awaited at each yield; throwing from it cancels admission.
+ */
+export async function writeSnapshotCommitInterruptible(store, snapshot, blobs, indexFile, onProgress) {
+  const steps = writeSnapshotCommitSteps(store, snapshot, blobs, indexFile);
+  let step = steps.next();
+  while (step.done !== true) {
+    await onProgress(step.value);
+    step = steps.next();
+  }
+  return step.value;
 }
 
 /** Parse `git merge-tree -z --write-tree` output. */

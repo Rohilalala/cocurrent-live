@@ -1,0 +1,304 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aditya-2",
+  "assignment": "server-readiness REPORT-03",
+  "status": "READY_FOR_REVIEW",
+  "candidateLabel": "component evidence on one Mac ARM64 host; not server acceptance and not a release claim",
+  "worktree": ".cocurrent-local/server-check-aditya-2",
+  "branch": "codex/aditya-2-server-check-20260907",
+  "baseCommit": "0bf930eff28dd359f29746a47ee58bf609664265",
+  "baselineFastForward": {
+    "priorHead": "6362a7d34a960831abfdb391d38d85d1ba894725",
+    "wasAncestorOfBaseline": true,
+    "divergence": "none",
+    "reset": false
+  },
+  "testedCommit": "beb4cdc19bb5beaca4134796039f55eb8758eb12",
+  "toolchain": {
+    "node": "v24.20.0",
+    "pnpm": "10.11.0",
+    "docker": "29.5.2",
+    "git": "2.50.1 (Apple Git-155)"
+  },
+  "fixes": [
+    {
+      "id": "SR-A2-01",
+      "title": "capture cost from one git cat-file blob spawn per shared path",
+      "status": "FIXED",
+      "how": "companion capture and runner materialization read many objects per spawn over Git's batch protocol; bounded argv-only subprocesses; binary-safe parsing by byte offset; chunks bounded by BOTH object count and content bytes; content consumed as it arrives and never retained; per-path read retained as a fallback so an incomplete batch degrades to previous behaviour rather than reporting a file as changed; sizes read first via --batch-check so an object larger than the per-file limit is never fetched and compares unequal"
+    },
+    {
+      "id": "SR-A2-02",
+      "title": "pre-container pipeline synchronous, mid-preparation abort undeliverable",
+      "status": "FIXED",
+      "how": "materialization and trusted verification became generators yielding at batch boundaries; synchronous exports drain them unchanged; interruptible entry points drive the SAME generators awaiting the event loop and checking cancellation at each yield, so there is one implementation of the safety checks; runDemoCandidate awaits a stage boundary between admission, assembly and materialization and once per admitted participant"
+    }
+  ],
+  "measurementMethod": {
+    "wall": "monotonic process.hrtime.bigint() around the measured call only",
+    "cpu": "process.cpuUsage() user+system delta for THIS process; child git CPU not attributed",
+    "peakRss": "process.memoryUsage.rss() sampled every 20ms plus post-call value; includes the harness",
+    "subprocesses": "exact count from wrapped execFileSync/spawnSync",
+    "comparison": "before column runs the ACTUAL 0bf930ef capture.mjs/git.mjs loaded by the same harness via CAPTURE_LIB, same machine, fixtures and sample counts",
+    "fixtureCaveat": "generated synthetic load fixtures; NOT a realistic coding benchmark and NOT token-saving evidence",
+    "noExtrapolation": true
+  },
+  "measurements": [
+    {
+      "trackedFiles": 106,
+      "bytes": 8573,
+      "maxDepth": 5,
+      "samples": 5,
+      "cold_ms": {
+        "before": 1321.1,
+        "after": 115
+      },
+      "unchanged_sweep_ms": {
+        "before_p50": 1375.7,
+        "after_p50": 96.9,
+        "before_p95": 1421.6,
+        "after_p95": 109.8
+      },
+      "twenty_saves_p50_ms": {
+        "before": 1256.5,
+        "after": 96.9
+      },
+      "burst_ms": {
+        "before": 1231.6,
+        "after": 93.3
+      },
+      "rename_delete_ms": {
+        "before": 1249.4,
+        "after": 99.3
+      },
+      "subprocesses_per_capture": {
+        "before": 108,
+        "after": 7
+      },
+      "local_cpu_p50_ms": {
+        "before": 111.1,
+        "after": 12.1
+      },
+      "peak_rss_MiB": {
+        "before": 59.9,
+        "after": 62.5
+      },
+      "overlay_equivalence": {
+        "cold": [
+          0,
+          0
+        ],
+        "saves": [
+          20,
+          20
+        ],
+        "burst": [
+          23,
+          23
+        ],
+        "rename_delete": [
+          25,
+          25
+        ]
+      }
+    },
+    {
+      "trackedFiles": 1006,
+      "bytes": 87773,
+      "maxDepth": 5,
+      "samples": 5,
+      "cold_ms": {
+        "before": 12315.1,
+        "after": 203.4
+      },
+      "unchanged_sweep_ms": {
+        "before_p50": 12365.6,
+        "after_p50": 208,
+        "before_p95": 12942.3,
+        "after_p95": 214.3
+      },
+      "twenty_saves_p50_ms": {
+        "before": 11747.9,
+        "after": 220.8
+      },
+      "burst_ms": {
+        "before": 13608.5,
+        "after": 206.5
+      },
+      "rename_delete_ms": {
+        "before": 13470.6,
+        "after": 187.8
+      },
+      "subprocesses_per_capture": {
+        "before": 1008,
+        "after": 7
+      },
+      "local_cpu_p50_ms": {
+        "before": 962.1,
+        "after": 48.8
+      },
+      "peak_rss_MiB": {
+        "before": 68.4,
+        "after": 80.2
+      },
+      "overlay_equivalence": {
+        "cold": [
+          0,
+          0
+        ],
+        "saves": [
+          20,
+          20
+        ],
+        "burst": [
+          23,
+          23
+        ],
+        "rename_delete": [
+          25,
+          25
+        ]
+      }
+    },
+    {
+      "trackedFiles": 10006,
+      "bytes": 915773,
+      "case": "unchanged_sweep_only",
+      "unchanged_sweep_ms": {
+        "before_p50": 132978.7,
+        "after_p50": 474.8
+      },
+      "samples": {
+        "before": 2,
+        "after": 5
+      },
+      "peak_rss_MiB": {
+        "before": 65.4,
+        "after": 156.9
+      },
+      "note": "full case set not re-run at 10k before, because the baseline needs ~2 minutes per capture"
+    }
+  ],
+  "structuralResult": "subprocesses per capture is now CONSTANT at 7 regardless of repository size, where it previously grew one per tracked file. That, not the wall-clock ratio, is the fix.",
+  "uninformativeMetric": {
+    "metric": "perf_hooks.monitorEventLoopDelay max",
+    "observed": "0 ms before AND after",
+    "why": "the histogram records only between loop iterations and a fully synchronous capture produces none",
+    "consequence": "event-loop responsiveness is proven by the runner heartbeat regression, not by this number; reported rather than quietly dropped"
+  },
+  "interruptibilityRegressions": [
+    {
+      "case": "a timer keeps firing THROUGHOUT preparation, before any container",
+      "evidence": "container spy",
+      "replaces": "the REPORT-02 LIMIT test asserting zero timers"
+    },
+    {
+      "case": "a supersede delivered by a timer DURING preparation creates no container",
+      "evidence": "container spy that throws if called"
+    },
+    {
+      "case": "cancellation during preparation starts no real container and leaves none behind",
+      "evidence": "REAL container runner plus docker ps by attempt id",
+      "why": "the claim is that no container is created, so nothing may stand in for the thing that would create one"
+    }
+  ],
+  "cancellationContract": {
+    "invocationUnchanged": true,
+    "publicSignaturesUnchanged": true,
+    "trustedInventory": "still an explicit caller input",
+    "abortedBeforeCall": "resolves status 'cancelled', checks [], no container",
+    "abortedDuringPreparation": "resolves status 'cancelled', checks [], NO container created (previously undeliverable)",
+    "abortedDuringExecution": "owned container stopped with the agreed grace, inspected, killed only if still running, removed; resolves cancelled/incomplete with no passing check",
+    "neverRejects": true,
+    "neverBecomesPassOrFailure": true,
+    "internal": "PreparationCancelledError is converted by the public entry point to a cancelled result; it is not a check outcome",
+    "partialDestination": "still reported, never silently deleted, never presented as a materialization"
+  },
+  "gates": [
+    {
+      "command": "pnpm install --frozen-lockfile",
+      "exit": 0,
+      "durationSec": 1
+    },
+    {
+      "command": "pnpm build",
+      "exit": 0,
+      "durationSec": 4
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner test (baseline 0bf930ef)",
+      "exit": 0,
+      "durationSec": 23,
+      "tests": 257,
+      "pass": 257,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner test (tested beb4cdc)",
+      "exit": 0,
+      "durationSec": 23,
+      "tests": 259,
+      "pass": 259,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/companion test",
+      "exit": 0,
+      "durationSec": 55,
+      "tests": 41,
+      "pass": 41,
+      "skipped": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/runner typecheck",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "pnpm typecheck (root)",
+      "exit": 0,
+      "errors": 0
+    },
+    {
+      "command": "pnpm lint (root)",
+      "exit": 0,
+      "findings": 0
+    }
+  ],
+  "preservedBehaviour": {
+    "assemblyProbe": "9/9 - disjoint composition, real same-line Git conflict, binary content, rename/delete, baseline mismatch, participant omission, staged entries and branches preserved on all three participants",
+    "limitExceedance": "too_many_files, 2500 entries against a 2000 limit, destinationCreated false - explicit refusal, no truncation, no false completeness",
+    "realDocker": "pass, fail-and-restore, tampering not buying a pass, deadline -> incomplete, mid-run cancellation, combined/multibyte output cap with the readable truncation marker",
+    "identityRefusals": "missing and corrupt blobs, shadowed trusted check, image/profile/baseline/selection identity, corrupted manifest identity",
+    "integratedFixesRetained": "strict image pinning, platform checks, exact resource limits, combined UTF-8 output bounds, exact baseline B, companion stop/drain and containment - none replaced by older implementations",
+    "participantState": "no HEAD, ref, index, staged entry or source file mutated"
+  },
+  "selfInflictedDefectFound": {
+    "what": "first batch draft passed a STRING input with encoding:'buffer', so Node tried to encode it with an encoding named 'buffer' and threw",
+    "caughtBy": "companion scheduler real-capture test",
+    "fix": "pass input as a Buffer",
+    "classification": "my bug, caught before commit"
+  },
+  "remainingLimits": [
+    "one Mac ARM64 host shared with peer sessions and ~10 unrelated containers; the 10k before figure (133s) is slower than REPORT-02's 94s on a quieter machine, which is why before and after were re-measured together rather than compared across reports",
+    "10k measured for the unchanged sweep only; the full case set was not re-run before at that scale",
+    "peak RSS grows with scale, bounded by the 8 MiB chunk budget; not tuned",
+    "captureOverlay itself is still a synchronous call with an unchanged public signature; it is now fast enough not to be the blocker, but it does not yield",
+    "combined HTTP/SSE responsiveness is A1's and the coordinator's to verify after integration; nothing here proves it",
+    "Windows/WSL2, AMD64 execution and multi-machine acceptance remain unexecuted"
+  ],
+  "resources": {
+    "databasesCreated": [],
+    "portsBound": [],
+    "dockerSettingsChanged": false,
+    "pruned": false,
+    "strayContainers": 0,
+    "preExistingContainersTouched": 0,
+    "fixtures": ".cocurrent-local/server-readiness/ (gitignored, not committed)",
+    "push": false,
+    "mainWrite": false,
+    "peerWorktreeTouched": false
+  },
+  "nextIntegrationAction": "Coordinator integrates beb4cdc19bb5beaca4134796039f55eb8758eb12 and verifies combined HTTP/SSE responsiveness with A1's scheduler, using the cancellation contract unchanged. A1 needs no call-site change.",
+  "reportPath": "reports/server-readiness/aditya-2/REPORT-03.md"
+}

@@ -27,8 +27,12 @@
 import { createHash } from 'node:crypto';
 import { constants, openSync, closeSync, fstatSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
+import { stageBoundary, throwIfAborted } from './cooperative.ts';
 
 /** Lowercase hex SHA-256 over the raw file bytes. Never normalized text. */
+/** Entries verified between yields. */
+const VERIFY_BATCH_SIZE = 64;
+
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /**
@@ -200,7 +204,9 @@ function readEntry(root: string, relPath: string): { bytes: Buffer } | { problem
  * is an observation, not a throw; a bad root means the question cannot be asked
  * at all.
  */
-export function verifyTrustedInventory(root: string, inventory: readonly InventoryEntry[]): InventoryVerification {
+function* verifyTrustedInventorySteps(
+  root: string, inventory: readonly InventoryEntry[],
+): Generator<number, InventoryVerification, undefined> {
   if (typeof root !== 'string' || !isAbsolute(root)) {
     throw new InventoryUsageError('root_not_absolute', `trusted root must be an absolute path: ${String(root)}`);
   }
@@ -226,7 +232,12 @@ export function verifyTrustedInventory(root: string, inventory: readonly Invento
     observations.push({ path, problem, expected, actual, detail });
   };
 
+  let examined = 0;
   for (const entry of inventory) {
+    // Hand the loop back periodically so a large trusted tree cannot hold the
+    // event loop. The synchronous entry point drains these without pausing.
+    if (examined > 0 && examined % VERIFY_BATCH_SIZE === 0) yield examined;
+    examined += 1;
     const declaredPath = entry?.path;
     if (!isSafeInventoryPath(declaredPath)) {
       note(String(declaredPath), 'invalid_path', 'not a safe relative POSIX path under the root', null, null);
@@ -282,4 +293,37 @@ export function verifyTrustedInventory(root: string, inventory: readonly Invento
     observations,
     bytesHashed,
   };
+}
+
+/**
+ * Verify synchronously. Unchanged public behaviour: the generator is drained
+ * without returning to the event loop.
+ */
+export function verifyTrustedInventory(
+  root: string, inventory: readonly InventoryEntry[],
+): InventoryVerification {
+  const steps = verifyTrustedInventorySteps(root, inventory);
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Verify interruptibly, driving the SAME generator so the observations,
+ * problems and refusals are identical. The event loop is handed back every
+ * batch, so a trusted tree with many files no longer blocks an embedding
+ * server, and cancellation is observed during verification.
+ */
+export async function verifyTrustedInventoryInterruptible(
+  root: string, inventory: readonly InventoryEntry[],
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<InventoryVerification> {
+  throwIfAborted(options.signal, 'trusted verification');
+  const steps = verifyTrustedInventorySteps(root, inventory);
+  let step = steps.next();
+  while (step.done !== true) {
+    await stageBoundary(options.signal, 'trusted verification');
+    step = steps.next();
+  }
+  return step.value;
 }

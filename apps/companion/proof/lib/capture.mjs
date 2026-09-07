@@ -46,7 +46,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
-import { gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
+import { gitBatchBlobs, gitBatchCheck, gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxFileBytes: 1024 * 1024, // docs/SNAPSHOTS.md pilot rule: refuse >1MB files
@@ -227,10 +227,51 @@ function readBaselineTree(root, baseCommit) {
   return entries;
 }
 
-// ponytail: one `git cat-file blob` spawn per shared path. Bounded and correct
-// for pilot-sized overlays; move to a single `git cat-file --batch` stream if a
-// baseline with thousands of touched files becomes a real workload.
-function baselineBlobDigest(root, oid) {
+/**
+ * Digest every baseline blob the capture may need, in a bounded number of
+ * batched spawns instead of one spawn per path.
+ *
+ * Sizes come first from `--batch-check`, whose output is tiny, because they
+ * settle two things without reading any content. An object larger than the
+ * per-file limit can never equal a working file that passed the same limit, so
+ * its content is never fetched; it is recorded with a null digest, which
+ * compares unequal and is therefore reported as a change. Identical content at
+ * several paths shares one object id and is read once.
+ *
+ * @returns {Map<string, {sha256: string|null, size: number}>} keyed by object id
+ */
+function digestBaselineBlobs(root, oids, limits) {
+  const digests = new Map();
+  if (oids.size === 0) return digests;
+
+  const sizes = gitBatchCheck(root, [...oids]);
+  const wanted = new Map();
+  for (const [oid, record] of sizes) {
+    if (record.type !== 'blob') continue;
+    if (record.size > limits.maxFileBytes) {
+      digests.set(oid, { sha256: null, size: record.size });
+      continue;
+    }
+    wanted.set(oid, record.size);
+  }
+  // Digest as each object arrives and keep only the digest, so peak memory is
+  // one chunk rather than every baseline blob at once.
+  gitBatchBlobs(root, wanted, (oid, bytes) => {
+    digests.set(oid, { sha256: sha256Hex(bytes), size: bytes.length });
+  });
+  return digests;
+}
+
+/**
+ * One baseline blob's digest, from the prefetched batch.
+ *
+ * The single-object read remains as a fallback for an object the batch did not
+ * return, so a batch that is incomplete for any reason degrades to the previous
+ * behaviour rather than silently reporting a file as changed.
+ */
+function baselineBlobDigest(root, oid, digests) {
+  const cached = digests?.get(oid);
+  if (cached !== undefined) return cached;
   const bytes = gitBuffer(root, ['cat-file', 'blob', oid]);
   return { sha256: sha256Hex(bytes), size: bytes.length };
 }
@@ -364,6 +405,16 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
 
   const candidates = new Set([...baseline.keys(), ...tracked, ...others]);
 
+  // Prefetch every baseline blob digest the loop below can ask for, so the walk
+  // costs a bounded number of spawns rather than one per shared path.
+  const neededOids = new Set();
+  for (const relPath of candidates) {
+    if (!isSafeRepoPath(relPath) || isExcluded(relPath)) continue;
+    const base = baseline.get(relPath);
+    if (base && base.type === 'blob') neededOids.add(base.oid);
+  }
+  const baselineDigests = digestBaselineBlobs(root, neededOids, limits);
+
   const files = [];
   const excluded = [];
   const unsupported = [];
@@ -476,7 +527,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     // R3: compare against B BEFORE charging the overlay budget. An unchanged
     // file contributes zero changed bytes no matter how large it is.
     if (base && base.type === 'blob') {
-      const baseBlob = baselineBlobDigest(root, base.oid);
+      const baseBlob = baselineBlobDigest(root, base.oid, baselineDigests);
       if (baseBlob.sha256 === digest && base.mode === mode) {
         continue; // saved bytes and mode equal B: nothing to report
       }

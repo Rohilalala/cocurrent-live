@@ -900,36 +900,174 @@ describe('corrupted identity and superseded queued work', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
-  test('LIMIT: the pre-container pipeline is synchronous, so a mid-assembly supersede cannot be delivered', async () => {
+  test('a timer keeps firing THROUGHOUT preparation, before any container', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+
+      // The regression this replaces asserted the opposite: that zero timers ran
+      // before the container stage. Preparation now hands the loop back, so a
+      // scheduler's timer -- and therefore a supersede -- is deliverable while
+      // admission, assembly, materialization and trusted verification run.
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+
+      let heartbeatsAtContainer = null;
+      const spy = () => {
+        heartbeatsAtContainer = heartbeats;
+        return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
+                 truncated: false, containerId: 'spy', cleanupFailed: false };
+      };
+      const result = await run(s, [snap], { containerRunner: spy });
+      clearInterval(beat);
+
+      assert.notEqual(result.status, 'cancelled', 'this case must run to completion');
+      assert.ok(heartbeatsAtContainer !== null, 'preparation must reach the container stage');
+      assert.ok(heartbeatsAtContainer > 0,
+        `a timer must fire during preparation; fired ${heartbeatsAtContainer} times before the container`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a supersede delivered by a timer DURING preparation creates no container', async () => {
     const s = scenario();
     try {
       const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
       const controller = new AbortController();
 
-      // A scheduler delivering supersession would abort from a timer. Nothing
-      // between the entry guard and the container call yields, so that timer
-      // cannot run: the abort is undeliverable until the container stage.
+      // Exactly how a scheduler supersedes queued work: a timer, not a
+      // synchronous call before the flow starts.
       let heartbeats = 0;
-      const beat = setInterval(() => { heartbeats += 1; }, 5);
-      setTimeout(() => controller.abort(), 1);
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      setTimeout(() => controller.abort(), 5);
 
-      let reachedContainerAfter = null;
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      clearInterval(beat);
+
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.deepEqual(result.checks, [], 'a cancelled preparation reports no check');
+      assert.ok(heartbeats > 0, 'the loop must have been serviceable while preparation ran');
+      // `forbidden` throws if a container is ever planned, so reaching here at
+      // all proves no container was created after cancellation.
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('cancellation during preparation starts no real container and leaves none behind',
+    { skip: dockerReady() ? false : 'demo image or trusted root absent' }, async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const attemptId = `prepcancel-${process.pid}-${counter += 1}`;
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 5);
+
+      // The REAL container runner, not a spy: the claim is that no container is
+      // created, so nothing may stand in for the thing that would create one.
+      const result = await runDemoCandidate({
+        job: jobFor(s, [snap]), attemptId, snapshots: [snap],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-${attemptId}`),
+        trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, signal: controller.signal,
+      });
+
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.ok(!result.checks.some((c) => c.result === 'passed'), 'a cancelled run is never a pass');
+      const survivors = spawnSync('docker', ['ps', '-aq', '--filter', `name=cc-demo-${attemptId}`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(survivors, '', `no container may exist for a cancelled preparation: ${survivors}`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Responsiveness WITHIN a participant.
+//
+// The earlier regression asserted only that at least one timer fired before the
+// container stage. That is satisfied by yielding once per participant, and the
+// coordinator reproduced the consequence: a 400-file snapshot admitted every
+// file before a 1ms abort timer could run, holding the loop for ~4.8s. These
+// cases assert progress and cancellation INSIDE one participant's work.
+// ---------------------------------------------------------------------------
+describe('cooperative progress inside a single participant', () => {
+  /** A snapshot with enough files that admission is substantial work. */
+  const wideSnapshot = (s, fileCount) => {
+    const changes = {};
+    for (let i = 0; i < fileCount; i += 1) {
+      // Unique content per file, so every one is a distinct object to write.
+      changes[`src/gen/mod${i}.ts`] = `export const v${i} = ${i}; // ${'x'.repeat(64)}\n`;
+    }
+    return submitSnapshot(s, 'session.api', changes);
+  };
+
+  test('a timer fires MANY times during one participant, not once after it', async () => {
+    const s = scenario();
+    try {
+      const snap = wideSnapshot(s, 400);
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      let heartbeatsAtContainer = null;
       const spy = () => {
-        reachedContainerAfter = heartbeats;
+        heartbeatsAtContainer = heartbeats;
         return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
                  truncated: false, containerId: 'spy', cleanupFailed: false };
       };
-      const t0 = process.hrtime.bigint();
-      await run(s, [snap], { signal: controller.signal, containerRunner: spy });
-      const blockedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      const result = await run(s, [snap], { containerRunner: spy });
       clearInterval(beat);
 
-      // This asserts the CURRENT boundary rather than a desired one: zero
-      // heartbeats before the container stage means the event loop was held for
-      // the whole assembly, so neither a supersede nor any other timer ran.
-      assert.equal(reachedContainerAfter, 0,
-        'expected the pre-container pipeline to block the loop; if this now fails the pipeline yields and this limit is fixed');
-      assert.ok(blockedMs > 0, `pre-container pipeline blocked for ${blockedMs.toFixed(1)}ms`);
+      assert.notEqual(result.status, 'cancelled');
+      assert.ok(heartbeatsAtContainer !== null, 'preparation must reach the container stage');
+      // One yield per participant would give a single-digit count here. The
+      // threshold is deliberately well above that and well below the count a
+      // per-file yield produces, so it distinguishes the two designs.
+      assert.ok(heartbeatsAtContainer >= 5,
+        `a 400-file participant must yield repeatedly; saw ${heartbeatsAtContainer} heartbeats`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('cancellation armed after admission BEGINS stops before every file is admitted', async () => {
+    const s = scenario();
+    try {
+      const fileCount = 400;
+      const snap = wideSnapshot(s, fileCount);
+      const controller = new AbortController();
+
+      // Arm the abort once admission is genuinely UNDER WAY, from a real timer,
+      // exactly as a scheduler superseding queued work would. A 1ms delay is
+      // not enough to prove anything: it lands on a stage boundary before
+      // admission starts, which the previous implementation also honoured. This
+      // delay is past that boundary and far short of the ~4.8s a 400-file
+      // participant took to admit in full.
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      setTimeout(() => controller.abort(), 150);
+
+      const started = process.hrtime.bigint();
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+      clearInterval(beat);
+
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.deepEqual(result.checks, [], 'a cancelled participant reports no check');
+      assert.ok(heartbeats > 0, 'the loop stayed serviceable during admission');
+      // The coordinator measured ~4.8s to admit all 400 files before the abort
+      // took effect. Stopping part way through must be markedly faster.
+      assert.ok(elapsedMs < 2000,
+        `cancellation must stop admission part way through, took ${elapsedMs.toFixed(0)}ms`);
+      // `forbidden` throws if a container is ever planned, so arriving here
+      // proves none was created.
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a cancelled participant leaves the source repository untouched', async () => {
+    const s = scenario();
+    try {
+      const snap = wideSnapshot(s, 200);
+      const before = participantState(s.src.repoPath);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 1);
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      assert.equal(result.status, 'cancelled');
+      assert.deepEqual(participantState(s.src.repoPath), before,
+        'HEAD, refs, index bytes and working files must be unchanged by a cancelled admission');
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
