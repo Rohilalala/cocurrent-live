@@ -1,0 +1,168 @@
+{
+  "scope": "REAL integrated service, REAL loopback HTTP and REAL PostgreSQL on a dedicated database. Approval is a SYNTHETIC test fixture. No native model, no human approval and no Legion execution are claimed. Mac ARM64 only.",
+  "passed": 14,
+  "failed": 0,
+  "cases": [
+    {
+      "name": "the real service starts from a prepared fixture with synthetic approval",
+      "expected": "the service reports listening",
+      "observed": {
+        "started": true
+      },
+      "passed": true,
+      "evidence": "REAL service process"
+    },
+    {
+      "name": "doctor --running validates the real service readiness CONTENT",
+      "expected": "server.readyz = pass against the actual response shape",
+      "observed": {
+        "status": "pass",
+        "summary": "/readyz reports state \"ready\" with 8 consistent check(s)",
+        "doctorExit": 0
+      },
+      "passed": true,
+      "evidence": "REAL service, REAL loopback HTTP, REAL PostgreSQL"
+    },
+    {
+      "name": "readiness is configured CAPABILITY, not a passing application check",
+      "expected": "the readiness summary says so and no application check result is claimed",
+      "observed": {
+        "note": "readiness is CONFIGURED CAPABILITY; it is not a passing application check"
+      },
+      "passed": true,
+      "evidence": "REAL service"
+    },
+    {
+      "name": "an unauthenticated context request is refused by the real service",
+      "expected": "server.authGuard = pass",
+      "observed": {
+        "status": "pass"
+      },
+      "passed": true,
+      "evidence": "REAL service"
+    },
+    {
+      "name": "R13: context remains usable and its identity is stable across repeated reads",
+      "expected": "ok true both times, with equal bundleHash",
+      "observed": {
+        "ok": true,
+        "hashEqual": true,
+        "canStart": true,
+        "verificationState": "ready"
+      },
+      "passed": true,
+      "evidence": "REAL service, REAL loopback HTTP"
+    },
+    {
+      "name": "the doctor's required readiness inventory is exactly what the real service publishes",
+      "expected": "the live /readyz check names equal the enforced inventory, in count and membership",
+      "observed": {
+        "liveNames": [
+          "database",
+          "migrations",
+          "bootstrap",
+          "worker_ownership",
+          "capabilities",
+          "source_blob_storage",
+          "bound_sessions",
+          "scheduler"
+        ],
+        "missingFromLive": [],
+        "extraInLive": [],
+        "liveState": "ready",
+        "liveReady": true
+      },
+      "passed": true,
+      "evidence": "REAL service, REAL loopback HTTP"
+    },
+    {
+      "name": "doctor against the real service and its database changes nothing",
+      "expected": "every prepared file byte-identical with an unchanged mode, and every table row count unchanged",
+      "observed": {
+        "database": "cc_sr_a3_svc06",
+        "changedFiles": [],
+        "fileCount": 77,
+        "tableCount": 8,
+        "countsEqual": true
+      },
+      "passed": true,
+      "evidence": "REAL service, REAL PostgreSQL, REAL prepared root"
+    },
+    {
+      "name": "a missing required capability never yields a READY verdict",
+      "expected": "either the service refuses to start, or /readyz is not a pass",
+      "observed": {
+        "serviceStarted": true,
+        "readyzStatus": "fail",
+        "doctorVerdict": "NOT_READY",
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "REAL service with a capability deliberately omitted"
+    },
+    {
+      "name": "a missing lead approval is a named NOT_READY reason and the service does not serve",
+      "expected": "approval.present = fail, verdict NOT_READY, exit 1, and doctor creates nothing",
+      "observed": {
+        "serviceStarted": false,
+        "approvalStatus": "fail",
+        "verdict": "NOT_READY",
+        "exit": 1
+      },
+      "passed": true,
+      "evidence": "REAL service startup attempt + REAL doctor"
+    },
+    {
+      "name": "an unreachable database is a named failure, not a crash and not a pass",
+      "expected": "db.reachable = fail, verdict NOT_READY, exit 1, and the URL is redacted",
+      "observed": {
+        "status": "fail",
+        "verdict": "NOT_READY",
+        "exit": 1,
+        "redacted": true
+      },
+      "passed": true,
+      "evidence": "REAL doctor against a closed loopback port"
+    },
+    {
+      "name": "a busy startup port fails and the owner is left running",
+      "expected": "port.state = fail, exit 1, and the blocking listener is untouched",
+      "observed": {
+        "status": "fail",
+        "exit": 1,
+        "blockerStillListening": true
+      },
+      "passed": true,
+      "evidence": "REAL listener on the configured port"
+    },
+    {
+      "name": "a mismatched credential is refused while the issued one works",
+      "expected": "the issued credential succeeds and a wrong one is refused",
+      "observed": {
+        "issued": 200,
+        "mismatched": 401
+      },
+      "passed": true,
+      "evidence": "REAL service, REAL loopback HTTP"
+    },
+    {
+      "name": "rewriting the token file does not rotate the running credential",
+      "expected": "a client reading the rewritten file is refused by the still-running service",
+      "observed": {
+        "status": 401
+      },
+      "passed": true,
+      "evidence": "REAL service"
+    },
+    {
+      "name": "a restart issues a credential from the current file and clients retry successfully",
+      "expected": "the restarted service accepts the credential now on disk",
+      "observed": {
+        "restarted": true,
+        "status": 200
+      },
+      "passed": true,
+      "evidence": "REAL service restart"
+    }
+  ]
+}

@@ -1,0 +1,536 @@
+{
+  "scope": "Readiness cases use crafted /readyz responses over real loopback HTTP and TCP (SEAM). Configuration and mutation cases use the REAL doctor over real prepared roots. No database schema is touched and no approved fixture is modified.",
+  "requiredInventory": [
+    "database",
+    "migrations",
+    "bootstrap",
+    "worker_ownership",
+    "capabilities",
+    "source_blob_storage",
+    "bound_sessions",
+    "scheduler"
+  ],
+  "passed": 41,
+  "failed": 0,
+  "cases": [
+    {
+      "name": "a COMPLETE ready body carrying the whole required inventory passes",
+      "expected": "server.readyz = pass",
+      "observed": {
+        "status": "pass",
+        "summary": "/readyz reports state \"ready\" with 8 consistent check(s)",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "checks:[] must NOT prove the service ready",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "8 required check(s) absent: database, migrations, bootstrap, worker_ownership, capabilities, source_blob_storage, bound_sessions, scheduler"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a single unrelated check must NOT prove the service ready",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "8 required check(s) absent: database, migrations, bootstrap, worker_ownership, capabilities, source_blob_storage, bound_sessions, scheduler",
+          "1 entry is not part of the readiness contract"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a response missing one required check names the absent check and FAILS",
+      "expected": "server.readyz = fail, mentioning \"scheduler\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "1 required check(s) absent: scheduler"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a response missing several required checks FAILS",
+      "expected": "server.readyz = fail, mentioning \"required check(s) absent\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "5 required check(s) absent: worker_ownership, capabilities, source_blob_storage, bound_sessions, scheduler"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a required check reported twice FAILS",
+      "expected": "server.readyz = fail, mentioning \"more than once\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "1 required check(s) reported more than once: database"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "an entry outside the contract FAILS even when the whole inventory is present",
+      "expected": "server.readyz = fail, mentioning \"not part of the readiness contract\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "1 entry is not part of the readiness contract"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a malformed entry alongside a complete inventory FAILS",
+      "expected": "server.readyz = fail, mentioning \"malformed\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "1 check(s) are malformed"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a required check that is not ok FAILS and is named",
+      "expected": "server.readyz = fail, mentioning \"worker_ownership\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "1 check(s) not ok: worker_ownership"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "HTTP 200 with ready:false must NOT be READY",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "ready is false",
+          "state is \"not_ready\", not \"ready\""
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "ready:true with state setup_required must FAIL (capability is not readiness)",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "state is \"setup_required\", not \"ready\""
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a missing checks array must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "checks is missing or not an array"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "ready as a string rather than a boolean must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "ready is missing or not a boolean"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "invalid JSON must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 with a body that is not valid JSON",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "arbitrary text with HTTP 200 must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 with a body that is not valid JSON",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a 501 stub must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "NOT_READY: /readyz answered 501. A stub endpoint is not a ready capability.",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a missing endpoint stays UNKNOWN, never a pass",
+      "expected": "server.readyz = unknown",
+      "observed": {
+        "status": "unknown",
+        "summary": "LIMIT: this server exposes no /readyz endpoint, so readiness could not be probed directly.",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a JSON array body must FAIL",
+      "expected": "server.readyz = fail",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "response root is an array, not a JSON object"
+        ],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a complete body padded with 30,000 CJK characters is over the BYTE bound and must FAIL",
+      "expected": "server.readyz = fail, mentioning \"byte bound\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz sent more than the 65536 byte bound; the read was cancelled and nothing was decoded",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "an oversized CHUNKED body with no Content-Length must FAIL on the byte bound",
+      "expected": "server.readyz = fail, mentioning \"byte bound\"",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz sent more than the 65536 byte bound; the read was cancelled and nothing was decoded",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a complete CHUNKED body within the bound and with no Content-Length still passes",
+      "expected": "server.readyz = pass",
+      "observed": {
+        "status": "pass",
+        "summary": "/readyz reports state \"ready\" with 8 consistent check(s)",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a complete body just under the bound passes; the bound does not reject legitimate size",
+      "expected": "server.readyz = pass",
+      "observed": {
+        "status": "pass",
+        "summary": "/readyz reports state \"ready\" with 8 consistent check(s)",
+        "problems": [],
+        "doctorExit": 1
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz response over real loopback HTTP"
+    },
+    {
+      "name": "a Content-Length far smaller than the body sent must never yield a pass",
+      "expected": "server.readyz is fail or unknown, never pass",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 with a body that is not valid JSON"
+      },
+      "passed": true,
+      "evidence": "SEAM: hand-written HTTP response over real loopback TCP"
+    },
+    {
+      "name": "an unrecognised state is refused with FIXED diagnostics and is never echoed",
+      "expected": "server.readyz = fail and the state string appears nowhere in the whole report",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "problems": [
+          "state is not one of: ready, setup_required, not_ready"
+        ],
+        "markerAnywhereInReport": false
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz body carrying a printable-ASCII marker that survives sanitization"
+    },
+    {
+      "name": "an untrusted readiness body is counted, not echoed: no service-supplied string reaches the report",
+      "expected": "the marker appears nowhere, and the report stays bounded",
+      "observed": {
+        "markerAnywhereInReport": false,
+        "reportBytes": 5195
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz body"
+    },
+    {
+      "name": "an oversized ASCII readiness body is refused by the byte bound",
+      "expected": "server.readyz = fail, mentioning the bound",
+      "observed": {
+        "status": "fail",
+        "summary": "/readyz sent more than the 65536 byte bound; the read was cancelled and nothing was decoded"
+      },
+      "passed": true,
+      "evidence": "SEAM: crafted /readyz body"
+    },
+    {
+      "name": "malformed config: bindings is not an array",
+      "expected": "config.bindings = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: bindings is empty",
+      "expected": "config.bindings = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: a binding is missing sessionId",
+      "expected": "config.bindings = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: a binding entry is null",
+      "expected": "config.bindings = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: port is a string",
+      "expected": "config.port = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: port is out of range",
+      "expected": "config.port = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: port is negative",
+      "expected": "config.port = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "malformed config: port is a float",
+      "expected": "config.port = fail, a bounded named failure with no crash",
+      "observed": {
+        "status": "fail",
+        "doctorExit": 1,
+        "producedReport": true,
+        "stderrHead": ""
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a corrupted config copy"
+    },
+    {
+      "name": "config root is null: a bounded named failure, not a stack trace",
+      "expected": "config.readable = fail naming the root as null, a JSON report on stdout, exit 1, no stack trace",
+      "observed": {
+        "status": "fail",
+        "summary": "the prepared config must be a JSON object; its root is null",
+        "producedReport": true,
+        "doctorExit": 1,
+        "stderrBytes": 0
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a hand-written config document"
+    },
+    {
+      "name": "config root is an array: a bounded named failure, not a stack trace",
+      "expected": "config.readable = fail naming the root as an array, a JSON report on stdout, exit 1, no stack trace",
+      "observed": {
+        "status": "fail",
+        "summary": "the prepared config must be a JSON object; its root is an array",
+        "producedReport": true,
+        "doctorExit": 1,
+        "stderrBytes": 0
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a hand-written config document"
+    },
+    {
+      "name": "config root is a string: a bounded named failure, not a stack trace",
+      "expected": "config.readable = fail naming the root as a string, a JSON report on stdout, exit 1, no stack trace",
+      "observed": {
+        "status": "fail",
+        "summary": "the prepared config must be a JSON object; its root is a string",
+        "producedReport": true,
+        "doctorExit": 1,
+        "stderrBytes": 0
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a hand-written config document"
+    },
+    {
+      "name": "config root is a number: a bounded named failure, not a stack trace",
+      "expected": "config.readable = fail naming the root as a number, a JSON report on stdout, exit 1, no stack trace",
+      "observed": {
+        "status": "fail",
+        "summary": "the prepared config must be a JSON object; its root is a number",
+        "producedReport": true,
+        "doctorExit": 1,
+        "stderrBytes": 0
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a hand-written config document"
+    },
+    {
+      "name": "config root is a boolean: a bounded named failure, not a stack trace",
+      "expected": "config.readable = fail naming the root as a boolean, a JSON report on stdout, exit 1, no stack trace",
+      "observed": {
+        "status": "fail",
+        "summary": "the prepared config must be a JSON object; its root is a boolean",
+        "producedReport": true,
+        "doctorExit": 1,
+        "stderrBytes": 0
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a hand-written config document"
+    },
+    {
+      "name": "a symlinked credential file is refused, matching the service rule",
+      "expected": "token.file = fail naming the symlink",
+      "observed": {
+        "status": "fail",
+        "summary": "token path is a SYMLINK; the service refuses to follow it"
+      },
+      "passed": true,
+      "evidence": "REAL doctor over a real symlink"
+    },
+    {
+      "name": "negative probes mutate no file, mode, token or listener",
+      "expected": "every file byte-identical with an unchanged mode, and the port state unchanged",
+      "observed": {
+        "changedFiles": [],
+        "fileCount": 75,
+        "portBefore": "free",
+        "portAfter": "free"
+      },
+      "passed": true,
+      "evidence": "REAL doctor over the prepared root"
+    }
+  ]
+}

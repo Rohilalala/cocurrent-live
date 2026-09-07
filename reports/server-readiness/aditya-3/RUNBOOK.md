@@ -1,7 +1,8 @@
 # Operator runbook — one-laptop pilot
 
 Written from commands actually executed on 2026-09-07 against the integrated baseline
-`0bf930eff28dd359f29746a47ee58bf609664265`. Supersedes the service sections of the earlier
+`0bf930eff28dd359f29746a47ee58bf609664265`, and revised at
+`06a8115f091eaafff85565dd96681cff63da7cf7`. Supersedes the service sections of the earlier
 `OPERATOR-RUNBOOK.md`, which is preserved and which still describes the legacy `demo/launch.mjs`
 reference path.
 
@@ -16,12 +17,26 @@ loopback only.
 |---|---|---|
 | Node | **24.20.0** exactly | `engines`; `doctor` checks it |
 | pnpm | **10.11.0** exactly | `packageManager`; `doctor` checks it |
-| Docker | engine running, **daemon and pinned image on the same OS/arch pair** | `doctor` compares the normalized pair |
+| Docker | engine running, **approved profile, daemon and pinned image all on the same OS/arch** | `doctor` compares all three |
 | PostgreSQL | 17.6, a **dedicated** database you created | `doctor` checks reachability and full migration history |
 | Platform proven | **macOS ARM64 only** | see §8 |
 
 The runner image is pinned by digest in the approved profile. `doctor` inspects `config.imageRef`
 and **will not pull**; pull it deliberately if it is absent.
+
+`config.imageRef` must be an **exact digest reference** — `name@sha256:<64 hex>`, exactly one `@`,
+the digest identical to the profile's. A tag that merely contains the digest text
+(`example/sha256:<hex>`) and a longer digest carrying it as a prefix (`…<digest>-suffix`) are both
+refused, because the runner refuses them too.
+
+Platform agreement is decided by the **approved profile**, not by whether the daemon and the image
+happen to match each other: an AMD64 daemon with an AMD64 image does **not** satisfy a profile that
+approves `linux/arm64`. `x64`, `x86_64` and `amd64` are one architecture, as are `aarch64` and
+`arm64`; anything the table does not recognise is reported `UNKNOWN`, never a pass.
+
+> **Check your `node` before anything else.** This machine's default moved to v26.3.0 mid-session
+> and `pnpm` refused the workspace with `ERR_PNPM_UNSUPPORTED_ENGINE`. Run `node --version` and
+> select 24.20.0 explicitly; a wrong runtime invalidates every result that follows.
 
 ## 1. Install and build
 
@@ -92,6 +107,12 @@ node demo/doctor.mjs --config <root>/config.json --json     # machine-readable
 Exit status is truthful: **0** ready, **1** not ready, **3** ready but with unobservable checks.
 `doctor` is strictly read-only — it never creates approval, migrates, installs, changes a mode,
 repairs a config or stops a listener, and a busy port is reported with the owner left running.
+Measured, not merely claimed: the prepared root (77 files, mode + SHA-256) and every public table's
+row count were snapshotted around both modes and were unchanged.
+
+A hand-edited `config.json` produces a **named** failure, including one whose JSON root is not an
+object at all (`null`, an array, a string, a number, a boolean). You get a report and a non-zero
+exit, never a stack trace.
 
 ## 6. Start the service
 
@@ -112,7 +133,13 @@ node demo/feed.mjs <root>/config.json                        # live terminal sta
 ```
 
 `--running` validates `/readyz` **content**, not just HTTP 200, and checks that an unauthenticated
-context request is refused.
+context request is refused. It requires the service's whole published inventory — `database`,
+`migrations`, `bootstrap`, `worker_ownership`, `capabilities`, `source_blob_storage`,
+`bound_sessions`, `scheduler` — each present exactly once and each ok; an empty or partial `checks`
+array is a failure, not a pass. The response is read under a **64 KiB byte** bound enforced while
+the stream is consumed, and `Content-Length` is not trusted. Nothing the service sends is echoed
+into the report: unrecognised values get fixed diagnostics, and only names from that fixed inventory
+are ever printed.
 
 > **Readiness means configured capability. It is not a passing application check.** A ready service
 > can still report failing checks for saved source.
@@ -162,9 +189,11 @@ retry. The client refusal message says exactly this.
 # UNEXECUTED — run the same prepare / doctor / start.mjs sequence inside the WSL2 filesystem
 ```
 
-The pinned image is currently resolved `linux/arm64` on this host. An AMD64 host needs the AMD64
-manifest for the same digest; `doctor` will compare the normalized pair and fail an emulated
-mismatch rather than passing it quietly.
+The pinned image is currently resolved `linux/arm64` on this host. An AMD64 host needs an approved
+profile pinning `linux/amd64` **and** the AMD64 manifest for that profile's digest; `doctor`
+compares the profile, the daemon and the image together and fails a mismatch rather than passing it
+quietly. That path is verified against the runner's own policy and against a synthetic AMD64
+profile, but **no AMD64 host has run a container**.
 
 ## 10. What this runbook does not give you
 

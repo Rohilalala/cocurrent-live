@@ -1,0 +1,257 @@
+{
+  "assignment": "aditya-3: close the five preflight gaps the coordinator independently reproduced against a839570",
+  "branch": "codex/aditya-3-server-check-20260907",
+  "integratedBaseline": "0bf930eff28dd359f29746a47ee58bf609664265",
+  "continuedFrom": "a839570939aef10fd7230befb260f741ccabe81f",
+  "testedCommit": "06a8115f091eaafff85565dd96681cff63da7cf7",
+  "finalCommit": "this report's own commit; see REPORT-04.md and git log",
+  "preservedReports": [
+    "REPORT.md",
+    "REPORT.json",
+    "OPERATOR-RUNBOOK.md",
+    "REPORT-02.md",
+    "REPORT-02.json",
+    "REPORT-03.md",
+    "REPORT-03.json"
+  ],
+  "ownedPathsChanged": [
+    "demo/doctor.mjs",
+    "demo/server-readiness-aditya-3/doctor-platform.mjs",
+    "demo/server-readiness-aditya-3/doctor-readiness.mjs",
+    "demo/server-readiness-aditya-3/doctor-service.mjs",
+    "reports/server-readiness/aditya-3/REPORT-04.md",
+    "reports/server-readiness/aditya-3/REPORT-04.json",
+    "reports/server-readiness/aditya-3/RUNBOOK.md",
+    "reports/server-readiness/aditya-3/evidence-04/"
+  ],
+  "notChanged": "runner and service behaviour, shared contracts, approved fixture content and hashes, root manifests, unrelated formatting",
+  "environment": {
+    "node": "24.20.0",
+    "pnpm": "10.11.0",
+    "docker": "29.5.2",
+    "host": "macOS ARM64",
+    "postgres": "17.6"
+  },
+  "runtimeCorrection": {
+    "finding": "this machine's default node had moved to v26.3.0; pnpm refused the workspace with ERR_PNPM_UNSUPPORTED_ENGINE",
+    "action": "the first pass of every suite was discarded and re-run on Node 24.20.0; only 24.20.0 numbers are reported",
+    "recordedIn": "RUNBOOK.md section 0"
+  },
+  "findings": [
+    {
+      "id": "G1",
+      "title": "exact image reference",
+      "defect": "imageRef.includes(pinnedDigest) accepted references the runner refuses: the mutable tag example/sha256:<approved hex> and the longer digest node@<approved digest>-suffix",
+      "fix": "applies the runner's own rule from apps/runner/src/demo-runner.ts - exactly one '@' and an identical digest after it; a malformed pinned digest is reported as unmatchable",
+      "runnerChanged": false,
+      "cases": 7
+    },
+    {
+      "id": "G2",
+      "title": "approved platform agreement",
+      "defect": "only daemon and image were compared, so an AMD64 pair satisfied the unchanged linux/arm64 approved profile, as did a windows/arm64 pair against a linux profile",
+      "fix": "three-way agreement decided by the runner's exported demoRuntimeViolation, imported rather than restated; alias normalization runs first; unrecognised metadata stays UNKNOWN",
+      "approvedProfileModified": false,
+      "syntheticProfiles": "two cases use a separate synthetic profile pinning linux/amd64 (a platform the runner supports) purely to prove doctor follows the declared platform rather than hardcoding this host's",
+      "cases": 14
+    },
+    {
+      "id": "G3",
+      "title": "complete readiness contract",
+      "defect": "checks:[] and a lone unrelated db entry both passed; an unrecognised status was echoed, because a printable-ASCII marker survives sanitization",
+      "fix": "the service's full published inventory is required, exactly once, with nothing outside it; diagnostics for unrecognised values are fixed text and no service-supplied string is quoted back",
+      "requiredInventory": [
+        "database",
+        "migrations",
+        "bootstrap",
+        "worker_ownership",
+        "capabilities",
+        "source_blob_storage",
+        "bound_sessions",
+        "scheduler"
+      ],
+      "positiveFixtures": "replaced with complete contract responses rather than weakening assertions"
+    },
+    {
+      "id": "G4",
+      "title": "actual bounded response reading",
+      "defect": "await res.text() buffered the whole body then measured String.length (UTF-16 code units); a complete response padded with 30,000 CJK characters is 90,556 bytes but 30,556 code units and passed",
+      "fix": "bytes counted while the stream is consumed, read cancelled the instant the bound is crossed, nothing over the bound decoded or parsed; Content-Length never consulted; AbortSignal still governs the whole read; test listeners closed in finally"
+    },
+    {
+      "id": "G5",
+      "title": "root configuration validation",
+      "defect": "a config whose JSON root is null threw at config[field]: a TypeError stack and no JSON report",
+      "fix": "the root type is validated before any property access, and only the type is named",
+      "covered": [
+        "null",
+        "array",
+        "string",
+        "number",
+        "boolean"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "cmd": "node demo/server-readiness-aditya-3/doctor-platform.mjs <cfg>",
+      "exit": 0,
+      "passed": 21,
+      "failed": 0
+    },
+    {
+      "cmd": "node demo/server-readiness-aditya-3/doctor-readiness.mjs <cfg>",
+      "exit": 0,
+      "passed": 41,
+      "failed": 0
+    },
+    {
+      "cmd": "node demo/server-readiness-aditya-3/server-readiness.mjs <root>",
+      "exit": 0,
+      "passed": 24,
+      "failed": 0
+    },
+    {
+      "cmd": "node demo/server-readiness-aditya-3/doctor-service.mjs <db-url-file> <work>",
+      "exit": 0,
+      "passed": 14,
+      "failed": 0
+    },
+    {
+      "cmd": "pnpm --filter @cocurrent/adapters test",
+      "exit": 0,
+      "passed": 107,
+      "failed": 0
+    },
+    {
+      "cmd": "oxlint --deny-warnings demo/doctor.mjs demo/server-readiness-aditya-3",
+      "exit": 0,
+      "findings": 0
+    },
+    {
+      "cmd": "oxlint --deny-warnings apps packages",
+      "exit": 0,
+      "findings": 0
+    }
+  ],
+  "cases": {
+    "preflightTotal": 100,
+    "preflightPassed": 100,
+    "preflightFailed": 0,
+    "adapterTests": 107
+  },
+  "regressionProof": {
+    "method": "the added cases were replayed against demo/doctor.mjs as it stands at a839570, then the file was restored and its SHA-256 compared byte-identical",
+    "doctorPlatformOnA839570": {
+      "passed": 8,
+      "failed": 13
+    },
+    "doctorReadinessOnA839570": {
+      "passed": 26,
+      "failed": 15
+    },
+    "totalFailingOnA839570": 28,
+    "note": "one of the 13 is the exact-reference positive control, which fails pre-fix only on a wording assertion; the other 27 are behavioural",
+    "coordinatorScriptRerun": {
+      "script": "unmodified copy of .cocurrent-local/coordinator-a3-review03/reproduce.mjs",
+      "cases": 11,
+      "unexpected": 0,
+      "markerReflected": false,
+      "note": "run from a scratch directory; the coordinator's directory and its recorded evidence were not written to"
+    }
+  },
+  "realService": {
+    "database": "cc_sr_a3_svc06",
+    "identityVerifiedBeforeUse": "current_database() and a zero public-table count",
+    "preservedDataUsed": false,
+    "dropSchemaSuite": false,
+    "passed": 14,
+    "failed": 0,
+    "newCases": [
+      {
+        "name": "the doctor's required readiness inventory is exactly what the real service publishes",
+        "observed": {
+          "liveNames": [
+            "database",
+            "migrations",
+            "bootstrap",
+            "worker_ownership",
+            "capabilities",
+            "source_blob_storage",
+            "bound_sessions",
+            "scheduler"
+          ],
+          "missingFromLive": [],
+          "extraInLive": [],
+          "liveState": "ready",
+          "liveReady": true
+        }
+      },
+      {
+        "name": "doctor against the real service and its database changes nothing",
+        "observed": {
+          "database": "cc_sr_a3_svc06",
+          "changedFiles": [],
+          "fileCount": 77,
+          "tableCount": 8,
+          "countsEqual": true
+        }
+      }
+    ],
+    "readinessSemantics": "configured capability, not a passing application check"
+  },
+  "evidenceClassification": {
+    "actual": [
+      "real demo/service/start.mjs process",
+      "real loopback HTTP and TCP",
+      "real PostgreSQL 17.6",
+      "real Docker daemon and pinned image",
+      "real listeners and a real symlink",
+      "the real runner policy module"
+    ],
+    "seamsLabelled": [
+      "stub docker executable supplying daemon and image identities",
+      "crafted /readyz responses including hand-written HTTP with a lying Content-Length",
+      "two synthetic profile copies (AMD64 and unsupported platform)",
+      "a synthetic approval fixture marked testFixtureOnly"
+    ],
+    "unexecuted": [
+      "Linux AMD64 execution",
+      "live native /co-current:define invocation",
+      "human lead approval",
+      "Windows / WSL2",
+      "multi-machine access"
+    ]
+  },
+  "remainingBlockers": [
+    "macOS ARM64 only: AMD64 handling is correct by the runner's own policy and by seam, but no AMD64 host has run a container",
+    "native /co-current:define invocation on the installed client remains human-executed and unproven",
+    "repo-wide format:check still fails on 107 files, deliberately untouched; all five owned files were already failing at a839570, verified by running Prettier against the a839570 copies",
+    "doctor is point-in-time: its port probe is not a reservation and its Docker inspection is metadata, not proof a check will run",
+    "the pinned-digest check trusts the local daemon's answer; no registry signature is verified and doctor will not pull"
+  ],
+  "cleanupOwnership": {
+    "containerLeftRunning": "cc-sr-a3-pg (postgres:17.6-alpine, 127.0.0.1:15443, 512 MiB), mine, created in an earlier session",
+    "databasesPreserved": [
+      "cc_sr_a3",
+      "cc_sr_a3_b",
+      "cc_sr_a3_c",
+      "cc_sr_a3_svc03"
+    ],
+    "databasesCreatedThisRun": [
+      "cc_sr_a3_svc04",
+      "cc_sr_a3_svc05",
+      "cc_sr_a3_svc06"
+    ],
+    "preparedRootsAndPrivateFiles": "session scratch directory outside the repo; database-url files mode 0600",
+    "processesAndListeners": "all stopped or closed by their suites",
+    "untracked": [
+      ".pnpm-store-a3/"
+    ],
+    "nothingBelongingToOthersTouched": true,
+    "dockerSettingsChanged": false,
+    "publicListeners": false,
+    "secretsInFilesArgvOrReports": false
+  },
+  "nextAction": "Stop at the tested checkpoint for coordinator review. No push, no merge, no main write."
+}

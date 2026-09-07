@@ -1,0 +1,218 @@
+{
+  "source": "06a8115f091eaafff85565dd96681cff63da7cf7",
+  "scope": "Real doctor subprocesses; stub Docker metadata; real loopback HTTP serving synthetic payloads. No database or application runtime exercised.",
+  "cases": [
+    {
+      "name": "exact digest reference control",
+      "expected": "pass",
+      "observed": "pass",
+      "check": {
+        "id": "docker.imageRefMatchesProfile",
+        "status": "pass",
+        "summary": "config.imageRef is an exact digest reference to the digest pinned by the approved profile",
+        "detail": {
+          "imageRef": "node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "pinnedDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "atSigns": 1
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim."
+    },
+    {
+      "name": "mutable tag containing approved digest",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "docker.imageRefMatchesProfile",
+        "status": "fail",
+        "summary": "config.imageRef is not a digest reference: it must carry exactly one \"@\" followed by the pinned digest",
+        "detail": {
+          "imageRef": "example/sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "pinnedDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "atSigns": 0
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim."
+    },
+    {
+      "name": "digest suffix must refuse",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "docker.imageRefMatchesProfile",
+        "status": "fail",
+        "summary": "config.imageRef names a different digest than the approved profile pins",
+        "detail": {
+          "imageRef": "node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb-suffix",
+          "pinnedDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+          "atSigns": 1
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim."
+    },
+    {
+      "name": "AMD64 daemon and image against approved ARM64 profile",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "docker.imagePlatform",
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform linux/amd64 does not match linux/arm64",
+        "detail": {
+          "approved": "linux/arm64",
+          "daemon": "linux/amd64",
+          "image": "linux/amd64",
+          "note": "metadata agreement on this host; NOT evidence that Linux AMD64 execution works here"
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "approvedPlatform": "linux/arm64"
+    },
+    {
+      "name": "Windows daemon and image against approved Linux profile",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "docker.imagePlatform",
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform windows/arm64 does not match linux/arm64",
+        "detail": {
+          "approved": "linux/arm64",
+          "daemon": "windows/arm64",
+          "image": "windows/arm64",
+          "note": "metadata agreement on this host; NOT evidence that Linux AMD64 execution works here"
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "approvedPlatform": "linux/arm64"
+    },
+    {
+      "name": "complete ready response control",
+      "expected": "pass",
+      "observed": "pass",
+      "check": {
+        "id": "server.readyz",
+        "status": "pass",
+        "summary": "/readyz reports state \"ready\" with 8 consistent check(s)",
+        "detail": {
+          "status": 200,
+          "checks": 8,
+          "note": "readiness is CONFIGURED CAPABILITY; it is not a passing application check"
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "bodyBytes": 547,
+      "bodyCodeUnits": 547,
+      "markerReflected": false
+    },
+    {
+      "name": "empty checks must not prove service ready",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "server.readyz",
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "detail": {
+          "status": 200,
+          "problems": [
+            "8 required check(s) absent: database, migrations, bootstrap, worker_ownership, capabilities, source_blob_storage, bound_sessions, scheduler"
+          ]
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "bodyBytes": 43,
+      "bodyCodeUnits": 43,
+      "markerReflected": false
+    },
+    {
+      "name": "unrelated single check must not prove service ready",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "server.readyz",
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "detail": {
+          "status": 200,
+          "problems": [
+            "8 required check(s) absent: database, migrations, bootstrap, worker_ownership, capabilities, source_blob_storage, bound_sessions, scheduler",
+            "1 entry is not part of the readiness contract"
+          ]
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "bodyBytes": 80,
+      "bodyCodeUnits": 80,
+      "markerReflected": false
+    },
+    {
+      "name": "UTF8 payload over 64 KiB must refuse",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "server.readyz",
+        "status": "fail",
+        "summary": "/readyz sent more than the 65536 byte bound; the read was cancelled and nothing was decoded",
+        "detail": {
+          "status": 200,
+          "bytesBeforeCancel": 90556
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "bodyBytes": 90556,
+      "bodyCodeUnits": 30556,
+      "markerReflected": false
+    },
+    {
+      "name": "ASCII unknown state reflection",
+      "expected": "fail",
+      "observed": "fail",
+      "check": {
+        "id": "server.readyz",
+        "status": "fail",
+        "summary": "/readyz answered 200 but its content does not meet the readiness contract",
+        "detail": {
+          "status": 200,
+          "problems": [
+            "state is not one of: ready, setup_required, not_ready"
+          ]
+        }
+      },
+      "matchedExpected": true,
+      "doctorExit": 1,
+      "scope": "Individual doctor check only. Other fixture prerequisites deliberately absent; no whole READY claim.",
+      "bodyBytes": 571,
+      "bodyCodeUnits": 571,
+      "markerReflected": false
+    },
+    {
+      "name": "JSON null config must produce bounded named failure",
+      "expected": "JSON failure report",
+      "observed": "JSON report",
+      "stderr": "",
+      "doctorExit": 1,
+      "matchedExpected": true
+    }
+  ],
+  "unexpected": 0,
+  "rerunNote": "Produced by an UNMODIFIED copy of the coordinator's reproduce.mjs (.cocurrent-local/coordinator-a3-review03/reproduce.mjs), run from a scratch directory against demo/doctor.mjs at 06a8115 on Node 24.20.0. The coordinator's own directory and its recorded evidence were not written to. The script's own \"source\" string was a839570 and has been corrected here to the commit actually exercised."
+}

@@ -1,0 +1,218 @@
+{
+  "scope": "SEAM: a stub `docker` executable supplies daemon and image identities, and two cases use a synthetic profile copy. Metadata only. This is NOT evidence that Linux AMD64 execution works on this host, and the approved profile fixture was not modified.",
+  "approvedPlatform": "linux/arm64",
+  "passed": 21,
+  "failed": 0,
+  "cases": [
+    {
+      "name": "an exact digest reference to the pinned digest passes (positive control)",
+      "expected": "docker.imageRefMatchesProfile = pass, mentioning \"exact digest reference\"",
+      "observed": {
+        "status": "pass",
+        "summary": "config.imageRef is an exact digest reference to the digest pinned by the approved profile"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a mutable TAG that merely contains the approved digest text must REFUSE",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"not a digest reference\"",
+      "observed": {
+        "status": "fail",
+        "summary": "config.imageRef is not a digest reference: it must carry exactly one \"@\" followed by the pinned digest"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a longer digest carrying the approved one as a prefix must REFUSE",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"different digest\"",
+      "observed": {
+        "status": "fail",
+        "summary": "config.imageRef names a different digest than the approved profile pins"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a reference with no \"@\" at all must REFUSE",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"not a digest reference\"",
+      "observed": {
+        "status": "fail",
+        "summary": "config.imageRef is not a digest reference: it must carry exactly one \"@\" followed by the pinned digest"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a reference with two \"@\" separators must REFUSE",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"not a digest reference\"",
+      "observed": {
+        "status": "fail",
+        "summary": "config.imageRef is not a digest reference: it must carry exactly one \"@\" followed by the pinned digest"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a well-formed reference to a DIFFERENT digest must REFUSE",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"different digest\"",
+      "observed": {
+        "status": "fail",
+        "summary": "config.imageRef names a different digest than the approved profile pins"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a profile that pins a malformed digest can be matched by no reference",
+      "expected": "docker.imageRefMatchesProfile = fail, mentioning \"well-formed\"",
+      "observed": {
+        "status": "fail",
+        "summary": "the approved profile does not pin a well-formed sha256:<64 hex> digest, so no reference can match it"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata; SYNTHETIC profile copy, approved fixture untouched"
+    },
+    {
+      "name": "profile, daemon and image all linux/arm64 agree (positive control)",
+      "expected": "docker.imagePlatform = pass, mentioning \"linux/arm64\"",
+      "observed": {
+        "status": "pass",
+        "summary": "approved profile, docker daemon and pinned image all agree: linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "aarch64 and arm64 are the same architecture: an alias pair still agrees",
+      "expected": "docker.imagePlatform = pass, mentioning \"linux/arm64\"",
+      "observed": {
+        "status": "pass",
+        "summary": "approved profile, docker daemon and pinned image all agree: linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "an AMD64 daemon and AMD64 image do NOT satisfy an approved ARM64 profile",
+      "expected": "docker.imagePlatform = fail, mentioning \"linux/amd64\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform linux/amd64 does not match linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a Windows daemon and Windows image do NOT satisfy an approved Linux profile",
+      "expected": "docker.imagePlatform = fail, mentioning \"windows/arm64\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform windows/arm64 does not match linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "x86_64 is normalized to amd64 before comparison, not matched by suffix",
+      "expected": "docker.imagePlatform = fail, mentioning \"linux/amd64\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform linux/amd64 does not match linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "an image that disagrees with the approved platform FAILS even when the daemon agrees",
+      "expected": "docker.imagePlatform = fail, mentioning \"image\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker image platform linux/amd64 does not match linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "a daemon that disagrees with the approved platform FAILS even when the image agrees",
+      "expected": "docker.imagePlatform = fail, mentioning \"daemon\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform linux/amd64 does not match linux/arm64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "an unrecognised daemon architecture is UNKNOWN, never a pass",
+      "expected": "docker.imagePlatform = unknown, mentioning \"unrecognised\"",
+      "observed": {
+        "status": "unknown",
+        "summary": "image platform linux/arm64 could not be compared: the daemon platform is unrecognised"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "an unrecognised image architecture is UNKNOWN, never a pass",
+      "expected": "docker.imagePlatform = unknown, mentioning \"unrecognised\"",
+      "observed": {
+        "status": "unknown",
+        "summary": "the pinned image reported an unrecognised platform (linux/sparc)"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    },
+    {
+      "name": "an AMD64 daemon and AMD64 image DO satisfy a profile that approves linux/amd64",
+      "expected": "docker.imagePlatform = pass, mentioning \"linux/amd64\"",
+      "observed": {
+        "status": "pass",
+        "summary": "approved profile, docker daemon and pinned image all agree: linux/amd64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata; SYNTHETIC profile pinning linux/amd64 (a platform the runner supports). The approved arm64 fixture is untouched. This proves doctor reads the declared platform; it is NOT evidence that AMD64 execution works on this host."
+    },
+    {
+      "name": "this host’s ARM64 pair does NOT satisfy a profile that approves linux/amd64",
+      "expected": "docker.imagePlatform = fail, mentioning \"linux/arm64\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: Docker daemon platform linux/arm64 does not match linux/amd64"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata; SYNTHETIC profile pinning linux/amd64 (a platform the runner supports). The approved arm64 fixture is untouched. This proves doctor reads the declared platform; it is NOT evidence that AMD64 execution works on this host."
+    },
+    {
+      "name": "a profile approving a platform the runner does not support FAILS",
+      "expected": "docker.imagePlatform = fail, mentioning \"unsupported runner platform\"",
+      "observed": {
+        "status": "fail",
+        "summary": "daemon or image do not satisfy the approved platform: unsupported runner platform"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata; SYNTHETIC profile copy, approved fixture untouched"
+    },
+    {
+      "name": "a profile that declares no platform leaves the comparison UNKNOWN, never a pass",
+      "expected": "docker.imagePlatform = unknown, mentioning \"no limits.platform\"",
+      "observed": {
+        "status": "unknown",
+        "summary": "the approved profile declares no limits.platform, so there is nothing to compare the daemon and image against"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata; SYNTHETIC profile copy, approved fixture untouched"
+    },
+    {
+      "name": "an absent pinned image FAILS rather than passing silently",
+      "expected": "docker.image = fail, mentioning \"NOT present locally\"",
+      "observed": {
+        "status": "fail",
+        "summary": "pinned runner image is NOT present locally; a check would fail at run time"
+      },
+      "passed": true,
+      "evidence": "SEAM: stub docker metadata"
+    }
+  ]
+}

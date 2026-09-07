@@ -1,0 +1,260 @@
+{
+  "scope": "Real loopback HTTP, real context package and the REAL stdio MCP transport driven by a subprocess protocol client. Approval is a SYNTHETIC test fixture. No database, no container, no native Claude invocation and no human approval are claimed here.",
+  "passed": 24,
+  "failed": 0,
+  "cases": [
+    {
+      "name": "both bound sessions receive context naming their own task",
+      "expected": "kind=context_ready and the bound taskId present in includedIds for each session",
+      "observed": {
+        "task.api": {
+          "kind": "context_ready",
+          "revision": 1
+        },
+        "task.ui": {
+          "kind": "context_ready",
+          "revision": 1
+        }
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP + real context package"
+    },
+    {
+      "name": "both sessions deliver the SAME approved contract",
+      "expected": "both mandatoryIds supersets of ac.email,ac.manual,ctr.email,req.email with equal revision",
+      "observed": {
+        "revisionApi": 1,
+        "revisionUi": 1
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "each session gets DIFFERENT role context and different bundle bytes",
+      "expected": "neither session includes the counterpart task/cmp ids; bundleHashes differ",
+      "observed": {
+        "apiBundle": "a562a5eb5294b172",
+        "uiBundle": "34f33198f095e586"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "a session bound to one task may not claim another task",
+      "expected": "refused, not silently served",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_HTTP_ERROR"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "an unknown sessionId is refused",
+      "expected": "refused with an explicit reason",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_HTTP_ERROR"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "a missing token file refuses honestly instead of serving context",
+      "expected": "refused or thrown; never context_ready",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_TOKEN_UNAVAILABLE"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "a wrong bearer token is refused",
+      "expected": "refused; never context_ready",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_HTTP_ERROR"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "a stale/mismatched specRevision does not silently serve the current one",
+      "expected": "refused, or served with the server-authoritative revision - never the client-claimed 99",
+      "observed": {
+        "kind": "context_ready",
+        "revision": 1
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "context activation is observable and per-request",
+      "expected": "the activation hook fires for a repeat deliberate context command",
+      "observed": {
+        "before": 3,
+        "after": 4
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP + labelled activation spy (SEAM)"
+    },
+    {
+      "name": "denied scope eligibility refuses instead of serving context",
+      "expected": "refused with an explicit reason; never context_ready",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_NOT_AUTHORISED"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP"
+    },
+    {
+      "name": "an absent verification capability is reported as runtime state, without altering context identity",
+      "expected": "kind=context_ready, extra.verificationState=setup_required, and approved-context identity unchanged",
+      "observed": {
+        "kind": "context_ready",
+        "verificationState": "setup_required"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP; client layer"
+    },
+    {
+      "name": "rotating the token file on disk without restarting the server refuses the old session",
+      "expected": "the client reading the rotated file is refused by a server still holding the old token",
+      "observed": {
+        "kind": "refused",
+        "reason": "DEMO_HTTP_ERROR"
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP; documents that token rotation requires a server restart"
+    },
+    {
+      "name": "a restarted server on the same port serves a fresh client again",
+      "expected": "context_ready after restart with a newly issued token",
+      "observed": {
+        "kind": "context_ready",
+        "revision": 1,
+        "activations": 1
+      },
+      "passed": true,
+      "evidence": "real loopback HTTP, second server process lifecycle"
+    },
+    {
+      "name": "the real stdio MCP transport completes initialize for a protocol client",
+      "expected": "a JSON-RPC result carrying serverInfo",
+      "observed": {
+        "serverInfo": {
+          "name": "cocurrent-demo",
+          "version": "0.2.0"
+        },
+        "protocolVersion": "2024-11-05"
+      },
+      "passed": true,
+      "evidence": "REAL stdio subprocess speaking JSON-RPC, not a module import"
+    },
+    {
+      "name": "tools/list advertises exactly the two demo tools",
+      "expected": "cocurrent_demo_context and cocurrent_demo_status",
+      "observed": {
+        "toolNames": [
+          "cocurrent_demo_context",
+          "cocurrent_demo_status"
+        ]
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP"
+    },
+    {
+      "name": "tools/call cocurrent_demo_context returns real approved context over MCP",
+      "expected": "non-error content naming the bound task and revision",
+      "observed": {
+        "isError": false,
+        "bytes": 3201,
+        "namesTask": true
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP end to end into real loopback HTTP"
+    },
+    {
+      "name": "MCP tool output is bounded",
+      "expected": "content under the 1 MiB reply cap",
+      "observed": {
+        "bytes": 3201
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP"
+    },
+    {
+      "name": "an unknown tool name is refused, not guessed",
+      "expected": "a JSON-RPC error or isError result",
+      "observed": {
+        "hasError": false,
+        "isError": true
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP"
+    },
+    {
+      "name": "MCP context text DIFFERS between verification states while context identity stays equal",
+      "expected": "same bundleHash in both renders, but different text: setup_required must be visible natively",
+      "observed": {
+        "bundleHashEqual": true,
+        "textEqual": false
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP subprocess, both states"
+    },
+    {
+      "name": "the READY render says capability configured, NOT checks passing",
+      "expected": "READY line present and explicitly disclaims any passing check",
+      "observed": {
+        "hasReady": true,
+        "disclaims": true
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP subprocess"
+    },
+    {
+      "name": "the SETUP_REQUIRED render warns that live verification is not configured and is never a pass",
+      "expected": "SETUP_REQUIRED line present, states verification is NOT configured, and denies a current pass",
+      "observed": {
+        "hasSetup": true,
+        "notConfigured": true,
+        "notAPass": true
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP subprocess"
+    },
+    {
+      "name": "unknown or missing verification state renders as UNKNOWN, never default-ready",
+      "expected": "an unrecognised state produces an UNKNOWN/UNAVAILABLE warning and no READY claim",
+      "observed": {
+        "coveredBy": "packages/adapters/test/verification-state-render.test.ts",
+        "cases": "missing, null, non-string, object, unrecognised string, and an injection-shaped value"
+      },
+      "passed": true,
+      "evidence": "real spawned subprocess cases in the adapters suite (6 unrecognised-shape cases, all asserting UNKNOWN and never READY); this probe covers the two states a real server actually emits"
+    },
+    {
+      "name": "arbitrary extra server fields are still names-only in the native render",
+      "expected": "other extra keys appear as names, never as values, so private data cannot leak into the model view",
+      "observed": {
+        "namesOnlyLine": true,
+        "valueLeak": false
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP subprocess"
+    },
+    {
+      "name": "stdout carried newline-delimited JSON-RPC only",
+      "expected": "every stdout line parsed as JSON; diagnostics went to stderr",
+      "observed": {
+        "residualStdout": "",
+        "stderrBytes": 468
+      },
+      "passed": true,
+      "evidence": "REAL stdio MCP; a stray print here would corrupt an editor session"
+    }
+  ]
+}
