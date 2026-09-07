@@ -553,3 +553,118 @@ describe('demo publication: coherence, refusal and isolation', () => {
   });
 
 });
+
+function deferred() {
+  let release;
+  const promise = new Promise((resolve) => { release = resolve; });
+  return { promise, release };
+}
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const saveForStop = (root, label) => writeFileSync(path.join(root, 'src/alpha.ts'), `export const alpha = "${label}";\n`);
+
+describe('C2 deployment shutdown ordering and containment', () => {
+  test('reentrant first does not release a later external stop before publication completes', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    const held = deferred();
+    let armed = false; let innerReturned = false; let finished = false;
+    const ctx = await startDemo(fixture, 'a', { onSnapshot: async () => {
+      if (!armed) return;
+      await ctx.handle.stop(); innerReturned = true;
+      await held.promise; finished = true;
+    } });
+    try {
+      armed = true; saveForStop(ctx.root, 'inner-first');
+      await waitFor(() => innerReturned, 'reentrant close completes');
+      let externalReturned = false;
+      const external = ctx.handle.stop();
+      assert.equal(ctx.handle.stop(), external, 'external calls share the full drain');
+      external.then(() => { externalReturned = true; });
+      await pause(100);
+      assert.equal(externalReturned, false);
+      held.release(); await external;
+      assert.equal(finished, true);
+    } finally { held.release(); await ctx.handle.stop(); }
+  });
+
+  test('external first lets its own publication await reentrant close without a cycle', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    const enterStop = deferred();
+    let armed = false; let entered = false; let innerReturned = false;
+    const ctx = await startDemo(fixture, 'a', { onSnapshot: async () => {
+      if (!armed) return;
+      entered = true; await enterStop.promise;
+      await ctx.handle.stop(); innerReturned = true;
+    } });
+    try {
+      armed = true; saveForStop(ctx.root, 'external-first');
+      await waitFor(() => entered, 'held callback');
+      const external = ctx.handle.stop();
+      enterStop.release();
+      await waitFor(() => innerReturned, 'inner close resolves independently of the external drain');
+      await external;
+      assert.equal(ctx.handle.state().publishing, false);
+    } finally { enterStop.release(); await ctx.handle.stop(); }
+  });
+
+  test('callback on A stopping B drains B instead of treating it as self-reentrant', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    const heldB = deferred();
+    let bArmed = false; let bEntered = false; let bFinished = false;
+    let aArmed = false; let aEntered = false; let aReturned = false;
+    const b = await startDemo(fixture, 'b', { onSnapshot: async () => {
+      if (!bArmed) return;
+      bEntered = true; await heldB.promise; bFinished = true;
+    } });
+    const a = await startDemo(fixture, 'a', { onSnapshot: async () => {
+      if (!aArmed) return;
+      aEntered = true; await b.handle.stop(); aReturned = true;
+    } });
+    try {
+      bArmed = true; saveForStop(b.root, 'held-B');
+      await waitFor(() => bEntered, 'B held publication');
+      aArmed = true; saveForStop(a.root, 'A-stops-B');
+      await waitFor(() => aEntered, 'A called stop B');
+      await pause(100);
+      assert.equal(aReturned, false);
+      heldB.release();
+      await waitFor(() => aReturned, 'A receives B drain');
+      assert.equal(bFinished, true);
+    } finally { heldB.release(); await a.handle.stop(); await b.handle.stop(); }
+  });
+
+  test('a detached task from a completed publication must drain the next publication', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    const oldTask = deferred(); const held = deferred();
+    let stage = 0; let scheduled = false; let entered = false; let oldReturned = false;
+    const ctx = await startDemo(fixture, 'a', { onSnapshot: async () => {
+      if (stage === 1) {
+        stage = 0;
+        void oldTask.promise.then(async () => { await ctx.handle.stop(); oldReturned = true; });
+        scheduled = true;
+      } else if (stage === 2) { entered = true; await held.promise; }
+    } });
+    try {
+      stage = 1; saveForStop(ctx.root, 'old-publication');
+      await waitFor(() => scheduled && !ctx.handle.state().publishing, 'old publication completed');
+      stage = 2; saveForStop(ctx.root, 'new-held-publication');
+      await waitFor(() => entered, 'new publication held');
+      oldTask.release(); await pause(100);
+      assert.equal(oldReturned, false);
+      held.release(); await waitFor(() => oldReturned, 'detached external stop drained');
+    } finally { oldTask.release(); held.release(); await ctx.handle.stop(); }
+  });
+
+  test('a physically contained ..cache directory is refused without creating state', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    const target = path.join(fixture.worktrees.a, '..cache');
+    const participant = resolveWorktree(fixture.worktrees.a, 'proj.pilot');
+    const before = observeParticipantState(participant);
+    await assert.rejects(() => startDemoCapture({
+      binding: { projectId: 'proj.pilot', sessionId: 'session.dotdot', epochId: 'epoch.demo',
+        baseCommit: fixture.baseCommit, specRevision: 1, intentRevision: 1, worktree: fixture.worktrees.a },
+      stateDir: target, nextSequence: () => 1, onSnapshot: () => {},
+    }), /outside the participant worktree/);
+    assert.equal(existsSync(target), false);
+    assert.deepEqual(observeParticipantState(participant), before);
+  });
+});
