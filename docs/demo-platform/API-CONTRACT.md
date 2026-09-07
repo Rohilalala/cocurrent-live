@@ -6,7 +6,8 @@ Aditya 1. TypeScript source of truth: `packages/contracts/src/pilot.ts`,
 exported from `@cocurrent/contracts`. Import the types; do not restate them.
 
 Owner: Aditya 1 (server, migrations, context selection, shared contracts).
-Consumers: Aditya 2 (`apps/web`), Aditya 3 (local connector / Claude plugin).
+Consumers: Aditya 2 (`apps/web`, plain ES modules, no build step),
+Aditya 3 (local connector / Claude plugin).
 
 ## 0. Scope and non-goals
 
@@ -374,6 +375,89 @@ absent parameter returns `unchanged: false` with the full bundle. Each delivery
 writes a `context.delivered` activity event; a preview writes
 `context.inspected`.
 
+## 8bis. Session activity
+
+Agreed with Aditya 3. Types: `PilotSessionEventRequest`,
+`PilotSessionActivity`, `PilotSessionActivityPage`.
+
+```
+POST /pilot/v1/sessions/events                  device credential
+GET  /pilot/v1/projects/:projectId/sessions     browser session, member+
+```
+
+### 8bis.1 Identity is never client-supplied
+
+A session is bound to the authenticated **device**, and through it to exactly
+one user, one membership and one project. The write body contains no `userId`,
+`memberId`, `projectId` or role, and the server would reject them as unknown
+properties if it did. A member therefore cannot post activity as another member,
+and a device cannot post into a project it was not paired to. The read route is
+project-scoped and requires membership; a non-member gets `NOT_FOUND`.
+
+### 8bis.2 Write
+
+```json
+{ "sessionKey": "…", "event": "context.prepared",
+  "observedAt": "2026-09-07T15:04:05.000Z",
+  "contextRevision": 7, "bundleHash": "…", "client": "claude-code" }
+```
+
+* `event` is one of `session.started`, `context.prepared`, `session.active`,
+  `session.ended`.
+* `sessionKey` is opaque, connector-generated, ≤128 chars, unique per device.
+* `contextRevision` and `bundleHash` are **required** on `context.prepared` and
+  **rejected** on every other event.
+* `observedAt` is the client's clock. It is recorded for display and is never
+  treated as evidence. The response returns `receivedAt`, the server clock,
+  which is the only authoritative timestamp.
+* Any property outside this list is `INVALID_INPUT`. There is deliberately no
+  free-text field: prompts, transcripts, assistant responses, file content and
+  secrets have nowhere to go and must never be sent.
+* Throttle: 60 events per device per minute, then `RATE_LIMITED`.
+
+`session.started`, `context.prepared` and `session.ended` also write an audit
+event (`session.started`, `session.context_prepared`, `session.ended`).
+`session.active` updates the session row only — a 5-second heartbeat must not
+flood the activity log.
+
+### 8bis.3 Read
+
+`GET /pilot/v1/projects/:projectId/sessions` returns every session of that
+project the caller may see: own sessions for a member, all sessions for a PM in
+their own project or an Admin anywhere. Dashboard polling every 5 seconds is
+sufficient; there is no websocket in this release.
+
+Each row keeps three facts apart and never collapses them:
+
+| group | fields | meaning |
+|---|---|---|
+| current | `currentTaskRole`, `currentContextRevision`, `currentBundleHash` | what this member's authorized context **is now** |
+| prepared | `preparedTaskRole`, `preparedContextRevision`, `preparedBundleHash`, `preparedAt` | what was actually injected into **that session** |
+| derived | `contextStale` | `preparedBundleHash !== currentBundleHash`; null if nothing was ever prepared |
+
+Staleness is decided by the **hash**, not the revision number: a task-role
+change alters a member's bundle without moving the project's `contextRevision`,
+so comparing revisions alone would report a stale session as current.
+
+### 8bis.4 Liveness is observation, not proof
+
+`liveness` is `live` (last receipt within 30 s), `idle` (within 5 min),
+`unknown` (older), or `ended`.
+
+**`ended` is produced only by an explicit `session.ended` event.** `unknown`
+means no event has arrived recently and nothing more. It is not evidence that
+the Claude process exited, and the dashboard must not render it as one — a
+paused laptop, a lost tunnel and a closed session are indistinguishable from the
+server's side. Missing events mean unknown or stale, never proof of exit.
+
+### 8bis.5 Separation from verification state
+
+Session activity is observed dashboard telemetry. It does not approve anything,
+does not advance a `contextRevision`, and does not touch the approved
+verification specification, profile or spec revision. Published project
+knowledge and approved verification state stay in separate tables and separate
+contracts throughout.
+
 ## 9. Audit
 
 ```
@@ -387,10 +471,32 @@ credentials or filesystem paths.
 
 ## 10. Serving the dashboard
 
-The built `apps/web` output is served by the same Fastify service on the same
-origin as `/pilot/v1`, from a configured build directory, with an SPA fallback
-that never shadows `/pilot`, `/demo`, `/v1`, `/healthz` or `/readyz`. The
-listener stays loopback-only.
+`apps/web` is plain ES modules and CSS with **no build step**, and stays that
+way — no React or Vite migration is required or wanted. The same Fastify
+service serves that directory statically on the same origin as `/pilot/v1`,
+from `COCURRENT_PILOT_WEB_DIR`, with an SPA fallback to `index.html` that never
+shadows `/pilot`, `/demo`, `/v1`, `/healthz` or `/readyz`. The listener stays
+loopback-only. Only `.html`, `.js`, `.css`, `.svg`, `.png`, `.woff2` and `.json`
+are served, path traversal is refused, and no directory listing is produced.
+
+**Required change in `apps/web/index.html` (Aditya 2).** The current meta CSP is
+`connect-src 'none'; form-action 'none'`, which blocks login and polling no
+matter what the server sends — a meta policy and a header policy intersect, so
+the stricter one wins. It must become:
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'
+```
+
+Same origin, so `connect-src 'self'` is the whole allowance needed. The server
+additionally sets `Content-Security-Policy` with `frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` as response
+headers, which a meta tag cannot express.
+
+All dashboard `fetch` calls use `credentials: "same-origin"` so the session
+cookie is sent, and mutations rely on the browser's automatic `Origin` header
+for the CSRF check in §3.1.
 
 ## 11. Configuration
 
@@ -398,7 +504,7 @@ listener stays loopback-only.
 |---|---|---|
 | `COCURRENT_PILOT_ENABLED` | `0` | mount `/pilot/v1` |
 | `COCURRENT_PILOT_DATA_DIR` | — | private runtime dir for uploaded file bytes |
-| `COCURRENT_PILOT_WEB_DIR` | — | built dashboard to serve; unset = not served |
+| `COCURRENT_PILOT_WEB_DIR` | — | `apps/web` directory to serve; unset = not served |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | force `Secure` on the session cookie |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | extra CSRF-allowed origins |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime |
