@@ -337,6 +337,12 @@ Rules:
   by a Product Admin, and **never included in any context bundle**, not even
   the uploader's own. Sharing is the separate `POST .../share` mutation and is
   what makes a file eligible for audience-filtered context inclusion.
+* **A PM does not automatically gain access to another member's private
+  upload.** A file must already be visible to the caller before they can share
+  it; otherwise `NOT_FOUND`. In practice this means a PM or Admin may share
+  their own upload, and an Admin may share anyone's; a PM cannot reach into a
+  member's private file. There is no private-file bypass, convenient or
+  otherwise.
 * `POST .../share` is PM/Admin only. The sharing actor is recorded separately
   from the uploader: `sharedByUserId`, `sharedByUsername` and
   `sharedByAuthority`. A member may upload a file that a PM later publishes, so
@@ -603,6 +609,250 @@ for the CSRF check in §3.1.
 First admin: `node apps/server/dist/pilot-bootstrap-cli.js` — interactive, reads
 the password from the TTY without echo, refuses to run non-interactively, and
 never accepts a password as an argument or environment variable.
+
+## 12. Command-extension operations
+
+Added for the `/co-current` command surface. Everything below reuses the
+existing routes, the single context builder and the single authorization
+system. There is no second builder and no second auth path.
+
+### 12.1 Credential precedence
+
+Each route accepts **exactly one** credential kind, named in the matrix below.
+
+* A route marked **device** reads only `Authorization: Bearer <credential>`.
+  It never falls back to the session cookie, even if one is present.
+* A route marked **browser** reads only the session cookie. A device
+  credential on a browser route is `UNAUTHENTICATED`, never silently ignored.
+* A route marked **either** picks the **device credential first** when an
+  `Authorization: Bearer` header is present. Sending both a device credential
+  and a session cookie to such a route is refused with `INVALID_INPUT`
+  ("mixed credentials"), so an ambiguous request can never resolve to whichever
+  identity happens to have more authority.
+
+A device credential fixes the user and the project. It cannot name another
+project, act as another user, create a membership, or reach any administration
+route. Membership, task role and revocation are re-resolved from the database
+on **every** authenticated request; there is no cached identity anywhere.
+
+### 12.2 Operation and authorisation matrix
+
+| # | Operation | Method + route | Auth | Role required | Project scope | Errors |
+|---|---|---|---|---|---|---|
+| 1 | Device identity / status | `GET /pilot/v1/device/me` | device | any member | the device's own project, fixed | 401 |
+| 2 | Current context for the device | `GET /pilot/v1/context/current?knownBundleHash=` | device | any member | own project | 401, 422 |
+| 3 | Inspect a member's context | `GET /pilot/v1/projects/:projectId/context-preview?memberId=` | browser | self, or PM in project, or Admin | path project | 401, 403, 404, 422 |
+| 4 | Authorized graph read (explanation) | `GET /pilot/v1/projects/:projectId/knowledge` | either | any member | path project; a device may read only its own | 401, 404 |
+| 5 | Full graph read (authoring a replacement) | `GET /pilot/v1/projects/:projectId/knowledge/full` | browser | PM or Admin | path project | 401, 403, 404 |
+| 6 | Validate a knowledge document | `POST /pilot/v1/projects/:projectId/knowledge/validate` | browser | PM or Admin | path project | 400, 401, 403, 404 |
+| 7 | Import (replace) knowledge | `POST /pilot/v1/projects/:projectId/knowledge/import` | browser | PM or Admin | path project | 400, 401, 403, 404, 409 |
+| 8 | List files | `GET /pilot/v1/projects/:projectId/files` | either | any member | path project | 401, 404 |
+| 9 | File metadata | `GET /pilot/v1/projects/:projectId/files/:fileId` | either | visible to caller | path project | 401, 404 |
+| 10 | Download file bytes | `GET /pilot/v1/projects/:projectId/files/:fileId/download` | either | visible to caller | path project | 401, 404 |
+| 11 | Upload raw bytes | `POST /pilot/v1/projects/:projectId/files` | browser | any member | path project | 400, 401, 403, 404, 413, 415 |
+| 12 | Share a file | `POST /pilot/v1/projects/:projectId/files/:fileId/share` | browser | PM or Admin **and** the file must already be visible to them | path project | 400, 401, 403, 404 |
+| 13 | List notes | `GET /pilot/v1/projects/:projectId/notes` | either | any member, audience-filtered | path project | 401, 404 |
+| 14 | Publish a note | `POST /pilot/v1/projects/:projectId/notes` | browser | PM or Admin | path project | 400, 401, 403, 404 |
+| 15 | Submit a proposal | `POST /pilot/v1/projects/:projectId/proposals` | either | any member | path project; a device may propose only in its own | 400, 401, 403, 404 |
+| 16 | List proposals | `GET /pilot/v1/projects/:projectId/proposals` | either | author sees own; PM/Admin see all | path project | 401, 404 |
+| 17 | Read a proposal | `GET /pilot/v1/projects/:projectId/proposals/:proposalId` | either | author or PM/Admin | path project | 401, 404 |
+| 18 | Review a proposal | `POST /pilot/v1/projects/:projectId/proposals/:proposalId/review` | **browser only** | PM or Admin | path project | 400, 401, 403, 404, 409 |
+| 19 | Publish an accepted proposal | `POST /pilot/v1/projects/:projectId/proposals/:proposalId/publish` | **browser only** | PM or Admin | path project | 400, 401, 403, 404, 409 |
+| 20 | Session event | `POST /pilot/v1/sessions/events` | device | any member | own project | 400, 401, 429 |
+| 21 | Session activity | `GET /pilot/v1/projects/:projectId/sessions` | browser | own sessions; PM/Admin all | path project | 401, 404 |
+| 22 | Project activity feed | `GET /pilot/v1/projects/:projectId/activity` | browser | any member | path project | 401, 404 |
+
+Every browser mutation additionally requires the §3.1 `Origin` check and
+answers `FORBIDDEN` without it.
+
+### 12.3 Device identity and status
+
+`GET /pilot/v1/device/me` → `PilotDeviceIdentity`: device (id, name, createdAt,
+lastSeenAt), user (id, username, displayName), organization, project,
+`authority`, `taskRole`, `contextRevision`, and `latestSession` — the most
+recent `PilotSessionActivity` for **this device**, or null.
+
+That is the whole safe identity surface: enough for a status line, and nothing
+else. No credential, no other project, no member list, no filesystem path.
+
+`latestSession` keeps the §8bis semantics exactly. `recentActivity` is the
+freshness of received events and never a claim that a Claude process is running,
+and `preparedTaskRole` / `preparedContextRevision` / `preparedBundleHash` remain
+frozen at issue time and distinct from the current values in the same payload.
+
+## 13. Mutation receipts
+
+Every publishing mutation returns the state it actually committed, in the same
+response, from the same transaction. No client infers a revision from a later
+context fetch, because that fetch can race another publisher.
+
+| mutation | result type | carries |
+|---|---|---|
+| `POST .../notes` | `PilotNoteResult` | saved `note` (with its id), `actor` (userId, username, authority), the note's `audience`, resulting `contextRevision` |
+| `POST .../files/:fileId/share` | `PilotFileShareResult` | saved `file`, `audience`, `actor`, resulting `contextRevision` |
+| `POST .../files` | `PilotFileUploadResult` | saved `file`, unchanged `contextRevision` (a private upload moves nothing) |
+| `POST .../knowledge/import` | `PilotKnowledgeImportResult` | new `revision`, resulting `contextRevision` |
+| `POST .../proposals/**` | `PilotProposalResult` | saved `proposal`, `note` on publish, resulting `contextRevision` |
+
+`PilotNoteResult` and `PilotFileShareResult` are **new result types**, not
+changed shapes: the previous payloads are still present, nested under `note`
+and `file`. A consumer already reading `data.id` moves to `data.note.id`.
+
+On failure the mutation returns an explicit error and has written nothing.
+**Do not automatically retry a non-idempotent mutation after an uncertain
+response** — a timed-out note publication may well have committed. Show the
+error and let a human re-read. No idempotency keys are defined in this release;
+if one is added it will be scoped to (actor or device, project, operation,
+request payload) together, never to a client-chosen id alone.
+
+## 14. Knowledge validation, replacement and impact
+
+### 14.1 One runtime validator
+
+`validateKnowledgeImport(input: unknown): KnowledgeValidation` is exported from
+`@cocurrent/contracts` (`packages/contracts/src/pilot-validate.ts`). It is pure:
+no clock, no I/O, no randomness. The import route, the validation route and any
+conversion workflow all call this one function, so they cannot disagree.
+
+TypeScript types are not runtime validation. `PilotKnowledgeImport` describes
+the shape for a compiler; `validateKnowledgeImport` is the rule that actually
+runs. Never hand-roll a second check.
+
+`normalisePilotTaskRole` is exported alongside it and is the single rule for a
+membership role, an audience `roleKey` and a node `roleKeys` entry.
+
+### 14.2 Validation route (no side effects)
+
+`POST /pilot/v1/projects/:projectId/knowledge/validate`, PM/Admin, body
+`{ document }` → `PilotKnowledgeValidationResult`: `valid`, `problems`,
+`nodeCount`, `edgeCount`, `currentKnowledgeRevision`, `contextRevision`, and
+`impact` when valid. **This route writes nothing** — no revision, no
+`contextRevision` bump, no audit event.
+
+### 14.3 Import replaces; earlier revisions survive
+
+An import **replaces the current knowledge document in full**. It is not a node
+merge: a node absent from the new document is absent from the new current
+revision. Every earlier revision stays immutable and readable through
+`PilotKnowledgeView.history`.
+
+Request body is now `PilotKnowledgeImportRequest`:
+
+```json
+{ "expectedKnowledgeRevision": 3, "document": { "schemaVersion": "1", … } }
+```
+
+`expectedKnowledgeRevision` is the revision the publisher believes is current.
+It is checked **atomically inside the transaction that writes the new
+revision**, against the row the write locks — not read first and trusted. A
+mismatch is `CONFLICT`, nothing is written, and the message names both
+revisions. **Initial case:** a project that has never had a knowledge document
+has current revision `0`; the first import sends `expectedKnowledgeRevision: 0`
+and produces revision `1`.
+
+The import document keeps exactly the frozen §6.1 fields. Unresolved extraction
+questions, commentary and rationale do **not** belong in it — they belong on a
+proposal (§15), which has typed fields for them. No speculative schema fields
+are added.
+
+### 14.4 Reviewing replacement impact
+
+`PilotKnowledgeImpact` (returned by the validate route) lists
+`addedNodeIds`, `removedNodeIds`, `changedNodeIds`, `addedEdgeIds`,
+`removedEdgeIds` and `roleImpact` — per task role, the visible node count
+before and after. Removals are therefore visible **before** committing.
+
+`GET /pilot/v1/projects/:projectId/knowledge/full` returns the **unfiltered**
+current document, PM/Admin only, project-scoped. It exists so a replacement is
+authored against the whole graph. **Never build a whole-project replacement
+from the role-filtered `GET .../knowledge` view** — that view omits every node
+the caller's task role cannot see, and importing it would silently delete them
+all. This management read is explicit and grants nothing outside its project.
+
+## 15. Proposals
+
+### 15.1 States
+
+```
+          submit                review(accept)              publish
+  (none) --------> pending -----------------------> accepted --------> published
+                      |                                                (terminal)
+                      | review(reject) + required reason
+                      v
+                   rejected  (terminal)
+```
+
+* Any **current member** may submit, from a browser session or a device
+  credential (`submittedVia` records which).
+* The server generates `id`, `createdAt`, and `state: "pending"`. There is no
+  `state` or `approved` field in the request body; a client-supplied approval
+  is not accepted anywhere in this API.
+* **Pending and rejected proposals never enter published context.** Nothing in
+  the context builder reads the proposals table.
+* Visibility: the author, plus PM and Admin reviewers of that project. Anyone
+  else gets `NOT_FOUND`.
+* Review and publish are **browser-only**, PM/Admin, with the `Origin` check.
+  A device credential is refused on both — the human review transition is a
+  browser act.
+
+### 15.2 Persisted fields
+
+Author (`authorUserId`, `authorUsername`, `authorMemberId`, `authorTaskRole`
+frozen at submission), `title`, `requestedChange`, `rationale`,
+`affectedSourceRefs`, `expectedImpact`, `unresolvedQuestions`, plus the
+**baseline**: `baseContextRevision` and `baseKnowledgeRevision` (null when the
+project has no knowledge document).
+
+Review adds `reviewerUserId`, `reviewerUsername`, `reviewedAt`,
+`reviewedAgainstContextRevision`, `reviewedAgainstKnowledgeRevision` and
+`reviewReason` (**required** on a rejection).
+
+The baseline and the reviewed-against revisions are kept **separately and
+permanently**: what the author wrote against and what the reviewer actually
+read are different facts and neither overwrites the other.
+
+Bounds are in `PILOT_PROPOSAL_LIMITS`: title 200, requestedChange 4000,
+rationale 4000, expectedImpact 2000, 32 sourceRefs of 200, 16 unresolved
+questions of 500, review reason 2000. Field allowlists are enforced on all
+three bodies; an unknown property is `INVALID_INPUT`.
+
+### 15.3 Revision conflicts
+
+* **Review** takes `reviewedAgainstContextRevision`. If it does not equal the
+  project's current revision, the reviewer is looking at stale state and the
+  call is `CONFLICT`.
+* **Publish** takes `expectedContextRevision`, which must equal **both** the
+  project's current revision **and** the proposal's
+  `reviewedAgainstContextRevision`. If the project moved since the review, this
+  is `CONFLICT` with a detail saying a refreshed review is required. Intervening
+  knowledge is never silently overwritten.
+
+### 15.4 Publication is one transaction
+
+Publish locks the proposal row (`SELECT … FOR UPDATE`), re-checks the state and
+the revision, inserts the note, bumps `contextRevision`, and marks the proposal
+`published` with `publishedNoteId`, `publishedContextRevision`, `publishedAt`
+and reviewer attribution — all in one committed transaction.
+
+* Two concurrent review clicks cannot publish twice: the second finds the state
+  already `published` and gets `CONFLICT`.
+* A failed publication leaves the proposal **not** published; there is no
+  intermediate state to recover from.
+* The dashboard presents an **editable note** — title, body and explicit
+  audience — before publishing. The server publishes exactly that note.
+
+Publishing an accepted proposal writes a **decision note**, and nothing else.
+It does not rewrite the knowledge graph. Changing the graph is the explicit
+import workflow of §14.3, and the dashboard must label it that way.
+
+### 15.5 Activity feed
+
+`GET .../activity` records proposal transitions as `proposal.submitted`,
+`proposal.reviewed` and `proposal.published`, carrying only the proposal id,
+the resulting state and the resulting revision. **It never carries proposal
+text, rationale, unresolved questions or source references**, so the project
+feed cannot leak proposal content or private source metadata to a member who
+may not read the proposal itself.
 
 ## 12. Change control
 
