@@ -98,6 +98,51 @@ const TOOLS = [
   },
 ] as const;
 
+/**
+ * Verification readiness, rendered explicitly.
+ *
+ * The server already reports this as `verificationState` and it is correct: it changes
+ * `ready` -> `setup_required` while `canStart` stays true, and `renderedContext`/`bundleHash`
+ * correctly stay identical, because readiness is RUNTIME state and not approved context content.
+ * R13 and CanStartInputs deliberately allow context before a check profile exists.
+ *
+ * The defect was here: this renderer listed `extra`'s field NAMES and never printed
+ * `verificationState`'s value, so the native MCP text was byte-identical in both states and a
+ * session could not tell that live verification was unconfigured.
+ *
+ * Only this one field is promoted to a value. Everything else in `extra` stays names-only, because
+ * `extra` is by definition fields this client does not understand and may carry private data.
+ */
+const VERIFICATION_STATE_LINES: Readonly<Record<string, readonly string[]>> = {
+  ready: [
+    "verification: READY - live verification capability is configured.",
+    "  READY means the capability exists. It does NOT mean any check has passed.",
+  ],
+  setup_required: [
+    "verification: SETUP_REQUIRED - context is available, but live verification is NOT configured.",
+    "  Nothing here is a current pass. Work you save will not be verified until setup completes.",
+    "  Report this state rather than treating the absence of a failure as success.",
+  ],
+};
+
+const UNKNOWN_VERIFICATION_LINES: readonly string[] = [
+  "verification: UNKNOWN - the server did not report a recognised verification state.",
+  "  Treat live verification as UNAVAILABLE. Never assume it is ready.",
+];
+
+/**
+ * A recognised state renders its explained lines; anything else - missing, null, a non-string, or
+ * a string this build does not know - renders as UNKNOWN. There is deliberately no default-ready
+ * path. The raw value is clipped and never echoed for unrecognised input, so an unexpected server
+ * field cannot inject text into the model's view.
+ */
+function renderVerificationState(value: unknown): readonly string[] {
+  if (typeof value === "string" && Object.prototype.hasOwnProperty.call(VERIFICATION_STATE_LINES, value)) {
+    return VERIFICATION_STATE_LINES[value] as readonly string[];
+  }
+  return UNKNOWN_VERIFICATION_LINES;
+}
+
 function renderContext(outcome: DemoContextOutcome): { text: string; isError: boolean } {
   if (outcome.kind === "refused") {
     return {
@@ -111,7 +156,8 @@ function renderContext(outcome: DemoContextOutcome): { text: string; isError: bo
       ].join("\n"),
     };
   }
-  const extraKeys = Object.keys(outcome.extra);
+  // Names only for everything except the one field below, whose meaning this client understands.
+  const extraKeys = Object.keys(outcome.extra).filter((k) => k !== "verificationState");
   return {
     isError: false,
     text: [
@@ -119,6 +165,7 @@ function renderContext(outcome: DemoContextOutcome): { text: string; isError: bo
       `session/task: ${outcome.sessionId} / ${outcome.taskId}`,
       `revision: ${outcome.revision}`,
       `bundleHash: ${outcome.bundleHash}`,
+      ...renderVerificationState(outcome.extra.verificationState),
       `mandatoryIds: ${outcome.mandatoryIds.join(", ")}`,
       `includedIds: ${outcome.includedIds.join(", ")}`,
       `deferredIds: ${outcome.deferredIds.join(", ") || "(none)"}`,

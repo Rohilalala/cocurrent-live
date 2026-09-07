@@ -539,9 +539,23 @@ export function createDemoClient(options: DemoClientOptions): DemoClient {
         // The server's error body is deliberately NOT echoed. A naive or hostile endpoint can
         // reflect the request's Authorization header, and this detail array is rendered to the
         // model. Status code only.
-        return refuse("DEMO_HTTP_ERROR", `the demo endpoint answered HTTP ${res.status}`, [
-          "the server's error body is not shown, because an error body can reflect request headers",
-        ]);
+        // A rejected credential is the one status an operator can actually act on, so it gets a
+        // concrete diagnosis. The credential is issued at server STARTUP: rewriting the token file
+        // does not rotate it, and nothing here re-reads a changed secret or claims hot rotation.
+        // The remedy is a restart, after which clients read the newly issued file and retry.
+        const details =
+          res.status === 401 || res.status === 403
+            ? [
+                "the server rejected this credential",
+                "the demo server issues its bearer credential once, at startup, and keeps it for the "
+                  + "life of the process; rewriting the token file does NOT rotate it",
+                "if the token file was changed or the server was restarted, the running server and "
+                  + "this client now disagree",
+                "remedy: restart the server so it issues a credential from the current file, then retry",
+                "the token value is never read into this message",
+              ]
+            : ["the server's error body is not shown, because an error body can reflect request headers"];
+        return refuse("DEMO_HTTP_ERROR", `the demo endpoint answered HTTP ${res.status}`, details);
       }
       try {
         return { json: JSON.parse(bounded.text) };
