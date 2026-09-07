@@ -109,6 +109,16 @@ export const GIT_BATCH_MAX_OIDS = 2048;
 export const GIT_BATCH_MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /**
+ * Per-object framing overhead: `<oid> SP <type> SP <size> LF` plus the trailing
+ * LF after content. A 64-hex oid, the longest type name and a 20-digit size fit
+ * well inside this, so it bounds the header without having to predict it.
+ */
+const BATCH_FRAMING_BYTES_PER_OBJECT = 128;
+
+/** Entries delivered between progress yields inside one chunk. */
+const BATCH_PROGRESS_INTERVAL = 32;
+
+/**
  * Stream blob content for `requests` in order.
  *
  * @param {string} gitDir private store
@@ -138,9 +148,15 @@ export function* gitBatchBlobs(gitDir, requests, onBlob) {
       end += 1;
     }
     const slice = requests.slice(index, end);
+    // Size the output cap from the content THIS chunk actually holds, plus the
+    // protocol's own framing, never from the batching target. The target is an
+    // internal chunking decision; a caller whose limits permit a single object
+    // larger than it must still get that object, and capping at the target
+    // turned such a read into ENOBUFS after the destination already existed.
+    const contentBytes = slice.reduce((sum, request) => sum + request.size, 0);
     const stdout = git(gitDir, ['cat-file', '--batch'], {
       input: Buffer.from(`${slice.map((r) => r.oid).join('\n')}\n`, 'utf8'),
-      maxBytes: GIT_BATCH_MAX_CHUNK_BYTES + (slice.length * 128) + (1 << 20),
+      maxBytes: contentBytes + (slice.length * BATCH_FRAMING_BYTES_PER_OBJECT) + 4096,
     }).stdout;
 
     let offset = 0;
@@ -165,6 +181,10 @@ export function* gitBatchBlobs(gitDir, requests, onBlob) {
       onBlob(index + i, stdout.subarray(offset, stop));
       offset = stop;
       if (stdout[offset] === 0x0a) offset += 1;
+      // Yield WITHIN the chunk as well as between chunks. One chunk can hold
+      // thousands of entries, so yielding only at chunk boundaries would leave
+      // the whole fixture uninterruptible and prove nothing about progress.
+      if ((i + 1) % BATCH_PROGRESS_INTERVAL === 0 && i + 1 < slice.length) yield index + i + 1;
     }
     index = end;
     yield index;

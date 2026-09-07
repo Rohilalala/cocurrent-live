@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { createPrivateStore, importBaseline, assemble, writeSnapshotCommit, comparePathsByCodePoint } from '../proof/assembly.mjs';
+import { createPrivateStore, importBaseline, assemble, writeSnapshotCommitInterruptible, comparePathsByCodePoint } from '../proof/assembly.mjs';
 import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
 import { verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
 import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
@@ -281,10 +281,20 @@ export function demoFixtureDigest(files: readonly { path: string; sha256: string
 }
 
 /** Verify every declared blob's digest AND length before it is ever admitted. */
-function loadBlobs(manifest: Record<string, unknown>, blobsDir: string): Map<string, Buffer> {
+/** Blobs read and verified between yields. */
+const BLOB_BATCH_SIZE = 32;
+
+function* loadBlobsSteps(
+  manifest: Record<string, unknown>, blobsDir: string,
+): Generator<number, Map<string, Buffer>, undefined> {
   const blobs = new Map<string, Buffer>();
+  let read = 0;
   for (const entry of (manifest.files as Record<string, unknown>[] ?? [])) {
     if (entry.operation !== 'upsert') continue;
+    // Reading and digesting every blob of a large snapshot in one burst held
+    // the loop just as admission did.
+    if (read > 0 && read % BLOB_BATCH_SIZE === 0) yield read;
+    read += 1;
     const digest = String(entry.sha256);
     if (!SHA256_HEX.test(digest)) {
       throw new DemoRunnerError('blob_digest_malformed', `${String(entry.path)} declares a malformed sha256`);
@@ -305,6 +315,19 @@ function loadBlobs(manifest: Record<string, unknown>, blobsDir: string): Map<str
     blobs.set(digest, bytes);
   }
   return blobs;
+}
+
+/** Read and verify a snapshot's blobs, yielding to the event loop periodically. */
+async function loadBlobsInterruptible(
+  manifest: Record<string, unknown>, blobsDir: string, signal?: AbortSignal,
+): Promise<Map<string, Buffer>> {
+  const steps = loadBlobsSteps(manifest, blobsDir);
+  let step = steps.next();
+  while (step.done !== true) {
+    await stageBoundary(signal, 'blob loading');
+    step = steps.next();
+  }
+  return step.value;
 }
 
 function dockerCreateArgv(options: {
@@ -650,17 +673,22 @@ async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunRe
 
     let blobs: Map<string, Buffer>;
     try {
-      blobs = loadBlobs(manifest, snapshot.blobsDir);
+      blobs = await loadBlobsInterruptible(manifest, snapshot.blobsDir, signal);
     } catch (error) {
+      if (error instanceof PreparationCancelledError) throw error;
       return refuse('setup_required', (error as Error).message);
     }
     try {
-      commits.push(writeSnapshotCommit(store, manifest, blobs, join(privateRoot, `admit-${index}.index`)));
+      // Yields INSIDE the participant, so a large snapshot no longer admits
+      // every file before cancellation can be observed.
+      commits.push(await writeSnapshotCommitInterruptible(
+        store, manifest, blobs, join(privateRoot, `admit-${index}.index`),
+        () => stageBoundary(signal, 'admission'),
+      ));
     } catch (error) {
+      if (error instanceof PreparationCancelledError) throw error;
       return refuse('setup_required', `snapshot admission refused: ${(error as Error).message}`);
     }
-    // One boundary per admitted participant: admission is per-snapshot work and
-    // must not run several participants back to back without yielding.
     await stageBoundary(signal, 'admission');
   }
   if (outstanding.size > 0) {

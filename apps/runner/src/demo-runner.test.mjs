@@ -977,3 +977,97 @@ describe('corrupted identity and superseded queued work', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Responsiveness WITHIN a participant.
+//
+// The earlier regression asserted only that at least one timer fired before the
+// container stage. That is satisfied by yielding once per participant, and the
+// coordinator reproduced the consequence: a 400-file snapshot admitted every
+// file before a 1ms abort timer could run, holding the loop for ~4.8s. These
+// cases assert progress and cancellation INSIDE one participant's work.
+// ---------------------------------------------------------------------------
+describe('cooperative progress inside a single participant', () => {
+  /** A snapshot with enough files that admission is substantial work. */
+  const wideSnapshot = (s, fileCount) => {
+    const changes = {};
+    for (let i = 0; i < fileCount; i += 1) {
+      // Unique content per file, so every one is a distinct object to write.
+      changes[`src/gen/mod${i}.ts`] = `export const v${i} = ${i}; // ${'x'.repeat(64)}\n`;
+    }
+    return submitSnapshot(s, 'session.api', changes);
+  };
+
+  test('a timer fires MANY times during one participant, not once after it', async () => {
+    const s = scenario();
+    try {
+      const snap = wideSnapshot(s, 400);
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      let heartbeatsAtContainer = null;
+      const spy = () => {
+        heartbeatsAtContainer = heartbeats;
+        return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
+                 truncated: false, containerId: 'spy', cleanupFailed: false };
+      };
+      const result = await run(s, [snap], { containerRunner: spy });
+      clearInterval(beat);
+
+      assert.notEqual(result.status, 'cancelled');
+      assert.ok(heartbeatsAtContainer !== null, 'preparation must reach the container stage');
+      // One yield per participant would give a single-digit count here. The
+      // threshold is deliberately well above that and well below the count a
+      // per-file yield produces, so it distinguishes the two designs.
+      assert.ok(heartbeatsAtContainer >= 5,
+        `a 400-file participant must yield repeatedly; saw ${heartbeatsAtContainer} heartbeats`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('cancellation armed after admission BEGINS stops before every file is admitted', async () => {
+    const s = scenario();
+    try {
+      const fileCount = 400;
+      const snap = wideSnapshot(s, fileCount);
+      const controller = new AbortController();
+
+      // Arm the abort once admission is genuinely UNDER WAY, from a real timer,
+      // exactly as a scheduler superseding queued work would. A 1ms delay is
+      // not enough to prove anything: it lands on a stage boundary before
+      // admission starts, which the previous implementation also honoured. This
+      // delay is past that boundary and far short of the ~4.8s a 400-file
+      // participant took to admit in full.
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      setTimeout(() => controller.abort(), 150);
+
+      const started = process.hrtime.bigint();
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+      clearInterval(beat);
+
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.deepEqual(result.checks, [], 'a cancelled participant reports no check');
+      assert.ok(heartbeats > 0, 'the loop stayed serviceable during admission');
+      // The coordinator measured ~4.8s to admit all 400 files before the abort
+      // took effect. Stopping part way through must be markedly faster.
+      assert.ok(elapsedMs < 2000,
+        `cancellation must stop admission part way through, took ${elapsedMs.toFixed(0)}ms`);
+      // `forbidden` throws if a container is ever planned, so arriving here
+      // proves none was created.
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a cancelled participant leaves the source repository untouched', async () => {
+    const s = scenario();
+    try {
+      const snap = wideSnapshot(s, 200);
+      const before = participantState(s.src.repoPath);
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 1);
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
+      assert.equal(result.status, 'cancelled');
+      assert.deepEqual(participantState(s.src.repoPath), before,
+        'HEAD, refs, index bytes and working files must be unchanged by a cancelled admission');
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
