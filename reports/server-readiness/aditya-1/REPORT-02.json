@@ -1,0 +1,213 @@
+{
+  "assignment": "server-readiness-02",
+  "agent": "aditya-1",
+  "branch": "codex/aditya-1-server-check-20260907",
+  "startCommit": "7518bae1a591b0531dba5d0daebe858c31e17e76",
+  "testedCommit": "a49b5496cb5146cf4e6e02e56f960608ef7cec52",
+  "finalCommit": "7a33a3a4bb991d08f4500d3bd0a6b847f410ede2",
+  "pushed": false,
+  "label": "bounded operational service candidate; NOT production-ready",
+  "deploymentUnit": "node demo/service/start.mjs --config <prepared-config.json>",
+  "decisions": {
+    "v1StubsUnchanged": true,
+    "demoTokenNotGraftedIntoPublicApi": true,
+    "singleOwnerMechanism": "project-scoped PostgreSQL session advisory lock on a dedicated connection",
+    "failClosedOnOwnershipLoss": "stop scheduling, abort bounded execution via AbortSignal, close listener, exit 3",
+    "executionGuarantee": "at-least-once with idempotent persisted results; exactly-once NOT claimed",
+    "tokenRotation": "restart-required; no hot rotation",
+    "requiredCapabilities": [
+      "runDemoCandidate",
+      "startDemoCapture"
+    ],
+    "optionalCapabilities": [
+      "projectDemoStatus"
+    ]
+  },
+  "gates": [
+    {
+      "command": "pnpm --filter @cocurrent/server build",
+      "exit": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server typecheck",
+      "exit": 0
+    },
+    {
+      "command": "oxlint --deny-warnings apps/server demo/service",
+      "exit": 0
+    },
+    {
+      "command": "prettier --check apps/server/**/*.ts",
+      "exit": 0
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test",
+      "exit": 0,
+      "tests": 106
+    },
+    {
+      "command": "pnpm --filter @cocurrent/server test:integration (fresh db cc_sr_a1_integ_02)",
+      "exit": 0,
+      "tests": 129
+    },
+    {
+      "command": "node probe-service.mjs",
+      "exit": 0,
+      "cases": 11,
+      "failed": 0
+    },
+    {
+      "command": "node probe-startup.mjs (retained)",
+      "exit": 0,
+      "cases": 8,
+      "failed": 0
+    },
+    {
+      "command": "node probe-recovery.mjs (retained)",
+      "exit": 0,
+      "cases": 7,
+      "failed": 0
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0
+    }
+  ],
+  "cases": [
+    {
+      "id": "6.1 launcher starts and listens on loopback",
+      "expected": "one required --config, binds 127.0.0.1, reports token FILE not contents",
+      "observed": "{\"t\":\"2026-09-07T05:37:55.345Z\",\"event\":\"listening\",\"url\":\"http://127.0.0.1:4412\",\"tokenFile\":\"/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/se",
+      "pass": true
+    },
+    {
+      "id": "6.2 startup resumes the persisted pending dispatch WITHOUT any external call",
+      "expected": "the service finds and executes the seeded pending attempt on its own",
+      "observed": "{\"t\":\"2026-09-07T05:37:55.355Z\",\"event\":\"scheduler.executed\",\"attemptId\":\"att.1fbb0b82b15f560ad541a0804d26acbe\",\"status\"; stored=[{\"attempt_id\":\"att.1fbb0b82b15f560ad541a0804d26acbe\",\"status\":\"passed\"}]",
+      "pass": true
+    },
+    {
+      "id": "6.3 health and readiness on the SAME listening service",
+      "expected": "healthz 200 alive (unauthenticated), readyz reports per-check state, demo routes still token-gated",
+      "observed": "healthz=200 alive; readyz=200 ready checks=database:true,migrations:true,bootstrap:true,worker_ownership:true,capabilities:true,source_blob_storage:true,bound_sessions:true,scheduler:true; demo/status authed=200 unauthed=401",
+      "pass": true
+    },
+    {
+      "id": "6.4 a second service for the same project refuses",
+      "expected": "second process exits non-zero with PROJECT_ALREADY_OWNED naming the holder; never binds",
+      "observed": "{\"event\":\"startup_refused\",\"code\":\"PROJECT_ALREADY_OWNED\",\"detail\":\"project proj.svc is already served by pid 181 (cocurrent-owner-proj.svc); only one exit=1",
+      "pass": true
+    },
+    {
+      "id": "6.5 replacement takes over after SIGKILL and resumes pending work unattended",
+      "expected": "owner killed; a NEW process acquires ownership, and executes the pending attempt with no test call",
+      "observed": "owner signal=SIGKILL; replacement listening=true; executed=true; stored=[\"1:passed\",\"2:passed\"]",
+      "pass": true
+    },
+    {
+      "id": "6.6 losing the ownership connection stops the service (no zombie)",
+      "expected": "terminating the owning backend makes the service report ownership_lost, stop serving and exit non-zero",
+      "observed": "terminated=1; lost=true; exit=3; healthz after=0",
+      "pass": true
+    },
+    {
+      "id": "6.7 SIGTERM during work drains and releases ownership",
+      "expected": "clean exit 0, scheduler stopped, and ownership is immediately reacquirable",
+      "observed": "exit=0; drained=true; schedulerStopped=true; reacquired=true",
+      "pass": true
+    },
+    {
+      "id": "6.8 port already in use",
+      "expected": "startup fails visibly and does not hold ownership afterwards",
+      "observed": "exit=1; sawBindError=true; ownershipFreeAfter=true",
+      "pass": true
+    },
+    {
+      "id": "6.9 database unavailable at startup",
+      "expected": "refuses to start, names the failure, leaks no connection string",
+      "observed": "exit=1; refusal={\"event\":\"startup_refused\",\"code\":\"OWNERSHIP_DATABASE_UNAVAILABLE\",\"detail\":\"could not open the ownership session: 3D000; leaks=false",
+      "pass": true
+    },
+    {
+      "id": "6.10 missing runner is setup_required, never ready and never a fake pass",
+      "expected": "healthz 200, readyz 503 setup_required naming the missing capability, no result invented",
+      "observed": "healthz=200; readyz=503 setup_required; capabilities={\"name\":\"capabilities\",\"ok\":false,\"detail\":\"required missing: runDemoCandidate, startDemoCapture\"}",
+      "pass": true
+    },
+    {
+      "id": "6.11 newer source demotes the current result rather than overwriting it",
+      "expected": "status flips to stale after a newer capture; the superseded result is not presented as current",
+      "observed": "before: state=current stale=false; after: state=stale stale=true",
+      "pass": true
+    }
+  ],
+  "evidenceKind": {
+    "real": [
+      "HTTP on 4412/4413/4414",
+      "PostgreSQL incl. advisory locks and pg_terminate_backend",
+      "child process spawn/SIGKILL/SIGTERM",
+      "bind collision",
+      "the REAL apps/runner/src/demo-runner.ts loaded and executed through the launcher"
+    ],
+    "seams": [
+      "runDemoCandidate and startDemoCapture test doubles in cases 6.1-6.11, labelled, control-flow only"
+    ],
+    "notRun": [
+      "real containerised PASS with a genuine image digest and trusted tree",
+      "Windows/WSL2",
+      "native client invocation"
+    ]
+  },
+  "supersedes": {
+    "REPORT.md": "recovery-after-explicit-call is superseded by unattended startup resume (cases 6.2, 6.5)"
+  },
+  "correctionsMade": [
+    "Readiness initially treated every capability as required; split into required (runner, capture) vs optional (projection). Fixed the implementation, not the expectation.",
+    "I first reported that the real runner could not be loaded because apps/runner/src/demo-runner.ts is TypeScript with no dist/. That was WRONG: Node 24 imports it natively. Verified and corrected before publishing; the real runner was then exercised through the launcher."
+  ],
+  "blockers": [
+    {
+      "id": "B1",
+      "severity": "high",
+      "title": "real containerised PASS not proven",
+      "detail": "the real runner runs under the launcher and refuses honestly with setup_required ('imageRef ... does not carry the job's pinned image digest') on my synthetic fixture; a genuine per-platform image digest plus a trusted tree matching profile.fixtureDigest is needed for a full end-to-end pass"
+    },
+    {
+      "id": "B2",
+      "severity": "medium",
+      "title": "Windows/WSL2 portability unexecuted",
+      "detail": "separate gate; local Mac only"
+    },
+    {
+      "id": "B3",
+      "severity": "medium",
+      "title": "no retention or GC",
+      "detail": "unchanged by decision; no destructive GC implemented; growth is a stated gate for longer pilots"
+    },
+    {
+      "id": "B4",
+      "severity": "medium",
+      "title": "restore portability",
+      "detail": "session_snapshots.blobs_dir stores an absolute path; restoring to a different layout leaves rows whose bytes cannot be resolved"
+    }
+  ],
+  "limitations": [
+    "one project, one operator, loopback only",
+    "single shared local token, not per-user auth",
+    "scheduler is one serialized loop, not a queue framework",
+    "index.js alone remains a 501-only service; the pilot service is the deployment unit"
+  ],
+  "resources": {
+    "container": "cc-sr-a1-postgres (reused, 512m)",
+    "databases": [
+      "cc_sr_a1_service",
+      "cc_sr_a1_integ_02"
+    ],
+    "ports": [
+      4412,
+      4413,
+      4414
+    ],
+    "secrets": "mode-0600 git-ignored files"
+  }
+}
