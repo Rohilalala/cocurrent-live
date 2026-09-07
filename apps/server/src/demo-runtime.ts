@@ -598,8 +598,21 @@ export class DemoRuntime {
    * of allocating, and new source produces a new request id and a new attempt
    * that supersedes the old one.
    */
+  /**
+   * Prepare the current candidate.
+   *
+   * Returns the participant positions of the job THAT WAS PERSISTED, taken from
+   * the job itself. A caller must not ask `sourcePosition()` for them: that
+   * independently reads the LATEST source, so a save admitted between preparing
+   * and reading would be attributed to this older attempt.
+   */
   async prepareCurrent(): Promise<
-    DemoResult<{ readonly attemptId: string; readonly ordinal: number; readonly replayed: boolean }>
+    DemoResult<{
+      readonly attemptId: string;
+      readonly ordinal: number;
+      readonly replayed: boolean;
+      readonly position: DemoSourcePosition;
+    }>
   > {
     const built = await this.buildJob();
     if (!built.ok) return { ok: false, problems: built.problems };
@@ -622,6 +635,8 @@ export class DemoRuntime {
       attemptId: prepared.dispatch.attempt.attemptId,
       ordinal: prepared.dispatch.attempt.ordinal,
       replayed: prepared.replayed,
+      // From the persisted job, not from whatever is latest right now.
+      position: this.jobSourcePosition(prepared.dispatch.job),
     };
   }
 

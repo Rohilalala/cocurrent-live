@@ -27,6 +27,33 @@ runner answers and before the result commits; that attempt is simply re-run. `re
 a contradictory second answer for the same attempt, so a duplicate run cannot rewrite a stored one.
 **Exactly-once physical execution is NOT claimed.**
 
+**Exact runnable commands** (Node 24.20.0, pnpm 10.11.0, private `node_modules` in the worktree):
+
+```
+pnpm install --frozen-lockfile
+pnpm build
+node demo/service/start.mjs --config <prepared-config.json>      # the service
+
+# committed checks
+pnpm --filter @cocurrent/server test                              # offline
+COCURRENT_TEST_DATABASE_URL=<new empty db> \
+  pnpm --filter @cocurrent/server test:integration                # DROPs schema
+node demo/service/integration.mjs <private-db-url-file>           # real container path
+node demo/service/lifecycle.mjs  <private-db-url-file>            # ownership/crash lifecycle
+```
+
+Both `.mjs` probes create a fresh synthetic project per run and require a **newly created,
+explicitly verified** database. Never point them at preserved demo or runtime data.
+
+**Startup preflight.** Before readiness is reported the launcher validates, and refuses on failure:
+binding/project/epoch/spec-revision coherence; a 40-character `baseCommit` that the baseline
+repository actually resolves; every source-manifest entry's bytes; the trusted inventory hashing to
+`profile.fixtureDigest` and each trusted file matching; a pinned `sha256:` image digest that
+`imageRef` carries; the configured platform matching this host; and a writable capture root. It
+also **reads the project row back** and refuses `PROJECT_IDENTITY_MISMATCH` or
+`INCOMPATIBLE_HISTORY` rather than relying on `ON CONFLICT DO NOTHING`. No candidate code runs
+during preflight and no approval is manufactured.
+
 **Supervised-process contract** (no installer, no login service, nothing global installed):
 
 - Run `pnpm --filter @cocurrent/server migrate` to completion FIRST; the service does apply
@@ -134,6 +161,79 @@ Evidence: seven crash cases under real `SIGKILL` (section 3 of the report), all 
   failures with bounded backoff, and holds a project-scoped ownership lock. `index.js` on its own
   still has none of that.
 
+## 4b. Restart resumes watching, not only pending work (2026-09-07)
+
+A restart that resumes only *persisted pending work* is not restart recovery. Capture normally
+starts through an eligible context activation, so a replacement process that never received one
+came up healthy, owned the project, served `/readyz` as `ready` — and silently stopped noticing
+saved edits. The lifecycle probe reproduced exactly that: after two service replacements, later
+real edits produced no snapshot rows at all.
+
+`demo/service/start.mjs` now also resumes capture at startup for every bound session that already
+has at least one admitted snapshot. An admitted snapshot is proof the session was activated
+before, so resuming manufactures no approval that did not already exist; a session that was never
+activated still waits for a real context activation.
+
+Limitation: edits saved while no service is running are not captured. Capture is a live watcher,
+not a scan of the worktree on boot, so the window between processes is lost by design.
+
+## 4c. Fail-closed must be armed at acquisition, not after startup (2026-09-07)
+
+Ownership loss was handled by a listener registered at the END of startup. Startup is a long
+window — migrate, bootstrap preflight, HTTP bind, capture resume — and a loss inside it was
+emitted to an emitter with no listener: nothing exited, and the process carried on binding,
+activating capture and scheduling work **without owning the project**. The lifecycle probe caught
+this directly (`svc-c.log`: `state":"ownership_lost"` at `.871`, then `capture_activated` at
+`.877`, no exit).
+
+`demo/service/start.mjs` now arms the fail-closed handler on the line after ownership is acquired,
+and re-checks `ownership.held()` once startup completes, because an event nobody was listening for
+is not evidence of anything. Lifecycle case 10 covers exactly this window.
+
+## 4d. Corrections from coordinator review of REPORT-03 (2026-09-07)
+
+Five acceptance gaps, each reproduced by the coordinator against `f7489f7` before being fixed.
+
+**Storage probing is per-invocation.** The probe file was named from `process.pid` alone, so 20
+concurrent probes on a healthy directory produced 1 pass and 19 `EEXIST` failures — a readiness
+check reporting a writable directory as unwritable. Worse, `finally` unlinked that path even when
+`open(wx)` had failed, so a probe **deleted a pre-existing file it never created**. The name now
+carries a per-call UUID and the artifact is removed only when this call demonstrably created it.
+
+**Supersession tracks the dispatched job.** Tracking called `sourcePosition()`, which independently
+reads the *latest* source, so a save admitted between preparing and tracking was recorded against
+the older attempt and `supersede()` then refused to cancel it. Tracking now uses the participant
+positions of the job that was actually persisted (`prepareCurrent` returns them). An admission that
+arrives while preparation is still awaiting is recorded and applied the moment the job starts,
+rather than dropped because nothing was in flight yet.
+
+**Lifecycle state survives awaits.** Ownership lost inside `prepareCurrent` still produced one
+`runCurrent` call and then reported `idle` with problems cleared. Ownership and lifecycle are now
+re-checked after every await, and `ownership_lost` / `draining` / `stopped` are terminal: a late
+success or a late exception cannot overwrite them with a healthy state. This is a *scheduler*
+guarantee; process-level fail-closed remains the real-process exit-3 lifecycle cases.
+
+**Bootstrap validates what the runner actually requires.** Structure is checked before anything
+iterates (`bindings: null` threw a `TypeError` ahead of its own named refusal). The image reference
+must satisfy the runner's exact `<name>@<digest>` grammar — reading `split('@')[1]` accepted
+`node@<pinned digest>@unexpected`. A configured runner now requires `baselineRepository`. Platform
+agreement is decided by the runner's own `demoRuntimeViolation` against real `docker info` and
+`docker image inspect` metadata; `process.arch` describes this Node process, not the daemon that
+will run the candidate.
+
+**Diagnostics carry no raw error text.** `describeError` fell back to `Error.message`, and a
+synthetic private marker appeared verbatim in `currentState().problems`. Only an
+identifier-shaped `code` or `name` is now accepted, so a message-shaped value cannot pass through.
+`SCHEDULER_EXCEPTION`, bounded retry and degraded visibility are unchanged.
+
+Run the probes with:
+
+```
+node demo/service/bootstrap.mjs                              # refusal identity, real launcher
+node demo/service/lifecycle.mjs <private-db-url-file>        # real processes, signals, Docker
+node demo/service/integration.mjs <private-db-url-file>      # six-check service integration
+```
+
 ## 4a. Service readiness (the pilot service)
 
 `GET /readyz` on the pilot service checks database, migrations, bootstrap identity, worker
@@ -170,6 +270,22 @@ Use `/healthz` for restart decisions and `/readyz` for traffic admission. Never 
   invisible unless something queries `pending_dispatches`. Retention and GC do not exist (case
   4.4): `attempts`, `attempt_results` and `session_snapshots` grow without bound, as does the blob
   directory, and `manifest`/`result` JSONB columns have no size cap.
+
+## 5b. Readiness is gated on every required fact
+
+`/readyz` returns `ready` only when database, migrations, bootstrap validation, worker ownership,
+**writable** storage, the **enumerated** required capabilities and a healthy scheduler all hold.
+
+- Required capability keys are enumerated, so a key the launcher never reported counts as
+  **missing** rather than silently wired.
+- Storage is proven by writing and removing a probe file. Directory existence is not writability.
+- A `degraded`, `draining`, `stopped` or `ownership_lost` scheduler is **not ready**.
+- The capabilities detail names only what was actually checked; it does not claim "all
+  capabilities" when only the required ones were verified.
+
+Readiness never alters `canStart` or the context hashes. Per R13 a project may hold usable approved
+context while verification is `setup_required`; hiding a readiness gap by changing context would be
+the wrong layer.
 
 ## 6a. Restore portability gap
 

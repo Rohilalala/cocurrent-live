@@ -26,11 +26,35 @@ import type { BoundaryProblem } from "@cocurrent/contracts";
 /** Application-defined namespace so this cannot collide with another advisory user. */
 const LOCK_NAMESPACE = 0x0c0c;
 
+/** Exported so a caller can find or terminate the owning backend by LOCK. */
+export const OWNERSHIP_LOCK_NAMESPACE = LOCK_NAMESPACE;
+
 /** Stable per-project 32-bit key. */
 export function projectLockKey(projectId: string): number {
   const digest = createHash("sha256").update(projectId, "utf8").digest();
   // Signed 32-bit: pg_advisory_lock(int, int) takes two int4s.
   return digest.readInt32BE(0);
+}
+
+/**
+ * Short, stable owning-session name derived from the lock key.
+ *
+ * Bounded well under the 63-byte application_name limit for ANY project id.
+ */
+export function ownerApplicationName(key: number): string {
+  return `cocurrent-owner-${(key >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * SQL selecting the backend pids that hold this project's ownership lock.
+ *
+ * Matching on the lock rather than on application_name is what makes owner
+ * identification correct regardless of project-id length.
+ */
+export function ownerBackendQuery(): string {
+  return `SELECT a.pid, a.application_name AS app
+            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+           WHERE l.locktype = 'advisory' AND l.classid = $1 AND l.objid = $2 AND l.granted`;
 }
 
 export interface ProjectOwnership {
@@ -59,9 +83,13 @@ export async function acquireProjectOwnership(
   projectId: string,
 ): Promise<AcquireResult> {
   const key = projectLockKey(projectId);
+  // PostgreSQL truncates application_name at 63 bytes (NAMEDATALEN-1), so a long
+  // project id silently produces a truncated name and any exact-match lookup by
+  // name fails. The name carries the LOCK KEY, which is short and stable, and
+  // every lookup below matches on pg_locks rather than on this string.
   const client = new pg.Client({
     connectionString: databaseUrl,
-    application_name: `cocurrent-owner-${projectId}`,
+    application_name: ownerApplicationName(key),
   });
 
   try {
@@ -100,12 +128,10 @@ export async function acquireProjectOwnership(
     // Report who holds it, to make the refusal actionable without guessing.
     let holder = "another process";
     try {
-      const who = await client.query<{ pid: number; app: string | null }>(
-        `SELECT a.pid, a.application_name AS app
-           FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-          WHERE l.locktype = 'advisory' AND l.classid = $1 AND l.objid = $2 AND l.granted`,
-        [LOCK_NAMESPACE, key >>> 0],
-      );
+      const who = await client.query<{ pid: number; app: string | null }>(ownerBackendQuery(), [
+        LOCK_NAMESPACE,
+        key >>> 0,
+      ]);
       const row = who.rows[0];
       if (row !== undefined) holder = `pid ${String(row.pid)} (${row.app ?? "unknown"})`;
     } catch {
