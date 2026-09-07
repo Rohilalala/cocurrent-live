@@ -39,9 +39,10 @@ Status vocabulary:
 | 2 | `/co-current status` | `GET /device/me` | device | implemented |
 | 3 | `/co-current context` | `GET /context/current` | device | locally checked |
 | 4 | `/co-current changes` | `GET /context/current` + session state | device | locally checked |
-| 5 | `/co-current convert … to JSON` | local drafting + `draft` | — | implemented (skill) |
+| 5 | `/co-current convert … to JSON` | local drafting + `draft --validate knowledge` | — | locally checked |
 | 6 | `/co-current convert to system prompt` | local drafting + `draft` | — | implemented (skill) |
-| 7 | `/co-current publish` | `POST /notes` | device (PM/Admin) | implemented |
+| 7 | `/co-current publish` (note) | `POST /notes` | device (PM/Admin) | implemented |
+| 7b | `publish-knowledge` (graph) | `GET /knowledge/full` + `POST /knowledge/import` | device (PM/Admin) | locally checked; **graph publication pending integration** |
 | 8 | `/co-current files` | `GET /files` | device | implemented |
 | 9 | `/co-current upload @file` | `POST /files` raw bytes | device | locally checked (validation) |
 | 10 | `/co-current share <f> with <aud>` | `POST /files/:id/share` | device (PM/Admin) | implemented |
@@ -61,6 +62,10 @@ Hooks and setup:
 | Blocking on required-context failure, with recovery text | locally checked |
 | Unbound workspace non-interference | locally checked |
 | Session activity reporting (best effort) | locally checked |
+| Session state bound to origin/project/device, mismatch discarded | locally checked |
+| `changes` reconciles against the server before reporting | locally checked |
+| Draft validation via the shared runtime validator | locally checked |
+| Browser opener suppressed (`--no-browser`, `COCURRENT_PILOT_NO_BROWSER=1`) | locally checked |
 | Workspace-scoped idempotent install, preserving existing config | locally checked |
 
 ### Not available from a device credential
@@ -89,6 +94,29 @@ session id to an MCP server, so a command cannot learn it directly. The `UserPro
 does receive it, so it publishes the derived `sessionKey` into the injected context block, and
 `changes` takes that key as an explicit argument. There is deliberately no "most recent session"
 fallback: another session's baseline would produce a confidently wrong delta.
+
+**Cached session state is stamped with its binding.** A Claude session id outlives a re-pairing
+or a change of bound workspace, so state carries the origin, project and device it was captured
+under. A mismatch is discarded rather than compared: `changes` reports that the recorded state
+belongs to a different binding, and the hook simply delivers a full bundle. Comparing across
+bindings would report a fabricated delta.
+
+**`changes` re-checks the server before it describes anything cached.** That proves the
+credential still authorises the caller (a revoked device is never served cached content as
+authorized data) and detects a project that moved since this prompt's delivery. A newer bundle or
+role is reported in a separate section; the prompt's own comparison baseline is deliberately left
+untouched, because the hook owns that baseline and rewriting it would erase the delta the human
+is reading.
+
+**Graph replacement is not note publication.** `publish` sends a note. `publish-knowledge`
+replaces the entire graph, and with no `--replace` it validates, prints the replacement impact
+including the nodes that would be removed, and sends nothing. The expected-revision check means a
+project that moved since the preview is refused with `CONFLICT`, never overwritten.
+
+**Drafts are validated with the project's own validator.** `draft --validate knowledge` runs
+`validateKnowledgeImport` from `@cocurrent/contracts` rather than restating its rules. An invalid
+draft is still written so it can be corrected, but the exit status is non-zero and the problems
+are printed, so nothing can describe an unvalidated or invalid draft as valid.
 
 **`changes` keeps identities and digests, never bodies.** A removed item is reported as
 `<kind> item no longer in this member's authorized context`. Nothing a member may no longer read
@@ -147,6 +175,13 @@ pnpm --filter @cocurrent/adapters test
 ```
 
 Node 24.20.0 (the repo pins `>=24.20.0 <25`; Node 26 is refused by pnpm).
+
+## Still pending
+
+- **integration tested**: nothing. No row above has been run against Aditya 1's server.
+- **human-Claude verified**: nothing. No workflow has been driven in a real `claude` session.
+- Graph publication in particular is unproven end to end: the impact preview, the
+  expected-revision guard and the CONFLICT path are covered only against a loopback fake.
 
 ## Last updated
 

@@ -24,6 +24,9 @@ import type {
   PilotFile,
   PilotFileShareResult,
   PilotFileUploadResult,
+  PilotKnowledgeFull,
+  PilotKnowledgeImport,
+  PilotKnowledgeImportResult,
   PilotKnowledgeView,
   PilotNote,
   PilotNoteResult,
@@ -263,4 +266,100 @@ export async function uploadFile(
     throw new PilotRefusal(code, message);
   }
   return envelope.data as PilotFileUploadResult;
+}
+
+/* ---------------------------------------------------------------- knowledge */
+
+/**
+ * Read the UNFILTERED current graph, for authoring a replacement.
+ *
+ * PM/Admin only, enforced server-side. This is the read a replacement preview must be built
+ * from: the audience-filtered `knowledge` view would make a replacement look like it deletes
+ * every node the caller happens not to see.
+ */
+export async function readKnowledgeFull(
+  options: PilotHttpOptions,
+  projectId: string,
+): Promise<PilotKnowledgeFull> {
+  return pilotRequest<PilotKnowledgeFull>(options, "GET", `${project(projectId)}/knowledge/full`);
+}
+
+/** Server-side validation of a candidate document, before anyone commits to importing it. */
+export async function validateKnowledgeRemote(
+  options: PilotHttpOptions,
+  projectId: string,
+  document: PilotKnowledgeImport,
+): Promise<{ ok: boolean; problems: readonly string[] }> {
+  return pilotRequest<{ ok: boolean; problems: readonly string[] }>(
+    options,
+    "POST",
+    `${project(projectId)}/knowledge/validate`,
+    { document },
+  );
+}
+
+/**
+ * Replace the graph.
+ *
+ * `expectedKnowledgeRevision` is the optimistic-concurrency guard: if the project moved since
+ * the preview was built, the server answers CONFLICT and nothing is overwritten. That refusal is
+ * surfaced to the human rather than retried, because silently re-importing over somebody else's
+ * publication is exactly the accident the check exists to prevent.
+ */
+export async function importKnowledge(
+  options: PilotHttpOptions,
+  projectId: string,
+  expectedKnowledgeRevision: number,
+  document: PilotKnowledgeImport,
+): Promise<PilotKnowledgeImportResult> {
+  return pilotRequest<PilotKnowledgeImportResult>(
+    options,
+    "POST",
+    `${project(projectId)}/knowledge/import`,
+    { expectedKnowledgeRevision, document },
+  );
+}
+
+/**
+ * What a replacement would do to the CURRENT graph, compared by node id.
+ *
+ * Counts only. Bodies are not reproduced, and a removed node is reported by id and kind, so a
+ * preview never becomes a way to dump content the reader would not otherwise be shown.
+ */
+export interface PilotReplacementImpact {
+  readonly added: readonly string[];
+  readonly changed: readonly string[];
+  readonly removed: readonly { id: string; kind: string }[];
+  readonly beforeNodeCount: number;
+  readonly afterNodeCount: number;
+  readonly beforeEdgeCount: number;
+  readonly afterEdgeCount: number;
+}
+
+export function replacementImpact(
+  before: PilotKnowledgeImport | null,
+  after: PilotKnowledgeImport,
+): PilotReplacementImpact {
+  const beforeNodes = new Map((before?.nodes ?? []).map((node) => [node.id, node]));
+  const afterNodes = new Map(after.nodes.map((node) => [node.id, node]));
+  const added: string[] = [];
+  const changed: string[] = [];
+  const removed: { id: string; kind: string }[] = [];
+  for (const [id, node] of afterNodes) {
+    const original = beforeNodes.get(id);
+    if (original === undefined) added.push(id);
+    else if (original.body !== node.body || original.title !== node.title) changed.push(id);
+  }
+  for (const [id, node] of beforeNodes) {
+    if (!afterNodes.has(id)) removed.push({ id, kind: node.kind });
+  }
+  return {
+    added,
+    changed,
+    removed,
+    beforeNodeCount: before?.nodes.length ?? 0,
+    afterNodeCount: after.nodes.length,
+    beforeEdgeCount: before?.edges.length ?? 0,
+    afterEdgeCount: after.edges.length,
+  };
 }

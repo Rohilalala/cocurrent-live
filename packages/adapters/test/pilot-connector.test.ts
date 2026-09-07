@@ -45,7 +45,44 @@ const state = {
   delayMs: 0,
   malformed: false,
   oversized: false,
+  knowledgeRevision: 2,
+  knowledgeConflict: false,
+  importsReceived: [] as unknown[],
 };
+
+function itemsFor(): {
+  id: string;
+  kind: string;
+  title: string;
+  sourceRef: string;
+  authority: string;
+  inclusionReason: unknown;
+  body: string;
+  truncated: boolean;
+}[] {
+  return [
+    {
+      id: "req-1",
+      kind: "knowledge",
+      title: "Slice",
+      sourceRef: "knowledge:rev:1#req-1",
+      authority: "pm",
+      inclusionReason: { rule: "project_wide" },
+      body: `build the ${state.taskRole} slice`,
+      truncated: false,
+    },
+    ...state.notes.map((note, index) => ({
+      id: `note-${String(index)}`,
+      kind: "note",
+      title: "Note",
+      sourceRef: `note:note-${String(index)}`,
+      authority: "pm",
+      inclusionReason: { rule: "audience_project" },
+      body: note,
+      truncated: false,
+    })),
+  ];
+}
 
 function bundleFor(): { rendered: string; hash: string } {
   const rendered = [
@@ -179,7 +216,67 @@ beforeAll(async () => {
             data: {
               unchanged: false,
               receipt,
-              bundle: { renderedContext: rendered, items: [], omittedOptionalItems: [] },
+              bundle: { renderedContext: rendered, items: itemsFor(), omittedOptionalItems: [] },
+            },
+          });
+          return;
+        }
+        if (url === "/pilot/v1/projects/p1/knowledge/full") {
+          send(res, 200, {
+            ok: true,
+            data: {
+              revision: null,
+              knowledgeRevision: state.knowledgeRevision,
+              contextRevision: state.contextRevision,
+              document: {
+                schemaVersion: "1",
+                title: "current",
+                nodes: [
+                  {
+                    id: "keep",
+                    kind: "requirement",
+                    title: "Keep",
+                    body: "same",
+                    roleKeys: [],
+                    sourceRefs: [],
+                  },
+                  {
+                    id: "doomed",
+                    kind: "decision",
+                    title: "Doomed",
+                    body: "gone soon",
+                    roleKeys: [],
+                    sourceRefs: [],
+                  },
+                ],
+                edges: [],
+              },
+            },
+          });
+          return;
+        }
+        if (url === "/pilot/v1/projects/p1/knowledge/import" && req.method === "POST") {
+          state.importsReceived.push(JSON.parse(body));
+          if (state.knowledgeConflict) {
+            send(res, 409, { ok: false, error: { code: "CONFLICT", message: "the graph moved" } });
+            return;
+          }
+          send(res, 200, {
+            ok: true,
+            data: {
+              revision: {
+                revisionId: "rev-3",
+                projectId: "p1",
+                revision: 3,
+                title: "new",
+                publishedByUserId: "u1",
+                publishedByUsername: "pm",
+                publishedByAuthority: "pm",
+                publishedAt: new Date().toISOString(),
+                nodeCount: 1,
+                edgeCount: 0,
+              },
+              contextRevision: state.contextRevision + 1,
             },
           });
           return;
@@ -230,6 +327,9 @@ beforeEach(() => {
     delayMs: 0,
     malformed: false,
     oversized: false,
+    knowledgeRevision: 2,
+    knowledgeConflict: false,
+    importsReceived: [],
   });
 });
 
@@ -251,7 +351,13 @@ function run(
 ): Promise<RunResult> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], {
-      env: { ...process.env, COCURRENT_PILOT_HOME: home, ...extraEnv },
+      /* No test may launch the operator's browser. */
+      env: {
+        ...process.env,
+        COCURRENT_PILOT_HOME: home,
+        COCURRENT_PILOT_NO_BROWSER: "1",
+        ...extraEnv,
+      },
       cwd: workspace,
     });
     let stdout = "";
@@ -604,6 +710,12 @@ describe("installer", () => {
     /* exact-byte discipline and honest authority reporting survive in the instructions */
     expect(skill).toContain("--body-file");
     expect(skill).toContain("Do not claim byte-for-byte fidelity");
+    /* graph replacement is a separate, explicitly-confirmed command */
+    expect(skill).toContain("publish-knowledge");
+    expect(skill).toContain("Never add --replace yourself");
+    /* drafts must be validated with the shared validator, and never called valid unvalidated */
+    expect(skill).toContain("--validate knowledge");
+    expect(skill).toContain("never call an unvalidated or invalid draft valid");
     expect(skill).toContain("not verification approval");
     /* the browser-only surface is reported as unavailable, not implied to exist */
     expect(skill).toContain("NOT AVAILABLE from this device");
@@ -649,5 +761,238 @@ describe("diagnostics", () => {
     expect(fs.existsSync(credentialFile)).toBe(false);
     const after = await run(["status"]);
     expect(after.stdout).toContain("not bound");
+  });
+});
+
+/* ------------------------------------------------ regressions for the four gaps */
+
+describe("pairing does not touch the operator's browser", () => {
+  it("suppresses the browser opener when asked", async () => {
+    state.pairingApproved = true;
+    const result = await run(["pair", "--project", "p1", "--origin", origin]);
+    expect(result.code).toBe(0);
+    /* The whole suite runs with COCURRENT_PILOT_NO_BROWSER=1, so no run opens a window. */
+    expect(result.stdout).toContain("browser not opened");
+  });
+});
+
+describe("session state is bound to a device, project and origin", () => {
+  it("discards state captured under a different device instead of comparing across bindings", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-rebind"));
+    state.notes.push("first change");
+    await run(["hook", "user-prompt-submit"], hookInput("s-rebind"));
+
+    /* Re-pair the same workspace to a different device, as `pair` after `logout` would. */
+    const stateFile = path.join(home, "bindings.json");
+    const bindings = JSON.parse(fs.readFileSync(stateFile, "utf8")) as { deviceId: string }[];
+    bindings[0]!.deviceId = "dev-2";
+    fs.writeFileSync(stateFile, JSON.stringify(bindings));
+
+    const changes = await run(["changes", "--session-key", "unused", "--session", "s-rebind"]);
+    expect(changes.stdout).toContain("belongs to a different");
+    expect(changes.stdout).not.toContain("added");
+  });
+
+  it("gives a full delivery after a re-pairing rather than a fabricated delta", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-repair"));
+    const bindingsFile = path.join(home, "bindings.json");
+    const bindings = JSON.parse(fs.readFileSync(bindingsFile, "utf8")) as { deviceId: string }[];
+    bindings[0]!.deviceId = "dev-3";
+    fs.writeFileSync(bindingsFile, JSON.stringify(bindings));
+
+    const after = await run(["hook", "user-prompt-submit"], hookInput("s-repair"));
+    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } })
+      .hookSpecificOutput.additionalContext;
+    expect(text).toContain("build the backend slice");
+    expect(text).not.toContain("unchanged");
+  });
+});
+
+describe("changes reconciles against the server", () => {
+  it("reports a newer bundle without disturbing this prompt's baseline", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-recon"));
+    state.notes.push("delivered note");
+    await run(["hook", "user-prompt-submit"], hookInput("s-recon"));
+
+    /* The project moves again AFTER this prompt's delivery. */
+    state.taskRole = "frontend";
+    state.contextRevision = 9;
+
+    const changes = await run(["changes", "--session", "s-recon"]);
+    expect(changes.code).toBe(0);
+    /* the prompt's own delta is still reported */
+    expect(changes.stdout).toContain("added   1");
+    /* and the newer state is reported separately, not merged into it */
+    expect(changes.stdout).toContain("MOVED");
+    expect(changes.stdout).toContain("task role changed: backend -> frontend");
+    expect(changes.stdout).toContain("unchanged by this check");
+  });
+
+  it("says the context is still current when nothing moved", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-still"));
+    state.notes.push("one");
+    await run(["hook", "user-prompt-submit"], hookInput("s-still"));
+    const changes = await run(["changes", "--session", "s-still"]);
+    expect(changes.stdout).toContain("still current");
+  });
+
+  it("distinguishes a first retrieval from an unchanged comparison", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-first"));
+    const changes = await run(["changes", "--session", "s-first"]);
+    expect(changes.stdout).toContain("only its initial retrieval");
+    expect(changes.stdout).toContain("not the same as an unchanged comparison");
+  });
+});
+
+describe("knowledge drafts are validated with the shared validator", () => {
+  const VALID = JSON.stringify({
+    schemaVersion: "1",
+    title: "Draft",
+    nodes: [
+      {
+        id: "n1",
+        kind: "requirement",
+        title: "One",
+        body: "b",
+        roleKeys: [],
+        sourceRefs: ["PRD.md#1"],
+      },
+    ],
+    edges: [],
+  });
+
+  it("reports a valid draft as valid", async () => {
+    const target = path.join(workspace, "ok.json");
+    const result = await run(["draft", target, "--validate", "knowledge"], VALID);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("validation: VALID");
+    expect(result.stdout).toContain("1 nodes");
+  });
+
+  it("reports actionable problems and fails for an invalid draft", async () => {
+    const bad = JSON.stringify({
+      schemaVersion: "9",
+      title: "Bad",
+      nodes: [
+        { id: "n1", kind: "not-a-kind", title: "x", body: "y", roleKeys: [], sourceRefs: [] },
+      ],
+      edges: [{ id: "e1", source: "n1", target: "missing", type: "relates" }],
+    });
+    const target = path.join(workspace, "bad.json");
+    const result = await run(["draft", target, "--validate", "knowledge"], bad);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("validation: INVALID");
+    expect(result.stdout).toContain("schemaVersion");
+    expect(result.stdout).toContain("must not be");
+    /* written anyway so it can be corrected */
+    expect(fs.existsSync(target)).toBe(true);
+  });
+
+  it("never calls an unvalidated draft valid", async () => {
+    const target = path.join(workspace, "plain.json");
+    const result = await run(["draft", target], VALID);
+    expect(result.stdout).toContain("NOT VALIDATED");
+    expect(result.stdout).not.toContain("VALID against");
+  });
+
+  it("refuses a draft that is not JSON", async () => {
+    const target = path.join(workspace, "notjson.json");
+    const result = await run(["draft", target, "--validate", "knowledge"], "{nope");
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("not valid JSON");
+  });
+});
+
+describe("knowledge publication is separate from note publication", () => {
+  const draft = (dir: string): string => {
+    const file = path.join(dir, "graph.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: "1",
+        title: "Replacement",
+        nodes: [
+          {
+            id: "keep",
+            kind: "requirement",
+            title: "Keep",
+            body: "same",
+            roleKeys: [],
+            sourceRefs: [],
+          },
+        ],
+        edges: [],
+      }),
+    );
+    return file;
+  };
+
+  it("shows replacement impact and refuses to replace without an explicit flag", async () => {
+    bindWorkspace();
+    const file = draft(workspace);
+    const result = await run(["publish-knowledge", file]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("removed 1");
+    expect(result.stdout).toContain("- decision doomed");
+    expect(result.stdout).toContain("Nothing was published");
+    expect(state.importsReceived).toHaveLength(0);
+  });
+
+  it("imports with expectedKnowledgeRevision when replacement is explicit", async () => {
+    bindWorkspace();
+    const file = draft(workspace);
+    const result = await run(["publish-knowledge", file, "--replace"]);
+    expect(result.code).toBe(0);
+    expect(state.importsReceived).toHaveLength(1);
+    const sent = state.importsReceived[0] as {
+      expectedKnowledgeRevision: number;
+      document: unknown;
+    };
+    expect(sent.expectedKnowledgeRevision).toBe(2);
+    expect(sent.document).toBeDefined();
+    expect(result.stdout).toContain("not verification approval");
+  });
+
+  it("surfaces a stale expected revision without sending anything", async () => {
+    bindWorkspace();
+    const file = draft(workspace);
+    const result = await run([
+      "publish-knowledge",
+      file,
+      "--replace",
+      "--expect-knowledge-revision",
+      "1",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Stale expected revision");
+    expect(state.importsReceived).toHaveLength(0);
+  });
+
+  it("surfaces a server CONFLICT as a refusal to overwrite", async () => {
+    bindWorkspace();
+    state.knowledgeConflict = true;
+    const file = draft(workspace);
+    const result = await run(["publish-knowledge", file, "--replace"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("CONFLICT");
+    expect(result.stderr).toContain("Nothing was");
+  });
+
+  it("refuses an invalid graph draft without contacting the server", async () => {
+    bindWorkspace();
+    const file = path.join(workspace, "bad-graph.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ schemaVersion: "1", title: "x", nodes: "no", edges: [] }),
+    );
+    const result = await run(["publish-knowledge", file, "--replace"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("INVALID");
+    expect(state.importsReceived).toHaveLength(0);
   });
 });

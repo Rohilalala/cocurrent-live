@@ -24,7 +24,9 @@ import {
   readSecretFile,
   fingerprintItems,
   diffSnapshots,
+  identityOf,
   readSessionState,
+  stateIdentityMatches,
   sessionKeyFor,
   writeBindings,
   writeSecretFile,
@@ -32,6 +34,7 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
+import { validateKnowledgeImport } from "@cocurrent/contracts";
 import {
   deviceIdentity,
   listFiles,
@@ -43,6 +46,9 @@ import {
   uploadFile,
   uploadProblems,
   mediaTypeForFilename,
+  readKnowledgeFull,
+  importKnowledge,
+  replacementImpact,
 } from "./pilot-commands.js";
 import {
   createDevicePairing,
@@ -158,7 +164,11 @@ async function commandPair(argv: readonly string[]): Promise<number> {
   out("  Waiting for approval...");
   out("");
 
-  openBrowser(verificationUrl);
+  if (flag(argv, "no-browser") === undefined && process.env.COCURRENT_PILOT_NO_BROWSER !== "1") {
+    openBrowser(verificationUrl);
+  } else {
+    out("  (browser not opened; open the verification page above yourself)");
+  }
 
   const deadline = Date.parse(created.expiresAt);
   const pollOptions: PilotHttpOptions = { origin, pairingSecret: created.pollSecret };
@@ -232,6 +242,11 @@ function sleep(ms: number): Promise<void> {
  * Argument-based spawn with no shell, so a URL can never be interpreted as a command. Failure is
  * ignored on purpose: the URL is already printed, and a headless or restricted machine must
  * still be able to complete pairing by hand.
+ */
+/*
+ * Opening a browser is a real side effect on a real desktop. It is suppressed by
+ * COCURRENT_PILOT_NO_BROWSER=1 or --no-browser, which is what automated tests and headless
+ * machines use: a test suite must never launch the operator's browser.
  */
 function openBrowser(url: string): void {
   const opener = process.platform === "darwin" ? "open" : "xdg-open";
@@ -408,6 +423,7 @@ async function commandHookSessionStart(): Promise<number> {
       /* A fresh or resumed session starts with no baseline: its first retrieval is not a delta. */
       writeSessionState(sessionId, {
         sessionKey: key,
+        identity: identityOf(binding),
         lastBundleHash: context.receipt.bundleHash,
         startedReported: true,
         current: snapshotOf(context),
@@ -458,7 +474,19 @@ async function commandHookUserPromptSubmit(): Promise<number> {
    * known hash of its own and therefore receives a full initial bundle, even though another
    * session already holds the identical one.
    */
-  const state = sessionId === "" ? null : readSessionState(sessionId);
+  /*
+   * Cached state from a different server, project or device is discarded rather than reused: a
+   * session id survives a re-pairing, and comparing across bindings would report a fabricated
+   * delta. Discarding it simply yields a full delivery, which is the correct answer anyway.
+   */
+  const identity = identityOf(binding);
+  const stored = sessionId === "" ? null : readSessionState(sessionId);
+  const state =
+    stored === null
+      ? null
+      : stateIdentityMatches(stored, identity)
+        ? stored
+        : { ...stored, identity, lastBundleHash: null, current: null, previous: null };
   const known = state === null ? null : state.lastBundleHash;
 
   try {
@@ -480,6 +508,7 @@ async function commandHookUserPromptSubmit(): Promise<number> {
        */
       writeSessionState(sessionId, {
         sessionKey: key,
+        identity,
         lastBundleHash: receipt.bundleHash,
         startedReported: true,
         current: changed ? snapshotOf(context) : state.current,
@@ -751,6 +780,19 @@ function coCurrentSkill(runner: string): string {
     "If the server denies it, say the member lacks publication authority and offer **propose**.",
     "Pilot publication is not verification approval. Never describe it as one.",
     "",
+    "### publishing a knowledge DRAFT is a different command",
+    "A note is one message. A knowledge draft REPLACES the whole project graph, so it never goes",
+    'through "publish". Use:',
+    "",
+    "    CLI publish-knowledge <draft>.json",
+    "",
+    "With no --replace it validates, prints the replacement impact (added, changed, and the nodes",
+    "that would be REMOVED) and publishes nothing. Show that impact to the human and ask them to",
+    "confirm the removals before re-running with --replace. Never add --replace yourself because",
+    'someone said "publish this draft": replacement is the consequential choice, and it is theirs.',
+    "If it reports a stale revision or CONFLICT, say nothing was overwritten and that the draft",
+    "must be rebuilt against the current revision. Do not retry over it.",
+    "",
     '## propose "<change>"',
     'Run: CLI propose "<change>" --title "<t>" --rationale "<why>"',
     "Include affected sources and unresolved questions in the rationale when known.",
@@ -779,9 +821,16 @@ function coCurrentSkill(runner: string): string {
     "Empty roleKeys means project-wide. Do not encode a guessed audience as a decided one: put",
     "suggested audiences in the review notes instead.",
     "",
-    'Save both files with "CLI draft <path>" (it refuses to overwrite): the import draft, and a',
-    "separate review document holding contradictions, missing information, assumptions and suggested",
-    "audiences. Report both paths, the extraction counts and a short preview.",
+    "Save the import draft with:",
+    "",
+    "    CLI draft <path>.json --validate knowledge",
+    "",
+    "It refuses to overwrite, and it validates with the project's own runtime validator.",
+    "Report exactly what it printed. If it prints INVALID, list the problems it gave and say the",
+    "draft is not ready to import -- never call an unvalidated or invalid draft valid.",
+    "Save the review document (contradictions, missing information, assumptions, suggested",
+    'audiences) with a second "CLI draft <path>" call.',
+    "Report both paths, the validation result, the extraction counts and a short preview.",
     "Conversion never imports, publishes or approves anything.",
     "",
     "## convert to system prompt [for <role>] [@input]",
@@ -890,6 +939,8 @@ async function main(): Promise<number> {
       return commandShare(argv);
     case "publish":
       return commandPublish(argv);
+    case "publish-knowledge":
+      return commandPublishKnowledge(argv);
     case "propose":
       return commandPropose(argv);
     case "draft":
@@ -1202,42 +1253,79 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
     return EXIT_ERROR;
   }
   const cwd = flag(argv, "workspace") ?? process.cwd();
-  const state =
+  const { binding, http } = loadBound(cwd);
+  const stored =
     sessionId === undefined ? findSessionByKey(sessionKey as string) : readSessionState(sessionId);
-  if (state === null) {
+  if (stored === null) {
     out("changes: unavailable — no delivery state is recorded for this session yet.");
     return EXIT_OK;
   }
-  const { http } = loadBound(cwd);
-  /* Confirm the credential still authorises us before describing anything we cached. */
-  await fetchCurrentContext(http, state.current?.bundleHash ?? null);
+  /*
+   * State captured under another server, project or device is not this session's history. Saying
+   * so is the honest answer; comparing across bindings would invent a delta.
+   */
+  if (!stateIdentityMatches(stored, identityOf(binding))) {
+    out("changes: unavailable — the recorded state for this session belongs to a different");
+    out("project, device or server (the workspace was re-paired or rebound since).");
+    out("The next prompt will deliver a fresh full context for this binding.");
+    return EXIT_OK;
+  }
+  const state = stored;
+
+  /*
+   * Re-check with the server before describing anything cached. This both proves the credential
+   * still authorises us — a revoked device must not be served cached content as authorized data
+   * — and tells us whether the project moved since this prompt's delivery.
+   */
+  const fresh = await fetchCurrentContext(http, state.current?.bundleHash ?? null);
 
   if (state.current === null) {
     out("changes: unavailable — this session has no recorded delivery yet.");
     return EXIT_OK;
   }
+
   if (state.previous === null) {
-    out(
-      "This session has only its initial retrieval, so there is no previous baseline to compare.",
-    );
+    out("This session has only its initial retrieval, so there is no previous baseline to");
+    out("compare. This is not the same as an unchanged comparison.");
     out(
       `initial revision ${String(state.current.contextRevision)}  role ${state.current.taskRole}  items ${String(state.current.items.length)}`,
     );
-    return EXIT_OK;
+  } else {
+    const delta = diffSnapshots(state.previous, state.current);
+    out(`revision ${String(delta.fromRevision)} -> ${String(delta.toRevision)}`);
+    if (delta.roleChanged)
+      out(`task role changed: ${state.previous.taskRole} -> ${state.current.taskRole}`);
+    out(`added   ${String(delta.added.length)}`);
+    for (const item of delta.added) out(`  + ${item.key}`);
+    out(`changed ${String(delta.changed.length)}`);
+    for (const item of delta.changed) out(`  ~ ${item.key}`);
+    /* Removed items are named by identity only: their bodies and titles are deliberately not
+       retained, so nothing this member may no longer read can be re-emitted from local state. */
+    out(`removed ${String(delta.removed.length)}`);
+    for (const item of delta.removed)
+      out(`  - ${item.kind} item no longer in this member's authorized context`);
   }
-  const delta = diffSnapshots(state.previous, state.current);
-  out(`revision ${String(delta.fromRevision)} -> ${String(delta.toRevision)}`);
-  if (delta.roleChanged)
-    out(`task role changed: ${state.previous.taskRole} -> ${state.current.taskRole}`);
-  out(`added   ${String(delta.added.length)}`);
-  for (const item of delta.added) out(`  + ${item.key}`);
-  out(`changed ${String(delta.changed.length)}`);
-  for (const item of delta.changed) out(`  ~ ${item.key}`);
-  /* Removed items are described by identity only: their bodies and titles are deliberately not
-     retained, so nothing this member may no longer read can be re-emitted from a local cache. */
-  out(`removed ${String(delta.removed.length)}`);
-  for (const item of delta.removed)
-    out(`  - ${item.kind} item no longer in this member's authorized context`);
+
+  /*
+   * Reconciliation, reported SEPARATELY so it cannot be mistaken for the delta above. The
+   * comparison baseline for this prompt is deliberately left untouched: the hook owns the
+   * baseline, and rewriting it here would erase the delta the human is currently reading.
+   */
+  out("");
+  if (fresh.unchanged) {
+    out("Server check: this session's context is still current.");
+  } else {
+    const receipt = fresh.receipt;
+    out("Server check: the project has MOVED since this prompt's context was delivered.");
+    out(
+      `  now revision ${String(receipt.contextRevision)}  role ${receipt.taskRole}  hash ${receipt.bundleHash}`,
+    );
+    if (receipt.taskRole !== state.current.taskRole) {
+      out(`  your task role changed: ${state.current.taskRole} -> ${receipt.taskRole}`);
+    }
+    out("  The delta above compares this prompt's delivery, which is unchanged by this check.");
+    out("  The newer context arrives on your next prompt.");
+  }
   return EXIT_OK;
 }
 
@@ -1267,11 +1355,44 @@ function findSessionByKey(sessionKey: string): ReturnType<typeof readSessionStat
 function commandDraft(argv: readonly string[]): number {
   const target = argv[1];
   if (target === undefined || target.startsWith("--")) {
-    err("usage: cocurrent-pilot draft <path>   (content on stdin)");
+    err("usage: cocurrent-pilot draft <path> [--validate knowledge]   (content on stdin)");
     return EXIT_ERROR;
   }
   const resolved = path.resolve(process.cwd(), target);
   const content = fs.readFileSync(0, "utf8");
+
+  /*
+   * Validate BEFORE writing, so the reported status always describes the bytes on disk. The file
+   * is still written when validation fails — a draft exists to be fixed — but the exit status is
+   * non-zero and the problems are printed, so no caller can describe an unvalidated or invalid
+   * draft as a valid one.
+   */
+  let validation: { ok: boolean; problems: readonly string[]; counts: string } | null = null;
+  if (flag(argv, "validate") === "knowledge") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
+    } catch (cause) {
+      validation = {
+        ok: false,
+        problems: [`the draft is not valid JSON: ${(cause as Error).message}`],
+        counts: "",
+      };
+    }
+    if (validation === null) {
+      /* The shared runtime validator, not a local restatement of the same rules. */
+      const result = validateKnowledgeImport(parsed);
+      validation = {
+        ok: result.ok,
+        problems: result.problems,
+        counts:
+          result.document === null
+            ? ""
+            : `${String(result.document.nodes.length)} nodes, ${String(result.document.edges.length)} edges`,
+      };
+    }
+  }
+
   try {
     const handle = fs.openSync(resolved, "wx");
     fs.writeFileSync(handle, content, "utf8");
@@ -1284,8 +1405,123 @@ function commandDraft(argv: readonly string[]): number {
     }
     throw cause;
   }
+
   out(resolved);
-  return EXIT_OK;
+  if (validation === null) {
+    out("validation: NOT VALIDATED (pass --validate knowledge to check the import schema)");
+    return EXIT_OK;
+  }
+  if (validation.ok) {
+    out(`validation: VALID against the shared knowledge import schema (${validation.counts})`);
+    return EXIT_OK;
+  }
+  out(`validation: INVALID — ${String(validation.problems.length)} problem(s)`);
+  for (const problem of validation.problems) out(`  - ${problem}`);
+  out("");
+  out("The draft was written so it can be corrected, but it is NOT valid and must not be");
+  out("described as ready to import.");
+  return EXIT_ERROR;
+}
+
+/**
+ * `publish-knowledge` — replace the project graph from a validated draft.
+ *
+ * Deliberately a separate command from note publication. Replacing a graph is a different act
+ * with a different blast radius, and "publish this draft" must never be able to silently become
+ * "replace everything". Replacement requires an explicit --replace, and the expected revision
+ * check means a project that moved since the preview is refused rather than overwritten.
+ */
+async function commandPublishKnowledge(argv: readonly string[]): Promise<number> {
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const draftPath = argv[1];
+  if (draftPath === undefined || draftPath.startsWith("--")) {
+    err(
+      "usage: cocurrent-pilot publish-knowledge <draft.json> [--replace] [--expect-knowledge-revision <n>]",
+    );
+    return EXIT_ERROR;
+  }
+  const resolved = path.resolve(process.cwd(), draftPath);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(resolved, "utf8"));
+  } catch (cause) {
+    err(`the draft is not valid JSON: ${(cause as Error).message}`);
+    return EXIT_ERROR;
+  }
+  const validation = validateKnowledgeImport(parsed);
+  if (!validation.ok || validation.document === null) {
+    err(
+      `This draft is INVALID and was not sent — ${String(validation.problems.length)} problem(s):`,
+    );
+    for (const problem of validation.problems) err(`  - ${problem}`);
+    return EXIT_ERROR;
+  }
+  const document = validation.document;
+
+  const { binding, http } = loadBound(cwd);
+  const full = await readKnowledgeFull(http, binding.projectId);
+  const impact = replacementImpact(full.document, document);
+
+  out("Replacement impact (importing REPLACES the whole graph):");
+  out(`  current knowledge revision ${String(full.knowledgeRevision)}`);
+  out(`  nodes ${String(impact.beforeNodeCount)} -> ${String(impact.afterNodeCount)}`);
+  out(`  edges ${String(impact.beforeEdgeCount)} -> ${String(impact.afterEdgeCount)}`);
+  out(`  added   ${String(impact.added.length)}`);
+  for (const id of impact.added.slice(0, 20)) out(`    + ${id}`);
+  out(`  changed ${String(impact.changed.length)}`);
+  for (const id of impact.changed.slice(0, 20)) out(`    ~ ${id}`);
+  out(`  removed ${String(impact.removed.length)}`);
+  for (const node of impact.removed.slice(0, 20)) out(`    - ${node.kind} ${node.id}`);
+  out("");
+
+  if (flag(argv, "replace") === undefined && !argv.includes("--replace")) {
+    out("Nothing was published. This would REPLACE the entire graph, including the");
+    out(`${String(impact.removed.length)} node(s) listed as removed above.`);
+    out("Re-run with --replace once a human has confirmed that is intended.");
+    return EXIT_ERROR;
+  }
+
+  const expectedRaw = flag(argv, "expect-knowledge-revision");
+  const expected = expectedRaw === undefined ? full.knowledgeRevision : Number(expectedRaw);
+  if (!Number.isInteger(expected)) {
+    err("--expect-knowledge-revision must be an integer");
+    return EXIT_ERROR;
+  }
+  if (expectedRaw !== undefined && expected !== full.knowledgeRevision) {
+    err(
+      `Stale expected revision: you passed ${String(expected)}, the project is at ${String(full.knowledgeRevision)}.`,
+    );
+    err(
+      "Nothing was published. Re-read the graph and rebuild the draft against the current revision.",
+    );
+    return EXIT_ERROR;
+  }
+
+  try {
+    const result = await importKnowledge(http, binding.projectId, expected, document);
+    out(
+      `Imported knowledge revision ${String(result.revision.revision)} (${result.revision.revisionId})`,
+    );
+    out(
+      `  publishedBy     ${result.revision.publishedByUsername} (${result.revision.publishedByAuthority})`,
+    );
+    out(
+      `  nodes/edges     ${String(result.revision.nodeCount)}/${String(result.revision.edgeCount)}`,
+    );
+    out(`  contextRevision ${String(result.contextRevision)}`);
+    out("");
+    out("This is pilot knowledge. It is not verification approval and does not advance any");
+    out("approved specification.");
+    return EXIT_OK;
+  } catch (cause) {
+    if (cause instanceof PilotRefusal && cause.code === "CONFLICT") {
+      err("CONFLICT: the project graph moved since this preview was built. Nothing was");
+      err("overwritten. Re-read the graph, rebuild the draft against the new revision, and");
+      err("review the replacement impact again before retrying.");
+      return EXIT_ERROR;
+    }
+    throw cause;
+  }
 }
 
 /** `help` — the command surface, with what is and is not available. */
@@ -1311,14 +1547,15 @@ Read
   changes --session-key <key>            What moved since this session's previous delivery
 
 Write  (the server enforces authority; PM/Admin where required)
-  publish "<body>" --title "<t>" [--with project|<roles>]
+  publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
+  publish-knowledge <draft.json> --replace                    REPLACES the whole graph
   publish --body-file <path> --title "<t>"     exact bytes, never retyped
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
   propose "<change>" --title "<t>" --rationale "<why>"
 
 Local
-  draft <path>                           Write a draft from stdin; never overwrites
+  draft <path> [--validate knowledge]    Write a draft from stdin; never overwrites
   smoke                                  End-to-end client check; invokes no model
 
 Not available from a device credential (browser only, by contract):

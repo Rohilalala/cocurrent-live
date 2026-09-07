@@ -333,12 +333,45 @@ export interface PilotSnapshot {
  * explicit `changes` call in the same turn still has a baseline to compare against and is not
  * erased by the refresh that prompted it.
  */
+/**
+ * Which server, project and device a piece of cached session state belongs to.
+ *
+ * Session state is keyed by Claude's session id, and a session id outlives a re-pairing or a
+ * change of bound workspace. Without this stamp, state captured under an old device credential
+ * or a different project could be compared against a new one and reported as a delta. It is a
+ * freshness identity, never an authorisation: the server still re-resolves everything.
+ */
+export interface PilotStateIdentity {
+  readonly origin: string;
+  readonly projectId: string;
+  readonly deviceId: string;
+}
+
 export interface PilotSessionState {
   readonly sessionKey: string;
+  identity: PilotStateIdentity | null;
   lastBundleHash: string | null;
   startedReported: boolean;
   current: PilotSnapshot | null;
   previous: PilotSnapshot | null;
+}
+
+/** True when cached state was captured under exactly this binding. */
+export function stateIdentityMatches(
+  state: PilotSessionState,
+  identity: PilotStateIdentity,
+): boolean {
+  const stamped = state.identity;
+  if (stamped === null) return false;
+  return (
+    stamped.origin === identity.origin &&
+    stamped.projectId === identity.projectId &&
+    stamped.deviceId === identity.deviceId
+  );
+}
+
+export function identityOf(binding: PilotBinding): PilotStateIdentity {
+  return { origin: binding.origin, projectId: binding.projectId, deviceId: binding.deviceId };
 }
 
 function sessionStateFile(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -364,6 +397,7 @@ export function readSessionState(
   const file = sessionStateFile(sessionId, env);
   const fallback: PilotSessionState = {
     sessionKey: sessionKeyFor(sessionId),
+    identity: null,
     lastBundleHash: null,
     startedReported: false,
     current: null,
@@ -374,6 +408,7 @@ export function readSessionState(
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<PilotSessionState>;
     return {
       sessionKey: fallback.sessionKey,
+      identity: (parsed.identity as PilotStateIdentity | undefined) ?? null,
       lastBundleHash: typeof parsed.lastBundleHash === "string" ? parsed.lastBundleHash : null,
       startedReported: parsed.startedReported === true,
       current: (parsed.current as PilotSnapshot | undefined) ?? null,
