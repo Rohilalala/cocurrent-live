@@ -26,7 +26,8 @@
  */
 import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, writeSync } from 'node:fs';
 import { dirname, isAbsolute, join, sep } from 'node:path';
-import { git } from '../proof/git.mjs';
+import { git, gitBatchBlobs } from '../proof/git.mjs';
+import { stageBoundary, throwIfAborted } from './cooperative.ts';
 import { treeEntries } from '../proof/assembly.mjs';
 
 /** Full hex object id. 40 for SHA-1, 64 for SHA-256 repositories. */
@@ -280,18 +281,91 @@ function verifyMaterialized(destination: string, planned: readonly MaterializedF
 }
 
 /**
+ * Write every planned entry, reading blob content in bounded batches.
+ *
+ * Extracted as a GENERATOR so the synchronous and the interruptible entry
+ * points share ONE implementation of the write and its safety checks. It yields
+ * after each batched read: the synchronous caller drains it, the interruptible
+ * caller yields to the event loop and checks for cancellation at each yield.
+ */
+function* writeMaterializedFiles(
+  store: string,
+  destination: string,
+  planned: readonly MaterializedFile[],
+  limits: MaterializationLimits,
+  addBytes: (written: number) => void,
+): Generator<number, void, undefined> {
+  yield* gitBatchBlobs(
+    store,
+    planned.map((file) => ({ oid: file.oid, size: file.size })),
+    (index: number, bytes: Buffer | null) => {
+      const file = planned[index] as MaterializedFile;
+      // Raw blob bytes. No filter, no hook, no checkout script, no archive
+      // extraction, no shell.
+      if (bytes === null) {
+        throw new MaterializationError('object_missing',
+          `${file.path} references object ${file.oid}, which is not present in the private store`);
+      }
+      if (bytes.byteLength !== file.size) {
+        throw new MaterializationError('object_size_mismatch',
+          `${file.path} read ${bytes.byteLength} bytes, tree declared ${file.size}`);
+      }
+      if (bytes.byteLength > limits.maxFileBytes) {
+        throw new MaterializationError('file_too_large',
+          `${file.path} is ${bytes.byteLength} bytes, per-file limit is ${limits.maxFileBytes}`);
+      }
+      const target = join(destination, file.path);
+      mkdirSync(dirname(target), { recursive: true });
+      // M2: EXCLUSIVE creation. Two tree names that are distinct to Git can
+      // alias to one filesystem name (case folding, Unicode normalization), and
+      // a plain write would silently let the second entry overwrite the first
+      // while both were still reported as materialized. O_EXCL turns that into
+      // an explicit failure instead.
+      let fd: number;
+      try {
+        fd = openSync(target, 'wx');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new MaterializationError('destination_path_collision',
+            `${file.path} collides with an already written entry on this filesystem; `
+            + 'two distinct tree names alias to one path here');
+        }
+        throw error;
+      }
+      try {
+        writeSync(fd, bytes);
+      } finally {
+        closeSync(fd);
+      }
+      chmodSync(target, file.mode === '100755' ? 0o755 : 0o644);
+      addBytes(bytes.byteLength);
+    },
+  );
+}
+
+/**
  * Materialize `tree` from `store` into a NEW directory under `destinationParent`.
  *
  * The destination is created exclusively: an existing directory is never
  * overwritten, reused or removed.
  */
-export function materializeTree(options: {
+interface MaterializeOptions {
   readonly store: string;
   readonly tree: string;
   readonly destinationParent: string;
   readonly destinationName: string;
   readonly limits: MaterializationLimits;
-}): Materialization {
+}
+
+/**
+ * The whole materialization, as a generator that yields at each batched-read
+ * boundary.
+ *
+ * Both entry points below drive THIS, so validation, refusals, exclusive
+ * creation, the final on-disk inventory check and the reported partial
+ * directory exist once and cannot drift between a sync and an async copy.
+ */
+function* materializeSteps(options: MaterializeOptions): Generator<number, Materialization, undefined> {
   const { store, tree, destinationParent, destinationName, limits } = options;
 
   if (typeof store !== 'string' || !isAbsolute(store)) {
@@ -348,40 +422,12 @@ export function materializeTree(options: {
 
   let totalBytes = 0;
   try {
-    for (const file of planned) {
-      // Raw blob bytes. No filter, no hook, no checkout script, no archive
-      // extraction, no shell.
-      const bytes = git(store, ['cat-file', 'blob', file.oid], { maxBytes: limits.maxFileBytes + 1 }).stdout;
-      if (bytes.byteLength !== file.size) {
-        throw new MaterializationError('object_size_mismatch',
-          `${file.path} read ${bytes.byteLength} bytes, tree declared ${file.size}`);
-      }
-      const target = join(destination, file.path);
-      mkdirSync(dirname(target), { recursive: true });
-      // M2: EXCLUSIVE creation. Two tree names that are distinct to Git can
-      // alias to one filesystem name (case folding, Unicode normalization), and
-      // a plain write would silently let the second entry overwrite the first
-      // while both were still reported as materialized. O_EXCL turns that into
-      // an explicit failure instead.
-      let fd: number;
-      try {
-        fd = openSync(target, 'wx');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          throw new MaterializationError('destination_path_collision',
-            `${file.path} collides with an already written entry on this filesystem; `
-            + 'two distinct tree names alias to one path here');
-        }
-        throw error;
-      }
-      try {
-        writeSync(fd, bytes);
-      } finally {
-        closeSync(fd);
-      }
-      chmodSync(target, file.mode === '100755' ? 0o755 : 0o644);
-      totalBytes += bytes.byteLength;
-    }
+    // Blob content arrives in batched reads rather than one spawn per file.
+    // Results are delivered in PLANNED ORDER, one per requested entry, so two
+    // paths sharing an object id still each get their own write.
+    yield* writeMaterializedFiles(store, destination, planned, limits, (written) => {
+      totalBytes += written;
+    });
 
     // M2: the plan is not evidence. Verify what is ACTUALLY on disk before
     // reporting success, so an alias that slipped past exclusive creation (for
@@ -398,4 +444,43 @@ export function materializeTree(options: {
   }
 
   return { tree, destination, files: planned, fileCount: planned.length, totalBytes };
+}
+
+/**
+ * Materialize synchronously. Unchanged public behaviour: the generator is
+ * drained without ever returning to the event loop.
+ */
+export function materializeTree(options: MaterializeOptions): Materialization {
+  const steps = materializeSteps(options);
+  let step = steps.next();
+  while (step.done !== true) step = steps.next();
+  return step.value;
+}
+
+/**
+ * Materialize interruptibly.
+ *
+ * Observably identical to `materializeTree` -- same plan, same refusals, same
+ * exclusive creation, same final inventory check, same reported partial
+ * directory -- because it drives the same generator. The difference is that the
+ * event loop is handed back after every batched read, so timers and incoming
+ * requests keep running and an AbortSignal delivered by another task is
+ * actually observed while preparation is still in progress.
+ *
+ * Cancellation throws `PreparationCancelledError` and stops further writes. The
+ * partial destination is reported, never silently deleted and never presented
+ * as a materialization.
+ */
+export async function materializeTreeInterruptible(
+  options: MaterializeOptions & { readonly signal?: AbortSignal },
+): Promise<Materialization> {
+  const { signal } = options;
+  throwIfAborted(signal, 'materialization');
+  const steps = materializeSteps(options);
+  let step = steps.next();
+  while (step.done !== true) {
+    await stageBoundary(signal, 'materialization');
+    step = steps.next();
+  }
+  return step.value;
 }

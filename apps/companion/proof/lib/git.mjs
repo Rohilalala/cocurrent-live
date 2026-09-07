@@ -71,3 +71,133 @@ export function gitText(cwd, args, options) {
 export function splitNul(buffer) {
   return buffer.toString('utf8').split('\0').filter((entry) => entry.length > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Batched object reads.
+//
+// One `git cat-file blob` spawn per path made capture cost ~10ms per tracked
+// file, almost all of it fork/exec rather than work. These helpers read many
+// objects per spawn over Git's batch protocol.
+//
+// The batch protocol is BINARY, so it is parsed by byte offset and never by
+// splitting decoded text: object content may contain LF and invalid UTF-8, and
+// a text split would corrupt exactly the bytes a digest is computed from.
+//
+//   --batch        <oid> SP <type> SP <size> LF <size bytes> LF
+//   --batch-check  <oid> SP <type> SP <size> LF
+//   absent object  <input> SP missing LF        (also `ambiguous`)
+// ---------------------------------------------------------------------------
+
+/** Objects per spawn, and the content budget that bounds one spawn's stdout. */
+export const GIT_BATCH_MAX_OIDS = 4096;
+export const GIT_BATCH_MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+
+const LF = 0x0a;
+
+/**
+ * Parse one batch stream.
+ *
+ * @param {Buffer} buffer raw stdout
+ * @param {boolean} withContent true for `--batch`, false for `--batch-check`
+ * @returns {Map<string, {type: string, size: number, bytes: Buffer|null}>}
+ */
+function parseBatchStream(buffer, withContent) {
+  const out = new Map();
+  let offset = 0;
+  while (offset < buffer.length) {
+    const lf = buffer.indexOf(LF, offset);
+    if (lf === -1) throw new GitError(['cat-file'], null, 'truncated batch header');
+    const header = buffer.toString('utf8', offset, lf);
+    offset = lf + 1;
+
+    const parts = header.split(' ');
+    // An absent object is reported, not thrown: the caller decides whether a
+    // missing baseline object is a refusal or simply not needed.
+    if (parts.length < 3 || parts[1] === 'missing' || parts[1] === 'ambiguous') continue;
+
+    const [oid, type, sizeText] = parts;
+    const size = Number(sizeText);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new GitError(['cat-file'], null, `unparseable batch size ${sizeText}`);
+    }
+    if (!withContent) {
+      out.set(oid, { type, size, bytes: null });
+      continue;
+    }
+    const end = offset + size;
+    if (end > buffer.length) throw new GitError(['cat-file'], null, 'truncated batch content');
+    // A view, not a copy. The visitor consumes it before the next chunk runs,
+    // so no object content is retained beyond the chunk that produced it.
+    out.set(oid, { type, size, bytes: buffer.subarray(offset, end) });
+    offset = end;
+    if (buffer[offset] === LF) offset += 1;
+  }
+  return out;
+}
+
+function runBatch(cwd, oids, withContent) {
+  const result = execFileSync('git', ['cat-file', withContent ? '--batch' : '--batch-check'], {
+    cwd,
+    env: gitEnv(),
+    // A Buffer, not a string: with `encoding: 'buffer'` Node would try to encode
+    // string input using an encoding named "buffer" and throw.
+    input: Buffer.from(`${oids.join('\n')}\n`, 'utf8'),
+    timeout: GIT_TIMEOUT_MS,
+    maxBuffer: GIT_MAX_OUTPUT_BYTES,
+    encoding: 'buffer',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  return parseBatchStream(result, withContent);
+}
+
+/** Type and size for many objects in one spawn. Absent objects are omitted. */
+export function gitBatchCheck(cwd, oids) {
+  const out = new Map();
+  const unique = [...new Set(oids)];
+  for (let i = 0; i < unique.length; i += GIT_BATCH_MAX_OIDS) {
+    for (const [oid, record] of runBatch(cwd, unique.slice(i, i + GIT_BATCH_MAX_OIDS), false)) {
+      out.set(oid, record);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stream content for many objects, in chunks bounded by BOTH object count and
+ * total content bytes, so one spawn's stdout can never exceed the output cap.
+ *
+ * `onBlob` is invoked once per object and MUST consume the bytes it is given:
+ * they are a view into that chunk's stdout and are not retained afterwards.
+ * Returning content instead would hold every object in memory at once, which is
+ * what a per-path read never did and a batch must not start doing.
+ *
+ * @param {Map<string, number>} sizeByOid sizes from gitBatchCheck
+ * @param {(oid: string, bytes: Buffer) => void} onBlob
+ * @returns {number} objects delivered
+ */
+export function gitBatchBlobs(cwd, sizeByOid, onBlob) {
+  let delivered = 0;
+  let chunk = [];
+  let chunkBytes = 0;
+  const flush = () => {
+    if (chunk.length === 0) return;
+    for (const [oid, record] of runBatch(cwd, chunk, true)) {
+      onBlob(oid, record.bytes);
+      delivered += 1;
+    }
+    chunk = [];
+    chunkBytes = 0;
+  };
+  for (const [oid, size] of sizeByOid) {
+    // A single object larger than the chunk budget still gets its own spawn
+    // rather than being skipped or silently truncated.
+    if (chunk.length >= GIT_BATCH_MAX_OIDS || (chunkBytes + size > GIT_BATCH_MAX_CHUNK_BYTES && chunk.length > 0)) {
+      flush();
+    }
+    chunk.push(oid);
+    chunkBytes += size;
+  }
+  flush();
+  return delivered;
+}

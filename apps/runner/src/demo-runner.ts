@@ -16,8 +16,9 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { createPrivateStore, importBaseline, assemble, writeSnapshotCommit, comparePathsByCodePoint } from '../proof/assembly.mjs';
-import { materializeTree, MaterializationError } from './materialize-tree.ts';
-import { verifyTrustedInventory } from './trusted-inventory.ts';
+import { materializeTreeInterruptible, MaterializationError } from './materialize-tree.ts';
+import { verifyTrustedInventoryInterruptible } from './trusted-inventory.ts';
+import { PreparationCancelledError, stageBoundary } from './cooperative.ts';
 
 export type DemoStatus =
   | 'passed' | 'failed' | 'conflict' | 'setup_required' | 'incomplete' | 'cancelled';
@@ -498,7 +499,35 @@ const tupleKey = (sessionId: unknown, manifestHash: unknown, sequence: unknown):
  * lengths, the pinned baseline B, the trusted inventory and the profile's
  * fixture digest. A refusal never reaches a container.
  */
+/**
+ * Run one demo candidate.
+ *
+ * Cancellation contract, unchanged for callers (A1 owns per-attempt
+ * cancellation): pass an `AbortSignal` in `options.signal`. Aborting it at ANY
+ * point returns a resolved `DemoRunResult` with `status: 'cancelled'` and no
+ * passing check -- it never rejects, and never becomes a pass or a failure.
+ * Cancellation before or during preparation creates NO container; cancellation
+ * during execution stops and removes the owned container. Preparation now hands
+ * the event loop back throughout, so an abort raised by a timer or an incoming
+ * request is observed while preparation is still running.
+ */
 export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRunResult> {
+  try {
+    return await runDemoCandidateInner(options);
+  } catch (error) {
+    // A cancelled preparation is a cancelled attempt, not a thrown failure and
+    // never a check result.
+    if (error instanceof PreparationCancelledError) {
+      return {
+        candidateDigest: demoCandidateDigest(options.job), attemptId: options.attemptId,
+        status: 'cancelled', checks: [], logs: '',
+      };
+    }
+    throw error;
+  }
+}
+
+async function runDemoCandidateInner(options: DemoRunOptions): Promise<DemoRunResult> {
   const {
     job, attemptId, snapshots, baselineRepository, privateRoot, trustedRoot, profile, imageRef, signal,
   } = options;
@@ -555,7 +584,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     return refuse('setup_required', 'no trusted inventory supplied; provenance must be an explicit input');
   }
 
-  const verification = verifyTrustedInventory(trustedRoot, trustedFiles);
+  const verification = await verifyTrustedInventoryInterruptible(trustedRoot, trustedFiles, { signal });
   if (!verification.verified) {
     return refuse('setup_required',
       `trusted inventory did not verify: ${verification.observations.map((o) => `${o.path} (${o.problem})`).join(', ')}`);
@@ -567,6 +596,10 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   }
 
   // ---- private assembly, from the job's pinned baseline -----------------
+  // Every stage boundary hands the event loop back, so a timer or an abort
+  // delivered by the embedding server is observed DURING preparation rather
+  // than only once the container stage is reached.
+  await stageBoundary(signal, 'assembly');
   mkdirSync(privateRoot, { recursive: true });
   const store = createPrivateStore(join(privateRoot, 'private.git'));
   try {
@@ -626,6 +659,9 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     } catch (error) {
       return refuse('setup_required', `snapshot admission refused: ${(error as Error).message}`);
     }
+    // One boundary per admitted participant: admission is per-snapshot work and
+    // must not run several participants back to back without yielding.
+    await stageBoundary(signal, 'admission');
   }
   if (outstanding.size > 0) {
     const missing = [...outstanding.keys()].map((k) => k.split('\u0000')[0]).join(', ');
@@ -633,7 +669,9 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   }
   if (commits.length === 0) return refuse('setup_required', 'no snapshots supplied');
 
+  await stageBoundary(signal, 'assembly');
   const assembled = assemble(store, commits);
+  await stageBoundary(signal, 'assembly');
   if (assembled.status !== 'assembled') {
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
@@ -645,11 +683,17 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
 
   let materialized;
   try {
-    materialized = materializeTree({
+    materialized = await materializeTreeInterruptible({
       store, tree: assembled.tree, destinationParent: privateRoot, destinationName: `candidate-${attemptId}`,
       limits: { maxFiles: 2000, maxFileBytes: 4 << 20, maxTotalBytes: 64 << 20 },
+      signal,
     });
   } catch (error) {
+    // Cancellation is NOT a materialization refusal and must never be reported
+    // as a check outcome. It ends the attempt with no container created.
+    if (error instanceof PreparationCancelledError) {
+      return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '', assembledTree: assembled.tree };
+    }
     const detail = error instanceof MaterializationError ? `${error.code}: ${error.message}` : String(error);
     return refuse('setup_required', `materialization refused: ${detail}`);
   }

@@ -900,36 +900,80 @@ describe('corrupted identity and superseded queued work', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
-  test('LIMIT: the pre-container pipeline is synchronous, so a mid-assembly supersede cannot be delivered', async () => {
+  test('a timer keeps firing THROUGHOUT preparation, before any container', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+
+      // The regression this replaces asserted the opposite: that zero timers ran
+      // before the container stage. Preparation now hands the loop back, so a
+      // scheduler's timer -- and therefore a supersede -- is deliverable while
+      // admission, assembly, materialization and trusted verification run.
+      let heartbeats = 0;
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+
+      let heartbeatsAtContainer = null;
+      const spy = () => {
+        heartbeatsAtContainer = heartbeats;
+        return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
+                 truncated: false, containerId: 'spy', cleanupFailed: false };
+      };
+      const result = await run(s, [snap], { containerRunner: spy });
+      clearInterval(beat);
+
+      assert.notEqual(result.status, 'cancelled', 'this case must run to completion');
+      assert.ok(heartbeatsAtContainer !== null, 'preparation must reach the container stage');
+      assert.ok(heartbeatsAtContainer > 0,
+        `a timer must fire during preparation; fired ${heartbeatsAtContainer} times before the container`);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('a supersede delivered by a timer DURING preparation creates no container', async () => {
     const s = scenario();
     try {
       const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
       const controller = new AbortController();
 
-      // A scheduler delivering supersession would abort from a timer. Nothing
-      // between the entry guard and the container call yields, so that timer
-      // cannot run: the abort is undeliverable until the container stage.
+      // Exactly how a scheduler supersedes queued work: a timer, not a
+      // synchronous call before the flow starts.
       let heartbeats = 0;
-      const beat = setInterval(() => { heartbeats += 1; }, 5);
-      setTimeout(() => controller.abort(), 1);
+      const beat = setInterval(() => { heartbeats += 1; }, 1);
+      setTimeout(() => controller.abort(), 5);
 
-      let reachedContainerAfter = null;
-      const spy = () => {
-        reachedContainerAfter = heartbeats;
-        return { started: true, exitCode: 0, stdout: '{}', stderr: '', termination: null,
-                 truncated: false, containerId: 'spy', cleanupFailed: false };
-      };
-      const t0 = process.hrtime.bigint();
-      await run(s, [snap], { signal: controller.signal, containerRunner: spy });
-      const blockedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      const result = await run(s, [snap], { signal: controller.signal, containerRunner: forbidden });
       clearInterval(beat);
 
-      // This asserts the CURRENT boundary rather than a desired one: zero
-      // heartbeats before the container stage means the event loop was held for
-      // the whole assembly, so neither a supersede nor any other timer ran.
-      assert.equal(reachedContainerAfter, 0,
-        'expected the pre-container pipeline to block the loop; if this now fails the pipeline yields and this limit is fixed');
-      assert.ok(blockedMs > 0, `pre-container pipeline blocked for ${blockedMs.toFixed(1)}ms`);
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.deepEqual(result.checks, [], 'a cancelled preparation reports no check');
+      assert.ok(heartbeats > 0, 'the loop must have been serviceable while preparation ran');
+      // `forbidden` throws if a container is ever planned, so reaching here at
+      // all proves no container was created after cancellation.
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('cancellation during preparation starts no real container and leaves none behind',
+    { skip: dockerReady() ? false : 'demo image or trusted root absent' }, async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const attemptId = `prepcancel-${process.pid}-${counter += 1}`;
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 5);
+
+      // The REAL container runner, not a spy: the claim is that no container is
+      // created, so nothing may stand in for the thing that would create one.
+      const result = await runDemoCandidate({
+        job: jobFor(s, [snap]), attemptId, snapshots: [snap],
+        baselineRepository: s.src.repoPath, privateRoot: path.join(s.scratch, `priv-${attemptId}`),
+        trustedRoot: TRUSTED_ROOT, profile: PROFILE, imageRef: IMAGE,
+        trustedInventory: TRUSTED_INVENTORY, signal: controller.signal,
+      });
+
+      assert.equal(result.status, 'cancelled', `expected cancelled, got ${result.status}`);
+      assert.ok(!result.checks.some((c) => c.result === 'passed'), 'a cancelled run is never a pass');
+      const survivors = spawnSync('docker', ['ps', '-aq', '--filter', `name=cc-demo-${attemptId}`],
+        { encoding: 'utf8' }).stdout.trim();
+      assert.equal(survivors, '', `no container may exist for a cancelled preparation: ${survivors}`);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });

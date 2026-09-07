@@ -86,3 +86,87 @@ export function gitVersion() {
   const res = spawnSync('git', ['--version'], { env: safeEnv(), timeout: 5000, maxBuffer: 1 << 16 });
   return res.stdout.toString('utf8').trim();
 }
+
+// ---------------------------------------------------------------------------
+// Batched object reads for the private store.
+//
+// One `git cat-file blob` spawn per materialized file made preparation cost a
+// fork/exec per file. `--batch` reads many objects per spawn.
+//
+// The stream is BINARY and is parsed by byte offset, never by splitting decoded
+// text: blob content may contain LF and invalid UTF-8, and a text split would
+// corrupt the exact bytes that are about to be written and size-checked.
+//
+//   <oid> SP <type> SP <size> LF <size bytes> LF
+//   <input> SP missing LF      for an absent object
+//
+// Results are delivered in INPUT ORDER, one per requested line, because two
+// distinct paths may reference one object id and a map keyed by oid would
+// collapse them.
+// ---------------------------------------------------------------------------
+
+export const GIT_BATCH_MAX_OIDS = 2048;
+export const GIT_BATCH_MAX_CHUNK_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Stream blob content for `requests` in order.
+ *
+ * @param {string} gitDir private store
+ * @param {{oid:string, size:number}[]} requests in the order results are wanted
+ * @param {(index:number, bytes:Buffer|null) => void} onBlob `null` when absent.
+ *   The bytes are a view into the current chunk's stdout and MUST be consumed
+ *   before returning; nothing is retained, so peak memory stays one chunk.
+ *
+ * This is a GENERATOR: it yields once after each chunk. A synchronous caller
+ * drains it and behaves exactly as a plain loop; an interruptible caller awaits
+ * the event loop and checks for cancellation at each yield. One implementation
+ * therefore serves both, so the batching and its safety checks are never
+ * duplicated between a sync and an async copy.
+ *
+ * @yields {number} entries completed so far
+ */
+export function* gitBatchBlobs(gitDir, requests, onBlob) {
+  let index = 0;
+  while (index < requests.length) {
+    let end = index;
+    let bytes = 0;
+    // Bound each spawn by object count AND content bytes, so stdout can never
+    // exceed the output cap. One oversize object still gets its own spawn.
+    while (end < requests.length && end - index < GIT_BATCH_MAX_OIDS
+           && (end === index || bytes + requests[end].size <= GIT_BATCH_MAX_CHUNK_BYTES)) {
+      bytes += requests[end].size;
+      end += 1;
+    }
+    const slice = requests.slice(index, end);
+    const stdout = git(gitDir, ['cat-file', '--batch'], {
+      input: Buffer.from(`${slice.map((r) => r.oid).join('\n')}\n`, 'utf8'),
+      maxBytes: GIT_BATCH_MAX_CHUNK_BYTES + (slice.length * 128) + (1 << 20),
+    }).stdout;
+
+    let offset = 0;
+    for (let i = 0; i < slice.length; i += 1) {
+      const lf = stdout.indexOf(0x0a, offset);
+      if (lf === -1) throw new GitError('git cat-file --batch produced a truncated header', { index: index + i });
+      const header = stdout.toString('utf8', offset, lf);
+      offset = lf + 1;
+      const parts = header.split(' ');
+      if (parts.length < 3 || parts[1] === 'missing' || parts[1] === 'ambiguous') {
+        onBlob(index + i, null);
+        continue;
+      }
+      const size = Number(parts[2]);
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw new GitError(`git cat-file --batch reported an unparseable size ${parts[2]}`, { index: index + i });
+      }
+      const stop = offset + size;
+      if (stop > stdout.length) {
+        throw new GitError('git cat-file --batch produced truncated content', { index: index + i });
+      }
+      onBlob(index + i, stdout.subarray(offset, stop));
+      offset = stop;
+      if (stdout[offset] === 0x0a) offset += 1;
+    }
+    index = end;
+    yield index;
+  }
+}
