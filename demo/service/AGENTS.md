@@ -14,6 +14,11 @@ Foreground only. There is no installer, no login service and no supervisor shipp
 supervised-process contract is documented in `infra/server-readiness.md`. Requires
 `pnpm build` first, because it imports built `dist/` output.
 
+Real service integration: `node demo/service/integration.mjs .cocurrent-local/main-check/database-url`.
+The argument must name a private URL file for an explicitly dedicated test database. This test
+creates a fresh synthetic project and retained runtime tree; it runs real watchers and Docker,
+checks pass/fail/repair, doctor and graceful restart, and never invokes a native model.
+
 # Debug
 - `GET /healthz` on the same port means the process is alive and nothing else.
 - `GET /readyz` is the real answer: database, migrations, bootstrap identity, worker ownership,

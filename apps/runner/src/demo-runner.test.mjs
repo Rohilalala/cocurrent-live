@@ -848,6 +848,7 @@ describe('output cap and missing inputs', () => {
       });
       assert.equal(seen?.maxOutputBytes, 16, 'the profile cap must reach the container plan');
       assert.match(result.logs, /truncated/, 'truncation must be visible in the reported logs');
+      assert.ok(Buffer.byteLength(result.logs) <= 16, 'the marker must fit the same byte budget');
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 

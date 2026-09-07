@@ -16,7 +16,9 @@ The latest explicit human decision governs product scope. Approved contract file
 - Never overwrite a participant's branch, index or working tree during integration. Verification runs in private storage and constrained containers.
 
 ## Collaboration
-Aditya, Aditya Jee and Aditya 2 share one machine with separate worktrees, branches, ports, agent sessions and state. Other agents use separate laptop clones. Use coordination/WORKTREES.md. Do not edit the primary checkout in parallel. Never share writable node_modules, .env, runtime databases or session IDs between worktrees.
+Current human direction (2026-09-07): only Aditya 1, Aditya 2 and Aditya 3 are active, on one laptop. Server readiness is the only active phase; stop before UI or custom-project work. Keep separate worktrees, branches, ports, agent sessions and state while work is concurrent. Never share writable node_modules, .env, runtime databases or session IDs between worktrees.
+
+GitHub main is the consolidated source of truth. The human explicitly authorized the coordinator to integrate and publish the combined server implementation to main. Agents return tested commits; the coordinator integrates, checks and pushes normally without force or history rewriting. Preserve old branches, reports and dirty worktrees. Revisit machine topology only when the human adds another machine.
 
 Only Aditya edits root manifests, lockfiles, shared schemas, migrations and shared API types during implementation. Other agents send concrete contract-change requests. Each agent edits its own memory/report files only. Coordinator-owned state, dispatch and baseline are authoritative; agents propose updates in their reports.
 

@@ -113,7 +113,7 @@ function publicLogs(stdout: string, stderr: string, maxBytes: number, truncated 
   const clipped = truncated || Buffer.byteLength(body + cleanup, 'utf8') > maxBytes;
   const suffix = (clipped ? '\n[output truncated at the configured cap]' : '') + cleanup;
   // Very small caller budgets still have an explicit clipping indication.
-  if (Buffer.byteLength(suffix, 'utf8') > maxBytes) return '!';
+  if (Buffer.byteLength(suffix, 'utf8') > maxBytes) return maxBytes >= 11 ? '[truncated]' : '!';
   return utf8Prefix(body, maxBytes - Buffer.byteLength(suffix, 'utf8')) + suffix;
 }
 

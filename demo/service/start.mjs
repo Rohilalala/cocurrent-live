@@ -43,6 +43,7 @@ const graph = await readJson(config.graphFile);
 const sourceManifest = await readJson(config.sourceManifestFile);
 const profile = await readJson(config.profileFile);
 const approval = await readJson(config.approvalFile);
+const trustedInventory = await readJson(join(root, 'trusted-inventory.json'));
 
 let bootstrapDetail = 'explicit lead approval matches the prepared graph and profile';
 let bootstrapOk = true;
@@ -146,6 +147,7 @@ runtime = createDemoRuntime({
       baselineRepository: config.baselineRepository,
       privateRoot: join(config.privateRoot ?? join(root, 'private'), input.attemptId),
       trustedRoot: config.trustedRoot,
+      trustedInventory: trustedInventory.files,
       profile,
       imageRef: config.imageRef,
       // Ownership loss aborts bounded execution rather than leaving a zombie.
