@@ -92,7 +92,7 @@ describe('M1: a name that is not valid UTF-8 changes identity and must be refuse
       const names = ['x-\u{1F600}.ts', 'tab\there.txt', 'line\nbreak.txt', '"quoted".txt', "it's.txt"];
       const oid = writeBlob(w.store, Buffer.from('ok\n'));
       // Git tree records are sorted by raw name bytes.
-      const sorted = [...names].sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+      const sorted = [...names].toSorted((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
       const tree = writeTree(w.store, sorted.map((n) => treeRecord('100644', n, oid)));
 
       assert.deepEqual(treeEntries(w.store, tree).map((e) => e.path), sorted,
@@ -100,7 +100,7 @@ describe('M1: a name that is not valid UTF-8 changes identity and must be refuse
 
       const r = attempt(w, tree);
       assert.equal(r.ok, true, r.ok ? '' : String(r.error?.message));
-      assert.deepEqual(walk(r.destination).sort(), [...names].sort());
+      assert.deepEqual(walk(r.destination).toSorted(), [...names].toSorted());
     } finally { rmSync(w.scratch, { recursive: true, force: true }); }
   });
 });
@@ -146,7 +146,7 @@ describe('M2: filesystem aliasing must never be reported as success', () => {
         const a = writeBlob(w.store, Buffer.from('FIRST'));
         const b = writeBlob(w.store, Buffer.from('SECOND'));
         const records = [[first, a], [second, b]]
-          .sort((x, y) => Buffer.compare(Buffer.from(x[0], 'utf8'), Buffer.from(y[0], 'utf8')))
+          .toSorted((x, y) => Buffer.compare(Buffer.from(x[0], 'utf8'), Buffer.from(y[0], 'utf8')))
           .map(([n, o]) => treeRecord('100644', n, o));
         const r = attempt(w, writeTree(w.store, records));
 
@@ -160,7 +160,7 @@ describe('M2: filesystem aliasing must never be reported as success', () => {
           // Case-sensitive host: both entries are genuinely distinct.
           assert.equal(r.ok, true, 'a representable tree must still materialize');
           assert.equal(r.out.fileCount, 2);
-          const onDisk = walk(r.destination).sort();
+          const onDisk = walk(r.destination).toSorted();
           assert.equal(onDisk.length, 2);
         }
       } finally { rmSync(w.scratch, { recursive: true, force: true }); }
@@ -192,7 +192,7 @@ describe('M2: filesystem aliasing must never be reported as success', () => {
         assert.equal(r.error.partialDirectory, r.destination);
       } else {
         assert.equal(r.ok, true);
-        assert.deepEqual(walk(r.destination).sort(), ['A/x', 'a/y']);
+        assert.deepEqual(walk(r.destination).toSorted(), ['A/x', 'a/y']);
       }
     } finally { rmSync(w.scratch, { recursive: true, force: true }); }
   });
@@ -206,7 +206,7 @@ describe('M2: filesystem aliasing must never be reported as success', () => {
       ]);
       const r = attempt(w, tree);
       assert.equal(r.ok, true);
-      assert.deepEqual(walk(r.destination).sort(), ['a.txt', 'b.txt']);
+      assert.deepEqual(walk(r.destination).toSorted(), ['a.txt', 'b.txt']);
       assert.equal(readFileSync(path.join(r.destination, 'a.txt'), 'utf8'), 'AAA');
       assert.equal(readFileSync(path.join(r.destination, 'b.txt'), 'utf8'), 'BBB');
     } finally { rmSync(w.scratch, { recursive: true, force: true }); }

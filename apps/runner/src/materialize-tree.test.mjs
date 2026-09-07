@@ -52,7 +52,7 @@ function admit(s, sessionId, files, blobs) {
   const snapshot = {
     protocolVersion: '0.2.0', ...IDS, sessionId, baseCommit: s.baseCommit,
     sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '',
-    files: [...files].sort((a, b) => comparePathsByCodePoint(a.path, b.path)),
+    files: [...files].toSorted((a, b) => comparePathsByCodePoint(a.path, b.path)),
   };
   snapshot.manifestHash = manifestHash(snapshot);
   return writeSnapshotCommit(s.store, snapshot, blobs, path.join(s.scratch, `idx-${counter += 1}`));
@@ -63,7 +63,7 @@ const blobsOf = (...bufs) => new Map(bufs.map((b) => [sha256Hex(b), b]));
 /** Full on-disk inventory of a materialized directory: path, bytes, mode. */
 function walkMaterialized(root, rel = '') {
   const out = [];
-  for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+  for (const entry of readdirSync(path.join(root, rel), { withFileTypes: true }).toSorted((a, b) => (a.name < b.name ? -1 : 1))) {
     const next = rel ? `${rel}/${entry.name}` : entry.name;
     const abs = path.join(root, next);
     if (entry.isDirectory()) out.push(...walkMaterialized(root, next));
@@ -117,7 +117,7 @@ describe('materializing a real assembled tree', () => {
       // And independently against the exact Git tree it came from.
       const fromGit = treeEntries(s.store, result.tree)
         .map((e) => ({ path: e.path, mode: e.mode, bytes: git(s.store, ['cat-file', 'blob', e.oid]).stdout }))
-        .sort((a, b) => comparePathsByCodePoint(a.path, b.path));
+        .toSorted((a, b) => comparePathsByCodePoint(a.path, b.path));
       assert.deepEqual(onDisk.map((f) => ({ path: f.path, mode: f.mode, bytes: f.bytes })), fromGit);
 
       assert.equal(out.fileCount, 4);
@@ -217,6 +217,9 @@ describe('identity and object-type refusals', () => {
 });
 
 // ---------------------------------------------------------------------------
+/** Write a blob into the private store and return its oid. */
+const blob = (store, text) => gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'], { input: Buffer.from(text) });
+
 describe('unsafe and unsupported tree entries refuse before any write', () => {
   /** Build a tree directly, so unsupported entries can actually be expressed. */
   function treeWith(store, records) {
@@ -229,8 +232,6 @@ describe('unsafe and unsupported tree entries refuse before any write', () => {
     });
     return gitText(store, ['write-tree'], { indexFile: index });
   }
-  const blob = (store, text) => gitText(store, ['hash-object', '-w', '-t', 'blob', '--stdin'], { input: Buffer.from(text) });
-
   test('a symlink entry, a gitlink entry and a control-directory path are refused', () => {
     const s = scenario();
     try {

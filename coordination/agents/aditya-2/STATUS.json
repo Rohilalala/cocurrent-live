@@ -3,10 +3,10 @@
   "status": "READY_FOR_REVIEW",
   "ticket": "RUN-02",
   "baseCommit": "c525557a59b91c36652052776110afe033afdf37",
-  "headCommit": "c2f37300abf270a26478956276f616bfc7988002",
+  "headCommit": "db102d2608933ff184c3669bc8195aee6cf42a2a",
   "branch": "agent/aditya-2/w0",
-  "lastCheckpoint": "2026-09-06 PREPARATORY_CONNECTED_RUNNER_ONLY. Phase 1 reproduced and repaired M1 lenient path decoding that changed entry identity, M2 destination aliasing that overwrote content while reporting success, M3 inferred rather than checked object type, and SUP4 loss of the remaining SIGTERM grace across settlement. Phase 2 connected assembly, materialization, trusted verification and a frozen PreparedInput to a bounded execution driver whose production default reports setup_required. 210/210 tests locally and in a composite worktree at the shared candidate, where a real TypeScript typecheck also found a widened literal defect. Pushed c2f3730 to origin agent/aditya-2/w0.",
-  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2. The container stage is blocked on the itemised decision request in RUN-02-PRE-06-decision-request.md.",
+  "lastCheckpoint": "2026-09-07 DEMO EXECUTION. Three dispatched corrections on top of the completed M1b and container work, which was not restarted. Selected participants and submitted snapshots must now be a bijection over (sessionId, manifestHash, sequence) with manifest/job agreement on projectId, epochId, baseCommit and specRevision, so omission, extras, duplicates and contradictions are refused before any container exists while a reordered complete selection is accepted. The profile is bound twice, by a recomputed digest that must equal the job's pin and by a closed shape allow-list, because neither subsumes the other. Execution is asynchronous and honours an AbortSignal in three windows; the middle one was a real container leak, the listener having been registered after the create await, which surfaced as an intermittent full-suite failure that passed in isolation. 234/234 across five full runs, zero surviving containers, and in the composite worktree lint at --deny-warnings, typecheck and build all exit 0, with the typecheck catching two defects type stripping cannot see. Pushed db102d2 to origin agent/aditya-2/w0.",
+  "nextAction": "Stopped at READY_FOR_REVIEW awaiting Coordinator 2 review of db102d2. C1 can move to that SHA with no call-site change: no export renamed or removed, no option changed meaning, trustedInventory still passed explicitly. Do not start scheduling, retries, persistence or shared adoption.",
   "uncommittedPaths": [],
   "blockers": []
 }

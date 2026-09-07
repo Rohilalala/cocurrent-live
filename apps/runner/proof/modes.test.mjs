@@ -57,7 +57,7 @@ function snapshotOf(sessionId, baseCommit, files) {
   const s = {
     protocolVersion: '0.2.0', ...IDS, sessionId, baseCommit,
     sequence: 1, specRevision: 1, intentRevision: 1, manifestHash: '',
-    files: [...files].sort((x, y) => comparePathsByCodePoint(x.path, y.path)),
+    files: [...files].toSorted((x, y) => comparePathsByCodePoint(x.path, y.path)),
   };
   s.manifestHash = manifestHash(s); // correctly rehashed, so mode is the sole defect
   return s;
@@ -74,9 +74,9 @@ const admit = (s, sessionId, files, blobs) =>
  */
 const footprint = (s) => ({
   objects: gitText(s.store, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])
-    .split('\n').filter(Boolean).sort(),
+    .split('\n').filter(Boolean).toSorted(),
   refs: gitText(s.store, ['show-ref']),
-  indexes: readdirSync(s.scratch).filter((f) => f.endsWith('.index')).sort(),
+  indexes: readdirSync(s.scratch).filter((f) => f.endsWith('.index')).toSorted(),
 });
 
 /** NUL-aware `<mode> <path>` view of an assembled tree. */
@@ -317,11 +317,12 @@ describe('milestone 3 case 4: genuine conflicts with a mode change involved', ()
 });
 
 // ---------------------------------------------------------------------------
-describe('milestone 3 case 5: preservation covers executable bits', () => {
-  const observe = (s) => ({
-    a: participantState(s.a), b: participantState(s.b), primary: participantState(s.primary.repoPath),
-  });
+/** Fingerprint every participant plus the primary source repository. */
+const observe = (s) => ({
+  a: participantState(s.a), b: participantState(s.b), primary: participantState(s.primary.repoPath),
+});
 
+describe('milestone 3 case 5: preservation covers executable bits', () => {
   function linkedScenario() {
     const scratch = mkdtempSync(path.join(tmpdir(), 'run01-modes-wt-'));
     const wt = createLinkedWorktreeScenario(scratch, BASE_FILES);

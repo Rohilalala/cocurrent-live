@@ -73,7 +73,7 @@ function walk(root, rel = '') {
     if (entry.isDirectory()) out.push(...walk(root, next));
     else if (entry.isFile()) out.push(next);
   }
-  return out.sort(comparePathsByCodePoint);
+  return out.toSorted(comparePathsByCodePoint);
 }
 
 /**
@@ -94,7 +94,7 @@ export function captureOverlay({ repoPath, baseCommit, projectId, sessionId, epo
   const blobs = new Map();
   const files = [];
   const present = new Set(walk(repoPath));
-  for (const filePath of [...present].sort(comparePathsByCodePoint)) {
+  for (const filePath of [...present].toSorted(comparePathsByCodePoint)) {
     const abs = path.join(repoPath, filePath);
     const content = readFileSync(abs);
     const digest = sha256Hex(content);
@@ -109,7 +109,7 @@ export function captureOverlay({ repoPath, baseCommit, projectId, sessionId, epo
     blobs.set(digest, content);
     files.push({ path: filePath, operation: 'upsert', sha256: digest, size: content.byteLength, mode });
   }
-  for (const filePath of [...baseEntries.keys()].sort(comparePathsByCodePoint)) {
+  for (const filePath of [...baseEntries.keys()].toSorted(comparePathsByCodePoint)) {
     if (!present.has(filePath)) {
       files.push({ path: filePath, operation: 'delete', sha256: null, size: 0, mode: '100644' });
     }

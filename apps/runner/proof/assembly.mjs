@@ -285,7 +285,7 @@ function parseMergeTree(stdout, status) {
   }
   // Reported conflict paths use the same code-point order as the manifest, so
   // two runs over the same inputs cannot disagree about their presentation.
-  return { tree, conflicts: [...conflicts].sort(comparePathsByCodePoint), messages: messages.slice(0, 20) };
+  return { tree, conflicts: [...conflicts].toSorted(comparePathsByCodePoint), messages: messages.slice(0, 20) };
 }
 
 /**
@@ -303,7 +303,7 @@ export function assemble(store, snapshotCommits) {
   // Session IDs are bounded ASCII per docs/CONTRACTS.md, so UTF-16 and
   // code-point order coincide here; audited during the A4 correction and left
   // alone deliberately rather than changed for symmetry.
-  const ordered = [...snapshotCommits].sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+  const ordered = [...snapshotCommits].toSorted((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
   const order = ordered.map((s) => s.sessionId);
   let aggregate = ordered[0].commit;
   for (let i = 1; i < ordered.length; i += 1) {
