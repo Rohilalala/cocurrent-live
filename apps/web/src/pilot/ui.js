@@ -41,6 +41,14 @@ export function errorMessage(err) {
  */
 export function errorBlock(err, heading) {
   const api = err instanceof ApiError ? err : null;
+  if (api?.code === "NOT_DEPLOYED") {
+    return h("div", { class: "emptystate", role: "status" }, [
+      h("h3", { text: "Not on this server yet" }),
+      h("p", {
+        text: "The running service does not serve this part of the API. Nothing is wrong with your account or your access — the endpoint has not been deployed.",
+      }),
+    ]);
+  }
   const title =
     heading ??
     (api?.code === "FORBIDDEN"
