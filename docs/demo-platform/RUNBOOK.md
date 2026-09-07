@@ -41,8 +41,12 @@ corepack pnpm --filter @cocurrent/server build
 
 ## 3. Migrate
 
-Migrations are forward-only and checksum-verified; `0005_pilot.sql` adds every
-`pilot_` table and touches none of 0001-0004.
+Migrations are forward-only and checksum-verified. `0005_pilot.sql` adds the
+`pilot_` tables and `0006_pilot_proposals.sql` adds the proposal tables; neither
+touches 0001-0004, and an applied file is never edited.
+
+`pilot-serve-cli.js` and `demo-cli.js` both migrate on start, so this step is
+only needed to migrate without starting a server.
 
 ```
 COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilot \
@@ -65,23 +69,54 @@ password into a chat, a log, a report or a shell history.**
 
 ## 5. Run the service
 
-`/pilot/v1`, the dashboard and the existing `/demo/*` endpoints are served by
-one process on one origin, bound to 127.0.0.1.
+**Supported entry point for the pilot: `pilot-serve-cli.js`.** It serves
+`/pilot/v1` plus the dashboard on one loopback origin and needs nothing else.
+No scratch launcher is required, and none should be written.
 
 ```
-export COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilot
-export COCURRENT_DEMO_CONFIG=/absolute/path/to/demo-config.json
+export COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilotrun
 export COCURRENT_PILOT_ENABLED=1
-export COCURRENT_PILOT_DATA_DIR="$HOME/cocurrent-pilot-data"
-export COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/web
+export COCURRENT_PILOT_DATA_DIR="$HOME/cocurrent-pilot-data"   # absolute, private
+export COCURRENT_PILOT_WEB_DIR="$PWD/apps/web"                 # absolute
+export COCURRENT_PILOT_PORT=4325                               # pick a free port
+node apps/server/dist/pilot-serve-cli.js
+```
+
+It migrates on start and prints the API and dashboard URLs. Check the port is
+free first — 4317 is the running demo server and other agents use nearby ports:
+
+```
+lsof -nP -iTCP:4325 -sTCP:LISTEN
+```
+
+### 5.1 With the demo verification endpoints on the same port
+
+Use `demo-cli.js` only when `/demo/context`, `/demo/status` and `/demo/events`
+are wanted alongside the pilot. It additionally needs `COCURRENT_DEMO_CONFIG`, a
+trusted bootstrap naming an approved graph, ref and profile with recorded
+digests. Do not invent one to make the dashboard testable — that would fabricate
+approval state. Without such a config, use `pilot-serve-cli.js`.
+
+```
+export COCURRENT_DEMO_CONFIG=/absolute/path/to/demo-config.json
+export COCURRENT_PILOT_ENABLED=1        # required, or demo-cli serves /demo/* only
+export COCURRENT_PILOT_DATA_DIR=...
+export COCURRENT_PILOT_WEB_DIR=...
 node apps/server/dist/demo-cli.js
 ```
+
+The pilot surface is opt-in in both entry points: without
+`COCURRENT_PILOT_ENABLED=1` neither mounts `/pilot/v1`, so upgrading the binary
+alone adds no routes to an existing deployment.
+
+### 5.2 Configuration
 
 | variable | default | meaning |
 |---|---|---|
 | `COCURRENT_PILOT_ENABLED` | `0` | mount `/pilot/v1`; off means the routes do not exist |
 | `COCURRENT_PILOT_DATA_DIR` | — | **absolute** private path for uploaded bytes; never a source worktree |
 | `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/web`; unset means the dashboard is not served |
+| `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only; `demo-cli.js` uses its config's `port` |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | force `Secure` on the session cookie (set it behind HTTPS) |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | extra CSRF-allowed origins, comma separated |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime |
@@ -100,7 +135,7 @@ memberships with a task role each.
 `curl` equivalents, keeping the cookie in a jar:
 
 ```
-BASE=http://127.0.0.1:4317
+BASE=http://127.0.0.1:4325     # whichever port you started on
 curl -sc /tmp/pilot.jar -H 'content-type: application/json' -H "origin: $BASE" \
   -d '{"username":"<admin>","password":"<typed, not stored>"}' \
   "$BASE/pilot/v1/auth/login"

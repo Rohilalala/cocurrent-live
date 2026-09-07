@@ -4,6 +4,7 @@ import { createPool } from "./pool.js";
 import { migrate } from "./migrate.js";
 import { createDemoRuntime, type DemoRuntimeOptions } from "./demo-runtime.js";
 import { startDemoServer } from "./demo-server.js";
+import { loadPilotConfig } from "./pilot/config.js";
 
 /**
  * Runnable entrypoint for the trusted local demo.
@@ -81,15 +82,31 @@ export async function main(): Promise<number> {
     projectDemoStatus: await load(config.capabilities?.projectDemoStatus),
   });
 
+  // The pilot surface is opt-in and OFF unless COCURRENT_PILOT_ENABLED=1, so an
+  // existing deployment gains no new routes by upgrading the binary alone. When
+  // it is on, /pilot/v1 and the dashboard are served by THIS listener, which is
+  // what puts them on the same origin as /demo/*.
+  const pilot = loadPilotConfig();
+  if (pilot.config.enabled && pilot.problems.length > 0) {
+    for (const problem of pilot.problems) process.stderr.write(`${problem}\n`);
+    return 2;
+  }
+
   const started = await startDemoServer({
     runtime,
     tokenFile: config.tokenFile,
     port: config.port ?? 4319,
+    ...(pilot.config.enabled ? { pilot: { pool, config: pilot.config } } : {}),
   });
 
   // The token itself is never printed; only where to read it from.
   process.stdout.write(`demo server listening on ${started.url}\n`);
   process.stdout.write(`credential written to ${started.tokenFile} (mode 0600, do not print it)\n`);
+  process.stdout.write(
+    pilot.config.enabled
+      ? `pilot API on ${started.url}/pilot/v1${pilot.config.webDir === null ? "" : `, dashboard on ${started.url}/`}\n`
+      : "pilot surface disabled (set COCURRENT_PILOT_ENABLED=1 to serve /pilot/v1)\n",
+  );
   process.stdout.write(
     `capabilities: runner=${config.capabilities?.runDemoCandidate === undefined ? "SETUP_REQUIRED" : "wired"}` +
       ` context=${config.capabilities?.resolveDemoContext === undefined ? "CAPABILITY_MISSING" : "wired"}` +
