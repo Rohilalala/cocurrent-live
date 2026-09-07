@@ -166,7 +166,7 @@ describe('ordinary protocol surface', () => {
     const byId = parseAll(r);
 
     assert.equal(byId.get(0).result.protocolVersion, '2025-06-18');
-    const toolNames = byId.get(1).result.tools.map((t) => t.name).sort();
+    const toolNames = byId.get(1).result.tools.map((t) => t.name).toSorted();
     assert.deepEqual(toolNames, ['cocurrent_context', 'cocurrent_tasks_inspect']);
     assert.equal(byId.get(2).result.isError, false);
     assert.deepEqual(byId.get(3).result, {});
@@ -369,7 +369,7 @@ describe('C3 - a client that closes stdin still gets complete replies', () => {
 
     assert.equal(r.exitCode, 0);
     const byId = parseAll(r); // parseAll fails loudly on any partial line
-    assert.deepEqual([...byId.keys()].sort(), [0, 1, 2, 3], 'every request id got a reply');
+    assert.deepEqual([...byId.keys()].toSorted(), [0, 1, 2, 3], 'every request id got a reply');
     assert.equal(byId.get(1).result.isError, false);
     assert.ok(utf8(textOf(byId.get(1))) > 60_000, 'the large reply arrived in full');
     assert.equal(byId.get(3).result.isError, true, 'the short refusal also arrived');
@@ -546,7 +546,7 @@ describe('C3b - shutdown wiring in the real server', () => {
     const r = await runServer(bigRecords, SIXTEEN, { readDelayMs: 250 });
     assert.equal(r.exitCode, 0, 'complete delivery must exit 0');
     const byId = parseAll(r); // fails loudly on any partial line
-    assert.deepEqual([...byId.keys()].sort((a, b) => a - b), SIXTEEN.map((_, i) => i + 1));
+    assert.deepEqual([...byId.keys()].toSorted((a, b) => a - b), SIXTEEN.map((_, i) => i + 1));
     for (const [, msg] of byId) {
       assert.equal(msg.result.isError, false);
       assert.ok(utf8(textOf(msg)) > 59_000, 'each reply carries its complete text');

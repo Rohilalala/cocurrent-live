@@ -10,11 +10,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createParticipantRepo, participantState } from '../proof/fixtures.mjs';
+import { createParticipantRepo, participantState, commitOnBranch } from '../proof/fixtures.mjs';
 import { comparePathsByCodePoint } from '../proof/assembly.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
 import {
   demoCandidateDigest, demoCheckProfileDigest, demoFixtureDigest, runDemoCandidate,
+  DEMO_NODE_IMAGES, demoRuntimeViolation,
 } from './demo-runner.ts';
 
 const DEMO = '/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/conductor-2-demo-container';
@@ -595,4 +596,132 @@ describe('nonblocking execution and real mid-run cancellation',
       assert.equal(survivors, '', `this invocation's containers survived: ${survivors}`);
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
+});
+
+// C2 deployment controls: metadata/plan seams are distinct from real containers.
+describe('deployment: pinned platforms and resource plans', () => {
+  test('baseline imports exact B from a differently named, advanced branch', async () => {
+    const s = scenario();
+    try {
+      const renamed = spawnSync('git', ['-C', s.src.repoPath, 'branch', '-m', 'demo/baseline']);
+      assert.equal(renamed.status, 0);
+      commitOnBranch(s.src.repoPath, 'demo/baseline', { 'new-tip-only.txt': 'not in B' }, 'advance tip');
+      const before = participantState(s.src.repoPath);
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      let planned = false;
+      const result = await run(s, [snap], { containerRunner: (plan) => {
+        planned = true;
+        const mount = plan.createArgv.find((v) => v.includes('dst=/candidate,readonly'));
+        const candidateDir = mount.slice('type=bind,src='.length).split(',dst=')[0];
+        assert.equal(existsSync(path.join(candidateDir, 'new-tip-only.txt')), false);
+        return { started: false, exitCode: null, stdout: '', stderr: 'plan only', termination: 'test',
+          truncated: false, containerId: null, cleanupFailed: false };
+      } });
+      assert.ok(planned, result.setupReason);
+      assert.deepEqual(participantState(s.src.repoPath), before);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('metadata admits both supported architectures and rejects mismatches', () => {
+    assert.equal(demoRuntimeViolation('linux/amd64', 'linux/x86_64', 'linux/amd64'), null);
+    assert.equal(demoRuntimeViolation('linux/arm64', 'linux/aarch64', 'linux/arm64'), null);
+    assert.match(demoRuntimeViolation('linux/amd64', 'linux/arm64', 'linux/amd64'), /daemon/);
+    assert.match(demoRuntimeViolation('linux/amd64', 'linux/amd64', 'linux/arm64'), /image/);
+    assert.match(demoRuntimeViolation('linux/amd64', '', 'linux/amd64'), /daemon/);
+    assert.match(demoRuntimeViolation('windows/amd64', 'windows/amd64', 'windows/amd64'), /unsupported/);
+  });
+
+  for (const platform of ['linux/arm64', 'linux/amd64']) {
+    test(`${platform} exact image and non-MiB resource bytes survive the plan`, async () => {
+      const s = scenario();
+      try {
+        const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+        const profile = { ...PROFILE, runnerImageDigest: DEMO_NODE_IMAGES[platform],
+          limits: { ...PROFILE.limits, platform, memoryBytes: 268435455, tmpfsBytes: 16777215 } };
+        const job = { ...jobFor(s, [snap]), runnerImageDigest: profile.runnerImageDigest,
+          checkProfileDigest: demoCheckProfileDigest(profile) };
+        let planned;
+        const result = await run(s, [snap], { job, profile, imageRef: `node@${profile.runnerImageDigest}`,
+          containerRunner: (plan) => {
+            planned = plan;
+            return { started: false, exitCode: null, stdout: '', stderr: 'plan only', termination: 'test',
+              truncated: false, containerId: null, cleanupFailed: false };
+          } });
+        assert.equal(result.status, 'setup_required');
+        assert.ok(planned, result.setupReason);
+        assert.equal(planned.platform, platform);
+        assert.equal(planned.createArgv[planned.createArgv.indexOf('--memory') + 1], '268435455');
+        assert.ok(planned.createArgv.includes('/tmp:rw,nosuid,nodev,noexec,size=16777215,mode=1777'));
+        assert.ok(planned.createArgv.includes('none'));
+      } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+    });
+  }
+
+  for (const change of [
+    { memoryBytes: 1 }, { tmpfsBytes: 1 }, { memoryBytes: 6291455 }, { tmpfsBytes: 4095 },
+    { platform: 'linux/amd64' }, { platform: 'linux/ppc64le' },
+  ]) {
+    test(`invalid profile refuses before execution: ${JSON.stringify(change)}`, async () => {
+      const s = scenario();
+      try {
+        const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+        const profile = { ...PROFILE, limits: { ...PROFILE.limits, ...change } };
+        const job = { ...jobFor(s, [snap]), checkProfileDigest: demoCheckProfileDigest(profile) };
+        const result = await run(s, [snap], { job, profile, containerRunner: forbidden });
+        assert.equal(result.status, 'setup_required');
+        assert.match(result.setupReason, /requires at least|supported platform/);
+      } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+    });
+  }
+
+  test('a tag or embedded digest cannot substitute for the exact image suffix', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      for (const imageRef of ['node:24.20.0', `${IMAGE}bad`, `wrong@${IMAGE}`]) {
+        const result = await run(s, [snap], { imageRef, containerRunner: forbidden });
+        assert.equal(result.status, 'setup_required');
+        assert.match(result.setupReason, /imageRef/);
+      }
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+
+  test('combined multibyte logs and cleanup markers fit one public budget (seam)', async () => {
+    const s = scenario();
+    try {
+      const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
+      const result = await run(s, [snap], { containerRunner: () => ({
+        started: true, exitCode: 1, stdout: '😀'.repeat(20000), stderr: '界'.repeat(30000),
+        termination: null, truncated: true, containerId: 'test-only', cleanupFailed: true,
+      }) });
+      assert.equal(result.status, 'failed');
+      assert.ok(Buffer.byteLength(result.logs) <= Number(PROFILE.limits.maxOutputBytes));
+      assert.ok(!result.logs.includes('\ufffd'));
+      assert.match(result.logs, /output truncated/);
+      assert.match(result.logs, /cleanup did not complete/);
+    } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+  });
+});
+
+describe('deployment: actual constrained-container output limits', { skip: dockerReady() ? false : 'image unavailable' }, () => {
+  for (const [label, emitted] of [
+    ['stdout', "writeSync(1, 'x'.repeat(70000));"],
+    ['stderr', "writeSync(2, 'y'.repeat(70000));"],
+    ['mixed', "writeSync(1, 'x'.repeat(70000)); writeSync(2, 'y'.repeat(70000));"],
+    ['multibyte', "writeSync(1, '😀'.repeat(20000)); writeSync(2, '界'.repeat(30000));"],
+  ]) {
+    test(`${label} preserves actual exit zero while clipping retained logs`, async () => {
+      const s = scenario();
+      try {
+        const snap = submitSnapshot(s, 'session.api', {
+          'src/producer.ts': `import { writeSync } from 'node:fs';\n${emitted}\n${COMPATIBLE_PRODUCER}`,
+        });
+        const result = await run(s, [snap]);
+        assert.equal(result.status, 'passed', result.setupReason ?? result.logs);
+        assert.equal(result.checks[0].exitCode, 0);
+        assert.ok(Buffer.byteLength(result.logs) <= Number(PROFILE.limits.maxOutputBytes));
+        assert.match(result.logs, /output truncated/);
+      } finally { rmSync(s.scratch, { recursive: true, force: true }); }
+    });
+  }
 });
