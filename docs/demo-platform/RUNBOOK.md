@@ -7,6 +7,11 @@ This runbook describes a **local** bring-up. It does not deploy, and nothing
 here should be run against the dedicated server's live service without the
 human's explicit deployment decision.
 
+For a Docker bring-up on the Windows host, use
+[WINDOWS-DOCKER-RUNBOOK.md](WINDOWS-DOCKER-RUNBOOK.md) instead: it packages the
+same entry point in a container and is pure PowerShell, never a WSL shell.
+Sections 6 onward here apply unchanged once it is up.
+
 ## 0. Prerequisites
 
 * Node **24.20.0** exactly. Pin it for the whole session, and print the version
@@ -117,6 +122,7 @@ alone adds no routes to an existing deployment.
 | `COCURRENT_PILOT_DATA_DIR` | — | **absolute** private path for uploaded bytes; never a source worktree |
 | `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/web`; unset means the dashboard is not served |
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only; `demo-cli.js` uses its config's `port` |
+| `COCURRENT_PILOT_HOST` | `127.0.0.1` | `pilot-serve-cli.js` only; an allow list of exactly `127.0.0.1` and `0.0.0.0`, anything else exits 2. Only the container image sets `0.0.0.0` |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | force `Secure` on the session cookie (set it behind HTTPS) |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | extra CSRF-allowed origins, comma separated |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime |

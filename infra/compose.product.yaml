@@ -1,0 +1,107 @@
+# The Cocurrent pilot product stack: the pilot server plus its own PostgreSQL,
+# private named volumes, and a PostgreSQL password read from a host file that is
+# never committed and never enters an image layer.
+#
+# This is NOT infra/compose.yaml. That file is the per-worktree DEVELOPMENT
+# database and stays as it is.
+#
+#   1. put the password in infra/secrets/postgres_password (no trailing spaces)
+#   2. docker compose -p cocurrent-pilot -f infra/compose.product.yaml config
+#   3. docker compose -p cocurrent-pilot -f infra/compose.product.yaml up -d --build
+#
+# Windows operators: docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which never
+# asks for a WSL shell.
+name: cocurrent-pilot
+
+secrets:
+  postgres_password:
+    # Relative to THIS file, so infra/secrets/postgres_password. The path is all
+    # that `docker compose config` prints; the value stays on the host.
+    file: ./secrets/postgres_password
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    # Deliberately no `ports`. The database is reachable only from the pilot
+    # service over the project's private network; use `compose exec postgres
+    # psql` for an operator shell rather than publishing it.
+    environment:
+      POSTGRES_USER: cocurrent
+      POSTGRES_DB: cocurrent
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - postgres_password
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cocurrent -d cocurrent"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+
+  pilot:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # The entrypoint assembles COCURRENT_DATABASE_URL from these plus the
+      # secret file, so no password appears in this file or in `config` output.
+      COCURRENT_DATABASE_HOST: postgres
+      COCURRENT_DATABASE_PORT: "5432"
+      COCURRENT_DATABASE_NAME: cocurrent
+      COCURRENT_DATABASE_USER: cocurrent
+      COCURRENT_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      # A published port's traffic arrives on the container's external
+      # interface, never on its loopback. Widening the bind INSIDE the container
+      # is what the host-side 127.0.0.1 binding below then constrains.
+      COCURRENT_PILOT_HOST: 0.0.0.0
+      COCURRENT_PILOT_PORT: "4325"
+      COCURRENT_PILOT_ENABLED: "1"
+      COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      COCURRENT_PILOT_WEB_DIR: /app/apps/web
+    secrets:
+      - postgres_password
+    ports:
+      # Loopback only. The pilot is never offered on the LAN (docs/SECURITY.md).
+      # Anything without the 127.0.0.1 prefix would publish on every interface.
+      - "127.0.0.1:4325:4325"
+    volumes:
+      - uploads:/var/lib/cocurrent/pilot
+    healthcheck:
+      # /healthz is liveness only and touches no dependency, so a database
+      # outage cannot restart-loop a healthy process. node has global fetch, so
+      # the image needs no curl.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4325/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+volumes:
+  # Both are private named volumes inside this Compose project's namespace, so a
+  # different project name gets different storage rather than sharing it.
+  dbdata:
+  uploads:

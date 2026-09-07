@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+infra/secrets/
 node_modules/
 dist/
 coverage/
