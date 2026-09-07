@@ -61,6 +61,8 @@ export interface DemoRunOptions {
 }
 
 export interface ContainerPlan {
+  readonly platform: string;
+  readonly imageRef: string;
   readonly createArgv: readonly string[];
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
@@ -80,6 +82,40 @@ export interface ContainerOutcome {
 }
 
 const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+/** Official Node 24.20.0 bookworm-slim platform manifests; not OCI index digests. */
+export const DEMO_NODE_IMAGES: Readonly<Record<string, string>> = Object.freeze({
+  'linux/arm64': 'sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb',
+  'linux/amd64': 'sha256:6642ef280aebc09c4541bee0b15c9f89f0f3f3c247ddee79ae1d37eddfdcbbaa',
+});
+
+/** Compare observed Docker metadata; this helper does not itself inspect a host. */
+export function demoRuntimeViolation(platform: string, daemon: string, image: string): string | null {
+  const normalizedDaemon = daemon.trim().replace(/\/aarch64$/, '/arm64').replace(/\/x86_64$/, '/amd64');
+  if (!Object.hasOwn(DEMO_NODE_IMAGES, platform)) return 'unsupported runner platform';
+  if (normalizedDaemon !== platform) return `Docker daemon platform ${normalizedDaemon} does not match ${platform}`;
+  if (image.trim() !== platform) return `Docker image platform ${image.trim()} does not match ${platform}`;
+  return null;
+}
+
+/** A UTF-8 prefix that never splits a code point or exceeds its byte budget. */
+function utf8Prefix(value: string, maxBytes: number): string {
+  const bytes = Buffer.from(value, 'utf8');
+  if (bytes.length <= maxBytes) return value;
+  let end = maxBytes;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return bytes.subarray(0, end).toString('utf8');
+}
+
+function publicLogs(stdout: string, stderr: string, maxBytes: number, truncated = false, cleanupFailed = false): string {
+  const body = [stdout, stderr].filter((s) => s.length > 0).join('\n');
+  const cleanup = cleanupFailed ? '\n[container cleanup did not complete; see the owned container id]' : '';
+  const clipped = truncated || Buffer.byteLength(body + cleanup, 'utf8') > maxBytes;
+  const suffix = (clipped ? '\n[output truncated at the configured cap]' : '') + cleanup;
+  // Very small caller budgets still have an explicit clipping indication.
+  if (Buffer.byteLength(suffix, 'utf8') > maxBytes) return '!';
+  return utf8Prefix(body, maxBytes - Buffer.byteLength(suffix, 'utf8')) + suffix;
+}
 
 export class DemoRunnerError extends Error {
   public readonly code: string;
@@ -180,7 +216,7 @@ const DEMO_PROFILE_REQUIREMENTS = Object.freeze({
   cwd: '.',
   acceptanceIds: ['ac.email'],
   limits: Object.freeze({
-    platform: 'linux/arm64', network: 'none', user: '1000:1000',
+    network: 'none', user: '1000:1000',
     readOnlyRootfs: 'true', capDrop: 'ALL', noNewPrivileges: 'true',
     candidateMount: 'read-only', trustedMount: 'read-only',
   }),
@@ -211,6 +247,10 @@ function demoProfileViolation(profile: Record<string, unknown>): string | null {
     return `demo profile must map ${DEMO_PROFILE_REQUIREMENTS.checkId} to ac.email`;
   }
   const limits = (profile.limits ?? {}) as Record<string, unknown>;
+  const expectedImage = DEMO_NODE_IMAGES[String(limits.platform)];
+  if (!expectedImage || profile.runnerImageDigest !== expectedImage) {
+    return 'demo profile must pin a supported platform and its exact Node image digest';
+  }
   for (const [key, expected] of Object.entries(DEMO_PROFILE_REQUIREMENTS.limits)) {
     if (String(limits[key]) !== expected) {
       return `demo profile ${key} must be ${expected}, saw ${String(limits[key])}`;
@@ -222,6 +262,9 @@ function demoProfileViolation(profile: Record<string, unknown>): string | null {
     if (!Number.isSafeInteger(value) || value < 1 || value > max) {
       return `demo profile ${key} must be a positive integer no greater than ${max}, saw ${String(limits[key])}`;
     }
+  }
+  if (Number(limits.memoryBytes) < 6 * 1024 * 1024 || Number(limits.tmpfsBytes) < 4096) {
+    return 'demo profile requires at least 6 MiB memory and 4096 bytes scratch';
   }
   return null;
 }
@@ -279,10 +322,10 @@ function dockerCreateArgv(options: {
     '--read-only',
     '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges',
-    '--memory', `${Math.floor(Number(limits.memoryBytes) / (1024 * 1024))}m`,
+    '--memory', String(limits.memoryBytes),
     '--cpus', String(limits.cpus ?? 1),
     '--pids-limit', String(limits.pids ?? 64),
-    '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${Math.floor(Number(limits.tmpfsBytes) / (1024 * 1024))}m,mode=1777`,
+    '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,
     '--mount', `type=bind,src=${options.candidateDir},dst=/candidate,readonly`,
     '--mount', `type=bind,src=${options.trustedRoot},dst=/checks,readonly`,
     '--entrypoint', String(command.executable),
@@ -299,14 +342,14 @@ function dockerCreateArgv(options: {
  * HTTP server would stall. Every docker invocation here is asynchronous.
  */
 function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20): Promise<{
-  status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean;
+  status: number | null; stdout: Buffer; stderr: Buffer; timedOut: boolean; truncated: boolean;
 }> {
   return new Promise((resolve) => {
     const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
+    let retainedBytes = 0;
+    let truncated = false;
     let timedOut = false;
     let settled = false;
 
@@ -315,18 +358,20 @@ function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20): Promise
       child.kill('SIGKILL'); // only this CLI process; the container is handled by id
     }, timeoutMs);
 
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (outBytes < maxBytes) { out.push(chunk); outBytes += chunk.byteLength; }
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (errBytes < maxBytes) { err.push(chunk); errBytes += chunk.byteLength; }
-    });
+    const retain = (target: Buffer[], chunk: Buffer): void => {
+      const length = Math.min(chunk.byteLength, maxBytes - retainedBytes);
+      if (length > 0) target.push(Buffer.from(chunk.subarray(0, length)));
+      retainedBytes += length;
+      if (length < chunk.byteLength) truncated = true;
+    };
+    child.stdout.on('data', (chunk: Buffer) => retain(out, chunk));
+    child.stderr.on('data', (chunk: Buffer) => retain(err, chunk));
 
     const finish = (status: number | null): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut });
+      resolve({ status, stdout: Buffer.concat(out), stderr: Buffer.concat(err), timedOut, truncated });
     };
     child.once('error', () => finish(null));
     child.once('close', (code) => finish(code));
@@ -337,8 +382,8 @@ function docker(args: string[], timeoutMs = 20_000, maxBytes = 1 << 20): Promise
  * Whether cancellation has been requested. This is read through a function
  * because the flag is mutated externally, by the caller, at any time: a
  * control-flow narrowing from an earlier check would otherwise convince the
- * compiler that a later read cannot possibly be true, and delete the very
- * re-checks that make mid-run cancellation work.
+ * compiler that a later read cannot possibly be true. The helper avoids that
+ * stale diagnostic while retaining the runtime cancellation checks.
  */
 const isAborted = (signal?: AbortSignal): boolean => signal?.aborted === true;
 
@@ -358,6 +403,12 @@ const cancelledBeforeStart = (): ContainerOutcome => ({
  * would leave the container running, which is why the id is what gets signalled.
  */
 async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<ContainerOutcome> {
+  const daemon = await docker(['info', '--format', '{{.OSType}}/{{.Architecture}}']);
+  const image = await docker(['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', plan.imageRef]);
+  const runtimeViolation = daemon.status !== 0 || image.status !== 0
+    ? 'Docker daemon or pinned image metadata unavailable'
+    : demoRuntimeViolation(plan.platform, daemon.stdout.toString('utf8'), image.stdout.toString('utf8'));
+  if (runtimeViolation) return { ...cancelledBeforeStart(), termination: 'setup_required', stderr: runtimeViolation };
   // Cancellation is observed from the very first instant, not only once the
   // container exists. An abort can land while the candidate is still being
   // assembled, or while `docker create` is in flight; in both cases a listener
@@ -407,7 +458,7 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const onAbort = (): void => { void stopContainer('cancelled'); };
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes + 1);
+  const attached = await docker(['start', '-a', containerId], plan.timeoutMs, plan.maxOutputBytes);
   signal?.removeEventListener('abort', onAbort);
   signal?.removeEventListener('abort', markAborted);
   if (attached.timedOut) await stopContainer('timeout');
@@ -420,7 +471,7 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   const removed = await docker(['rm', '-f', containerId], 15_000);
   const cleanupFailed = removed.status !== 0 || rawRunning === undefined;
 
-  const truncated = attached.stdout.byteLength + attached.stderr.byteLength > plan.maxOutputBytes;
+  const truncated = attached.truncated;
   return {
     started: true,
     exitCode: Number.isSafeInteger(exitCode) ? exitCode : null,
@@ -464,13 +515,16 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     }
   }
   if (isAborted(signal)) return { candidateDigest, attemptId, status: 'cancelled', checks: [], logs: '' };
+  if (typeof job.baseCommit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(job.baseCommit)) {
+    return refuse('setup_required', 'job baseCommit must be a full lowercase Git object id');
+  }
 
   // The profile must be the one the job pins, and its fixture digest must match
   // the trusted inventory actually presented.
   if (String(profile.runnerImageDigest) !== String(job.runnerImageDigest)) {
     return refuse('setup_required', 'profile runnerImageDigest does not match the job');
   }
-  if (!imageRef.includes(String(job.runnerImageDigest))) {
+  if (imageRef.split('@').length !== 2 || imageRef.split('@')[1] !== String(job.runnerImageDigest)) {
     return refuse('setup_required', `imageRef ${imageRef} does not carry the job's pinned image digest`);
   }
 
@@ -516,7 +570,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   mkdirSync(privateRoot, { recursive: true });
   const store = createPrivateStore(join(privateRoot, 'private.git'));
   try {
-    importBaseline(store, baselineRepository, 'refs/heads/main', String(job.baseCommit),
+    importBaseline(store, baselineRepository, job.baseCommit, job.baseCommit,
       { projectId: String(job.projectId), epochId: String(job.epochId) });
   } catch (error) {
     return refuse('setup_required', `baseline import refused: ${(error as Error).message}`);
@@ -584,7 +638,8 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
     // A conflict has NO runnable tree, so nothing is materialized or executed.
     return {
       candidateDigest, attemptId, status: 'conflict', checks: [],
-      logs: assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n'),
+      logs: publicLogs(assembled.messages.map((m) => String((m as { message?: unknown }).message)).join('\n'),
+        '', Number((profile.limits as Record<string, unknown>).maxOutputBytes)),
     };
   }
 
@@ -607,6 +662,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   const limits = profile.limits as Record<string, unknown>;
   const command = (profile.commands as Record<string, unknown>[])[0] as Record<string, unknown>;
   const plan: ContainerPlan = {
+    platform: String(limits.platform), imageRef,
     createArgv: dockerCreateArgv({
       imageRef, name: `cc-demo-${attemptId}-${Date.now().toString(36)}`,
       platform: String(limits.platform ?? 'linux/arm64'),
@@ -618,9 +674,7 @@ export async function runDemoCandidate(options: DemoRunOptions): Promise<DemoRun
   };
   const outcome = await (options.containerRunner ?? runContainer)(plan, signal);
 
-  const logs = [outcome.stdout, outcome.stderr].filter((s) => s.length > 0).join('\n')
-    + (outcome.truncated ? '\n[output truncated at the configured cap]' : '')
-    + (outcome.cleanupFailed ? '\n[container cleanup did not complete; see the owned container id]' : '');
+  const logs = publicLogs(outcome.stdout, outcome.stderr, plan.maxOutputBytes, outcome.truncated, outcome.cleanupFailed);
 
   if (!outcome.started) {
     if (outcome.termination === 'cancelled') {
