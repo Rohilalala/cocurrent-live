@@ -88,7 +88,9 @@ beforeAll(async () => {
               pairingId: "pair-1",
               userCode: "ABCD-EFGH",
               pollSecret: "poll-secret-zzzzzzzzzzzzzzzz",
-              expiresAt: new Date(Date.now() + (state.pairingExpired ? -1000 : 600_000)).toISOString(),
+              expiresAt: new Date(
+                Date.now() + (state.pairingExpired ? -1000 : 600_000),
+              ).toISOString(),
               verificationPath: "/devices/pair",
             },
           });
@@ -96,11 +98,26 @@ beforeAll(async () => {
         }
         if (url.startsWith("/pilot/v1/device-pairings/")) {
           if (req.headers["x-cocurrent-pairing-secret"] !== "poll-secret-zzzzzzzzzzzzzzzz") {
-            send(res, 401, { ok: false, error: { code: "UNAUTHENTICATED", message: "bad poll secret" } });
+            send(res, 401, {
+              ok: false,
+              error: { code: "UNAUTHENTICATED", message: "bad poll secret" },
+            });
             return;
           }
           if (state.pairingExpired) {
-            send(res, 200, { ok: true, data: { pairingId: "pair-1", state: "expired", deviceName: "d", projectId: "p1", projectName: "Proj", expiresAt: new Date().toISOString(), deviceId: null, deviceCredential: null } });
+            send(res, 200, {
+              ok: true,
+              data: {
+                pairingId: "pair-1",
+                state: "expired",
+                deviceName: "d",
+                projectId: "p1",
+                projectName: "Proj",
+                expiresAt: new Date().toISOString(),
+                deviceId: null,
+                deviceCredential: null,
+              },
+            });
             return;
           }
           const claimedNow = state.pairingApproved && !state.pairingClaimed;
@@ -124,7 +141,10 @@ beforeAll(async () => {
         /* everything below is device-credential authenticated */
         const auth = req.headers.authorization;
         if (state.revoked || auth !== `Bearer ${state.credential}`) {
-          send(res, 401, { ok: false, error: { code: "UNAUTHENTICATED", message: "device credential is not valid" } });
+          send(res, 401, {
+            ok: false,
+            error: { code: "UNAUTHENTICATED", message: "device credential is not valid" },
+          });
           return;
         }
 
@@ -165,7 +185,10 @@ beforeAll(async () => {
           return;
         }
         if (url === "/pilot/v1/sessions/events" && req.method === "POST") {
-          send(res, 200, { ok: true, data: { sessionKey: "k", event: "ok", receivedAt: new Date().toISOString() } });
+          send(res, 200, {
+            ok: true,
+            data: { sessionKey: "k", event: "ok", receivedAt: new Date().toISOString() },
+          });
           return;
         }
         send(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "no such route" } });
@@ -221,7 +244,11 @@ interface RunResult {
   stderr: string;
 }
 
-function run(args: readonly string[], stdin = "", extraEnv: Record<string, string> = {}): Promise<RunResult> {
+function run(
+  args: readonly string[],
+  stdin = "",
+  extraEnv: Record<string, string> = {},
+): Promise<RunResult> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], {
       env: { ...process.env, COCURRENT_PILOT_HOME: home, ...extraEnv },
@@ -275,7 +302,15 @@ function hookInput(sessionId: string, extra: Record<string, unknown> = {}): stri
 describe("pairing", () => {
   it("stores the credential owner-only and never prints it or the poll secret", async () => {
     state.pairingApproved = true;
-    const result = await run(["pair", "--project", "p1", "--origin", origin, "--name", "test-device"]);
+    const result = await run([
+      "pair",
+      "--project",
+      "p1",
+      "--origin",
+      origin,
+      "--name",
+      "test-device",
+    ]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("ABCD-EFGH");
     expect(result.stdout).not.toContain(state.credential);
@@ -338,7 +373,9 @@ describe("credential handling", () => {
   it("sends the credential as a bearer header and to the bound origin only", async () => {
     bindWorkspace();
     await run(["hook", "user-prompt-submit"], hookInput("s-auth"));
-    const contextCalls = requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current"));
+    const contextCalls = requests.filter((entry) =>
+      entry.url.startsWith("/pilot/v1/context/current"),
+    );
     expect(contextCalls.length).toBe(1);
     expect(contextCalls[0]?.authorization).toBe(`Bearer ${state.credential}`);
     expect(contextCalls[0]?.url).not.toContain(state.credential);
@@ -348,9 +385,14 @@ describe("credential handling", () => {
 describe("hooks", () => {
   it("SessionStart delivers the full bundle", async () => {
     bindWorkspace();
-    const result = await run(["hook", "session-start"], JSON.stringify({ session_id: "s1", cwd: fs.realpathSync(workspace), source: "startup" }));
+    const result = await run(
+      ["hook", "session-start"],
+      JSON.stringify({ session_id: "s1", cwd: fs.realpathSync(workspace), source: "startup" }),
+    );
     expect(result.code).toBe(0);
-    const parsed = JSON.parse(result.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+    const parsed = JSON.parse(result.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
     expect(parsed.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(parsed.hookSpecificOutput.additionalContext).toContain("build the backend slice");
   });
@@ -360,7 +402,9 @@ describe("hooks", () => {
     await run(["hook", "user-prompt-submit"], hookInput("s2"));
     await run(["hook", "user-prompt-submit"], hookInput("s2"));
     await run(["hook", "user-prompt-submit"], hookInput("s2"));
-    const contextCalls = requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current"));
+    const contextCalls = requests.filter((entry) =>
+      entry.url.startsWith("/pilot/v1/context/current"),
+    );
     expect(contextCalls.length).toBe(3);
   });
 
@@ -368,8 +412,12 @@ describe("hooks", () => {
     bindWorkspace();
     const first = await run(["hook", "user-prompt-submit"], hookInput("s3"));
     const second = await run(["hook", "user-prompt-submit"], hookInput("s3"));
-    const firstText = (JSON.parse(first.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
-    const secondText = (JSON.parse(second.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    const firstText = (
+      JSON.parse(first.stdout) as { hookSpecificOutput: { additionalContext: string } }
+    ).hookSpecificOutput.additionalContext;
+    const secondText = (
+      JSON.parse(second.stdout) as { hookSpecificOutput: { additionalContext: string } }
+    ).hookSpecificOutput.additionalContext;
     expect(firstText).toContain("build the backend slice");
     expect(secondText).toContain("unchanged");
     expect(secondText.length).toBeLessThan(firstText.length);
@@ -379,7 +427,9 @@ describe("hooks", () => {
     bindWorkspace();
     await run(["hook", "user-prompt-submit"], hookInput("session-A"));
     const otherSession = await run(["hook", "user-prompt-submit"], hookInput("session-B"));
-    const text = (JSON.parse(otherSession.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    const text = (
+      JSON.parse(otherSession.stdout) as { hookSpecificOutput: { additionalContext: string } }
+    ).hookSpecificOutput.additionalContext;
     expect(text).toContain("build the backend slice");
     expect(text).not.toContain("unchanged");
   });
@@ -389,7 +439,8 @@ describe("hooks", () => {
     await run(["hook", "user-prompt-submit"], hookInput("s4"));
     state.taskRole = "frontend";
     const after = await run(["hook", "user-prompt-submit"], hookInput("s4"));
-    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } })
+      .hookSpecificOutput.additionalContext;
     expect(text).toContain("build the frontend slice");
     expect(text).not.toContain("build the backend slice");
   });
@@ -400,7 +451,8 @@ describe("hooks", () => {
     const exact = "Judge note: ship it by 18:00 — exact bytes ✓";
     state.notes.push(exact);
     const after = await run(["hook", "user-prompt-submit"], hookInput("s5"));
-    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+    const text = (JSON.parse(after.stdout) as { hookSpecificOutput: { additionalContext: string } })
+      .hookSpecificOutput.additionalContext;
     expect(text).toContain(exact);
   });
 
@@ -458,7 +510,9 @@ describe("hooks", () => {
     bindWorkspace();
     await run(["hook", "user-prompt-submit"], hookInput("s12"));
     const events = requests.filter((entry) => entry.url === "/pilot/v1/sessions/events");
-    const prepared = events.map((entry) => JSON.parse(entry.body) as Record<string, unknown>).find((entry) => entry.event === "context.prepared");
+    const prepared = events
+      .map((entry) => JSON.parse(entry.body) as Record<string, unknown>)
+      .find((entry) => entry.event === "context.prepared");
     expect(prepared).toBeDefined();
     expect(typeof prepared?.bundleHash).toBe("string");
     expect(prepared).not.toHaveProperty("contextRevision");
@@ -467,7 +521,10 @@ describe("hooks", () => {
 
   it("SessionEnd never blocks and never fails the session", async () => {
     bindWorkspace();
-    const result = await run(["hook", "session-end"], JSON.stringify({ session_id: "s13", cwd: fs.realpathSync(workspace), reason: "exit" }));
+    const result = await run(
+      ["hook", "session-end"],
+      JSON.stringify({ session_id: "s13", cwd: fs.realpathSync(workspace), reason: "exit" }),
+    );
     expect(result.code).toBe(0);
   });
 });
@@ -481,10 +538,15 @@ describe("installer", () => {
       path.join(claudeDir, "settings.local.json"),
       JSON.stringify({
         model: "opus",
-        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo pre-existing" }] }] },
+        hooks: {
+          UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo pre-existing" }] }],
+        },
       }),
     );
-    fs.writeFileSync(path.join(workspace, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "true" } } }));
+    fs.writeFileSync(
+      path.join(workspace, ".mcp.json"),
+      JSON.stringify({ mcpServers: { other: { command: "true" } } }),
+    );
 
     const first = await run(["install"]);
     expect(first.code).toBe(0);
@@ -502,7 +564,9 @@ describe("installer", () => {
     expect(settings.hooks.SessionStart).toBeDefined();
     expect(settings.hooks.SessionEnd).toBeDefined();
 
-    const mcp = JSON.parse(fs.readFileSync(path.join(workspace, ".mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
+    const mcp = JSON.parse(fs.readFileSync(path.join(workspace, ".mcp.json"), "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
     expect(mcp.mcpServers.other).toBeDefined();
     expect(mcp.mcpServers["cocurrent-pilot"]).toBeDefined();
 
@@ -512,11 +576,40 @@ describe("installer", () => {
   it("installs the skill under the bare /co-current name", async () => {
     bindWorkspace();
     await run(["install"]);
-    const skill = fs.readFileSync(path.join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "utf8");
+    const skill = fs.readFileSync(
+      path.join(workspace, ".claude", "skills", "co-current", "SKILL.md"),
+      "utf8",
+    );
     expect(skill).toContain("name: co-current");
     expect(skill).toContain("disable-model-invocation: true");
-    /* share must route to the dashboard, never retype the note through a model */
-    expect(skill).toContain("Do NOT retype the note");
+    /* every workflow the product promises is present */
+    for (const workflow of [
+      "## help",
+      "## status",
+      "## context",
+      "## changes",
+      "## files",
+      "## upload",
+      "## share",
+      "## publish",
+      "## propose",
+      "## explain",
+      "## convert to JSON",
+      "## convert to system prompt",
+      "## check",
+      "## handoff",
+    ]) {
+      expect(skill).toContain(workflow);
+    }
+    /* exact-byte discipline and honest authority reporting survive in the instructions */
+    expect(skill).toContain("--body-file");
+    expect(skill).toContain("Do not claim byte-for-byte fidelity");
+    expect(skill).toContain("not verification approval");
+    /* the browser-only surface is reported as unavailable, not implied to exist */
+    expect(skill).toContain("NOT AVAILABLE from this device");
+    /* the CLI placeholder is fully substituted */
+    expect(skill).not.toContain("CLI ");
+    expect(skill).not.toContain("RUNNER");
   });
 
   it("refuses to install into an unpaired workspace", async () => {

@@ -154,11 +154,19 @@ function assertNotSymlinked(target: string, boundary: string): void {
 }
 
 /** Write a secret 0600, refusing an insecure path. The value is never logged. */
-export function writeSecretFile(target: string, value: string, env: NodeJS.ProcessEnv = process.env): void {
+export function writeSecretFile(
+  target: string,
+  value: string,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
   ensurePrivateDir(path.dirname(target));
   assertNotSymlinked(target, pilotHome(env));
   if (fs.existsSync(target)) fs.rmSync(target);
-  const handle = fs.openSync(target, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+  const handle = fs.openSync(
+    target,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+    0o600,
+  );
   try {
     fs.writeFileSync(handle, value, { encoding: "utf8" });
   } finally {
@@ -253,10 +261,16 @@ export function readBindings(env: NodeJS.ProcessEnv = process.env): PilotBinding
   }
 }
 
-export function writeBindings(bindings: readonly PilotBinding[], env: NodeJS.ProcessEnv = process.env): void {
+export function writeBindings(
+  bindings: readonly PilotBinding[],
+  env: NodeJS.ProcessEnv = process.env,
+): void {
   const file = bindingsFile(env);
   ensurePrivateDir(path.dirname(file));
-  fs.writeFileSync(file, `${JSON.stringify(bindings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(file, `${JSON.stringify(bindings, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
 }
 
 /**
@@ -265,7 +279,10 @@ export function writeBindings(bindings: readonly PilotBinding[], env: NodeJS.Pro
  * so a nested bound project is not captured by its parent. An unbound workspace returns null and
  * must not be treated as an error by anything that is allowed to stay quiet.
  */
-export function bindingForWorkspace(dir: string, env: NodeJS.ProcessEnv = process.env): PilotBinding | null {
+export function bindingForWorkspace(
+  dir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PilotBinding | null {
   const root = canonicalRoot(dir);
   const matches = readBindings(env).filter((binding) => {
     const bound = binding.workspaceRoot;
@@ -287,10 +304,41 @@ export function bindingForWorkspace(dir: string, env: NodeJS.ProcessEnv = proces
  * never suppress another session's first delivery. The session id is hashed into the filename so
  * an id is not itself written into a path.
  */
+/**
+ * A bounded fingerprint of one delivered bundle.
+ *
+ * Deliberately identity and digest ONLY. No body and no title is retained, so a later `changes`
+ * call can say that an item disappeared without re-emitting content the member may no longer be
+ * authorized to see. `key` is the item's stable logical identity (`kind:id`) rather than its
+ * `sourceRef`, because a new knowledge revision changes provenance even for an unchanged node.
+ */
+export interface PilotItemFingerprint {
+  readonly key: string;
+  readonly kind: string;
+  readonly digest: string;
+}
+
+export interface PilotSnapshot {
+  readonly bundleHash: string;
+  readonly contextRevision: number;
+  readonly taskRole: string;
+  readonly items: readonly PilotItemFingerprint[];
+  readonly capturedAt: string;
+}
+
+/**
+ * Per-Claude-session delivery state.
+ *
+ * `previous` is captured before an automatic per-prompt refresh overwrites `current`, so an
+ * explicit `changes` call in the same turn still has a baseline to compare against and is not
+ * erased by the refresh that prompted it.
+ */
 export interface PilotSessionState {
   readonly sessionKey: string;
   lastBundleHash: string | null;
   startedReported: boolean;
+  current: PilotSnapshot | null;
+  previous: PilotSnapshot | null;
 }
 
 function sessionStateFile(sessionId: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -303,15 +351,23 @@ function sessionStateFile(sessionId: string, env: NodeJS.ProcessEnv = process.en
  * value sent to the server is opaque and carries no local identifier.
  */
 export function sessionKeyFor(sessionId: string): string {
-  return createHash("sha256").update(`cocurrent-pilot:${sessionId}`, "utf8").digest("hex").slice(0, 32);
+  return createHash("sha256")
+    .update(`cocurrent-pilot:${sessionId}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
 }
 
-export function readSessionState(sessionId: string, env: NodeJS.ProcessEnv = process.env): PilotSessionState {
+export function readSessionState(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env,
+): PilotSessionState {
   const file = sessionStateFile(sessionId, env);
   const fallback: PilotSessionState = {
     sessionKey: sessionKeyFor(sessionId),
     lastBundleHash: null,
     startedReported: false,
+    current: null,
+    previous: null,
   };
   if (!fs.existsSync(file)) return fallback;
   try {
@@ -320,12 +376,21 @@ export function readSessionState(sessionId: string, env: NodeJS.ProcessEnv = pro
       sessionKey: fallback.sessionKey,
       lastBundleHash: typeof parsed.lastBundleHash === "string" ? parsed.lastBundleHash : null,
       startedReported: parsed.startedReported === true,
+      current: (parsed.current as PilotSnapshot | undefined) ?? null,
+      previous: (parsed.previous as PilotSnapshot | undefined) ?? null,
     };
   } catch {
     return fallback;
   }
 }
 
+/**
+ * Replace the state file atomically.
+ *
+ * Two hooks can run close together, and a torn state file would silently corrupt the delta a
+ * later `changes` call depends on. Write a sibling temp file and rename it, which is atomic on
+ * both supported platforms.
+ */
 export function writeSessionState(
   sessionId: string,
   state: PilotSessionState,
@@ -333,5 +398,50 @@ export function writeSessionState(
 ): void {
   const file = sessionStateFile(sessionId, env);
   ensurePrivateDir(path.dirname(file));
-  fs.writeFileSync(file, `${JSON.stringify(state)}\n`, { encoding: "utf8", mode: 0o600 });
+  const temp = `${file}.${String(process.pid)}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(state)}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
+/** Fingerprint a delivered bundle: stable identity plus a body digest, never the body. */
+export function fingerprintItems(
+  items: readonly { id: string; kind: string; body: string }[],
+): PilotItemFingerprint[] {
+  return items.map((item) => ({
+    key: `${item.kind}:${item.id}`,
+    kind: item.kind,
+    digest: createHash("sha256").update(item.body, "utf8").digest("hex").slice(0, 16),
+  }));
+}
+
+export interface PilotDelta {
+  readonly added: readonly PilotItemFingerprint[];
+  readonly changed: readonly PilotItemFingerprint[];
+  readonly removed: readonly PilotItemFingerprint[];
+  readonly roleChanged: boolean;
+  readonly fromRevision: number;
+  readonly toRevision: number;
+}
+
+/** Compare two snapshots by logical identity, not provenance. */
+export function diffSnapshots(previous: PilotSnapshot, current: PilotSnapshot): PilotDelta {
+  const before = new Map(previous.items.map((item) => [item.key, item]));
+  const after = new Map(current.items.map((item) => [item.key, item]));
+  const added: PilotItemFingerprint[] = [];
+  const changed: PilotItemFingerprint[] = [];
+  const removed: PilotItemFingerprint[] = [];
+  for (const [key, item] of after) {
+    const original = before.get(key);
+    if (original === undefined) added.push(item);
+    else if (original.digest !== item.digest) changed.push(item);
+  }
+  for (const [key, item] of before) if (!after.has(key)) removed.push(item);
+  return {
+    added,
+    changed,
+    removed,
+    roleChanged: previous.taskRole !== current.taskRole,
+    fromRevision: previous.contextRevision,
+    toRevision: current.contextRevision,
+  };
 }

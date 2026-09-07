@@ -94,12 +94,16 @@ export async function pilotRequest<T>(
   }
   const target = new URL(`${origin}${routePath}`);
   if (target.origin !== new URL(origin).origin) {
-    throw new PilotRefusal("INVALID_ROUTE", "the resolved request origin did not match the binding");
+    throw new PilotRefusal(
+      "INVALID_ROUTE",
+      "the resolved request origin did not match the binding",
+    );
   }
 
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.credential !== undefined) headers.authorization = `Bearer ${options.credential}`;
-  if (options.pairingSecret !== undefined) headers["x-cocurrent-pairing-secret"] = options.pairingSecret;
+  if (options.pairingSecret !== undefined)
+    headers["x-cocurrent-pairing-secret"] = options.pairingSecret;
   if (body !== undefined) headers["content-type"] = "application/json";
 
   const controller = new AbortController();
@@ -113,11 +117,14 @@ export async function pilotRequest<T>(
   let response: Response;
   try {
     response = await doFetch(target, init);
-  } catch (cause) {
+  } catch {
     if (controller.signal.aborted) {
       throw new PilotRefusal("TIMEOUT", `the server did not answer within ${timeoutMs}ms`);
     }
-    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached on the bound loopback origin");
+    throw new PilotRefusal(
+      "UNREACHABLE",
+      "the Cocurrent server could not be reached on the bound loopback origin",
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -137,7 +144,8 @@ export async function pilotRequest<T>(
   if (envelope.ok === false) {
     const error = envelope.error ?? {};
     const code = typeof error.code === "string" ? error.code : "INTERNAL";
-    const message = typeof error.message === "string" ? error.message : "the server refused the request";
+    const message =
+      typeof error.message === "string" ? error.message : "the server refused the request";
     const details = Array.isArray(error.details)
       ? (error.details as unknown[]).filter((entry): entry is string => typeof entry === "string")
       : [];
@@ -204,7 +212,10 @@ export async function fetchCurrentContext(
     throw new PilotRefusal("MALFORMED_RESPONSE", "the context response did not match the contract");
   }
   if (context.unchanged === false && context.bundle === null) {
-    throw new PilotRefusal("MALFORMED_RESPONSE", "the server reported changed context but sent no bundle");
+    throw new PilotRefusal(
+      "MALFORMED_RESPONSE",
+      "the server reported changed context but sent no bundle",
+    );
   }
   return context;
 }
@@ -245,7 +256,12 @@ export async function reportSessionEvent(
      */
     payload.bundleHash = bundleHash;
   }
-  return pilotRequest<PilotSessionEventAccepted>(options, "POST", "/pilot/v1/sessions/events", payload);
+  return pilotRequest<PilotSessionEventAccepted>(
+    options,
+    "POST",
+    "/pilot/v1/sessions/events",
+    payload,
+  );
 }
 
 /* -------------------------------------------------------------- notes/files */
@@ -308,11 +324,16 @@ export async function fetchAuthorizedFileText(
       const envelope = JSON.parse(raw) as { error?: PilotEnvelopeError };
       const code = typeof envelope.error?.code === "string" ? envelope.error.code : "INTERNAL";
       const message =
-        typeof envelope.error?.message === "string" ? envelope.error.message : "the file could not be read";
+        typeof envelope.error?.message === "string"
+          ? envelope.error.message
+          : "the file could not be read";
       throw new PilotRefusal(code, message);
     } catch (cause) {
       if (cause instanceof PilotRefusal) throw cause;
-      throw new PilotRefusal("INTERNAL", `the server refused the download (HTTP ${response.status})`);
+      throw new PilotRefusal(
+        "INTERNAL",
+        `the server refused the download (HTTP ${response.status})`,
+      );
     }
   }
   return raw;

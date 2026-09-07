@@ -23,10 +23,9 @@ import { PilotRefusal, bindingForWorkspace, readSecretFile } from "./pilot-clien
 import {
   fetchAuthorizedFileText,
   fetchCurrentContext,
-  listAuthorizedFiles,
-  publishNote,
   type PilotHttpOptions,
 } from "./pilot-api.js";
+import { deviceIdentity, listFiles, publishNote } from "./pilot-commands.js";
 
 const SERVER_NAME = "cocurrent-pilot";
 const SERVER_VERSION = "0.1.0";
@@ -47,14 +46,18 @@ function send(message: unknown): void {
     line = `${JSON.stringify({
       jsonrpc: "2.0",
       id: null,
-      result: { content: [{ type: "text", text: "COCURRENT REFUSED (OVERSIZED_REPLY)" }], isError: true },
+      result: {
+        content: [{ type: "text", text: "COCURRENT REFUSED (OVERSIZED_REPLY)" }],
+        isError: true,
+      },
     })}\n`;
   }
   process.stdout.write(line);
 }
 
 function textResult(text: string, isError = false): unknown {
-  const bounded = text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n[truncated]` : text;
+  const bounded =
+    text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n[truncated]` : text;
   return { content: [{ type: "text", text: bounded }], isError };
 }
 
@@ -115,6 +118,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        title: { type: "string", description: "Note title" },
         body: { type: "string", description: "Exact note text to publish" },
         roleKeys: {
           type: "array",
@@ -122,7 +126,7 @@ const TOOLS = [
           description: "Optional task roles to restrict the audience to. Omit for project-wide.",
         },
       },
-      required: ["body"],
+      required: ["title", "body"],
       additionalProperties: false,
     },
   },
@@ -133,17 +137,25 @@ async function callTool(name: unknown, args: Record<string, unknown>): Promise<u
     const context = bound();
     switch (name) {
       case "cocurrent_pilot_identity": {
-        const current = await fetchCurrentContext(context.http, null);
-        const receipt = current.receipt;
+        const me = await deviceIdentity(context.http);
+        const latest = me.latestSession;
         return textResult(
           [
-            `project:         ${receipt.projectId}`,
-            `memberId:        ${receipt.memberId}`,
-            `taskRole:        ${receipt.taskRole}`,
-            `contextRevision: ${receipt.contextRevision}`,
-            `bundleHash:      ${receipt.bundleHash}`,
-            `items:           ${receipt.itemCount}`,
+            `user:            ${me.user.displayName} (${me.user.username})`,
+            `organization:    ${me.organization.name}`,
+            `project:         ${me.project.name} (${me.project.id})`,
+            `authority:       ${me.authority}`,
+            `taskRole:        ${me.taskRole}`,
+            `contextRevision: ${me.contextRevision}`,
+            `device:          ${me.device.name}`,
             `dashboard:       ${context.origin}`,
+            latest === null
+              ? "session:         no observed activity for this device"
+              : /*
+                 * latestSession is the newest session on this DEVICE. Without a sessionKey to
+                 * compare it is NOT known to be this Claude session, and is labelled as such.
+                 */
+                `session:         device-level activity (not necessarily this Claude session); recentActivity=${latest.recentActivity}`,
           ].join("\n"),
         );
       }
@@ -157,13 +169,14 @@ async function callTool(name: unknown, args: Record<string, unknown>): Promise<u
         );
       }
       case "cocurrent_pilot_files": {
-        const files = await listAuthorizedFiles(context.http, context.projectId);
-        if (files.length === 0) return textResult("No shared files are authorized for this member.");
+        const files = await listFiles(context.http, context.projectId);
+        if (files.length === 0)
+          return textResult("No shared files are authorized for this member.");
         return textResult(
           files
             .map(
               (file) =>
-                `${file.id}  ${file.filename}  (${file.byteSize} bytes, sha256 ${file.sha256.slice(0, 12)}…, shared by ${file.sharedByUserId ?? "—"} as ${file.sharedByAuthority ?? "—"})`,
+                `${file.id}  ${file.filename}  ${file.mediaType}  ${String(file.byteSize)} bytes  sha256 ${file.sha256.slice(0, 12)}…  ${file.visibility}  uploader ${file.uploaderUsername}  sharer ${file.sharedByUsername ?? "—"}${file.sharedByAuthority === null ? "" : ` (${file.sharedByAuthority})`}`,
             )
             .join("\n"),
         );
@@ -176,19 +189,33 @@ async function callTool(name: unknown, args: Record<string, unknown>): Promise<u
       }
       case "cocurrent_pilot_publish_note": {
         const body = args.body;
-        if (typeof body !== "string" || body === "") {
+        const title = args.title;
+        if (typeof body !== "string" || body === "")
           return textResult("body must be a non-empty string.", true);
-        }
+        if (typeof title !== "string" || title === "")
+          return textResult("title must be a non-empty string.", true);
         const roleKeys = Array.isArray(args.roleKeys)
           ? args.roleKeys.filter((entry): entry is string => typeof entry === "string")
           : [];
-        const note = await publishNote(
+        const result = await publishNote(
           context.http,
           context.projectId,
+          title,
           body,
           roleKeys.length === 0 ? { kind: "project" } : { kind: "roles", roleKeys },
         );
-        return textResult(`Published note ${note.id} at revision ${String(note.createdAt)}.`);
+        /* Report what the SERVER stored, never an echo of what was sent. */
+        return textResult(
+          [
+            `Published note ${result.note.id}`,
+            `actor           ${result.actor.username} (${result.actor.authority})`,
+            `audience        ${JSON.stringify(result.note.audience)}`,
+            `contextRevision ${String(result.contextRevision)}`,
+            "",
+            "--- stored body ---",
+            result.note.body,
+          ].join("\n"),
+        );
       }
       default:
         return textResult(`Unknown tool.`, true);
@@ -199,7 +226,10 @@ async function callTool(name: unknown, args: Record<string, unknown>): Promise<u
       return textResult(`COCURRENT REFUSED (${cause.code}): ${cause.message}`, true);
     }
     log("tool failed with an unexpected fault");
-    return textResult("COCURRENT REFUSED (INTERNAL): the connector could not complete this call.", true);
+    return textResult(
+      "COCURRENT REFUSED (INTERNAL): the connector could not complete this call.",
+      true,
+    );
   }
 }
 
@@ -278,7 +308,11 @@ export function runPilotMcpServer(): void {
         continue;
       }
       void handle(msg as { id?: unknown; method?: unknown; params?: unknown }).catch(() => {
-        send({ jsonrpc: "2.0", id: (msg as { id?: unknown }).id ?? null, error: { code: -32603, message: "Internal error" } });
+        send({
+          jsonrpc: "2.0",
+          id: (msg as { id?: unknown }).id ?? null,
+          error: { code: -32603, message: "Internal error" },
+        });
       });
     }
     if (Buffer.byteLength(buffer, "utf8") > MAX_LINE_BYTES) buffer = "";

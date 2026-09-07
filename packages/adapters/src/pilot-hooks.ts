@@ -48,7 +48,8 @@ export interface PilotHookIdentity {
  * destructured anywhere in this file, so no future edit can accidentally forward them.
  */
 export function readHookIdentity(input: PilotHookInput, fallbackCwd: string): PilotHookIdentity {
-  const sessionId = typeof input.session_id === "string" && input.session_id !== "" ? input.session_id : "";
+  const sessionId =
+    typeof input.session_id === "string" && input.session_id !== "" ? input.session_id : "";
   const cwd = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : fallbackCwd;
   return { sessionId, cwd };
 }
@@ -60,7 +61,7 @@ export function readHookIdentity(input: PilotHookInput, fallbackCwd: string): Pi
  * bodies are reproduced exactly as the server issued them: a judge's note must arrive byte for
  * byte, so nothing here paraphrases, summarises or re-wraps the server's document.
  */
-export function renderFullInjection(context: PilotCurrentContext): string {
+export function renderFullInjection(context: PilotCurrentContext, sessionKey?: string): string {
   const receipt = context.receipt;
   const bundle = context.bundle;
   if (bundle === null) {
@@ -78,6 +79,13 @@ export function renderFullInjection(context: PilotCurrentContext): string {
     `contextRevision: ${receipt.contextRevision}`,
     `bundleHash: ${receipt.bundleHash}`,
     `items: ${receipt.itemCount}`,
+    /*
+     * The session key is published here because this hook is the only component that legitimately
+     * receives Claude's session id. A command that needs session-scoped state reads the key from
+     * this block and passes it back explicitly, which is why no tool has to guess a session by
+     * scanning local files.
+     */
+    ...(sessionKey === undefined ? [] : [`sessionKey: ${sessionKey}`]),
     "",
     "---",
     "",
@@ -109,7 +117,7 @@ export function renderFullInjection(context: PilotCurrentContext): string {
  * This still proves the connector reached the server for this prompt: the receipt carries the
  * revision and hash the server considers current right now.
  */
-export function renderReceiptInjection(context: PilotCurrentContext): string {
+export function renderReceiptInjection(context: PilotCurrentContext, sessionKey?: string): string {
   const receipt = context.receipt;
   return [
     "# Cocurrent context receipt (unchanged)",
@@ -121,11 +129,15 @@ export function renderReceiptInjection(context: PilotCurrentContext): string {
     `taskRole: ${receipt.taskRole}`,
     `contextRevision: ${receipt.contextRevision}`,
     `bundleHash: ${receipt.bundleHash}`,
+    ...(sessionKey === undefined ? [] : [`sessionKey: ${sessionKey}`]),
   ].join("\n");
 }
 
 /** Structured stdout for a hook that has context to add. Stdout carries nothing else. */
-export function hookOutput(eventName: "UserPromptSubmit" | "SessionStart", additionalContext: string): string {
+export function hookOutput(
+  eventName: "UserPromptSubmit" | "SessionStart",
+  additionalContext: string,
+): string {
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: eventName, additionalContext },
   });
