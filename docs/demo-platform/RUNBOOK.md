@@ -1,13 +1,26 @@
-# Pilot demo platform runbook
+# Pilot quickstart and operator runbook
 
-Everything needed to bring up the API, the dashboard, the first admin and a
-paired device on one machine. Loopback only.
+Everything needed to bring up the API, the dashboard, the first admin, a paired
+device and an ordinary `claude` session on one machine. Loopback only.
 
-This runbook describes a **local** bring-up. It does not deploy, and nothing
-here should be run against the dedicated server's live service without the
-human's explicit deployment decision.
+This is a **local** bring-up. It does not deploy, and nothing here should be run
+against a live service without an explicit deployment decision.
 
-## 0. Prerequisites
+It starts the **pilot** only. The approved-verification demo (`/demo/*`) is a
+separate system needing its own preparation, an explicit human approval record,
+its own database and a container runtime — see §5.1 and
+[../../demo/README.md](../../demo/README.md).
+
+## 0. Working directory and prerequisites
+
+Every command below runs from the **repository root** — the directory holding
+`package.json` and `pnpm-workspace.yaml` — unless it says otherwise. `$PWD`
+in the examples means that root.
+
+```
+git clone https://github.com/Rohilalala/cocurrent-live.git
+cd cocurrent-live
+```
 
 * Node **24.20.0** exactly. Pin it for the whole session, and print the version
   as the first line of any evidence run:
@@ -74,7 +87,7 @@ password into a chat, a log, a report or a shell history.**
 No scratch launcher is required, and none should be written.
 
 ```
-export COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilotrun
+export COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilot
 export COCURRENT_PILOT_ENABLED=1
 export COCURRENT_PILOT_DATA_DIR="$HOME/cocurrent-pilot-data"   # absolute, private
 export COCURRENT_PILOT_WEB_DIR="$PWD/apps/web"                 # absolute
@@ -83,7 +96,7 @@ node apps/server/dist/pilot-serve-cli.js
 ```
 
 It migrates on start and prints the API and dashboard URLs. Check the port is
-free first — 4317 is the running demo server and other agents use nearby ports:
+free first; pick another if it is taken:
 
 ```
 lsof -nP -iTCP:4325 -sTCP:LISTEN
@@ -96,6 +109,9 @@ are wanted alongside the pilot. It additionally needs `COCURRENT_DEMO_CONFIG`, a
 trusted bootstrap naming an approved graph, ref and profile with recorded
 digests. Do not invent one to make the dashboard testable — that would fabricate
 approval state. Without such a config, use `pilot-serve-cli.js`.
+
+Building that bootstrap, the lead approval record, its dedicated database and
+its container runtime is a separate procedure: [../../demo/README.md](../../demo/README.md).
 
 ```
 export COCURRENT_DEMO_CONFIG=/absolute/path/to/demo-config.json
@@ -110,6 +126,11 @@ The pilot surface is opt-in in both entry points: without
 alone adds no routes to an existing deployment.
 
 ### 5.2 Configuration
+
+Configuration is read from the **process environment only**. Nothing here loads
+`dotenv`, so a `.env` file has no effect and none is shipped — export the
+variables, or put them in front of the command. The complete list, including the
+demo and connector variables, is in [../CONFIGURATION.md](../CONFIGURATION.md).
 
 | variable | default | meaning |
 |---|---|---|
@@ -204,6 +225,31 @@ replacement impact including removals.
 
 5. Revoke from the dashboard, or:
    `POST /pilot/v1/devices/<id>/revoke`. The device fails its **next** request.
+
+### 8.1 Then: an ordinary `claude` session
+
+Pairing and installation are done with the connector CLI, from the employee's
+own workspace — not from this repository's root:
+
+```
+cd <the employee's project workspace>
+node <repo>/packages/adapters/dist/pilot-cli.js pair --project <projectId> --origin $BASE
+node <repo>/packages/adapters/dist/pilot-cli.js install
+node <repo>/packages/adapters/dist/pilot-cli.js smoke --workspace $PWD   # expect RESULT: PASS
+```
+
+`install` writes only inside that workspace: hooks in
+`.claude/settings.local.json`, the `/co-current` skill in `.claude/skills/`, the
+MCP server in `.mcp.json`. Existing entries are preserved and a timestamped
+backup is written. Then:
+
+```
+claude
+```
+
+with no extra flags. The Cocurrent context block appears before the first
+answer. Command reference and the full rehearsal:
+[CLIENT-CONNECTOR.md](CLIENT-CONNECTOR.md).
 
 ## 9. Device operation
 

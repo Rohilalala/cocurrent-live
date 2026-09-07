@@ -1,0 +1,90 @@
+# Configuration reference
+
+## How configuration is loaded
+
+**From the process environment only.** There is no `.env` file support and no
+config file for the server: `apps/server/src/config.ts` and
+`apps/server/src/pilot/config.ts` read `process.env` directly and nothing else.
+Nothing in this repository loads `dotenv`, so a `.env` file placed in the
+working directory has no effect and none is provided.
+
+Export the variables in the shell that starts the process, or put them on the
+command line in front of it. Values are never logged.
+
+No default database URL is invented. A missing prerequisite surfaces through
+readiness or a startup refusal rather than silently connecting somewhere
+unintended.
+
+## Server
+
+Read by every server entry point.
+
+| variable | default | meaning |
+|---|---|---|
+| `COCURRENT_DATABASE_URL` | — | **required.** PostgreSQL connection string for the coordination store. |
+| `COCURRENT_HOST` | `127.0.0.1` | listen interface. The API is a private-interface service by design. |
+| `COCURRENT_PORT` | `4310` | listen port for `index.js`. Not used by `pilot-serve-cli.js`. |
+| `COCURRENT_MAX_BODY_BYTES` | `1048576` | request body limit. Must be a positive integer. |
+| `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. |
+
+A non-integer or non-positive value for the three numeric variables is reported
+as a configuration problem and the fallback is used.
+
+## Pilot surface (`/pilot/v1`)
+
+| variable | default | meaning |
+|---|---|---|
+| `COCURRENT_PILOT_ENABLED` | `0` | `1` mounts `/pilot/v1`. Off means those routes do not exist, so upgrading a binary alone adds no routes to an existing deployment. |
+| `COCURRENT_PILOT_DATA_DIR` | — | **required when enabled, and must be absolute.** Private directory for uploaded bytes. Never point it at a source worktree. |
+| `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/web`. Unset means the dashboard is not served, and the API still works. |
+| `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only. Must be an integer in 1–65535. `demo-cli.js` takes its port from its config file. |
+| `COCURRENT_PILOT_SECURE_COOKIES` | `0` | `1` forces `Secure` on the session cookie. Set it behind HTTPS; leaving it on over plain loopback HTTP prevents the cookie from being stored. |
+| `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | comma-separated extra origins accepted by the CSRF check. |
+| `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime. |
+
+`pilot-serve-cli.js` always listens on `127.0.0.1`; that is not overridable.
+
+The dashboard is plain ES modules with **no build step** — the directory is
+served exactly as it is on disk. `apps/web/index.html` must keep
+`connect-src 'self'` and `form-action 'self'` in its meta CSP, or the browser
+blocks login and polling regardless of what the server sends.
+
+## Approved-verification demo (`/demo/*`)
+
+Only `demo-cli.js` and the demo tooling read these. See
+[../demo/README.md](../demo/README.md) for the preparation and approval steps
+they depend on.
+
+| variable | meaning |
+|---|---|
+| `COCURRENT_DEMO_CONFIG` | absolute path to the trusted bootstrap naming an approved graph, ref and profile with recorded digests |
+| `COCURRENT_DEMO_TOKEN_FILE` | private file holding the demo bearer token |
+| `COCURRENT_DEMO_BASE_URL` | origin the demo client calls |
+| `COCURRENT_DEMO_SESSION_ID` / `COCURRENT_DEMO_TASK_ID` | which prepared session and task a client is bound to |
+| `COCURRENT_DEMO_TIMEOUT_MS` | demo client request timeout |
+
+Do not create a demo config or an approval record to make something testable.
+Both encode a human approval decision, and inventing one fabricates approval
+state.
+
+## Local connector (`cocurrent-pilot`)
+
+Read by the connector on the employee's machine. None of them are set by the
+server.
+
+| variable | default | meaning |
+|---|---|---|
+| `COCURRENT_PILOT_ORIGIN` | `http://127.0.0.1:14317` | server origin, when `--origin` is not passed |
+| `COCURRENT_PILOT_HOME` | `~/.config/cocurrent/pilot` | relocates the whole binding and credential store; exists so tests and a second participant can run side by side |
+| `COCURRENT_PILOT_WORKSPACE` | `process.cwd()` | workspace the MCP server is bound to; written at install time |
+| `COCURRENT_PILOT_NO_BROWSER` | `0` | `1` suppresses the browser opener, as does `--no-browser`. Use it for headless and automated runs. |
+
+The device credential and the pairing poll secret are stored by the connector at
+mode `0600` and are never printed, never sent to the browser and never shown to
+a model.
+
+## Tests
+
+| variable | meaning |
+|---|---|
+| `COCURRENT_TEST_DATABASE_URL` | dedicated, **empty** database for the server integration suites. They apply migrations and reset schema, so never point it at a database you care about. Without it the integration project reports the missing prerequisite instead of passing. |
