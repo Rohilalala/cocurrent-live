@@ -17,6 +17,7 @@ import { checkFile } from "../src/pilot/share.js";
 import { RECENCY } from "../src/pilot/activity.js";
 import { reasonText } from "../src/pilot/inspector.js";
 import { templateDocument } from "../src/pilot/knowledge.js";
+import { STATE_LABEL, staleForPublication } from "../src/pilot/proposals.js";
 
 /** A fake session store so return-path and project selection are testable. */
 function fakeStorage() {
@@ -333,5 +334,129 @@ describe("graph layout", () => {
     const b = /** @type {{y:number,h:number}} */ (boxes.get("b"));
     expect(a.y).toBeLessThan(b.y);
     expect(a.y + a.h).toBeLessThan(b.y);
+  });
+});
+
+describe("knowledge replacement", () => {
+  test("the import body carries the expected revision and the document", async () => {
+    const fetchMock = vi.fn(async () => OK({ revision: {}, contextRevision: 4 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const doc = templateDocument();
+    await api.importKnowledge("p1", 3, doc);
+    const [url, init] = /** @type {any[]} */ (fetchMock.mock.calls[0]);
+    expect(url).toBe("/pilot/v1/projects/p1/knowledge/import");
+    expect(JSON.parse(init.body)).toEqual({ expectedKnowledgeRevision: 3, document: doc });
+  });
+
+  test("validation posts the document and is a separate route from import", async () => {
+    const fetchMock = vi.fn(async () => OK({ valid: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.validateKnowledge("p1", templateDocument());
+    const [url] = /** @type {any[]} */ (fetchMock.mock.calls[0]);
+    expect(url).toBe("/pilot/v1/projects/p1/knowledge/validate");
+  });
+
+  test("a conflicting import surfaces CONFLICT rather than retrying at a newer revision", async () => {
+    const fetchMock = vi.fn(async () => FAIL(409, "CONFLICT", "Knowledge revision moved."));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(api.importKnowledge("p1", 3, templateDocument())).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("mutation receipts", () => {
+  test("a note publication reports the sharer and the resulting revision", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        OK({
+          note: { id: "n1", title: "T", audience: { kind: "project" } },
+          contextRevision: 9,
+          actor: { userId: "u1", username: "pm", authority: "pm" },
+        }),
+      ),
+    );
+    const receipt = await api.createNote("p1", {
+      title: "T",
+      body: "B",
+      audience: { kind: "project" },
+    });
+    expect(receipt.note.id).toBe("n1");
+    expect(receipt.contextRevision).toBe(9);
+    expect(receipt.actor.authority).toBe("pm");
+  });
+
+  test("a private upload reports an unchanged revision", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => OK({ file: { id: "f1", visibility: "private" }, contextRevision: 9 })),
+    );
+    const receipt = await api.uploadFile(
+      "p1",
+      /** @type {any} */ ({
+        name: "a.txt",
+        type: "text/plain",
+        arrayBuffer: async () => new ArrayBuffer(1),
+      }),
+    );
+    expect(receipt.file.visibility).toBe("private");
+    expect(receipt.contextRevision).toBe(9);
+  });
+});
+
+describe("proposal review state", () => {
+  const base = /** @type {any} */ ({
+    id: "pr1",
+    state: "accepted",
+    baseContextRevision: 3,
+    reviews: [{ decision: "accept", reviewedAgainstContextRevision: 4 }],
+  });
+
+  test("accepted is never labelled published", () => {
+    expect(STATE_LABEL.accepted.toLowerCase()).toContain("not published");
+    expect(STATE_LABEL.published.toLowerCase()).toContain("note");
+  });
+
+  test("publication is blocked when the project moved past the last review", () => {
+    expect(staleForPublication(base, 4)).toBe(false);
+    expect(staleForPublication(base, 5)).toBe(true);
+  });
+
+  test("staleness is judged on the last review, not on the baseline it was written against", () => {
+    // Written against 3, reviewed against 4, project still at 4: publishable.
+    expect(base.baseContextRevision).toBe(3);
+    expect(staleForPublication(base, 4)).toBe(false);
+  });
+
+  test("an unreviewed proposal is not 'stale' — it is simply unreviewed", () => {
+    expect(staleForPublication(/** @type {any} */ ({ reviews: [] }), 7)).toBe(false);
+  });
+
+  test("a review posts the revision the reviewer actually read", async () => {
+    const fetchMock = vi.fn(async () => OK({ proposal: {}, note: null, contextRevision: 5 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.reviewProposal("p1", "pr1", {
+      decision: "reject",
+      reason: "Conflicts with the tax decision.",
+      reviewedAgainstContextRevision: 5,
+    });
+    const [url, init] = /** @type {any[]} */ (fetchMock.mock.calls[0]);
+    expect(url).toBe("/pilot/v1/projects/p1/proposals/pr1/review");
+    expect(JSON.parse(init.body).reviewedAgainstContextRevision).toBe(5);
+    expect(JSON.parse(init.body).reason).toBeTruthy();
+  });
+
+  test("publishing sends the expected revision so a stale publish is refused server-side", async () => {
+    const fetchMock = vi.fn(async () => FAIL(409, "CONFLICT", "Project moved."));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      api.publishProposal("p1", "pr1", {
+        note: { title: "Decision", body: "…", audience: { kind: "project" } },
+        expectedContextRevision: 5,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

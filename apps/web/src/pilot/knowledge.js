@@ -9,14 +9,17 @@
  * A published revision number is shown only after the server reported success.
  */
 import { ctl, h, hf, icon } from "../lib/dom.js";
-import { api } from "../lib/api.js";
+import { api, ApiError } from "../lib/api.js";
 import { graphSurface } from "../lib/graph.js";
 import { canPublish, projectId } from "../lib/store.js";
 import { asyncBlock, card, empty, errorBlock, empty as emptyState, when } from "./ui.js";
 
 const KINDS = ["requirement", "component", "contract", "task", "decision", "document"];
 
-/** A labelled, obviously synthetic starting document. */
+/**
+ * A labelled, obviously synthetic starting document.
+ * @returns {import("@cocurrent/contracts").PilotKnowledgeImport}
+ */
 export function templateDocument() {
   return {
     schemaVersion: "1",
@@ -236,17 +239,113 @@ function graphTab() {
   });
 }
 
+/** @param {readonly string[]} ids @param {string} label */
+function idList(ids, label) {
+  if (ids.length === 0) return null;
+  return h("li", {}, [
+    h("span", { text: `${label} (${ids.length})` }),
+    h("span", {
+      class: "plainlist__meta mono",
+      text: ids.slice(0, 12).join(", ") + (ids.length > 12 ? " …" : ""),
+    }),
+  ]);
+}
+
 function importTab() {
   const status = h("div", { class: "importstatus", role: "status", "aria-live": "polite" });
   const chosen = h("p", { class: "import__chosen", text: "No file chosen." });
+  const review = h("div", { class: "importreview" });
   const submit = hf("button", {
     class: "btn btn--primary",
     type: "button",
-    text: "Publish import",
+    text: "Replace project knowledge",
     disabled: "disabled",
   });
-  /** @type {import("@cocurrent/contracts").PilotKnowledgeImport|null} */
-  let parsed = null;
+
+  /** @type {{document:any, expectedKnowledgeRevision:number}|null} */
+  let ready = null;
+
+  /**
+   * Show what replacing would do, before anything is written.
+   * @param {import("@cocurrent/contracts").PilotKnowledgeValidationResult} result
+   */
+  function renderReview(result) {
+    if (!result.valid) {
+      ready = null;
+      submit.disabled = true;
+      return h("div", { class: "emptystate emptystate--error", role: "alert" }, [
+        h("h3", { text: "The server rejected this document" }),
+        h("p", { text: "Nothing was published. Fix these and choose the file again." }),
+        h(
+          "ul",
+          { class: "errorlist" },
+          result.problems.map((problem) => h("li", { text: problem })),
+        ),
+      ]);
+    }
+
+    const impact = result.impact;
+    const removals = impact ? impact.removedNodeIds.length + impact.removedEdgeIds.length : 0;
+
+    return h("div", { class: "importreview__body" }, [
+      h(
+        "div",
+        { class: removals > 0 ? "notice notice--inline" : "notice notice--inline", role: "note" },
+        [
+          icon("alert"),
+          h("div", { class: "notice__body" }, [
+            h("strong", {
+              text:
+                removals > 0
+                  ? `This replacement removes ${removals} item(s) that are current today.`
+                  : "This replacement removes nothing that is current today.",
+            }),
+            h("span", {
+              text: `Publishing writes revision ${result.currentKnowledgeRevision + 1} as the whole current document. Revision ${result.currentKnowledgeRevision} stays readable in the history and is never rewritten.`,
+            }),
+          ]),
+        ],
+      ),
+      h("dl", { class: "deflist deflist--grid" }, [
+        h("dt", { text: "Document" }),
+        h("dd", { text: `${result.nodeCount} nodes, ${result.edgeCount} edges` }),
+        h("dt", { text: "Replaces revision" }),
+        h("dd", { class: "mono", text: String(result.currentKnowledgeRevision) }),
+        h("dt", { text: "Project context revision" }),
+        h("dd", { class: "mono", text: String(result.contextRevision) }),
+      ]),
+      impact
+        ? h(
+            "ul",
+            { class: "plainlist" },
+            [
+              idList(impact.addedNodeIds, "Nodes added"),
+              idList(impact.removedNodeIds, "Nodes removed"),
+              idList(impact.changedNodeIds, "Nodes changed"),
+              idList(impact.addedEdgeIds, "Relationships added"),
+              idList(impact.removedEdgeIds, "Relationships removed"),
+            ].filter(Boolean),
+          )
+        : null,
+      impact && impact.roleImpact.length
+        ? card("What each task role would see", [
+            h(
+              "ul",
+              { class: "plainlist" },
+              impact.roleImpact.map((r) =>
+                h("li", {}, [
+                  h("span", { text: r.roleKey }),
+                  h("span", {
+                    class: "plainlist__meta",
+                    text: `${r.before} → ${r.after} visible nodes`,
+                  }),
+                ]),
+              ),
+            ),
+          ])
+        : null,
+    ]);
+  }
 
   const input = hf("input", {
     class: "control",
@@ -255,17 +354,19 @@ function importTab() {
     "aria-label": "Knowledge JSON document",
     onChange: async (ev) => {
       const file = ctl(ev).files?.[0];
-      parsed = null;
+      ready = null;
       submit.disabled = true;
+      review.replaceChildren();
       status.replaceChildren();
       if (!file) {
         chosen.textContent = "No file chosen.";
         return;
       }
       chosen.textContent = `${file.name} — ${file.size} bytes`;
-      const text = await file.text();
+
+      let parsed;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(await file.text());
       } catch (err) {
         status.replaceChildren(
           h("div", { class: "emptystate emptystate--error", role: "alert" }, [
@@ -276,41 +377,78 @@ function importTab() {
         );
         return;
       }
-      submit.disabled = false;
+
+      const pid = projectId();
+      if (!pid) return;
       status.replaceChildren(
-        h("p", {
-          class: "formstatus__ok",
-          text: "Parses as JSON. The server validates the schema, bounds and edge endpoints when you publish.",
-        }),
+        h("p", { class: "formstatus__busy", text: "Checking with the server…" }),
       );
+      try {
+        // One runtime validator: the server's. This route writes nothing.
+        const [full, result] = [
+          await api.knowledgeFull(pid),
+          await api.validateKnowledge(pid, parsed),
+        ];
+        status.replaceChildren();
+        review.replaceChildren(renderReview(result));
+        if (result.valid) {
+          ready = { document: parsed, expectedKnowledgeRevision: full.knowledgeRevision };
+          submit.disabled = false;
+        }
+      } catch (err) {
+        status.replaceChildren(errorBlock(err, "Could not check this document"));
+      }
     },
   });
 
   submit.addEventListener("click", async () => {
-    const id = projectId();
-    if (!id || !parsed) return;
+    const pid = projectId();
+    if (!pid || !ready) return;
     submit.disabled = true;
     status.replaceChildren(h("p", { class: "formstatus__busy", text: "Publishing…" }));
     try {
-      const result = await api.importKnowledge(id, parsed);
+      const result = await api.importKnowledge(
+        pid,
+        ready.expectedKnowledgeRevision,
+        ready.document,
+      );
+      review.replaceChildren();
+      ready = null;
       status.replaceChildren(
         h("div", { class: "notice notice--inline", role: "status" }, [
           icon("check"),
           h("div", { class: "notice__body" }, [
-            h("strong", {
-              text: `Published revision ${result.revision.revision}.`,
-            }),
+            h("strong", { text: `Published revision ${result.revision.revision}.` }),
             h("span", {
-              text: `${result.revision.nodeCount} nodes, ${result.revision.edgeCount} edges. Project context revision is now ${result.contextRevision}.`,
+              text: `${result.revision.nodeCount} nodes, ${result.revision.edgeCount} edges. Project context revision is now ${result.contextRevision}. This published pilot knowledge; it approved no verification specification.`,
             }),
           ]),
         ]),
       );
     } catch (err) {
-      // No revision is shown. A rejected import published nothing.
-      status.replaceChildren(errorBlock(err, "Import rejected — nothing was published"));
-    } finally {
-      submit.disabled = false;
+      // A rejected or conflicting import published nothing, and no revision is
+      // shown. A CONFLICT means someone else published first: the impact
+      // preview is now stale, so the document must be re-checked rather than
+      // silently resubmitted against the newer revision.
+      const conflict = err instanceof ApiError && err.code === "CONFLICT";
+      ready = null;
+      review.replaceChildren();
+      status.replaceChildren(
+        errorBlock(
+          err,
+          conflict
+            ? "Project knowledge moved while you were reviewing — nothing was published"
+            : "Import rejected — nothing was published",
+        ),
+      );
+      if (conflict) {
+        status.append(
+          h("p", {
+            class: "card__sub",
+            text: "Choose the file again to re-check it against the revision that is current now.",
+          }),
+        );
+      }
     }
   });
 
@@ -321,29 +459,30 @@ function importTab() {
     });
   }
 
-  return h("div", { class: "cardgrid" }, [
+  return h("div", { class: "cardgrid cardgrid--stack" }, [
     card(
-      "Import a knowledge document",
+      "Replace project knowledge",
       [
         h("p", {
           class: "card__sub",
-          text: "A JSON document matching the shared import schema. The whole document is accepted or rejected together; a rejected import changes nothing and publishes no revision.",
+          text: "A JSON document matching the shared import schema. Choosing a file checks it against the server and shows exactly what would change — nothing is written until you publish.",
         }),
         h("div", { class: "notice notice--inline", role: "note" }, [
           icon("alert"),
           h("div", { class: "notice__body" }, [
-            h("strong", { text: "This replaces the visible graph; it does not add to it." }),
+            h("strong", { text: "An import replaces the document; it does not merge into it." }),
             h("span", {
-              text: "An import publishes a NEW revision whose nodes and edges are the whole graph from then on. Anything you leave out of this document stops being current. Earlier revisions are immutable and stay in the history below — nothing is deleted — but to keep an existing node you must include it in this file.",
+              text: "The new revision becomes the whole current graph, so any node you leave out stops being current. Earlier revisions are immutable and stay in the history — nothing is deleted — but to keep an existing node you must include it in this file. Author it from the full graph, not from a role-filtered view.",
             }),
           ]),
         ]),
         input,
         chosen,
+        review,
         h("div", { class: "actionform__foot" }, [submit]),
         status,
       ],
-      hf("button", {
+      h("button", {
         class: "btn",
         type: "button",
         onClick: downloadTemplate,
@@ -356,7 +495,9 @@ function importTab() {
         h("li", {}, [h("span", { text: "node and edge ids are unique and non-empty" })]),
         h("li", {}, [h("span", { text: `kind is one of ${KINDS.join(", ")}` })]),
         h("li", {}, [h("span", { text: "every edge endpoint names a node in the same document" })]),
-        h("li", {}, [h("span", { text: "≤500 nodes, ≤1500 edges, ≤1 MiB document" })]),
+        h("li", {}, [
+          h("span", { text: "\u2264500 nodes, \u22641500 edges, \u22641 MiB document" }),
+        ]),
         h("li", {}, [
           h("span", {
             text: "empty roleKeys means project-wide; a non-empty list restricts the node to those task roles",

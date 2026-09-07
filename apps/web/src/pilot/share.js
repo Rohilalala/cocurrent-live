@@ -92,14 +92,22 @@ function shareForm(file, reload) {
       kind.value === "roles"
         ? {
             kind: "roles",
+            // Split the typed list only. Trimming, lowercasing and bounds are
+            // the server's single normalisation rule (normalisePilotTaskRole).
             roleKeys: roles.value
               .split(",")
-              .map((s) => s.trim().toLowerCase())
+              .map((role) => role.trim())
               .filter(Boolean),
           }
         : { kind: "project" };
     try {
-      await api.shareFile(file.projectId, file.id, audience);
+      const receipt = await api.shareFile(file.projectId, file.id, audience);
+      status.replaceChildren(
+        h("span", {
+          class: "formstatus__ok",
+          text: `Shared by ${receipt.actor.username} (${receipt.actor.authority}). Project context revision is now ${receipt.contextRevision}.`,
+        }),
+      );
       // Only the server's stored state decides what the list shows next.
       reload();
     } catch (err) {
@@ -223,11 +231,11 @@ function filesPane() {
       }
       uploadStatus.replaceChildren(h("span", { class: "formstatus__busy", text: "Uploading…" }));
       try {
-        const stored = await api.uploadFile(/** @type {string} */ (projectId()), file);
+        const receipt = await api.uploadFile(/** @type {string} */ (projectId()), file);
         uploadStatus.replaceChildren(
           h("span", {
             class: "formstatus__ok",
-            text: `Uploaded ${stored.filename} — private until shared. Digest ${stored.sha256.slice(0, 16)}…`,
+            text: `Uploaded ${receipt.file.filename} — private until shared, so context revision is unchanged at ${receipt.contextRevision}. Digest ${receipt.file.sha256.slice(0, 16)}…`,
           }),
         );
         list.reload();
@@ -320,17 +328,17 @@ function notesPane() {
                     kind: "roles",
                     roleKeys: (values.roleKeys ?? "")
                       .split(",")
-                      .map((s) => s.trim().toLowerCase())
+                      .map((role) => role.trim())
                       .filter(Boolean),
                   }
                 : { kind: "project" };
-            const note = await api.createNote(/** @type {string} */ (projectId()), {
+            const receipt = await api.createNote(/** @type {string} */ (projectId()), {
               title: values.title,
               body: values.body,
               audience,
             });
             list.reload();
-            return `Published "${note.title}" to ${audienceLabel(note.audience).toLowerCase()}.`;
+            return `Published "${receipt.note.title}" to ${audienceLabel(receipt.note.audience).toLowerCase()} as ${receipt.actor.username} (${receipt.actor.authority}). Project context revision is now ${receipt.contextRevision}.`;
           },
         }),
       ])

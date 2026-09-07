@@ -133,23 +133,43 @@ export const api = {
   /** @returns {Promise<import("@cocurrent/contracts").PilotKnowledgeView>} */
   knowledge: (projectId) => get(`/projects/${seg(projectId)}/knowledge`),
   /**
+   * The unfiltered current document. A replacement must be authored against
+   * this, never against the role-filtered read, which omits nodes the author
+   * cannot see and would silently delete them.
+   * @returns {Promise<import("@cocurrent/contracts").PilotKnowledgeFull>}
+   */
+  knowledgeFull: (projectId) => get(`/projects/${seg(projectId)}/knowledge/full`),
+  /**
+   * Side-effect-free validation and replacement impact, run by the server's
+   * own validator so there is exactly one runtime rule set.
+   * @param {import("@cocurrent/contracts").PilotKnowledgeImport} document
+   * @returns {Promise<import("@cocurrent/contracts").PilotKnowledgeValidationResult>}
+   */
+  validateKnowledge: (projectId, document) =>
+    post(`/projects/${seg(projectId)}/knowledge/validate`, { document }),
+  /**
+   * Replaces the project's knowledge document in full.
+   * @param {number} expectedKnowledgeRevision 0 when none has ever been published
    * @param {import("@cocurrent/contracts").PilotKnowledgeImport} document
    * @returns {Promise<import("@cocurrent/contracts").PilotKnowledgeImportResult>}
    */
-  importKnowledge: (projectId, document) =>
-    post(`/projects/${seg(projectId)}/knowledge/import`, document),
+  importKnowledge: (projectId, expectedKnowledgeRevision, document) =>
+    post(`/projects/${seg(projectId)}/knowledge/import`, { expectedKnowledgeRevision, document }),
 
   /* notes and files ----------------------------------------------------- */
   /** @returns {Promise<readonly import("@cocurrent/contracts").PilotNote[]>} */
   notes: (projectId) => get(`/projects/${seg(projectId)}/notes`),
-  /** @param {import("@cocurrent/contracts").PilotCreateNoteRequest} body */
+  /**
+   * @param {import("@cocurrent/contracts").PilotCreateNoteRequest} body
+   * @returns {Promise<import("@cocurrent/contracts").PilotNoteResult>}
+   */
   createNote: (projectId, body) => post(`/projects/${seg(projectId)}/notes`, body),
   /** @returns {Promise<readonly import("@cocurrent/contracts").PilotFile[]>} */
   files: (projectId) => get(`/projects/${seg(projectId)}/files`),
   /**
    * Raw bytes, not multipart — API-CONTRACT.md §7.1.
    * @param {string} projectId @param {File} file
-   * @returns {Promise<import("@cocurrent/contracts").PilotFile>}
+   * @returns {Promise<import("@cocurrent/contracts").PilotFileUploadResult>}
    */
   uploadFile: async (projectId, file) =>
     request("POST", `/projects/${seg(projectId)}/files`, {
@@ -159,7 +179,10 @@ export const api = {
         "x-cocurrent-filename": file.name,
       },
     }),
-  /** @param {import("@cocurrent/contracts").PilotAudience} audience */
+  /**
+   * @param {import("@cocurrent/contracts").PilotAudience} audience
+   * @returns {Promise<import("@cocurrent/contracts").PilotFileShareResult>}
+   */
   shareFile: (projectId, fileId, audience) =>
     post(`/projects/${seg(projectId)}/files/${seg(fileId)}/share`, { audience }),
   /** Same-origin authenticated download; the cookie travels with the navigation. */
@@ -170,6 +193,34 @@ export const api = {
   /** @returns {Promise<import("@cocurrent/contracts").PilotContextPreview>} */
   contextPreview: (projectId, memberId) =>
     get(`/projects/${seg(projectId)}/context-preview?memberId=${seg(memberId)}`),
+
+  /* proposals ----------------------------------------------------------- */
+  /** @returns {Promise<readonly import("@cocurrent/contracts").PilotProposal[]>} */
+  proposals: (projectId) => get(`/projects/${seg(projectId)}/proposals`),
+  /** @returns {Promise<import("@cocurrent/contracts").PilotProposal>} */
+  proposal: (projectId, proposalId) =>
+    get(`/projects/${seg(projectId)}/proposals/${seg(proposalId)}`),
+  /**
+   * @param {import("@cocurrent/contracts").PilotCreateProposalRequest} body
+   * @returns {Promise<import("@cocurrent/contracts").PilotProposalResult>}
+   */
+  createProposal: (projectId, body) => post(`/projects/${seg(projectId)}/proposals`, body),
+  /**
+   * Accept or reject. `reviewedAgainstContextRevision` is the revision the
+   * reviewer actually read; the server checks it rather than trusting it.
+   * @param {import("@cocurrent/contracts").PilotReviewProposalRequest} body
+   * @returns {Promise<import("@cocurrent/contracts").PilotProposalResult>}
+   */
+  reviewProposal: (projectId, proposalId, body) =>
+    post(`/projects/${seg(projectId)}/proposals/${seg(proposalId)}/review`, body),
+  /**
+   * Publish an accepted decision as a note, in one transaction with the state
+   * change. A stale `expectedContextRevision` is CONFLICT and publishes nothing.
+   * @param {import("@cocurrent/contracts").PilotPublishProposalRequest} body
+   * @returns {Promise<import("@cocurrent/contracts").PilotProposalResult>}
+   */
+  publishProposal: (projectId, proposalId, body) =>
+    post(`/projects/${seg(projectId)}/proposals/${seg(proposalId)}/publish`, body),
 
   /* devices ------------------------------------------------------------- */
   /**

@@ -15,6 +15,7 @@ export const ROUTES =
       defaultTab: "graph",
     },
     { id: "context", path: "/context", label: "Context inspector" },
+    { id: "proposals", path: "/proposals", label: "Proposals" },
     {
       id: "share",
       path: "/share",

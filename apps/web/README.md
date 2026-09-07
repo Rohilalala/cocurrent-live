@@ -1,36 +1,49 @@
-# Cocurrent web surface
+# Cocurrent dashboard
 
-A read-only companion interface for Cocurrent's two outcomes: **approved context
-before coding**, and **current verification during coding**.
+The browser surface for the `/pilot/v1` demo platform: sign in, see the
+organization → project → membership hierarchy, read and publish project
+knowledge, inspect exactly what context a member's session receives, share
+files and notes, review proposals, pair a local connector, and watch the
+activity the server recorded.
 
 Zero dependencies, no build step. Plain ES modules and CSS, served statically.
 
 ## Run
 
+The supported way is to let the Fastify service serve this directory, so the
+dashboard and the API share one origin:
+
+```
+COCURRENT_PILOT_ENABLED=1 COCURRENT_PILOT_WEB_DIR=apps/web  # plus the service's own config
+```
+
+For isolated styling work only:
+
 ```
 python3 -m http.server 8916 --bind 127.0.0.1
 ```
 
-then open `http://127.0.0.1:8916/index.html`.
+Every API call will fail there, visibly and correctly — the app makes no
+attempt to look signed in without a server.
 
-Add `?fixtures=on` to load isolated demo fixtures. They are illustrative only,
-are never records, and every screen showing them displays a banner saying so.
+## What it is
 
-## What is live
+A client. The server is the authority on every permission, and this app shows
+what the server actually returned:
 
-Nothing, deliberately. This build makes no network request — its
-Content-Security-Policy sets `connect-src 'none'`. Every view renders its real
-availability with the reason it is unavailable, citing the server behaviour that
-makes it so.
-
-The demo runtime binds loopback only and is gated by an owner-only credential
-that must never reach browser JavaScript. Whether a browser may participate at
-all is an unresolved architecture boundary, not a settled impossibility; a
-concrete minimal proposal is in `design/GATE1-TRANSPORT.md` awaiting review.
+- controls the server would refuse are not offered, and refusals it does make
+  are printed with the server's own error code and request id;
+- a mutation that failed leaves no optimistic trace, and a refresh that failed
+  is labelled rather than left as silent stale data;
+- the context inspector prints the server's rendered text and its inclusion
+  reason for each item, rather than reproducing the selection rules;
+- a preview shows what the server would deliver — never that a Claude session
+  has read it.
 
 ## What it will not do
 
-It does not launch, drive or stop a coding session. It does not send or store
-messages. It does not approve a specification revision — only the designated lead
-does that, through a native interactive confirmation. It never makes an
-unsupported write look like it succeeded.
+It stores no credential: the browser session is an HttpOnly cookie, the
+connector's pairing secret never reaches it, and a device credential is never
+returned to the page. It does not approve a verification specification —
+publishing pilot knowledge and publishing a decision note are different acts
+from approving verification, and the interface keeps them apart.

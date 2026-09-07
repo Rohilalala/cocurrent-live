@@ -238,7 +238,7 @@ export function audienceLabel(audience) {
   return `Roles: ${audience.roleKeys.join(", ")}`;
 }
 
-/** @param {string} title @param {Node[]} children @param {Node|null} [action] */
+/** @param {string} title @param {(Node|null|false)[]} children @param {Node|null} [action] */
 export function card(title, children, action) {
   return h("section", { class: "card" }, [
     h("div", { class: "card__head" }, [

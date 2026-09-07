@@ -24,6 +24,7 @@ const NAV_ICONS = {
   hierarchy: "user",
   knowledge: "book",
   context: "panel",
+  proposals: "board",
   share: "folder",
   devices: "terminal",
   activity: "clock",

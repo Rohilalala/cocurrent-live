@@ -13,6 +13,7 @@ import { renderInspector } from "./pilot/inspector.js";
 import { renderShare, SHARE_TABS } from "./pilot/share.js";
 import { DEVICE_TABS, renderDevices } from "./pilot/devices.js";
 import { ACTIVITY_TABS, renderActivity } from "./pilot/activity.js";
+import { renderProposals } from "./pilot/proposals.js";
 import { renderSetup } from "./pilot/setup.js";
 
 /** @param {string} route @param {string|null} active @param {[string,string][]} tabs */
@@ -45,6 +46,8 @@ function viewFor(state) {
     }
     case "context":
       return renderInspector(state.params);
+    case "proposals":
+      return renderProposals(state.params);
     case "share": {
       const v = renderShare(state.tab);
       v.tabs = tabStrip("share", state.tab, SHARE_TABS);
