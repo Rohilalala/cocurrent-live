@@ -126,10 +126,13 @@ Evidence: seven crash cases under real `SIGKILL` (section 3 of the report), all 
   half-written — and the attempt stays pending and retryable.
 - A late result from that killed run **cannot** overwrite the stored one: it is refused with
   `RESULT_ALREADY_RECORDED`.
-- Recommended supervisor: run `migrate` to completion, then start the API with restart-on-failure
-  and no automatic schema mutation. There is **no** in-process retry, backoff, or job lease: a
-  pending dispatch is only retried because a later call reads it, so an unattended deployment
-  needs something to make that call.
+- Recommended supervisor: run `migrate` to completion, then start with restart-on-failure and no
+  automatic schema mutation.
+- **Superseded as of 2026-09-07 for the pilot service.** The statement that there is no in-process
+  retry, backoff or job lease was true of `index.js` and is now false of
+  `demo/service/start.mjs`, which resumes pending work on startup unattended, retries transient
+  failures with bounded backoff, and holds a project-scoped ownership lock. `index.js` on its own
+  still has none of that.
 
 ## 4a. Service readiness (the pilot service)
 
