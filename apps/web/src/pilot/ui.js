@@ -41,11 +41,11 @@ export function errorMessage(err) {
  */
 export function errorBlock(err, heading) {
   const api = err instanceof ApiError ? err : null;
-  if (api?.code === "NOT_DEPLOYED") {
+  if (api?.code === "ENDPOINT_UNAVAILABLE") {
     return h("div", { class: "emptystate", role: "status" }, [
-      h("h3", { text: "Not on this server yet" }),
+      h("h3", { text: "Endpoint unavailable on this server" }),
       h("p", {
-        text: "The running service does not serve this part of the API. Nothing is wrong with your account or your access — the endpoint has not been deployed.",
+        text: "This server did not answer for this part of the API. Nothing is wrong with your account or your access. Why it is unavailable — not built yet, not enabled, or routed elsewhere — cannot be told apart from the response, so this screen does not guess.",
       }),
     ]);
   }
