@@ -23,11 +23,25 @@ import { registerStatic } from "./pilot/static.js";
  *   COCURRENT_PILOT_DATA_DIR=/absolute/private/dir \
  *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/web \
  *   COCURRENT_PILOT_PORT=4319 \
+ *   COCURRENT_PILOT_HOST=127.0.0.1 \
  *   node apps/server/dist/pilot-serve-cli.js
  */
 
-/** Loopback is not an option a caller may override. */
-const HOST = "127.0.0.1";
+/**
+ * Bind address allow list, not a free-form host. Loopback stays the default, so
+ * a plain `node pilot-serve-cli.js` is unreachable off the machine, and the only
+ * way to widen that is the exact string `0.0.0.0` — which the container image
+ * sets deliberately because a published port's traffic does not arrive on the
+ * container's loopback. A typo cannot open the pilot to the network; it exits.
+ */
+const ALLOWED_HOSTS: readonly string[] = ["127.0.0.1", "0.0.0.0"];
+
+/** The bind address, or null when COCURRENT_PILOT_HOST is set to anything else. */
+export function resolveHost(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env.COCURRENT_PILOT_HOST ?? "";
+  if (raw === "") return "127.0.0.1";
+  return ALLOWED_HOSTS.includes(raw) ? raw : null;
+}
 
 export async function main(): Promise<number> {
   const databaseUrl = process.env.COCURRENT_DATABASE_URL;
@@ -49,6 +63,12 @@ export async function main(): Promise<number> {
   const port = Number(rawPort);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
     process.stderr.write("COCURRENT_PILOT_PORT must be an integer between 1 and 65535\n");
+    return 2;
+  }
+
+  const host = resolveHost();
+  if (host === null) {
+    process.stderr.write("COCURRENT_PILOT_HOST must be 127.0.0.1 (the default) or 0.0.0.0\n");
     return 2;
   }
 
@@ -76,12 +96,12 @@ export async function main(): Promise<number> {
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 
-  await app.listen({ host: HOST, port });
-  process.stdout.write(`pilot API on http://${HOST}:${String(port)}/pilot/v1\n`);
+  await app.listen({ host, port });
+  process.stdout.write(`pilot API on http://${host}:${String(port)}/pilot/v1\n`);
   process.stdout.write(
     config.webDir === null
       ? "dashboard not served (COCURRENT_PILOT_WEB_DIR unset)\n"
-      : `dashboard on http://${HOST}:${String(port)}/\n`,
+      : `dashboard on http://${host}:${String(port)}/\n`,
   );
   return 0;
 }

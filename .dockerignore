@@ -1,0 +1,72 @@
+# The build context is the repository root. Everything here is either rebuilt
+# inside the image, is a local secret, or is host runtime state that must never
+# reach a layer. Keep this list strict: an image layer is world-readable to
+# anyone who can pull or export the image.
+
+# --- Git and worktrees ---
+# In a worktree .git is a FILE pointing at the parent; both forms are excluded.
+.git
+**/.git
+.gitmodules
+.cocurrent-local/
+**/*.orig
+**/*.rej
+
+# --- dependencies and host build output ---
+# Reinstalled and rebuilt inside the image, and a host node_modules carries
+# platform-specific binaries that would be wrong in a Linux container.
+node_modules/
+**/node_modules
+dist/
+**/dist
+**/*.tsbuildinfo
+coverage/
+**/coverage
+.venv-planning/
+__pycache__/
+**/__pycache__
+**/*.pyc
+
+# --- environment files and credentials ---
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+infra/secrets/
+**/secrets/
+**/*.pem
+**/*.key
+**/*.crt
+**/*.p12
+**/*.pfx
+**/*.pgpass
+**/id_rsa*
+
+# --- databases, dumps, uploads and runtime data ---
+# NOT *.sql: apps/server/migrations/*.sql must reach the image.
+**/*.db
+**/*.sqlite
+**/*.sqlite3
+**/*.dump
+**/*.sql.gz
+**/*.bak
+**/pgdata
+**/uploads
+**/cocurrent-pilot-data
+**/*.log
+**/*.pid
+**/*.sock
+
+# --- local captures ---
+evidence/
+reports/
+**/*.har
+**/*.zip
+**/*.bundle
+
+# --- editor and OS noise ---
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/

@@ -1,6 +1,8 @@
 # Purpose
-Local development infrastructure. compose.yaml runs one isolated PostgreSQL per worktree.
-The product host deployment for the Windows/WSL2 machine is a separate FND-03 deliverable.
+Deployment infrastructure. compose.yaml runs one isolated PostgreSQL per worktree for local
+development. compose.product.yaml plus Dockerfile and docker-entrypoint.sh package the pilot
+product itself — the pilot server, its own PostgreSQL, private named volumes — for a Docker
+host. The two are separate stacks and share nothing.
 
 # Ownership
 Aditya. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
@@ -13,6 +15,16 @@ Copy .env.example to infra/.env and fill it in locally, then from the repository
 Always pass `-p cc-<agent>`. coordination/WORKTREES.md reserves cc-aditya/5433 and
 cc-aditya-jee/5434; two worktrees sharing a project name would share containers and volumes.
 
+For the product stack, write the database password to infra/secrets/postgres_password (that
+directory is gitignored) and then, from the repository root:
+- `docker compose -p cocurrent-pilot -f infra/compose.product.yaml config`
+- `docker compose -p cocurrent-pilot -f infra/compose.product.yaml up -d --build`
+- `docker compose -p cocurrent-pilot -f infra/compose.product.yaml down` (add `-v` only to
+  destroy the database and every upload)
+
+The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
+pure PowerShell and never asks for a WSL shell.
+
 # Debug
 `docker compose -p cc-<agent> ... ps` shows the healthcheck state; the database is not
 usable until it reports `healthy`. `docker compose -p cc-<agent> ... logs postgres` has the
@@ -23,6 +35,20 @@ startup detail.
   carries variable names, never values.
 - The database port is bound to 127.0.0.1 on purpose; do not expose it on the LAN.
 - Changing the project name orphans the previous named volume rather than migrating it.
+- `docker compose exec` BYPASSES the image entrypoint, and the entrypoint is what turns the
+  secret file into COCURRENT_DATABASE_URL. Every one-off command must name it:
+  `exec pilot /usr/local/bin/cocurrent-entrypoint node apps/server/dist/<cli>.js`.
+- The image build must keep the workspace layout. `pnpm deploy` produces a smaller tree and
+  breaks the process on its first import: @cocurrent/contracts reads specs/*.json from the
+  repository by relative path.
+- `pnpm install --prod` alone does not shrink the image — it unlinks devDependencies but
+  leaves their contents in node_modules/.pnpm, and its purge prompt goes unanswered on a
+  non-TTY build. The Dockerfile runs the install with `--config.confirmModulesPurge=false`
+  and then `pnpm prune --prod`; dropping either puts the whole build toolchain in the image.
+- PostgreSQL fixes its password when it first initialises its data volume. Editing
+  infra/secrets/postgres_password afterwards does not change it; use `\password` first.
+- COCURRENT_PILOT_HOST is a two-value allow list (127.0.0.1, 0.0.0.0), not a free-form
+  address. Only the container image sets 0.0.0.0, and the host side stays 127.0.0.1:4325.
 
 # Last updated
-2026-09-06
+2026-09-07
