@@ -1,0 +1,135 @@
+{
+  "assignment": "aditya-3: trustworthy preflight — platform normalization, readiness content, config hardening, real-service cases, runbook",
+  "branch": "codex/aditya-3-server-check-20260907",
+  "integratedBaseline": "0bf930eff28dd359f29746a47ee58bf609664265",
+  "baselineHandling": "worktree was clean at bf556b6; that commit is an ancestor of the baseline, so the branch was fast-forwarded with git -C. All five prior commits verified still reachable. No reset, no peer worktree touched, no merge of a peer tip.",
+  "testedCommit": "95e59755355ca6706dc5de059ddc9cbc8719d01c",
+  "finalCommit": "see REPORT-03.md section 9",
+  "preservedReports": ["REPORT.md", "REPORT.json", "OPERATOR-RUNBOOK.md", "REPORT-02.md", "REPORT-02.json"],
+  "environment": { "node": "24.20.0", "pnpm": "10.11.0", "docker": "29.5.2", "host": "macOS ARM64" },
+  "resources": {
+    "prefix": "cc-sr-a3",
+    "databaseContainer": "cc-sr-a3-pg (postgres:17.6-alpine, 127.0.0.1:15443, 512 MiB) — created in a prior session, still mine, still running",
+    "newDatabaseThisRun": "cc_sr_a3_svc03, created new and its identity verified with current_database() before use",
+    "preservedDatabasesNotUsed": "no demo or runtime database was targeted",
+    "ports": "4416 for prepared fixtures; ephemeral ports for service cases; a transient listener for the busy-port case",
+    "dockerSettings": "unchanged; no pruning, no deletion, no container of another run stopped",
+    "processesStopped": "only the service processes this run started"
+  },
+  "implemented": [
+    {
+      "id": "1",
+      "item": "architecture normalization",
+      "defect": "doctor compared Node process.arch with Docker's architecture using String.endsWith, so an intended AMD64 host failed: \"linux/amd64\".endsWith(\"x64\") is false. The same matching was loose in reverse, since \"linux/arm64\" ends with \"64\".",
+      "fix": "Explicit OS and architecture pairs normalized through a table (x64/x86_64/amd64 together, aarch64/arm64 together) and compared as pairs. process.arch is no longer consulted. The comparison is daemon versus pinned image, both from Docker, and the image inspected is config.imageRef rather than a reference rebuilt from the profile digest. A separate check asserts imageRef carries the digest the approved profile pins.",
+      "honesty": "Unrecognised identities are UNKNOWN and an absent image fails; neither is a pass. Metadata agreement on this Mac is recorded as metadata and is NOT claimed as Linux AMD64 execution evidence."
+    },
+    {
+      "id": "2",
+      "item": "readiness content validation",
+      "defect": "any HTTP 200 counted as a pass and the response body was placed into the report wholesale.",
+      "fix": "The body is bounded at 64 KiB, parsed, and validated against the service's actual contract: ready strictly true, a recognised state that is exactly 'ready', a checks array whose entries are well formed, and no check reporting not ok. Only counts and sanitized failing-check NAMES reach the report; details and unknown fields never do.",
+      "retained": "501 fails; a missing endpoint or a timeout stays unknown with a truthful non-zero exit."
+    },
+    {
+      "id": "3",
+      "item": "configuration and credential hardening",
+      "defect": "malformed bindings reached .map and a malformed port reached listen; credential checks used stat, which follows symlinks; database-url was required to be exactly 0600 while the service accepts any mode with no group or other access.",
+      "fix": "Bounded named failures for malformed bindings and ports, with the port probe skipped rather than throwing. lstat everywhere, symlink refusal, ownership check for the token, and the database-url rule matched to the service's own (mode & 0o077) === 0."
+    },
+    { "id": "4", "item": "real-service cases", "detail": "twelve cases against the integrated service on a dedicated database" },
+    { "id": "5", "item": "operator runbook", "detail": "reports/server-readiness/aditya-3/RUNBOOK.md, pointing at demo/service/start.mjs" }
+  ],
+  "commands": [
+    { "command": "git -C <worktree> fetch origin; merge --ff-only 0bf930ef", "exit": 0, "detail": "fast-forward; prior commits 4e6e596, 8499cdc, 46c5134, 2ac2eb5, bf556b6 all still reachable" },
+    { "command": "pnpm install --frozen-lockfile", "exit": 0, "detail": "private store .pnpm-store-a3, private node_modules" },
+    { "command": "pnpm build", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/adapters build", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/adapters typecheck", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/adapters test", "exit": 0, "result": "6 files, 107 tests passed" },
+    { "command": "node demo/server-readiness-aditya-3/server-readiness.mjs <root>", "exit": 0, "result": "24 passed, 0 failed" },
+    { "command": "node demo/server-readiness-aditya-3/doctor-platform.mjs <config>", "exit": 0, "result": "10 passed, 0 failed" },
+    { "command": "node demo/server-readiness-aditya-3/doctor-readiness.mjs <config>", "exit": 0, "result": "25 passed, 0 failed" },
+    { "command": "node demo/server-readiness-aditya-3/doctor-service.mjs <db-url-file> <work-root>", "exit": 0, "result": "12 passed, 0 failed" },
+    { "command": "oxlint --deny-warnings packages/adapters demo/doctor.mjs demo/prepare.mjs demo/prepare-native.mjs demo/connected-mac-test.mjs demo/server-readiness-aditya-3", "exit": 0, "result": "0 findings in owned paths" },
+    { "command": "oxlint --deny-warnings apps packages", "exit": 0, "result": "0 findings" }
+  ],
+  "cases": {
+    "platform": [
+      { "case": "AMD64 daemon + AMD64 image agree — the pair the old suffix compare wrongly rejected", "result": "passed", "evidence": "SEAM: stub docker on PATH" },
+      { "case": "ARM64 daemon + ARM64 image agree", "result": "passed", "evidence": "SEAM" },
+      { "case": "x86_64 and amd64 recognised as one architecture", "result": "passed", "evidence": "SEAM" },
+      { "case": "aarch64 and arm64 recognised as one architecture", "result": "passed", "evidence": "SEAM" },
+      { "case": "ARM64 image on an AMD64 daemon FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "same arch, different OS FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "unrecognised daemon architecture is UNKNOWN", "result": "passed", "evidence": "SEAM" },
+      { "case": "unrecognised image architecture is UNKNOWN", "result": "passed", "evidence": "SEAM" },
+      { "case": "absent pinned image FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "config.imageRef checked against the profile-pinned digest", "result": "passed", "evidence": "SEAM" },
+      { "case": "real daemon and real pinned image on this host", "result": "passed", "observed": "linux/arm64 both; recorded as metadata agreement only", "evidence": "ACTUAL docker" }
+    ],
+    "readiness": [
+      { "case": "correct ready body passes", "result": "passed", "evidence": "SEAM: crafted body over real loopback HTTP" },
+      { "case": "HTTP 200 with ready:false is not READY", "result": "passed", "evidence": "SEAM" },
+      { "case": "ready:true contradicted by a not-ok check FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "unrecognised state FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "state setup_required with ready:true FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "missing checks array FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "malformed check entry FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "non-boolean ready FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "invalid JSON FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "arbitrary text with HTTP 200 FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "501 stub FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "missing endpoint stays UNKNOWN", "result": "passed", "evidence": "SEAM" },
+      { "case": "JSON array body FAILS", "result": "passed", "evidence": "SEAM" },
+      { "case": "untrusted body is bounded and sanitized, not echoed", "result": "passed", "evidence": "SEAM" },
+      { "case": "oversized body refused by the byte bound", "result": "passed", "evidence": "SEAM" }
+    ],
+    "configuration": [
+      { "case": "bindings not an array", "result": "passed" },
+      { "case": "bindings empty", "result": "passed" },
+      { "case": "binding missing sessionId", "result": "passed" },
+      { "case": "binding entry null", "result": "passed" },
+      { "case": "port is a string", "result": "passed" },
+      { "case": "port out of range", "result": "passed" },
+      { "case": "port negative", "result": "passed" },
+      { "case": "port a float", "result": "passed" },
+      { "case": "symlinked credential file refused, matching the service rule", "result": "passed" },
+      { "case": "negative probes mutate no file, mode, token or listener", "result": "passed", "detail": "full tree snapshot of mode+sha256 before and after both doctor modes; zero changed files; port state unchanged" }
+    ],
+    "realService": [
+      { "case": "the real service starts from a prepared fixture with synthetic approval", "result": "passed", "evidence": "ACTUAL service process" },
+      { "case": "doctor --running validates the real readiness CONTENT", "result": "passed", "evidence": "ACTUAL service, HTTP, PostgreSQL" },
+      { "case": "readiness is configured capability, not a passing application check", "result": "passed", "evidence": "ACTUAL service" },
+      { "case": "unauthenticated context request refused", "result": "passed", "evidence": "ACTUAL service" },
+      { "case": "R13: context usable and its bundleHash stable across repeated reads", "result": "passed", "evidence": "ACTUAL service" },
+      { "case": "missing required capability never yields READY", "result": "passed", "evidence": "ACTUAL service, capability omitted" },
+      { "case": "missing approval is a named NOT_READY and nothing is created", "result": "passed", "evidence": "ACTUAL service + doctor" },
+      { "case": "unreachable database is a named failure with the URL redacted", "result": "passed", "evidence": "ACTUAL doctor against a closed loopback port" },
+      { "case": "busy startup port fails and the owner is left running", "result": "passed", "evidence": "ACTUAL listener" },
+      { "case": "mismatched credential refused while the issued one works", "result": "passed", "evidence": "ACTUAL service" },
+      { "case": "rewriting the token file does not rotate the running credential", "result": "passed", "evidence": "ACTUAL service" },
+      { "case": "restart issues a credential from the current file and clients retry", "result": "passed", "evidence": "ACTUAL service restart" }
+    ],
+    "notRun": [
+      { "case": "Windows / WSL2 installation and preflight", "reason": "no Windows or WSL2 host output exists; the runbook records the intended shape marked UNEXECUTED", "result": "not_run" },
+      { "case": "Linux AMD64 container execution", "reason": "only Mac ARM64 execution is proven; the AMD64 platform cases are metadata seams", "result": "not_run" },
+      { "case": "live namespaced /co-current:define on the installed Claude version", "reason": "human-executed; no evidence manufactured", "result": "not_run" },
+      { "case": "whole-repository format:check", "reason": "fails on 107 files repository-wide and is unrelated to this work; immutable trusted fixtures were not rewritten and no hash was changed to clear it", "result": "not_run" },
+      { "case": "multi-machine access", "reason": "loopback only by design; not weakened", "result": "not_run" }
+    ]
+  },
+  "evidenceClassification": {
+    "actual": "the integrated service process, loopback HTTP, PostgreSQL on cc_sr_a3_svc03, real Docker daemon and image inspection, real listeners, real prepared roots and real symlinks",
+    "seams": "a stub docker executable on PATH for platform identities, and crafted /readyz bodies served by a node:http listener — both labelled in the probe headers and in the JSON scope strings",
+    "neverClaimed": "Linux AMD64 execution, native model invocation, human approval, Windows/WSL2, multi-machine"
+  },
+  "remainingBlockers": [
+    "Only macOS ARM64 execution is proven. The AMD64 normalization is correct by construction and by seam, but no AMD64 host has run a container.",
+    "Live native slash-command invocation remains human-executed and unproven.",
+    "Whole-repository format:check still fails on 107 files; deliberately untouched.",
+    "doctor's checks are point-in-time; a port, image, database or credential can change immediately afterwards. The port probe is explicitly not a reservation.",
+    "Repository-sized capture and assembly still block the event loop, and retention/GC remains unimplemented by decision. Both are outside these owned paths."
+  ],
+  "nextAction": "Stop at this tested server-tooling checkpoint. No push and no main write; the coordinator publishes. When a Windows or WSL2 host exists, execute section 9 of RUNBOOK.md and replace the UNEXECUTED markers with real output, then re-run doctor there so the platform pair is checked against a real AMD64 daemon rather than a seam."
+}
