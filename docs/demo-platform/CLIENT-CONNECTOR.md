@@ -59,7 +59,7 @@ Hooks and setup:
 | Owner-only credential storage, symlink and mode refusal | locally checked |
 | SessionStart full delivery (new and resumed) | locally checked |
 | UserPromptSubmit refresh, per-session hash state | locally checked |
-| Blocking on required-context failure, with recovery text | locally checked |
+| Blocking on required-context failure, with recovery text | locally checked; hook exit status verified live, Claude's reaction unverified |
 | Unbound workspace non-interference | locally checked |
 | Session activity reporting (best effort) | locally checked |
 | Session state bound to origin/project/device, mismatch discarded | locally checked |
@@ -158,8 +158,20 @@ path, and validates the hook's stdout as JSON. It prints `RESULT: PASS` or `RESU
 The runtime provisioned on 2026-09-07 (see CLIENT-INTEGRATION-EVIDENCE.md) is
 already paired and installed. Server origin `http://127.0.0.1:14320`.
 
-If the server is not running, start it first (see Blocker 1 in the evidence file
-— the shipped CLI does not yet mount /pilot/v1).
+If the server is not running, start it with the supported entry point:
+
+```
+cd <repo>
+export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
+COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15453/pilot \
+COCURRENT_PILOT_ENABLED=1 \
+COCURRENT_PILOT_DATA_DIR=$HOME/cocurrent-a3-pilot-data \
+COCURRENT_PILOT_WEB_DIR=$PWD/apps/web \
+COCURRENT_PILOT_PORT=14320 \
+  node apps/server/dist/pilot-serve-cli.js
+```
+
+(If the container is stopped: `docker start cc-aditya3-pilot-pg`.)
 
 ### Terminal 1 — the backend engineer (PM, taskRole backend)
 
