@@ -1,0 +1,177 @@
+{
+  "assignment": "aditya-3 server readiness: clean-machine client onboarding and end-to-end server usability",
+  "branch": "codex/aditya-3-server-check-20260907",
+  "baselineCommit": "b9fbde491f8927f135334353295c22719073d98d",
+  "testedCommit": "b9fbde491f8927f135334353295c22719073d98d",
+  "candidateStatus": "explicitly labelled integration candidate; NOT an approved release",
+  "host": "macOS, Node 24.20.0, pnpm 10.11.0, Docker 29.5.2",
+  "nativeClients": { "claudeCode": "2.1.263", "codexCli": "0.153.0", "codexParityClaimed": false },
+  "resources": {
+    "prefix": "cc-sr-a3",
+    "database": "container cc-sr-a3-pg, postgres:17.6-alpine, 127.0.0.1:15443, --memory 512m, databases cc_sr_a3 and cc_sr_a3_b, both created new for this assignment",
+    "apiPort": 4413,
+    "portsCheckedFreeBeforeBinding": [4413, 15443],
+    "secrets": "database password and bearer tokens in mode-0600 files only; never in argv, output or this report",
+    "existingContainersTouched": "none; 8 unrelated containers were observed and left running",
+    "stillRunningAtHandoff": ["cc-sr-a3-pg"],
+    "preservedForEvidence": ".cocurrent-local/server-readiness/{run-01,run-02,run-03}"
+  },
+  "commands": [
+    { "command": "pnpm install --frozen-lockfile", "exit": 0, "durationSec": 16.5, "note": "private store .pnpm-store-a3; no shared node_modules" },
+    { "command": "pnpm build", "exit": 0, "durationSec": 2.9 },
+    { "command": "pnpm --filter @cocurrent/adapters test", "exit": 0, "durationSec": 4.7, "result": "5 files, 96 tests passed" },
+    { "command": "pnpm --filter @cocurrent/adapters typecheck", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/adapters build", "exit": 0 },
+    { "command": "node demo/prepare.mjs --root <run-01|02|03>", "exit": 0, "durationSec": 0.2 },
+    { "command": "node demo/verify-preparation.mjs <run-01>", "exit": 0 },
+    { "command": "node demo/context-connection.mjs <run-01>", "exit": 0, "durationSec": 0.17, "evidence": "real loopback HTTP + real context; synthetic approval; activation spy" },
+    { "command": "node demo/connected-mac-test.mjs <run-02> <database-url>", "exit": 0, "durationSec": 4.1, "evidence": "REAL: PostgreSQL, HTTP, Chokidar capture, private Git assembly, Docker" },
+    { "command": "node demo/connected-mac-test.mjs <run-03> <database-url>", "exit": 1, "evidence": "FINDING F2: duplicate key projects_name_key on a second run against the same database" },
+    { "command": "node demo/connected-mac-test.mjs <run-03> <database-url-b>", "exit": 0, "evidence": "passed on a fresh database; 16 docker container lifecycle events observed" },
+    { "command": "node demo/runtime-regressions.mjs <run-01>", "exit": 0, "durationSec": 0.41, "evidence": "REAL PostgreSQL + REAL feed subprocess over HTTP/SSE; runner INJECTED (seam)" },
+    { "command": "node demo/server-readiness-aditya-3/server-readiness.mjs <run-01>", "exit": 1, "result": "18 passed, 1 failed (F1)", "evidence": "real loopback HTTP + REAL stdio MCP subprocess protocol client" }
+  ],
+  "evidenceClassification": {
+    "actualHttp": "context-connection, connected-mac-test, runtime-regressions feed, server-readiness probe",
+    "actualDatabase": "connected-mac-test and runtime-regressions against cc-sr-a3-pg only",
+    "actualContainer": "connected-mac-test; 16 create/start/die/destroy events captured from docker events on image node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
+    "injectedSeams": [
+      "runtime-regressions runner is injected, not a container",
+      "context activation is a labelled spy in context-connection and in my probe",
+      "approval in every automated test is a SYNTHETIC fixture, never a lead decision"
+    ],
+    "notEvidenceOf": "native Claude invocation, human approval, Codex behaviour, multi-machine operation"
+  },
+  "cases": [
+    { "id": "C1", "case": "both sessions receive context naming their own bound task", "expected": "context_ready with own taskId", "observed": "both context_ready, revision 1", "result": "passed" },
+    { "id": "C2", "case": "both sessions deliver the SAME approved contract", "expected": "shared ac.email/ac.manual/ctr.email/req.email, equal revision", "observed": "identical mandatory contract ids and revision", "result": "passed" },
+    { "id": "C3", "case": "each session gets DIFFERENT role context", "expected": "no counterpart task/cmp ids, different bundleHash", "observed": "distinct bundles; counterpart ids absent", "result": "passed" },
+    { "id": "C4", "case": "wrong task for the bound session", "expected": "refuse", "observed": "refused", "result": "passed" },
+    { "id": "C5", "case": "unknown sessionId", "expected": "refuse", "observed": "refused DEMO_NOT_AUTHORISED", "result": "passed" },
+    { "id": "C6", "case": "missing token file", "expected": "refuse", "observed": "refused", "result": "passed" },
+    { "id": "C7", "case": "wrong bearer token", "expected": "refuse", "observed": "refused", "result": "passed" },
+    { "id": "C8", "case": "stale/mismatched specRevision", "expected": "never serve the client-claimed revision", "observed": "server-authoritative revision returned", "result": "passed" },
+    { "id": "C9", "case": "denied scope eligibility", "expected": "refuse", "observed": "refused", "result": "passed" },
+    { "id": "C10", "case": "ABSENT verification capability", "expected": "refusal, or the missing capability visible to the client", "observed": "context_ready, byte-identical renderedContext and bundleHash to the healthy case; no canStart/blocked field exists", "result": "FAILED", "finding": "F1" },
+    { "id": "C11", "case": "token rotated on disk without restart", "expected": "documented behaviour", "observed": "old clients refused; rotation requires a restart", "result": "passed", "finding": "F4" },
+    { "id": "C12", "case": "server restart on the same port, fresh client", "expected": "context served again", "observed": "context_ready after restart", "result": "passed" },
+    { "id": "C13", "case": "real stdio MCP initialize by a subprocess protocol client", "expected": "JSON-RPC result with serverInfo", "observed": "cocurrent-demo 0.2.0", "result": "passed" },
+    { "id": "C14", "case": "tools/list surface", "expected": "exactly the two documented tools", "observed": "cocurrent_demo_context, cocurrent_demo_status", "result": "passed" },
+    { "id": "C15", "case": "tools/call context over MCP", "expected": "non-error content naming the bound task", "observed": "3078 bytes, isError false, names task.api", "result": "passed" },
+    { "id": "C16", "case": "MCP output bounded", "expected": "under the 1 MiB reply cap", "observed": "3078 bytes", "result": "passed" },
+    { "id": "C17", "case": "unknown MCP tool name", "expected": "refuse, not guess", "observed": "isError result", "result": "passed" },
+    { "id": "C18", "case": "clean stdout protocol", "expected": "newline-delimited JSON-RPC only, diagnostics on stderr", "observed": "no residual stdout; 324 bytes on stderr", "result": "passed" },
+    { "id": "C19", "case": "capture -> failing container check -> restoration pass", "expected": "real failure then real pass with participant Git preserved", "observed": "check.email exit 1 then exit 0; participantHeadsRefsIndexesPreserved true", "result": "passed" },
+    { "id": "C20", "case": "save makes an older pass historical before a replacement completes", "expected": "stale displayed, old green not replayed", "observed": "staleDisplayed true, greenReplayed false", "result": "passed", "evidence": "real feed over HTTP/SSE; injected runner" },
+    { "id": "C21", "case": "status and feed agree on identity and currentness", "expected": "mapped failure ids and manual-unverified surfaced", "observed": "failedDisplayed, mappedIdsDisplayed, manualUnverified all true", "result": "passed", "evidence": "real feed subprocess; injected runner" },
+    { "id": "C22", "case": "seven-step live demonstration via launch.mjs and feed.mjs", "expected": "operator-observed run", "observed": "requires a human lead approval record that an agent must not write", "result": "not_run" },
+    { "id": "C23", "case": "live native /co-current:define in Claude Code", "expected": "human-observed slash command resolving to the bound MCP tool", "observed": "MCP transport proven; live native resolution not observed", "result": "not_run", "finding": "F5" },
+    { "id": "C24", "case": "interrupted SSE and slow/disconnected feed readers", "expected": "bounded output, no unbounded buffering", "observed": "MCP transport has explicit 4 MiB buffered-output abandonment and EPIPE handling, exercised only by the package's own unit tests; not driven end to end by me", "result": "not_run" },
+    { "id": "C25", "case": "root pnpm test / server test:integration", "expected": "n/a", "observed": "deliberately not run: fans out to Docker-dependent suites and the server integration suite DROPs SCHEMA", "result": "not_run" },
+    { "id": "C26", "case": "cross-laptop / multi-machine onboarding", "expected": "n/a", "observed": "loopback-only by design and correctly enforced; not weakened", "result": "not_run" }
+  ],
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "title": "An absent verification capability produces a byte-identical context response",
+      "where": "apps/server/src/demo-runtime.ts (verificationSetupComplete reaches eligibility facts at ~line 1196 and stops there)",
+      "expected": "The client can tell that live verification cannot run. INTERFACES.md states the context response carries blocked/canStart.",
+      "observed": "With verificationSetupComplete=false the response is kind=context_ready with renderedContext and bundleHash byte-identical to the healthy case. No canStart or blocked field exists on the result at all.",
+      "impact": "A native session is told to start coding while live verification is unavailable. This contradicts the product invariant that stale, missing and untested states remain visible, and it is the finding most likely to hurt a real team.",
+      "minimalRepro": "Build two runtimes differing only in getContextEligibility().verificationSetupComplete, fetch context through the real client, and compare renderedContext and bundleHash. They are equal. Automated as case C10 in demo/server-readiness-aditya-3/server-readiness.mjs.",
+      "ownedByMe": false,
+      "requestedChange": "Surface the capability state on the context result, either as a refusal or as an explicit canStart/blocked field that the MCP context tool renders. This is a server and shared-contract change, so it is raised as a request with the reproducer rather than patched here."
+    },
+    {
+      "id": "F2",
+      "severity": "medium",
+      "title": "The connected acceptance test is single-shot per database",
+      "where": "demo/connected-mac-test.mjs (READ ONLY for this assignment)",
+      "expected": "An operator can re-run the acceptance check to confirm a server after a change.",
+      "observed": "projectId is randomised per run but the project NAME is the fixed string 'synthetic connected integration test'; projects has a unique index on lower(name), so the second run fails with 23505 duplicate key projects_name_key.",
+      "impact": "Repeated verification requires a brand-new database each time. I had to create a second database to continue.",
+      "minimalRepro": "Run demo/connected-mac-test.mjs twice against the same database-url. First exits 0, second exits 1 with 23505.",
+      "ownedByMe": false,
+      "requestedChange": "Derive the project name from the already-random projectId, e.g. `synthetic connected integration test ${projectId}`. One line."
+    },
+    {
+      "id": "F3",
+      "severity": "medium",
+      "title": "The runtime port is hardcoded with no operator control",
+      "where": "demo/prepare.mjs writes port 4317 and accepts only --root",
+      "expected": "An operator can choose a port, or preparation detects a collision.",
+      "observed": "Every prepared runtime claims 4317. Nothing checks whether it is free. To use my reserved 4413 I had to hand-edit the generated config.json.",
+      "impact": "Two runtimes on one host collide; the collision surfaces only at launch. This machine already runs several demonstrations.",
+      "ownedByMe": false,
+      "requestedChange": "Accept --port, and refuse at preparation time if the port is already listening."
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "title": "Token rotation silently requires a server restart",
+      "where": "apps/server demo-server token issuance",
+      "expected": "Documented rotation behaviour.",
+      "observed": "Rewriting the token file while the server runs causes clients that read the new file to be refused. The server keeps the token issued at startup.",
+      "impact": "An operator rotating a leaked token appears to break every session with no explanation.",
+      "ownedByMe": false,
+      "requestedChange": "Either re-read the token file per request, or document that rotation requires a restart and say so in the refusal message."
+    },
+    {
+      "id": "F5",
+      "severity": "high-for-onboarding",
+      "title": "The documented slash commands are unverified in a live native session",
+      "where": "demo/prepare-native.mjs writes co-current/skills/{define,status}/SKILL.md; demo/README.md instructs /co-current:define",
+      "expected": "The operator types /co-current:define and the bound MCP tool is called.",
+      "observed": "The plugin ships SKILLS with disable-model-invocation:true, not a commands/ directory. I proved the MCP transport end to end with a real subprocess protocol client, but a live native session resolving that slash command was NOT observed. Claude Code 2.1.263 is installed.",
+      "impact": "The single most operator-visible step in the product is unproven. MCP success and a version string are not evidence for it.",
+      "ownedByMe": false,
+      "requestedChange": "Human-observed smoke run; exact bounded prompt supplied in REPORT.md."
+    },
+    {
+      "id": "F6",
+      "severity": "low",
+      "title": "Documentation and code disagree in two places",
+      "where": "INTERFACES.md vs the actual context result; packages/adapters/AGENTS.md vs this dispatch",
+      "observed": "INTERFACES.md says the context response carries blocked/canStart; it does not (see F1). packages/adapters/AGENTS.md records Satyam as owner while this dispatch grants me that path; I followed the dispatch and made no adapter source change.",
+      "ownedByMe": false,
+      "requestedChange": "Reconcile both; current executable code was followed."
+    },
+    {
+      "id": "F7",
+      "severity": "high-for-onboarding",
+      "title": "There is no doctor or preflight check",
+      "where": "whole onboarding path",
+      "observed": "Docker availability, the pinned image digest, the database, port availability and the private files are each discovered only by a failure partway through the sequence.",
+      "impact": "A clean machine cannot tell whether it is ready before committing to the run.",
+      "requestedChange": "A single `doctor` command asserting Node/pnpm versions, Docker plus image digest, database reachability and migration state, port availability and file modes."
+    }
+  ],
+  "fixesApplied": [],
+  "startupRecoveryVerdict": {
+    "verdict": "Component-ready under an operator who already knows the system; NOT ready for unattended or clean-machine onboarding.",
+    "worksToday": [
+      "Deterministic preparation that refuses to clobber an existing root",
+      "A real and strict human approval gate that correctly blocked an agent",
+      "Loopback-only binding with a private bearer token, enforced in two independent places",
+      "Real capture to real container check to restoration pass, with participant Git state preserved",
+      "Restart on the same port serves a fresh client again",
+      "Clean stdio MCP protocol with bounded output"
+    ],
+    "blocksAdoption": [
+      "F1 silent green when verification capability is absent",
+      "F7 no preflight; failures surface late",
+      "F3 hardcoded port",
+      "F2 acceptance test cannot be re-run on the same database",
+      "F5 the operator-facing slash command is unverified live"
+    ]
+  },
+  "repositoryScaleLimits": [
+    "The fixture is a fixed two-session, two-task project (proj.pilot / session.api / session.ui) wired through preparation. There is no path from a real repository, real tasks or real people to a prepared runtime.",
+    "Capture is baseline-relative to a single epoch commit B created by preparation; adopting an existing repository needs an epoch transition story that does not exist in this path.",
+    "Loopback only: one machine, one operator. A team on two laptops cannot join a project today, and the restriction must not be weakened to fake it.",
+    "One database per acceptance run (F2) and one hardcoded port (F3) make repeated or parallel verification manual.",
+    "Blob and private assembly storage grow per attempt with no retention or garbage collection observed."
+  ],
+  "nextIntegrationAction": "Fix F1 first: make the absence of verification capability visible on the context result, and add a regression asserting that the response DIFFERS between verificationSetupComplete true and false. Case C10 in demo/server-readiness-aditya-3/server-readiness.mjs already fails today and will pass when it is fixed. Then F2 (one line) and F3 (--port plus a collision refusal) to make repeated operator verification possible, then a doctor command for F7. Only after those does a human-observed native smoke run for F5 become worth scheduling."
+}

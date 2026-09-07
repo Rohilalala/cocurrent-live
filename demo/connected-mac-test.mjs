@@ -1,7 +1,7 @@
 // Local integration TEST. Approval is a synthetic fixture reference, not a lead decision.
 // Real PostgreSQL, HTTP, file watchers, snapshot bytes, Git assembly and Docker execution.
 import assert from 'node:assert/strict';
-import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {resolve,join} from 'node:path';
 import {randomUUID,createHash} from 'node:crypto';
@@ -43,10 +43,14 @@ async function activate({sessionId,taskId}){
 }
 const digest=b=>createHash('sha256').update(b).digest('hex');
 async function preserved(){const out={};for(const b of bindings){const git=a=>execFileSync('git',['-C',b.worktree,...a],{encoding:'utf8'}).trim();const index=git(['rev-parse','--path-format=absolute','--git-path','index']);out[b.sessionId]={head:git(['rev-parse','HEAD']),refs:git(['show-ref']),index:digest(await readFile(index))};}return out;}
-async function waitStatus(client,predicate){const until=Date.now()+25000;let last;while(Date.now()<until){const r=await client.status();if(r.kind!=='status')throw Error(JSON.stringify(r));last=r.status;if(predicate(last))return last;if(errors.length)throw Error(JSON.stringify(errors));await new Promise(r=>setTimeout(r,80));}throw Error('Status deadline: '+JSON.stringify({state:last?.state,checks:last?.checks,result:last?.result,projection:last?.projection?.nonCurrentReasons}));}
+async function waitStatus(client,predicate){const until=Date.now()+25000;let last;while(Date.now()<until){const r=await client.status();if(r.kind!=='status')throw Error(JSON.stringify(r));last=r.status;if(predicate(last))return last;if(errors.length)throw Error(JSON.stringify(errors));await new Promise(settle=>setTimeout(settle,80));}throw Error('Status deadline: '+JSON.stringify({state:last?.state,checks:last?.checks,result:last?.result,projection:last?.projection?.nonCurrentReasons}));}
 try{
  await migrate(pool);
- await pool.query('INSERT INTO projects(id,name,lead_member_id,active_spec_revision,epoch_id) VALUES ($1,$2,$3,1,$4)',[projectId,'Synthetic connected integration test','SYNTHETIC-TEST-NOT-HUMAN-APPROVAL',config.epochId]);
+ // The project NAME must be as unique as the id. `projects` has a unique index on lower(name),
+// so a fixed name made this test single-shot per database: a second run failed with 23505
+// duplicate key projects_name_key. Deriving the name from the already-random projectId keeps the
+// unique index intact and preserves earlier runs' evidence, rather than truncating or resetting.
+ await pool.query('INSERT INTO projects(id,name,lead_member_id,active_spec_revision,epoch_id) VALUES ($1,$2,$3,1,$4)',[projectId,`Synthetic connected integration test ${projectId}`,'SYNTHETIC-TEST-NOT-HUMAN-APPROVAL',config.epochId]);
  runtime=createDemoRuntime({pool,projectId,epochId:config.epochId,baseCommit:config.baseCommit,specRevision:1,intentRevision:1,bindings,scopes,
   approved:{graph,approvedRef,profile,checkProfileDigest:config.checkProfileDigest,runnerImageDigest:profile.runnerImageDigest,imageIdentityKind:'registry-manifest',policyVersion:'0.2.0'},
   resolveDemoContext,getContextEligibility:()=>({expectedSpecRevision:1,expectedIntentRevision:1,currentIntentRevision:1,satisfiedPrerequisiteTaskIds:[],ambiguousTaskIds:[],scopeEligibility:'granted',scopeConflicts:[],verificationSetupComplete:true}),onContextReady:activate,

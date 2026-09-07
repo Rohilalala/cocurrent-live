@@ -1,0 +1,98 @@
+{
+  "assignment": "aditya-3 follow-up: verification visibility and practical preflight/onboarding",
+  "branch": "codex/aditya-3-server-check-20260907",
+  "startedFrom": "8499cdc32e4a8e9381146eeb1142adb0306d447c",
+  "testedCommits": {
+    "adapters": "46c5134ee3bf0d81a1165f2e726b6984ee25aaaa",
+    "demoTooling": "2ac2eb5258cf8686b9753d3fe3084be982074b1d"
+  },
+  "supersedes": "nothing; REPORT-01 and its commits are preserved unchanged. F1's diagnosis is corrected additively here.",
+  "candidateStatus": "explicitly labelled integration candidate; whole-server readiness and multi-machine access remain unaccepted until the integrated service is tested",
+  "environment": { "node": "24.20.0", "pnpm": "10.11.0", "docker": "29.5.2", "host": "macOS arm64", "claudeCode": "2.1.263", "codexCli": "0.153.0" },
+  "resources": {
+    "prefix": "cc-sr-a3",
+    "databaseContainer": "cc-sr-a3-pg (postgres:17.6-alpine, 127.0.0.1:15443, --memory 512m)",
+    "databases": ["cc_sr_a3", "cc_sr_a3_b", "cc_sr_a3_c — all created new for this assignment"],
+    "ports": [4413, 4414, 4415, "4499 transient probe"],
+    "existingContainersTouched": "none",
+    "secrets": "mode-0600 files only; never in argv, output or reports"
+  },
+  "f1Correction": {
+    "priorClaim": "REPORT-01 F1 stated the server hid the missing verification capability and that no canStart/blocked existed.",
+    "corrected": "The server is correct. Reproduced independently before changing anything.",
+    "rawLayer": { "ready": { "canStart": true, "blocked": false, "verificationState": "ready" }, "setup_required": { "canStart": true, "blocked": false, "verificationState": "setup_required" } },
+    "clientLayer": { "ready": "extra.verificationState=ready", "setup_required": "extra.verificationState=setup_required" },
+    "identity": { "bundleHashEqual": true, "renderedContextEqual": true, "why": "readiness is runtime state, not approved context content; R13 and CanStartInputs allow context before a check profile exists" },
+    "actualDefect": "packages/adapters renderContext listed extra's field NAMES and never printed verificationState's value, so the native MCP text was byte-identical in both states.",
+    "priorProbeError": "C10 inspected a decoded `blocked` property that is not part of the public result, and demanded a refusal that R13 permits. Corrected to test the raw, client and native layers.",
+    "notDone": "canStart was not forced false and no context hash was changed."
+  },
+  "implemented": [
+    { "id": "1", "item": "native visibility of verificationState", "where": "packages/adapters/src/demo-mcp-server.ts", "detail": "ready and setup_required render explained lines; setup_required warns context is available but live verification is NOT configured and that nothing present is a current pass; ready states capability configured and explicitly denies any passing check; missing/null/non-string/object/unrecognised all render UNKNOWN with no default-ready path; an unrecognised value is never echoed; all other extra fields stay names-only; context identity, authorization, bounded output and sanitization untouched" },
+    { "id": "2", "item": "three no-array-sort findings", "where": "packages/adapters/proof/cap-01/fixture-mcp-server.test.mjs", "detail": "sort -> toSorted, assertions and ordering preserved; proof was not excluded from lint" },
+    { "id": "3", "item": "connected test re-runnable", "where": "demo/connected-mac-test.mjs", "detail": "project name derived from the random projectId; unique index, prior evidence and source-preservation checks intact; no truncate/drop/reset" },
+    { "id": "4", "item": "--port on preparation", "where": "demo/prepare.mjs", "detail": "--root retained, 4317 default retained, integer 1024-65535 validated, literal loopback kept, occupancy probed BEFORE writing artifacts, documented as a probe and not a reservation" },
+    { "id": "5", "item": "read-only doctor", "where": "demo/doctor.mjs (new)", "detail": "human-readable and --json, truthful exit status; startup and --running modes" },
+    { "id": "6", "item": "token rotation diagnosis", "where": "packages/adapters/src/demo-client.ts", "detail": "401/403 explains the credential is issued once at startup, that rewriting the file does not rotate it, and names restart-then-retry; no hot re-read, no rotation claim, token value never in the message" },
+    { "id": "7", "item": "F5 correction", "where": "this report", "detail": "documentation only; no migration to commands/" }
+  ],
+  "cases": [
+    { "id": "V1", "case": "raw HTTP layer reports canStart/blocked/verificationState", "expected": "canStart true, blocked false, state changes ready -> setup_required", "observed": "exactly that", "result": "passed", "evidence": "actual loopback HTTP" },
+    { "id": "V2", "case": "client layer preserves extra.verificationState", "expected": "ready -> setup_required", "observed": "preserved", "result": "passed", "evidence": "actual loopback HTTP + real client" },
+    { "id": "V3", "case": "approved-context identity is unchanged between states", "expected": "equal renderedContext and bundleHash", "observed": "both equal", "result": "passed", "evidence": "actual loopback HTTP" },
+    { "id": "V4", "case": "native MCP text DIFFERS between states while bundleHash stays equal", "expected": "same hash, different text", "observed": "same hash, different text", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "V5", "case": "setup_required warns and denies a current pass", "expected": "NOT configured + not a current pass", "observed": "both present", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "V6", "case": "ready means capability, not passing checks", "expected": "explicit disclaimer", "observed": "present", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "V7", "case": "missing / null / non-string / object / unrecognised state", "expected": "UNKNOWN, never READY", "observed": "UNKNOWN in all five", "result": "passed", "evidence": "REAL stdio subprocess, adapters suite" },
+    { "id": "V8", "case": "an injection-shaped unrecognised value is not echoed", "expected": "value absent from output", "observed": "absent", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "V9", "case": "other extra fields stay names-only", "expected": "name listed, value absent", "observed": "leaseId name present, its value absent", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "V10", "case": "token never appears in rendered output", "expected": "absent", "observed": "absent", "result": "passed", "evidence": "REAL stdio subprocess" },
+    { "id": "L1", "case": "CAP-01 proof no-array-sort findings", "expected": "0 findings, assertions unchanged", "observed": "3 -> 0", "result": "passed" },
+    { "id": "L2", "case": "root lint repaired baseline", "expected": "establish a number", "observed": "oxlint --deny-warnings apps packages exits 0 with 0 findings", "result": "passed" },
+    { "id": "L3", "case": "touched-path lint", "expected": "no new findings in owned paths", "observed": "8 remain, all pre-existing and all in demo/runtime-regressions.mjs (6) and demo/launch.mjs (2), neither of which is an owned path; owned paths are clean", "result": "passed" },
+    { "id": "R1", "case": "connected test, two sequential runs, one dedicated database", "expected": "both exit 0, two distinct projects", "observed": "exit 0 and exit 0; 2 projects, 2 distinct names", "result": "passed", "evidence": "actual PostgreSQL + Docker" },
+    { "id": "R2", "case": "connected test, third run, same database", "expected": "exit 0, three distinct projects", "observed": "exit 0; 3 projects, 3 distinct names", "result": "passed", "evidence": "actual PostgreSQL + Docker" },
+    { "id": "P1", "case": "preparation default port retained", "expected": "4317", "observed": "4317, host 127.0.0.1", "result": "passed" },
+    { "id": "P2", "case": "explicit --port", "expected": "recorded in config", "observed": "4413/4414/4415 recorded", "result": "passed" },
+    { "id": "P3", "case": "invalid ports 80, 0, 99999", "expected": "range error, no artifacts", "observed": "range error each; no directory created", "result": "passed" },
+    { "id": "P4", "case": "non-integer port abc", "expected": "integer error, no artifacts", "observed": "integer error; no directory created", "result": "passed" },
+    { "id": "P5", "case": "busy port", "expected": "refuse before writing artifacts, do not disturb the owner", "observed": "refused with a clear message; no directory created; owner untouched", "result": "passed", "evidence": "actual listener on 127.0.0.1:4499" },
+    { "id": "P6", "case": "preparation into an existing directory", "expected": "refuse without overwriting", "observed": "EEXIST", "result": "passed" },
+    { "id": "P7", "case": "unexpected argument", "expected": "usage error", "observed": "usage error naming the argument", "result": "passed" },
+    { "id": "P8", "case": "prepare still passes its own digest checks after edits", "expected": "unchanged fixtureDigest", "observed": "d97dc1f5124c7461... unchanged", "result": "passed" },
+    { "id": "D1", "case": "doctor negative control: no database-url, no approval", "expected": "NOT_READY naming both, exit 1", "observed": "14 passed / 2 failed, exit 1", "result": "passed" },
+    { "id": "D2", "case": "doctor positive control: reachable DB, complete migrations", "expected": "db checks pass; approval still the only failure", "observed": "17 passed / 1 failed; migrations complete and consistent, 4 applied; exit 1", "result": "passed", "evidence": "actual PostgreSQL, read-only ledger" },
+    { "id": "D3", "case": "doctor never mutates", "expected": "no table creation, no approval, no mode change", "observed": "ledger presence read via to_regclass; migration history read-only; nothing written", "result": "passed" },
+    { "id": "D4", "case": "doctor --running against a live server", "expected": "port in use passes; authenticated guard probed", "observed": "port in use PASS; unauthenticated context request refused 401 PASS", "result": "passed", "evidence": "actual loopback HTTP" },
+    { "id": "D5", "case": "doctor --running where /readyz is absent", "expected": "reported limit, never a pass", "observed": "UNKNOWN with an explicit LIMIT message; verdict READY_WITH_UNKNOWNS is not claimed as ready", "result": "passed" },
+    { "id": "D6", "case": "doctor startup mode with the port held", "expected": "refuse and leave the owner running", "observed": "FAIL port.state with a clear remedy; owner process untouched", "result": "passed" },
+    { "id": "D7", "case": "doctor reports Docker image platform and digest", "expected": "resolved platform compared to host arch", "observed": "linux/arm64 resolved, matches host arm64", "result": "passed", "evidence": "docker image inspect, no pull" },
+    { "id": "A1", "case": "adapters build / typecheck / test", "expected": "green", "observed": "build 0, typecheck 0, 6 files / 107 tests passed (96 before, 11 added)", "result": "passed" },
+    { "id": "A2", "case": "readiness probe after correction", "expected": "all cases pass with C10 corrected", "observed": "24 passed / 0 failed", "result": "passed" },
+    { "id": "A3", "case": "context-connection and runtime-regressions re-run after edits", "expected": "still green", "observed": "context-connection exit 0; runtime-regressions allPassed true", "result": "passed", "evidence": "actual PostgreSQL + real feed subprocess over HTTP/SSE; runner INJECTED" },
+    { "id": "N1", "case": "live native /co-current:define on Claude Code 2.1.263", "expected": "human-observed", "observed": "not observed", "result": "not_run" },
+    { "id": "N2", "case": "doctor against Aditya 1's integrated service and its /readyz", "expected": "probe a real readiness endpoint", "observed": "that service is not in this worktree; the probe tolerates its absence and reports the limit", "result": "not_run" },
+    { "id": "N3", "case": "seven-step live demonstration", "expected": "operator-observed", "observed": "still requires a human lead approval record", "result": "not_run" },
+    { "id": "N4", "case": "multi-machine access", "expected": "n/a", "observed": "loopback only by design; not weakened", "result": "not_run" }
+  ],
+  "f5Correction": {
+    "priorClaim": "REPORT-01 F5 implied that shipping skills/ rather than commands/ was evidence /co-current:define is broken.",
+    "corrected": "Plugin skills support namespaced slash commands, so skills/ is not evidence of breakage. Reference: https://code.claude.com/docs/en/skills",
+    "action": "No migration to commands/ was made. The finding is narrowed to exactly what is unproven: invocation on Claude Code 2.1.263 specifically. Earlier working versions do not prove this one.",
+    "status": "pending human observation"
+  },
+  "residualFindings": [
+    { "id": "F3-residual", "detail": "A preflight port probe is not a reservation. The launcher must still handle EADDRINUSE and must not terminate the owner; that behaviour belongs to the launcher's owner and was not changed here." },
+    { "id": "F4-residual", "detail": "Token rotation still requires a server restart. That is now documented and diagnosed at the client, deliberately without hot re-reading the secret." },
+    { "id": "F7-residual", "detail": "doctor closes the preflight gap for a prepared root, but nothing yet checks a machine BEFORE preparation, and doctor cannot verify the integrated service until it exists here." },
+    { "id": "LINT-residual", "detail": "8 pre-existing lint findings remain in demo/runtime-regressions.mjs (6) and demo/launch.mjs (2). Neither is an owned path; launch.mjs is explicitly excluded." }
+  ],
+  "limitations": [
+    "Every automated approval remains an explicitly SYNTHETIC test fixture and never a human project approval.",
+    "The runner in runtime-regressions is injected, not a container; the activation hook is a labelled spy.",
+    "Real-event and container evidence is macOS arm64 only.",
+    "doctor's checks are point-in-time; a port, image or database can change immediately afterwards.",
+    "Whole-server readiness and multi-machine access remain unaccepted until the integrated service is tested."
+  ],
+  "nextIntegrationAction": "Hand demo/doctor.mjs to Aditya 1 and run it in --running mode against the integrated service once that service exists here, so its /readyz stops being an UNKNOWN limit; a 501 stub must keep failing. Then schedule the human native smoke run for F5 on Claude Code 2.1.263 exactly as scripted in REPORT-02.md."
+}

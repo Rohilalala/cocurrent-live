@@ -3,13 +3,67 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
+import { createServer } from 'node:net';
 import { canonicalJson, graphContentHash, checkProfileDigest } from '../packages/contracts/dist/index.js';
 import { validateProposal, selectContext } from '../packages/context/dist/index.js';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
-if (args.length !== 2 || args[0] !== '--root') throw new Error('Usage: node demo/prepare.mjs --root <new-runtime-directory>');
-const root = resolve(args[1]);
+
+/**
+ * `--root <dir>` is required and unchanged. `--port <n>` is optional and defaults to the historical
+ * 4317, so existing operators and scripts keep working.
+ *
+ * The port is validated and probed BEFORE any runtime artifact is written, because a collision
+ * discovered at launch has already created a prepared directory that preparation then refuses to
+ * reuse.
+ *
+ * A preflight probe is NOT a reservation. Between this check and the launcher's bind, another
+ * process can take the port. The launcher must still handle EADDRINUSE and must never terminate
+ * whoever owns it; that behaviour belongs to the launcher's owner, not here.
+ */
+const DEFAULT_PORT = 4317;
+function parseArgs(commandLine) {
+  let rootArg;
+  let portArg;
+  for (let i = 0; i < commandLine.length; i += 1) {
+    if (commandLine[i] === '--root') { rootArg = commandLine[i + 1]; i += 1; continue; }
+    if (commandLine[i] === '--port') { portArg = commandLine[i + 1]; i += 1; continue; }
+    throw new Error(`Usage: node demo/prepare.mjs --root <new-runtime-directory> [--port <1024-65535>] (unexpected argument: ${commandLine[i]})`);
+  }
+  if (typeof rootArg !== 'string' || rootArg === '') {
+    throw new Error('Usage: node demo/prepare.mjs --root <new-runtime-directory> [--port <1024-65535>]');
+  }
+  let port = DEFAULT_PORT;
+  if (portArg !== undefined) {
+    if (!/^[0-9]+$/.test(portArg)) throw new Error(`--port must be an integer, received: ${portArg}`);
+    port = Number(portArg);
+    // Below 1024 needs privilege the demo must never ask for; 0 would defeat a recorded config.
+    if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) {
+      throw new Error(`--port must be an integer between 1024 and 65535, received: ${portArg}`);
+    }
+  }
+  return { root: resolve(rootArg), port };
+}
+const { root, port } = parseArgs(args);
+
+/** Literal loopback only, matching the launcher and the server's own hard-coded host. */
+const HOST = '127.0.0.1';
+
+/** Probe occupancy on the literal loopback address, before writing anything. */
+async function portIsBusy(candidate) {
+  const probe = createServer();
+  return await new Promise((resolveBusy) => {
+    probe.once('error', (error) => {
+      probe.close();
+      resolveBusy(error.code === 'EADDRINUSE' || error.code === 'EACCES');
+    });
+    probe.listen(candidate, HOST, () => probe.close(() => resolveBusy(false)));
+  });
+}
+if (await portIsBusy(port)) {
+  throw new Error(`Port ${HOST}:${port} is already in use. Choose another with --port; preparation will not bind over another process.`);
+}
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
 const put = (path, value) => writeFile(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
@@ -57,9 +111,9 @@ await mkdir(join(baselineRepository, 'src'), { recursive: true });
 for (const name of ['producer.ts', 'consumer.ts']) {
   await copyFile(join(repo, 'packages/analysis/fixtures/trusted-check/candidates/compatible/src', name), join(baselineRepository, 'src', name));
 }
-await put(join(baselineRepository, 'package.json'), { name: 'cocurrent-email-demo', private: true, type: 'module', scripts: { test: 'node -e "console.log(\"Participant test only; not trusted verification\")"' } });
+await put(join(baselineRepository, 'package.json'), { name: 'cocurrent-email-demo', private: true, type: 'module', scripts: { test: 'node -e "console.log(\u0022Participant test only; not trusted verification\u0022)"' } });
 await writeFile(join(baselineRepository, '.gitignore'), '.cocurrent-local/\n');
-const git = args => execFileSync('git', args, { cwd: baselineRepository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = runArgs => execFileSync('git', runArgs, { cwd: baselineRepository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 git(['init', '--initial-branch=main']);
 git(['add', 'src', 'package.json', '.gitignore']);
 git(['-c', 'user.name=Cocurrent Demo Coordinator', '-c', 'user.email=demo@localhost', 'commit', '-m', 'Prepare email integration baseline']);
@@ -83,9 +137,9 @@ const config = {
   baselineRepository, baseCommit, bindings, trustedRoot, privateRoot: join(root, 'private'),
   graphFile: join(root, 'spec/graph.json'), sourceManifestFile: join(root, 'spec/source-manifest.json'),
   profileFile: join(root, 'spec/check-profile.json'), graphHash, checkProfileDigest: profileHash,
-  imageRef: `node@${profile.runnerImageDigest}`, tokenFile, host: '127.0.0.1', port: 4317,
+  imageRef: `node@${profile.runnerImageDigest}`, tokenFile, host: HOST, port,
   approvalFile: join(root, 'approval.json'), approvalState: 'pending-human-approval',
 };
 await put(join(root, 'config.json'), config);
 await put(join(root, 'preparation.json'), { preparedAt: new Date().toISOString(), integrationCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), graphHash, checkProfileDigest: profileHash, fixtureDigest, validation });
-console.log(JSON.stringify({ root, baseCommit, graphHash, checkProfileDigest: profileHash, fixtureDigest, approvalState: config.approvalState, configFile: join(root, 'config.json') }, null, 2));
+console.log(JSON.stringify({ root, host: HOST, port, baseCommit, graphHash, checkProfileDigest: profileHash, fixtureDigest, approvalState: config.approvalState, configFile: join(root, 'config.json') }, null, 2));
