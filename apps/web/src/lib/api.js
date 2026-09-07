@@ -18,7 +18,7 @@ const BASE = "/pilot/v1";
 /** An error the server actually returned, in its own vocabulary. */
 export class ApiError extends Error {
   /**
-   * @param {import("@cocurrent/contracts").PilotErrorCode|"NETWORK"} code
+   * @param {import("@cocurrent/contracts").PilotErrorCode|"NETWORK"|"NOT_DEPLOYED"} code
    * @param {string} message
    * @param {{requestId?:string, details?:readonly string[], status?:number}} [extra]
    */
@@ -54,6 +54,20 @@ async function unwrap(res) {
       details: payload.error.details,
       status: res.status,
     });
+  }
+  // A 404 that is not a pilot envelope is Fastify's own "route not found": the
+  // endpoint is not mounted on this build. That is a different fact from the
+  // contract's NOT_FOUND, which means "no such resource visible to you", and
+  // conflating the two would tell a user they lack access when the feature
+  // simply has not shipped yet.
+  if (res.status === 404 && payload && typeof payload === "object" && "statusCode" in payload) {
+    throw new ApiError(
+      "NOT_DEPLOYED",
+      "This part of the API is not available on the running server.",
+      {
+        status: 404,
+      },
+    );
   }
   throw new ApiError(
     "NETWORK",
