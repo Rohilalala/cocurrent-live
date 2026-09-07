@@ -632,8 +632,20 @@ Each route accepts **exactly one** credential kind, named in the matrix below.
 
 A device credential fixes the user and the project. It cannot name another
 project, act as another user, create a membership, or reach any administration
-route. Membership, task role and revocation are re-resolved from the database
-on **every** authenticated request; there is no cached identity anywhere.
+route. Membership, task role, **authority** and revocation are re-resolved from
+the database on **every** authenticated request; there is no cached identity
+anywhere, so a PM demoted to member loses the publishing rows below on their
+device's very next call.
+
+A device on an `either` route may act only within its **paired project**: a
+`:projectId` in the path that is not the device's own project answers
+`NOT_FOUND`, exactly as a non-member browser caller would.
+
+**Browser-only, without exception:** every administration route (§5), pairing
+preview and approval (§4.1), device revocation, and proposal review and
+publication (§15). Those are human acts in a signed-in browser and a device
+credential is refused on all of them. Browser mutations keep the §3.1 `Origin`
+check whether or not the route also accepts a device credential.
 
 ### 12.2 Operation and authorisation matrix
 
@@ -643,16 +655,16 @@ on **every** authenticated request; there is no cached identity anywhere.
 | 2 | Current context for the device | `GET /pilot/v1/context/current?knownBundleHash=` | device | any member | own project | 401, 422 |
 | 3 | Inspect a member's context | `GET /pilot/v1/projects/:projectId/context-preview?memberId=` | browser | self, or PM in project, or Admin | path project | 401, 403, 404, 422 |
 | 4 | Authorized graph read (explanation) | `GET /pilot/v1/projects/:projectId/knowledge` | either | any member | path project; a device may read only its own | 401, 404 |
-| 5 | Full graph read (authoring a replacement) | `GET /pilot/v1/projects/:projectId/knowledge/full` | browser | PM or Admin | path project | 401, 403, 404 |
-| 6 | Validate a knowledge document | `POST /pilot/v1/projects/:projectId/knowledge/validate` | browser | PM or Admin | path project | 400, 401, 403, 404 |
-| 7 | Import (replace) knowledge | `POST /pilot/v1/projects/:projectId/knowledge/import` | browser | PM or Admin | path project | 400, 401, 403, 404, 409 |
+| 5 | Full graph read (authoring a replacement) | `GET /pilot/v1/projects/:projectId/knowledge/full` | either | PM or Admin | path project; a device only its own | 401, 403, 404 |
+| 6 | Validate a knowledge document | `POST /pilot/v1/projects/:projectId/knowledge/validate` | either | PM or Admin | path project; a device only its own | 400, 401, 403, 404 |
+| 7 | Import (replace) knowledge | `POST /pilot/v1/projects/:projectId/knowledge/import` | either | PM or Admin | path project; a device only its own | 400, 401, 403, 404, 409 |
 | 8 | List files | `GET /pilot/v1/projects/:projectId/files` | either | any member | path project | 401, 404 |
 | 9 | File metadata | `GET /pilot/v1/projects/:projectId/files/:fileId` | either | visible to caller | path project | 401, 404 |
 | 10 | Download file bytes | `GET /pilot/v1/projects/:projectId/files/:fileId/download` | either | visible to caller | path project | 401, 404 |
-| 11 | Upload raw bytes | `POST /pilot/v1/projects/:projectId/files` | browser | any member | path project | 400, 401, 403, 404, 413, 415 |
-| 12 | Share a file | `POST /pilot/v1/projects/:projectId/files/:fileId/share` | browser | PM or Admin **and** the file must already be visible to them | path project | 400, 401, 403, 404 |
+| 11 | Upload raw bytes | `POST /pilot/v1/projects/:projectId/files` | either | any member | path project; a device only its own | 400, 401, 403, 404, 413, 415 |
+| 12 | Share a file | `POST /pilot/v1/projects/:projectId/files/:fileId/share` | either | PM or Admin **and** the file must already be visible to them | path project; a device only its own | 400, 401, 403, 404 |
 | 13 | List notes | `GET /pilot/v1/projects/:projectId/notes` | either | any member, audience-filtered | path project | 401, 404 |
-| 14 | Publish a note | `POST /pilot/v1/projects/:projectId/notes` | browser | PM or Admin | path project | 400, 401, 403, 404 |
+| 14 | Publish a note | `POST /pilot/v1/projects/:projectId/notes` | either | PM or Admin | path project; a device only its own | 400, 401, 403, 404 |
 | 15 | Submit a proposal | `POST /pilot/v1/projects/:projectId/proposals` | either | any member | path project; a device may propose only in its own | 400, 401, 403, 404 |
 | 16 | List proposals | `GET /pilot/v1/projects/:projectId/proposals` | either | author sees own; PM/Admin see all | path project | 401, 404 |
 | 17 | Read a proposal | `GET /pilot/v1/projects/:projectId/proposals/:proposalId` | either | author or PM/Admin | path project | 401, 404 |
@@ -774,12 +786,14 @@ all. This management read is explicit and grants nothing outside its project.
 ### 15.1 States
 
 ```
-          submit                review(accept)              publish
-  (none) --------> pending -----------------------> accepted --------> published
-                      |                                                (terminal)
-                      | review(reject) + required reason
-                      v
-                   rejected  (terminal)
+          submit              review(accept)               publish
+  (none) --------> pending ---------------------> accepted ----------> published
+                      |                            ^  |               (terminal)
+                      |          refreshed review  |  | review(reject)
+                      |          (accept again)    +--+ + required reason
+                      | review(reject)                |
+                      v                               v
+                   rejected  (terminal)  <------------+
 ```
 
 * Any **current member** may submit, from a browser session or a device
@@ -827,6 +841,29 @@ three bodies; an unknown property is `INVALID_INPUT`.
   is `CONFLICT` with a detail saying a refreshed review is required. Intervening
   knowledge is never silently overwritten.
 
+### 15.3a Refreshed review
+
+When project state advances after a proposal was accepted, publication is
+blocked until a human looks again. Recovery is an explicit act, never automatic:
+
+* `POST .../proposals/:id/review` is accepted on a proposal that is already
+  `accepted`, by a browser-authenticated PM or Admin, with the current
+  `reviewedAgainstContextRevision`. `decision: "accept"` keeps the state
+  `accepted` and records the **new** reviewed-against revisions; publication is
+  then unblocked. `decision: "reject"` moves it to `rejected` with its required
+  reason.
+* **Publication never refreshes a review itself.** It only checks. A stale
+  accepted proposal is `CONFLICT` until a human re-reviews it, and that is the
+  whole point of the check.
+* `published` and `rejected` stay terminal. A review on either is `CONFLICT`.
+
+Every review — first or refreshed — is appended to `PilotProposal.reviews` as a
+`PilotProposalReview` with its own reviewer, decision, reason, timestamp and
+reviewed-against revisions. Nothing is overwritten: the top-level `reviewer*`
+and `reviewedAgainst*` fields mirror the **latest** review, and the full history
+stays readable beside them. `baseContextRevision` and `baseKnowledgeRevision`
+are written once at submission and are never touched by any review.
+
 ### 15.4 Publication is one transaction
 
 Publish locks the proposal row (`SELECT … FOR UPDATE`), re-checks the state and
@@ -848,8 +885,9 @@ import workflow of §14.3, and the dashboard must label it that way.
 ### 15.5 Activity feed
 
 `GET .../activity` records proposal transitions as `proposal.submitted`,
-`proposal.reviewed` and `proposal.published`, carrying only the proposal id,
-the resulting state and the resulting revision. **It never carries proposal
+`proposal.reviewed` (once per review, including a refreshed one) and
+`proposal.published`, carrying only the proposal id, the resulting state and
+the resulting revision. **It never carries proposal
 text, rationale, unresolved questions or source references**, so the project
 feed cannot leak proposal content or private source metadata to a member who
 may not read the proposal itself.
