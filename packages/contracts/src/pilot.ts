@@ -277,8 +277,7 @@ export interface PilotKnowledgeImportResult {
 /* --------------------------------------------------------- notes and files */
 
 export type PilotAudience =
-  | { readonly kind: "project" }
-  | { readonly kind: "roles"; readonly roleKeys: readonly string[] };
+  { readonly kind: "project" } | { readonly kind: "roles"; readonly roleKeys: readonly string[] };
 
 /** Authority of the publisher AT PUBLICATION TIME. Recorded, not recomputed. */
 export const PILOT_PUBLISHER_AUTHORITIES = ["admin", "pm"] as const;
@@ -308,11 +307,7 @@ export const PILOT_NOTE_LIMITS = Object.freeze({
 });
 
 /** Only these three media types are accepted in this release. */
-export const PILOT_FILE_MEDIA_TYPES = [
-  "text/plain",
-  "text/markdown",
-  "application/json",
-] as const;
+export const PILOT_FILE_MEDIA_TYPES = ["text/plain", "text/markdown", "application/json"] as const;
 
 export type PilotFileMediaType = (typeof PILOT_FILE_MEDIA_TYPES)[number];
 

@@ -123,12 +123,7 @@ export function validateKnowledgeImport(input: unknown): KnowledgeValidation {
   if (input.schemaVersion !== PILOT_KNOWLEDGE_SCHEMA_VERSION) {
     problems.push(`schemaVersion must be "${PILOT_KNOWLEDGE_SCHEMA_VERSION}"`);
   }
-  const title = boundedString(
-    input.title,
-    PILOT_KNOWLEDGE_LIMITS.maxTitleChars,
-    "title",
-    problems,
-  );
+  const title = boundedString(input.title, PILOT_KNOWLEDGE_LIMITS.maxTitleChars, "title", problems);
 
   if (!Array.isArray(input.nodes)) {
     problems.push("nodes must be an array");
@@ -153,7 +148,12 @@ export function validateKnowledgeImport(input: unknown): KnowledgeValidation {
       problems.push(`${where} must be an object`);
       continue;
     }
-    const id = boundedString(raw.id, PILOT_KNOWLEDGE_LIMITS.maxNodeIdChars, `${where}.id`, problems);
+    const id = boundedString(
+      raw.id,
+      PILOT_KNOWLEDGE_LIMITS.maxNodeIdChars,
+      `${where}.id`,
+      problems,
+    );
     if (id !== null) {
       if (nodeIds.has(id)) problems.push(`${where}.id duplicates an earlier node id`);
       nodeIds.add(id);
@@ -217,7 +217,12 @@ export function validateKnowledgeImport(input: unknown): KnowledgeValidation {
       problems.push(`${where} must be an object`);
       continue;
     }
-    const id = boundedString(raw.id, PILOT_KNOWLEDGE_LIMITS.maxNodeIdChars, `${where}.id`, problems);
+    const id = boundedString(
+      raw.id,
+      PILOT_KNOWLEDGE_LIMITS.maxNodeIdChars,
+      `${where}.id`,
+      problems,
+    );
     if (id !== null) {
       if (edgeIds.has(id)) problems.push(`${where}.id duplicates an earlier edge id`);
       edgeIds.add(id);

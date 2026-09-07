@@ -4,6 +4,8 @@ import { constants as fsConstants } from "node:fs";
 import { dirname } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { DemoRuntime } from "./demo-runtime.js";
+import { registerPilot, type PilotDeps } from "./pilot/routes.js";
+import { registerStatic } from "./pilot/static.js";
 
 /**
  * Loopback HTTP for the trusted local demo.
@@ -58,6 +60,15 @@ export interface DemoServerOptions {
   readonly port?: number;
   /** When present, /healthz and /readyz are served by this same instance. */
   readonly probes?: DemoProbes | undefined;
+  /**
+   * Optional seam for the pilot demo platform, in the same spirit as `probes`.
+   *
+   * When absent nothing is registered and this file behaves exactly as before:
+   * the three demo endpoints and their single local bearer token are untouched.
+   * When present, /pilot/v1 and the static dashboard are served by this SAME
+   * listener, which is what puts the API and the dashboard on one origin.
+   */
+  readonly pilot?: PilotDeps | undefined;
 }
 
 /** The one host this server may ever bind. */
@@ -212,6 +223,16 @@ export function buildDemoServer(
     await reply;
     return reply;
   });
+
+  if (options.pilot !== undefined) {
+    // Separate authentication, separate error envelope, separate credentials.
+    // The demo token below authenticates nothing under /pilot.
+    registerPilot(app, options.pilot);
+    const { webDir } = options.pilot.config;
+    // Registered last: Fastify's router prefers a static route over a wildcard,
+    // so /demo/* and /pilot/* still win over the dashboard's catch-all.
+    if (webDir !== null) registerStatic(app, webDir);
+  }
 
   return app;
 }

@@ -1,0 +1,372 @@
+import type { FastifyReply, FastifyRequest } from "fastify";
+import type { Pool, PoolClient } from "pg";
+import {
+  PILOT_SESSION_COOKIE,
+  type PilotAuthority,
+  type PilotPublisherAuthority,
+} from "@cocurrent/contracts";
+import { credentialDigest } from "./crypto.js";
+import { forbidden, notFound, rateLimited, unauthenticated } from "./errors.js";
+
+export type Db = Pool | PoolClient;
+
+export interface PilotConfig {
+  readonly enabled: boolean;
+  readonly dataDir: string;
+  readonly webDir: string | null;
+  readonly secureCookies: boolean;
+  readonly allowedOrigins: readonly string[];
+  readonly sessionTtlHours: number;
+}
+
+/* ----------------------------------------------------------------- cookies */
+
+/**
+ * Minimal cookie handling. One cookie is read and one is written, so a plugin
+ * and its lockfile entry would buy nothing.
+ */
+export function readCookie(req: FastifyRequest, name: string): string | null {
+  const header = req.headers.cookie;
+  if (typeof header !== "string") return null;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
+}
+
+function cookieAttributes(config: PilotConfig, req: FastifyRequest): string {
+  // Secure is omitted on loopback HTTP by design; the demo tunnel needs it, and
+  // a Secure cookie would simply never be sent back over http://127.0.0.1.
+  const secure = config.secureCookies || req.protocol === "https";
+  return `Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`;
+}
+
+export function setSessionCookie(
+  reply: FastifyReply,
+  config: PilotConfig,
+  req: FastifyRequest,
+  token: string,
+  maxAgeSeconds: number,
+): void {
+  reply.header(
+    "set-cookie",
+    `${PILOT_SESSION_COOKIE}=${encodeURIComponent(token)}; ${cookieAttributes(config, req)}; Max-Age=${String(maxAgeSeconds)}`,
+  );
+}
+
+export function clearSessionCookie(
+  reply: FastifyReply,
+  config: PilotConfig,
+  req: FastifyRequest,
+): void {
+  reply.header(
+    "set-cookie",
+    `${PILOT_SESSION_COOKIE}=; ${cookieAttributes(config, req)}; Max-Age=0`,
+  );
+}
+
+/* -------------------------------------------------------------------- CSRF */
+
+/**
+ * A cookie-authenticated mutation must prove it came from our own origin.
+ * SameSite=Lax already blocks cross-site POSTs in a current browser; this is
+ * the server-side half, and it is the half that does not depend on the client.
+ *
+ * Device-credential requests carry no cookie and are exempt: there is no
+ * ambient authority for a hostile page to borrow.
+ */
+export function assertBrowserOrigin(req: FastifyRequest, config: PilotConfig): void {
+  const method = req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
+
+  const origin = req.headers.origin;
+  if (typeof origin !== "string" || origin === "") {
+    throw forbidden("an Origin header is required on a browser mutation");
+  }
+  const allowed = new Set<string>([
+    `${req.protocol}://${req.headers.host ?? ""}`,
+    ...config.allowedOrigins,
+  ]);
+  if (!allowed.has(origin)) throw forbidden("Origin is not allowed for this service");
+}
+
+/* -------------------------------------------------------------- rate limit */
+
+/**
+ * Fixed-window counter in Postgres, so two server processes share one budget
+ * and a restart does not reset it.
+ *
+ * ponytail: fixed window, not a sliding log. A burst at a window edge can reach
+ * 2x the limit, which is irrelevant for a login and pairing throttle; move to a
+ * sliding window only if a real abuse case appears.
+ */
+export async function consumeRateLimit(
+  db: Db,
+  bucketKey: string,
+  limit: number,
+  windowSeconds: number,
+  lockSeconds: number,
+  message: string,
+): Promise<void> {
+  const res = await db.query<{ locked: boolean }>(
+    `INSERT INTO pilot_rate_limits (bucket_key, attempt_count, window_started_at)
+     VALUES ($1, 1, now())
+     ON CONFLICT (bucket_key) DO UPDATE SET
+       attempt_count = CASE
+         WHEN pilot_rate_limits.locked_until IS NOT NULL AND pilot_rate_limits.locked_until > now()
+           THEN pilot_rate_limits.attempt_count
+         WHEN pilot_rate_limits.window_started_at < now() - make_interval(secs => $3::double precision)
+           THEN 1
+         ELSE pilot_rate_limits.attempt_count + 1
+       END,
+       window_started_at = CASE
+         WHEN pilot_rate_limits.locked_until IS NOT NULL AND pilot_rate_limits.locked_until > now()
+           THEN pilot_rate_limits.window_started_at
+         WHEN pilot_rate_limits.window_started_at < now() - make_interval(secs => $3::double precision)
+           THEN now()
+         ELSE pilot_rate_limits.window_started_at
+       END,
+       locked_until = CASE
+         WHEN pilot_rate_limits.locked_until IS NOT NULL AND pilot_rate_limits.locked_until > now()
+           THEN pilot_rate_limits.locked_until
+         WHEN pilot_rate_limits.window_started_at >= now() - make_interval(secs => $3::double precision)
+              AND pilot_rate_limits.attempt_count + 1 >= $2
+           THEN now() + make_interval(secs => $4::double precision)
+         ELSE NULL
+       END
+     RETURNING (locked_until IS NOT NULL AND locked_until > now()) AS locked`,
+    [bucketKey, limit, windowSeconds, lockSeconds],
+  );
+  if (res.rows[0]?.locked === true) throw rateLimited(message);
+}
+
+/** Called after a success, so a legitimate user is not punished for typos. */
+export async function clearRateLimit(db: Db, bucketKey: string): Promise<void> {
+  await db.query("DELETE FROM pilot_rate_limits WHERE bucket_key = $1", [bucketKey]);
+}
+
+/** Never a user-controlled string: only the peer address Fastify resolved. */
+export function clientKey(req: FastifyRequest): string {
+  return req.ip;
+}
+
+/* ---------------------------------------------------------------- identity */
+
+export interface PilotUserRow {
+  readonly id: string;
+  readonly username: string;
+  readonly display_name: string;
+  readonly is_product_admin: boolean;
+  readonly created_at: Date;
+}
+
+export interface BrowserActor {
+  readonly kind: "user";
+  readonly sessionId: string;
+  readonly user: PilotUserRow;
+  readonly sessionExpiresAt: Date;
+}
+
+/**
+ * Resolve the browser session from the cookie. The session row is re-read on
+ * EVERY request, so a logout, an expiry or a revocation takes effect on the
+ * very next call rather than at the next token refresh.
+ */
+export async function requireBrowserUser(db: Db, req: FastifyRequest): Promise<BrowserActor> {
+  const token = readCookie(req, PILOT_SESSION_COOKIE);
+  if (token === null || token === "") throw unauthenticated("a signed-in session is required");
+
+  const res = await db.query<{
+    session_id: string;
+    expires_at: Date;
+    id: string;
+    username: string;
+    display_name: string;
+    is_product_admin: boolean;
+    created_at: Date;
+  }>(
+    `UPDATE pilot_sessions s
+        SET last_seen_at = now()
+       FROM pilot_users u
+      WHERE s.token_sha256 = $1
+        AND s.revoked_at IS NULL
+        AND s.expires_at > now()
+        AND u.id = s.user_id
+      RETURNING s.id AS session_id, s.expires_at,
+                u.id, u.username, u.display_name, u.is_product_admin, u.created_at`,
+    [credentialDigest(token)],
+  );
+  const row = res.rows[0];
+  if (row === undefined) throw unauthenticated("the session is expired or was signed out");
+  return {
+    kind: "user",
+    sessionId: row.session_id,
+    sessionExpiresAt: row.expires_at,
+    user: {
+      id: row.id,
+      username: row.username,
+      display_name: row.display_name,
+      is_product_admin: row.is_product_admin,
+      created_at: row.created_at,
+    },
+  };
+}
+
+export interface DeviceActor {
+  readonly kind: "device";
+  readonly deviceId: string;
+  readonly deviceName: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly memberId: string;
+  readonly authority: PilotAuthority;
+  readonly taskRole: string;
+  readonly contextRevision: number;
+}
+
+/**
+ * Resolve a device credential.
+ *
+ * Revocation AND current membership are checked here, on every authenticated
+ * request: the join requires a live pilot_memberships row for the device's user
+ * in the device's project, so revoking the device or removing the member stops
+ * the very next call. A device never carries a cached role — task_role is read
+ * fresh each time.
+ *
+ * A credential that no longer resolves to an authorised member answers
+ * UNAUTHENTICATED, not FORBIDDEN: the credential itself has ceased to identify
+ * anyone this service will act for.
+ */
+export async function requireDevice(db: Db, req: FastifyRequest): Promise<DeviceActor> {
+  const header = req.headers.authorization;
+  const match = typeof header === "string" ? /^Bearer\s+(\S+)$/.exec(header) : null;
+  if (match?.[1] === undefined) throw unauthenticated("a device credential is required");
+
+  const res = await db.query<{
+    device_id: string;
+    device_name: string;
+    project_id: string;
+    project_name: string;
+    context_revision: number;
+    user_id: string;
+    username: string;
+    member_id: string;
+    authority: PilotAuthority;
+    task_role: string;
+  }>(
+    `UPDATE pilot_devices d
+        SET last_seen_at = now()
+       FROM pilot_projects p, pilot_users u, pilot_memberships m
+      WHERE d.credential_sha256 = $1
+        AND d.revoked_at IS NULL
+        AND p.id = d.project_id
+        AND u.id = d.user_id
+        AND m.project_id = d.project_id
+        AND m.user_id = d.user_id
+      RETURNING d.id AS device_id, d.name AS device_name,
+                p.id AS project_id, p.name AS project_name, p.context_revision,
+                u.id AS user_id, u.username,
+                m.id AS member_id, m.authority, m.task_role`,
+    [credentialDigest(match[1])],
+  );
+  const row = res.rows[0];
+  if (row === undefined) {
+    throw unauthenticated("the device credential is revoked or no longer identifies a member");
+  }
+  return {
+    kind: "device",
+    deviceId: row.device_id,
+    deviceName: row.device_name,
+    projectId: row.project_id,
+    projectName: row.project_name,
+    contextRevision: row.context_revision,
+    userId: row.user_id,
+    username: row.username,
+    memberId: row.member_id,
+    authority: row.authority,
+    taskRole: row.task_role,
+  };
+}
+
+/* ----------------------------------------------------------- authorisation */
+
+export interface ProjectAccess {
+  readonly projectId: string;
+  readonly isProductAdmin: boolean;
+  /** Null when the caller is an Admin who is not a member of this project. */
+  readonly membership: {
+    readonly memberId: string;
+    readonly authority: PilotAuthority;
+    readonly taskRole: string;
+  } | null;
+  readonly contextRevision: number;
+}
+
+/** True when the caller may publish knowledge, notes and file shares here. */
+export function canPublish(access: ProjectAccess): boolean {
+  return access.isProductAdmin || access.membership?.authority === "pm";
+}
+
+/** Authority recorded ON a publication. Admin outranks a PM membership. */
+export function publisherAuthority(access: ProjectAccess): PilotPublisherAuthority {
+  return access.isProductAdmin ? "admin" : "pm";
+}
+
+export function requirePublisher(access: ProjectAccess): PilotPublisherAuthority {
+  if (!canPublish(access)) throw forbidden("only a PM or Product Admin may publish here");
+  return publisherAuthority(access);
+}
+
+/**
+ * Resolve what this signed-in user may do in this project.
+ *
+ * A non-member who is not a Product Admin gets NOT_FOUND, never FORBIDDEN, so
+ * an outsider cannot use the API to discover which project ids exist.
+ */
+export async function requireProjectAccess(
+  db: Db,
+  user: PilotUserRow,
+  projectId: string,
+): Promise<ProjectAccess> {
+  const res = await db.query<{
+    context_revision: number;
+    member_id: string | null;
+    authority: PilotAuthority | null;
+    task_role: string | null;
+  }>(
+    `SELECT p.context_revision, m.id AS member_id, m.authority, m.task_role
+       FROM pilot_projects p
+       LEFT JOIN pilot_memberships m ON m.project_id = p.id AND m.user_id = $2
+      WHERE p.id = $1`,
+    [projectId, user.id],
+  );
+  const row = res.rows[0];
+  if (row === undefined) throw notFound("no such project");
+  if (row.member_id === null && !user.is_product_admin) throw notFound("no such project");
+  return {
+    projectId,
+    isProductAdmin: user.is_product_admin,
+    contextRevision: row.context_revision,
+    membership:
+      row.member_id === null || row.authority === null || row.task_role === null
+        ? null
+        : { memberId: row.member_id, authority: row.authority, taskRole: row.task_role },
+  };
+}
+
+export function requireProductAdmin(user: PilotUserRow): void {
+  if (!user.is_product_admin) throw forbidden("this action requires Product Admin");
+}
+
+/** The one shared normalisation rule, re-exported for the server's callers. */
+export { normalisePilotTaskRole as normaliseTaskRole } from "@cocurrent/contracts";
