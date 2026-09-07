@@ -75,7 +75,7 @@ export function resolvePhysicalPath(target) {
 /** True when `child` is `ancestor` or lies beneath it. Both must be physical. */
 export function isContainedBy(ancestor, child) {
   const relative = path.relative(ancestor, child);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 /** Bounded retries for an incoherent capture. Never an unbounded spin. */
@@ -218,9 +218,10 @@ export async function startDemoCapture({
   // so stop() can AWAIT already-started work. The scheduler serializes captures,
   // so there is at most one.
   let inFlight = null;
-  // True only while this module's own capture callback is on the stack, so a
-  // stop() called from inside onSnapshot or onError does not await itself.
+  // Observability only; reentrancy uses the handle-owned async context below.
   let insidePublication = false;
+  const publicationOwner = {};
+  let closePromise = null;
   let stopPromise = null;
   const counters = {
     captures: 0, published: 0, refused: 0, suppressed: 0,
@@ -357,9 +358,10 @@ export async function startDemoCapture({
    */
   function captureAndPublish(request) {
     insidePublication = true;
+    const context = { owner: publicationOwner, active: true };
     const running = publicationContext
-      .run({ startedAt: Date.now() }, () => runCaptureAndPublish(request))
-      .finally(() => { insidePublication = false; });
+      .run(context, () => runCaptureAndPublish(request))
+      .finally(() => { context.active = false; insidePublication = false; });
     // A separate non-throwing view for stop() to await. The scheduler still
     // gets `running` and still handles its own rejection.
     const drainable = running.then(() => {}, () => {});
@@ -396,8 +398,8 @@ export async function startDemoCapture({
      * `nextSequence()` and an `onSnapshot` that had ALREADY been entered all
      * finish before this resolves.
      *
-     * Every caller shares one completion promise, so a repeated or concurrent
-     * `stop()` waits for the same drain instead of returning early.
+     * External callers share one full-drain promise. Reentrant callers receive
+     * the separate close promise, independent of which caller stopped first.
      *
      * TWO LIMITS, stated rather than pretended away:
      *   - An `onSnapshot` already entered cannot be cancelled. It is awaited,
@@ -409,21 +411,25 @@ export async function startDemoCapture({
      *     the caller's own callback finishes on its own stack.
      */
     stop() {
-      if (stopPromise) return stopPromise;
       // A reentrant call is one made ON the publication's own async stack, not
-      // merely one made WHILE a publication runs. Only the former would
-      // deadlock, and only AsyncLocalStorage can tell them apart.
-      const reentrant = publicationContext.getStore() !== undefined;
-      stopped = true;
-      generation += 1;
-      stopPromise = (async () => {
-        await watcher.stop();
-        if (!reentrant) {
+      // merely one made WHILE a publication runs, or on another handle's stack.
+      // A detached task inheriting a completed publication is external too.
+      const context = publicationContext.getStore();
+      const reentrant = context?.owner === publicationOwner && context.active;
+      if (!closePromise) {
+        stopped = true;
+        generation += 1;
+        closePromise = watcher.stop();
+        stopPromise = (async () => {
+          await closePromise;
           const draining = inFlight;
           if (draining) await draining;
-        }
-      })();
-      return stopPromise;
+        })();
+        // A reentrant-only caller awaits close, so observe the other promise's
+        // rejection too. External callers still receive that same rejection.
+        void stopPromise.catch(() => {});
+      }
+      return reentrant ? closePromise : stopPromise;
     },
     state() {
       return {
