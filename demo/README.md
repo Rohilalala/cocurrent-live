@@ -58,3 +58,6 @@ node demo/runtime-regressions.mjs .cocurrent-local/demo-run
 ```
 
 The feed uses `renderDemoStatus` after retrieving fresh authenticated status for each event. The PostgreSQL orchestration test additionally runs the real feed subprocess over actual HTTP/SSE, proving stale-source invalidation and mapped terminal failures. Its runner remains injected, so this does not claim candidate/container or native execution.
+
+## Isolated Mac connected test
+`node demo/connected-mac-test.mjs <fresh-prepared-test-root> <private-database-url-file>` uses a synthetic approved test reference with actual Chokidar, PostgreSQL, HTTP/client, private assembly and Docker execution. It writes a compatible/failure/restoration evidence record and preserves participant Git state. Native execution and real lead approval are separate. The runner receives the explicit trusted inventory and each attempt gets a private directory. Fresh fixture baseline uses main to match the current runner baseline import.
