@@ -15,13 +15,94 @@
 //
 // Nothing here proves whole-server readiness or multi-machine access. It proves that this machine
 // and this prepared root are, or are not, in a state where a start is worth attempting.
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, lstat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:net';
 import { promisify } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 
 const run = promisify(execFile);
+
+/**
+ * Explicit OS/architecture normalization.
+ *
+ * Node says `x64`, Docker says `amd64`, uname says `x86_64`, and ARM appears as both `arm64` and
+ * `aarch64`. The previous check compared them with `String.endsWith`, so an intended AMD64 host
+ * failed: "linux/amd64".endsWith("x64") is false. Suffix matching is also wrong in the other
+ * direction, since "arm64" ends with "64" too. Pairs are normalized and compared explicitly.
+ *
+ * An identity this table does not recognise is UNKNOWN, never a pass. Nothing here is evidence
+ * that Linux AMD64 execution works; on this Mac it is metadata about a daemon and an image.
+ */
+const OS_NAMES = new Map([['linux', 'linux'], ['darwin', 'darwin'], ['windows', 'windows']]);
+const ARCH_NAMES = new Map([
+  ['amd64', 'amd64'], ['x64', 'amd64'], ['x86_64', 'amd64'],
+  ['arm64', 'arm64'], ['aarch64', 'arm64'],
+]);
+
+/** @returns {{os:string, arch:string, source:string}|null} null when unrecognised. */
+function normalizePlatform(os, arch, source) {
+  const o = OS_NAMES.get(String(os ?? '').trim().toLowerCase());
+  const a = ARCH_NAMES.get(String(arch ?? '').trim().toLowerCase());
+  return o && a ? { os: o, arch: a, source } : null;
+}
+
+const showPlatform = (p) => (p === null ? 'unrecognised' : `${p.os}/${p.arch}`);
+const samePlatform = (a, b) => a !== null && b !== null && a.os === b.os && a.arch === b.arch;
+
+/** Refuse to parse an unbounded body from a service that may not be the one we expect. */
+const MAX_BODY_BYTES = 64 * 1024;
+/** Only these check names are echoed, and only after sanitization. */
+const MAX_REPORTED_CHECKS = 12;
+const RECOGNISED_READY_STATES = new Set(['ready', 'setup_required', 'not_ready']);
+
+/** Bound and strip anything that is not plain printable ASCII before it reaches a report. */
+const sanitize = (value, max = 60) =>
+  String(value).replace(/[^\x20-\x7E]/g, '?').slice(0, max);
+
+/**
+ * Validate the readiness response against the service's actual contract:
+ * `{ status: "ready"|"setup_required"|"not_ready", ready: boolean, checks: [{name, ok, detail}] }`.
+ *
+ * READY requires ALL of: ready === true (strictly boolean), a recognised state, that state being
+ * exactly "ready", a checks array, every entry well formed, and every entry ok. A 200 carrying
+ * ready:false, a contradictory check, a missing field or arbitrary text is never READY.
+ *
+ * @returns {string[]} bounded, sanitized problem descriptions; empty means the body is ready.
+ */
+function validateReadiness(body) {
+  const problems = [];
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return ['response is not a JSON object'];
+  }
+  if (body.ready !== true) {
+    problems.push(typeof body.ready === 'boolean'
+      ? 'ready is false'
+      : `ready is missing or not a boolean (${sanitize(typeof body.ready, 20)})`);
+  }
+  if (typeof body.status !== 'string' || !RECOGNISED_READY_STATES.has(body.status)) {
+    problems.push(`state is missing or unrecognised: ${sanitize(body.status, 32)}`);
+  } else if (body.status !== 'ready') {
+    problems.push(`state is "${sanitize(body.status, 32)}", not "ready"`);
+  }
+  if (!Array.isArray(body.checks)) {
+    problems.push('checks is missing or not an array');
+    return problems.slice(0, MAX_REPORTED_CHECKS);
+  }
+  const malformed = body.checks.filter(
+    (c) => c === null || typeof c !== 'object'
+      || typeof c.name !== 'string' || typeof c.ok !== 'boolean' || typeof c.detail !== 'string',
+  );
+  if (malformed.length > 0) problems.push(`${malformed.length} check(s) are malformed`);
+  // Only NAMES are reported, sanitized. Details are service-supplied text and are never echoed.
+  const failing = body.checks
+    .filter((c) => c !== null && typeof c === 'object' && c.ok !== true && typeof c.name === 'string')
+    .map((c) => sanitize(c.name, 40));
+  if (failing.length > 0) {
+    problems.push(`${failing.length} check(s) not ok: ${failing.slice(0, MAX_REPORTED_CHECKS).join(', ')}`);
+  }
+  return problems.slice(0, MAX_REPORTED_CHECKS);
+}
 
 const SUPPORTED_NODE = '24.20.0';
 const SUPPORTED_PNPM = '10.11.0';
@@ -76,10 +157,36 @@ for (const field of ['projectId', 'epochId', 'baseCommit', 'bindings', 'graphFil
   if (config[field] === undefined) add('config.shape', 'fail', `config is missing required field: ${field}`);
 }
 if (!checks.some((c) => c.id === 'config.shape')) {
-  add('config.shape', 'pass', `config carries every required field`, {
-    bindings: (config.bindings ?? []).map((b) => `${b.sessionId}/${b.taskId}`),
-  });
+  add('config.shape', 'pass', 'config carries every required field');
 }
+
+// Bindings are operator-editable, so a malformed value must produce a NAMED failure rather than a
+// TypeError from `.map` on a non-array or a missing property.
+if (!Array.isArray(config.bindings) || config.bindings.length === 0) {
+  add('config.bindings', 'fail', 'config.bindings must be a non-empty array');
+} else {
+  const bad = config.bindings.filter(
+    (b) => b === null || typeof b !== 'object'
+      || typeof b.sessionId !== 'string' || b.sessionId === ''
+      || typeof b.taskId !== 'string' || b.taskId === ''
+      || typeof b.worktree !== 'string' || b.worktree === '',
+  );
+  add('config.bindings', bad.length === 0 ? 'pass' : 'fail',
+    bad.length === 0
+      ? `${config.bindings.length} binding(s) carry a sessionId, taskId and worktree`
+      : `${bad.length} of ${config.bindings.length} binding(s) are malformed`,
+    bad.length === 0
+      ? { bindings: config.bindings.map((b) => `${sanitize(b.sessionId, 40)}/${sanitize(b.taskId, 40)}`) }
+      : {});
+}
+
+// The port is used to bind. A non-integer or out-of-range value must be refused BEFORE any listen
+// attempt, which would otherwise throw ERR_SOCKET_BAD_PORT out of the probe.
+const portValid = Number.isSafeInteger(config.port) && config.port >= 1024 && config.port <= 65535;
+add('config.port', portValid ? 'pass' : 'fail',
+  portValid
+    ? `configured port ${config.port} is a usable integer`
+    : `config.port must be an integer between 1024 and 65535; found ${sanitize(JSON.stringify(config.port ?? null), 24)}`);
 if (config.host !== HOST) {
   add('config.loopback', 'fail', `host must be the literal loopback ${HOST}; found ${String(config.host)}`);
 } else {
@@ -108,31 +215,66 @@ try {
   add('profile.readable', 'fail', 'check profile is unreadable', { profileFile: config.profileFile });
 }
 try {
-  const { stdout } = await run('docker', ['version', '--format', '{{.Server.Version}}'], { timeout: 20_000 });
-  add('docker.available', 'pass', `docker engine ${stdout.trim()} responded`);
+  const { stdout: ver } = await run(
+    'docker', ['version', '--format', '{{.Server.Version}}|{{.Server.Os}}|{{.Server.Arch}}'], { timeout: 20_000 },
+  );
+  const [engine, daemonOs, daemonArch] = ver.trim().split('|');
+  const daemon = normalizePlatform(daemonOs, daemonArch, 'docker daemon');
+  add('docker.available', 'pass', `docker engine ${engine} responded`);
+  add('docker.daemonPlatform', daemon === null ? 'unknown' : 'pass',
+    daemon === null
+      ? `docker daemon reported an unrecognised platform (${String(daemonOs)}/${String(daemonArch)}); it cannot be compared`
+      : `docker daemon platform ${showPlatform(daemon)}`,
+    { raw: `${String(daemonOs)}/${String(daemonArch)}`, normalized: showPlatform(daemon) });
 
-  if (profile?.runnerImageDigest) {
-    const ref = `node@${profile.runnerImageDigest}`;
+  // The prepared config names the reference that will actually be run. Inspect THAT, rather than
+  // rebuilding a different reference from the profile digest and hoping they agree.
+  const imageRef = config.imageRef;
+  if (typeof imageRef !== 'string' || imageRef === '') {
+    add('docker.image', 'fail', 'config.imageRef is missing, so the runner image cannot be identified');
+  } else {
+    // The profile pins the digest; the config names the ref. If they disagree the operator would
+    // run something other than what was approved.
+    const pinned = profile?.runnerImageDigest;
+    const refCarriesPinnedDigest = typeof pinned === 'string' && imageRef.includes(pinned);
+    add('docker.imageRefMatchesProfile', refCarriesPinnedDigest ? 'pass' : 'fail',
+      refCarriesPinnedDigest
+        ? 'config.imageRef carries the digest pinned by the approved profile'
+        : 'config.imageRef does NOT carry the digest pinned by the approved profile',
+      { imageRef, pinnedDigest: pinned ?? null });
+
     try {
       // Inspect only. Never pulls: an absent image is a reportable state, not something to fix.
       const { stdout: inspected } = await run(
-        'docker', ['image', 'inspect', ref, '--format', '{{.Os}}/{{.Architecture}} {{index .RepoDigests 0}}'],
+        'docker', ['image', 'inspect', imageRef, '--format', '{{.Os}}|{{.Architecture}}|{{index .RepoDigests 0}}'],
         { timeout: 30_000 },
       );
-      const [platform, resolvedDigest] = inspected.trim().split(' ');
-      const hostArch = process.arch === 'arm64' ? 'arm64' : process.arch;
-      add('docker.image', 'pass', `pinned runner image present locally: ${platform}`, {
-        requested: ref, resolvedDigest, platform, hostArch,
-        platformMatchesHost: platform?.endsWith(hostArch) ?? false,
-      });
-      if (!(platform?.endsWith(hostArch) ?? false)) {
-        add('docker.image.platform', 'fail',
-          `resolved image platform ${platform} does not match host arch ${hostArch}; checks would run emulated or fail`);
+      const [imgOs, imgArch, resolvedDigest] = inspected.trim().split('|');
+      const image = normalizePlatform(imgOs, imgArch, 'pinned image');
+      add('docker.image', 'pass', `pinned runner image present locally (${showPlatform(image)})`,
+        { imageRef, resolvedDigest, raw: `${String(imgOs)}/${String(imgArch)}` });
+
+      if (image === null) {
+        add('docker.imagePlatform', 'unknown',
+          `the pinned image reported an unrecognised platform (${String(imgOs)}/${String(imgArch)})`);
+      } else if (daemon === null) {
+        add('docker.imagePlatform', 'unknown',
+          `image platform ${showPlatform(image)} could not be compared: the daemon platform is unrecognised`);
+      } else if (samePlatform(image, daemon)) {
+        add('docker.imagePlatform', 'pass',
+          `image and daemon platforms agree: ${showPlatform(image)}`,
+          { image: showPlatform(image), daemon: showPlatform(daemon),
+            note: 'metadata agreement on this host; NOT evidence that Linux AMD64 execution works here' });
+      } else {
+        add('docker.imagePlatform', 'fail',
+          `image platform ${showPlatform(image)} does not match the daemon platform ${showPlatform(daemon)}; `
+          + 'checks would run emulated or fail',
+          { image: showPlatform(image), daemon: showPlatform(daemon) });
       }
     } catch {
       add('docker.image', 'fail',
-        `pinned runner image is NOT present locally; a check would fail at run time`,
-        { requested: `node@${profile.runnerImageDigest}`, remedy: 'pull it deliberately before starting; doctor will not pull' });
+        'pinned runner image is NOT present locally; a check would fail at run time',
+        { imageRef, remedy: 'pull it deliberately before starting; doctor will not pull' });
     }
   }
 } catch {
@@ -186,9 +328,9 @@ for (const [id, path, kind] of [
 ]) {
   if (!path) { add(id, 'fail', `${kind} is not configured`); continue; }
   try {
-    const s = await stat(path);
-    add(id, s.isDirectory() ? 'pass' : 'fail',
-      s.isDirectory() ? `${kind} present` : `${kind} exists but is not a directory`, { path });
+    const s0 = await lstat(path);
+    add(id, s0.isDirectory() ? 'pass' : 'fail',
+      s0.isDirectory() ? `${kind} present` : `${kind} exists but is not a directory`, { path });
   } catch (error) {
     // privateRoot is created by the launcher on demand; absence is not fatal.
     const soft = id === 'paths.private' && error.code === 'ENOENT';
@@ -198,17 +340,27 @@ for (const [id, path, kind] of [
 }
 
 // -------------------------------------------------------------------- token
+// Mirrors the service's own rule in apps/server/src/demo-server.ts: lstat (never stat, so a symlink
+// is seen rather than followed), refuse a symlink, require a regular file owned by this user, and
+// require an owner-only mode.
 try {
-  const s = await stat(config.tokenFile);
-  const mode = s.mode & 0o777;
-  const ownedByMe = s.uid === process.getuid?.();
-  const ok = s.isFile() && mode === 0o600 && ownedByMe;
+  const s0 = await lstat(config.tokenFile);
+  const mode = s0.mode & 0o777;
+  const symlink = s0.isSymbolicLink();
+  const ownedByMe = s0.uid === process.getuid?.();
+  const ok = !symlink && s0.isFile() && mode === 0o600 && ownedByMe;
   // The value is never read and never printed; only its metadata is inspected.
   add('token.file', ok ? 'pass' : 'fail',
     ok
       ? 'token is a regular file, owned by the current user, mode 0600 (value not read)'
-      : `token file must be a regular file owned by the current user with mode 0600; observed mode ${mode.toString(8)}`,
-    { isRegularFile: s.isFile(), mode: mode.toString(8), ownedByCurrentUser: ownedByMe });
+      : symlink
+        ? 'token path is a SYMLINK; the service refuses to follow it'
+        : !s0.isFile()
+          ? 'token path exists and is not a regular file'
+          : !ownedByMe
+            ? 'token file is not owned by the current user'
+            : `token file must be mode 0600; observed ${mode.toString(8)}`,
+    { isSymbolicLink: symlink, isRegularFile: s0.isFile(), mode: mode.toString(8), ownedByCurrentUser: ownedByMe });
 } catch {
   add('token.file', 'fail', 'token file is missing; preparation creates it', { tokenFile: config.tokenFile });
 }
@@ -217,12 +369,21 @@ try {
 const databaseUrlFile = join(root, 'database-url');
 let databaseUrl = null;
 try {
-  const s = await stat(databaseUrlFile);
-  const mode = s.mode & 0o777;
-  databaseUrl = (await readFile(databaseUrlFile, 'utf8')).trim();
-  add('db.urlFile', mode === 0o600 ? 'pass' : 'fail',
-    mode === 0o600 ? 'private database-url file present, mode 0600' : `database-url must be mode 0600; observed ${mode.toString(8)}`,
-    { target: redactUrl(databaseUrl) });
+  // The service's rule (demo/service/start.mjs) is lstat + regular file + no group/other bits.
+  // Requiring exactly 0600 would wrongly fail a 0400 file the service accepts, so match it exactly.
+  const s0 = await lstat(databaseUrlFile);
+  const mode = s0.mode & 0o777;
+  const priv = s0.isFile() && !s0.isSymbolicLink() && (mode & 0o077) === 0;
+  if (priv) databaseUrl = (await readFile(databaseUrlFile, 'utf8')).trim();
+  add('db.urlFile', priv ? 'pass' : 'fail',
+    priv
+      ? `private database-url file present, mode ${mode.toString(8)} (no group or other access)`
+      : s0.isSymbolicLink()
+        ? 'database-url is a SYMLINK; the service refuses it'
+        : !s0.isFile()
+          ? 'database-url exists and is not a regular file'
+          : `database-url must have no group or other access; observed ${mode.toString(8)}`,
+    priv ? { target: redactUrl(databaseUrl) } : { mode: mode.toString(8) });
 } catch {
   add('db.urlFile', 'fail', 'no private database-url file in the prepared root; the launcher requires one');
 }
@@ -274,13 +435,16 @@ if (databaseUrl) {
 
 // --------------------------------------------------------------------- port
 const port = config.port;
-const portBusy = await new Promise((resolvePort) => {
+// A malformed port was already named above; attempting to listen on it would throw instead.
+const portBusy = !portValid ? null : await new Promise((resolvePort) => {
   const probe = createServer();
   probe.once('error', (error) => { probe.close(); resolvePort(error.code === 'EADDRINUSE' || error.code === 'EACCES'); });
   probe.listen(port, HOST, () => probe.close(() => resolvePort(false)));
 });
 
-if (running) {
+if (!portValid) {
+  add('port.state', 'unknown', 'port state was not probed because config.port is not a usable integer');
+} else if (running) {
   add('port.state', portBusy ? 'pass' : 'fail',
     portBusy
       ? `${HOST}:${port} is in use, as expected for a running server`
@@ -295,7 +459,7 @@ if (running) {
 }
 
 // --------------------------------------------- running mode: authenticated probe
-if (running && portBusy) {
+if (running && portValid && portBusy) {
   const base = `http://${HOST}:${port}`;
   // /readyz may not exist on an older server. Absence is a reported LIMIT, not a failure of the
   // server under test, and never a pass.
@@ -303,20 +467,45 @@ if (running && portBusy) {
     const res = await fetch(`${base}/readyz`, { signal: AbortSignal.timeout(4000) });
     if (res.status === 404) {
       add('server.readyz', 'unknown',
-        'LIMIT: this server exposes no /readyz endpoint, so readiness could not be probed directly. '
-        + 'Re-check once the integrated service provides it.');
+        'LIMIT: this server exposes no /readyz endpoint, so readiness could not be probed directly.');
     } else if (res.status === 501) {
-      // Explicitly called out: a stub is not capability.
+      // A stub is not a capability, at any status.
       add('server.readyz', 'fail',
         'NOT_READY: /readyz answered 501. A stub endpoint is not a ready capability.');
     } else {
-      let body = null;
-      try { body = await res.json(); } catch { /* non-JSON is reported below */ }
-      add('server.readyz', res.ok ? 'pass' : 'fail',
-        res.ok ? `/readyz answered ${res.status}` : `/readyz answered ${res.status}`,
-        { status: res.status, body });
+      // HTTP 200 alone proves only that something answered. The response SHAPE and its content
+      // decide readiness. An untrusted body is never echoed: only counts, and the names of failing
+      // checks, bounded and sanitized.
+      const raw = await res.text();
+      if (raw.length > MAX_BODY_BYTES) {
+        add('server.readyz', 'fail',
+          `/readyz returned ${raw.length} bytes, over the ${MAX_BODY_BYTES} byte bound; refusing to parse it`);
+      } else {
+        let body = null;
+        try { body = JSON.parse(raw); } catch { body = undefined; }
+        if (body === undefined) {
+          add('server.readyz', 'fail', `/readyz answered ${res.status} with a body that is not valid JSON`);
+        } else {
+          const problems = validateReadiness(body);
+          if (problems.length > 0) {
+            add('server.readyz', 'fail',
+              `/readyz answered ${res.status} but its content does not meet the readiness contract`,
+              { status: res.status, problems });
+          } else if (res.status !== 200) {
+            add('server.readyz', 'fail',
+              `/readyz reported ready but answered HTTP ${res.status}; status and content disagree`,
+              { status: res.status });
+          } else {
+            add('server.readyz', 'pass',
+              `/readyz reports state "ready" with ${body.checks.length} consistent check(s)`,
+              { status: res.status, checks: body.checks.length,
+                note: 'readiness is CONFIGURED CAPABILITY; it is not a passing application check' });
+          }
+        }
+      }
     }
   } catch (error) {
+    // A timeout or refused connection is unobservable, not a pass and not a proven failure.
     add('server.readyz', 'unknown', `could not reach /readyz: ${error.name}`);
   }
 
