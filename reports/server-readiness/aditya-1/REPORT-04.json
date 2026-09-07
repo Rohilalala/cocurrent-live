@@ -1,0 +1,117 @@
+{
+  "assignment": "server-readiness-04-review-corrections",
+  "agent": "aditya-1",
+  "branch": "codex/aditya-1-server-check-20260907",
+  "continuedFrom": "1376bd41a258ab11ac60c703f37ab969e5711389",
+  "reviewedImplementation": "f7489f7ab270b7b27071504acef13046c289cdbe",
+  "implementationCommit": "ef651e0212e63e973317ea4932454996f2c672c6",
+  "pushed": false,
+  "priorReportsPreserved": ["REPORT.md", "REPORT.json", "REPORT-02.md", "REPORT-02.json", "REPORT-03.md", "REPORT-03.json"],
+  "label": "bounded pilot candidate; NOT production-ready",
+  "findings": [
+    {
+      "id": "F1",
+      "title": "storage probe ownership and concurrency",
+      "reproduced": "20 concurrent probes on a writable directory: 1 pass, 19 'not writable: EEXIST'; a pre-existing file at the pid-derived path was deleted although open(wx) failed",
+      "fix": "per-invocation randomUUID in the probe name; unlink only when a created flag proves this call made the file",
+      "tests": "apps/server/test/storage-probe.test.ts (5 cases, real temporary directories)"
+    },
+    {
+      "id": "F2",
+      "title": "supersession tracked latest source instead of the dispatched job",
+      "reproduced": "job dispatched at session.a sequence 1 was tracked as sequence 2; supersede(session.a, 2) returned false and left the job signal un-aborted",
+      "fix": "prepareCurrent returns the persisted job's participant positions and the scheduler tracks those; admissions arriving during preparation are recorded and applied when the job starts",
+      "tests": "apps/server/test/scheduler-identity.test.ts, supersession group",
+      "preserved": ["selective cancellation", "an aborted controller is never reused", "runner AbortSignal interface unchanged"]
+    },
+    {
+      "id": "F3",
+      "title": "ownership and lifecycle state did not survive awaits",
+      "reproduced": "ownership lost inside prepareCurrent still produced 1 runCurrent call, final state idle with problems cleared",
+      "fix": "lifecycleEnded() re-checked after every await; ownership_lost, draining and stopped are terminal and cannot be overwritten by a late success or exception",
+      "tests": "apps/server/test/scheduler-identity.test.ts, lifecycle group",
+      "scope": "scheduler guarantee only; process-level fail-closed remains the real-process exit-3 lifecycle cases 6 and 10"
+    },
+    {
+      "id": "F4",
+      "title": "bootstrap validation incomplete",
+      "reproduced": [
+        "node@<pinned digest>@unexpected passed bootstrap",
+        "missing baselineRepository skipped baseline resolution",
+        "approved profile linux/arm64 with config linux/amd64 passed bootstrap",
+        "bindings:null threw TypeError before BINDINGS_INVALID"
+      ],
+      "fix": [
+        "structural validation before any iteration or nested property access",
+        "the runner's exact <name>@<digest> grammar (demo-runner.ts:527)",
+        "baselineRepository required whenever a runner is configured",
+        "platform decided by the configured runner's demoRuntimeViolation against real docker info and docker image inspect metadata; process.arch no longer used",
+        "unreadable Docker metadata refuses bootstrap rather than assuming agreement"
+      ],
+      "tests": "demo/service/bootstrap.mjs (6 cases, real launcher)",
+      "syntheticApprovalLabelled": "approvedBy SYNTHETIC-BOOTSTRAP-FIXTURE-ONLY, testFixtureOnly true",
+      "approvedProductionHashesAltered": false,
+      "runnerChecksWeakened": false
+    },
+    {
+      "id": "F5",
+      "title": "scheduler diagnostics reflected raw error messages",
+      "reproduced": "a synthetic private marker appeared unchanged in currentState().problems",
+      "fix": "describeError accepts only identifier-shaped code or name (/^[A-Za-z0-9_.-]{1,40}$/); no raw message fallback; unrecognised errors become 'unidentified error'",
+      "tests": "apps/server/test/scheduler-identity.test.ts, diagnostics group",
+      "preserved": ["SCHEDULER_EXCEPTION", "bounded retry and backoff", "degraded visibility", "short driver codes such as ECONNREFUSED and 57P01"],
+      "realCredentialUsed": false
+    }
+  ],
+  "regressionValidity": {
+    "method": "detached git worktree at f7489f7 with the new test files copied in",
+    "unit": { "onReviewedCommit": { "failed": 10, "passed": 4 }, "onCorrection": { "failed": 0, "passed": 14 } },
+    "bootstrapProbe": { "onReviewedCommit": { "failed": 5, "passed": 1 }, "onCorrection": { "failed": 0, "passed": 6 } },
+    "note": "cases passing on both are controls or already-correct behaviours and are not counted as evidence of a fix"
+  },
+  "gates": [
+    { "command": "pnpm --filter @cocurrent/server build", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/server typecheck", "exit": 0 },
+    { "command": "oxlint --deny-warnings apps/server demo/service", "exit": 0 },
+    { "command": "prettier --check apps/server/src/**/*.ts apps/server/test/**/*.ts", "exit": 0 },
+    { "command": "pnpm --filter @cocurrent/server test", "exit": 0, "tests": 145, "files": 9, "previously": 131 },
+    { "command": "pnpm --filter @cocurrent/server test:integration", "exit": 0, "tests": 129, "files": 5, "database": "cc_sr_a1_vitest04_1788766839" },
+    { "command": "node demo/service/bootstrap.mjs", "exit": 0, "cases": 6, "failed": 0 },
+    { "command": "node demo/service/integration.mjs <db-url-file>", "exit": 0, "checks": 6, "database": "cc_sr_a1_integ04_1788766839" },
+    { "command": "node demo/service/lifecycle.mjs <db-url-file>", "exit": 0, "cases": 10, "failed": 0, "database": "cc_sr_a1_life04_1788766839" },
+    { "command": "git diff --check", "exit": 0 }
+  ],
+  "nodeVersion": "24.20.0",
+  "lifecycleAfterCorrection": {
+    "cases": 10,
+    "failed": 0,
+    "evidence": ".cocurrent-local/service-lifecycle-pycJJV",
+    "behaviourChangeObserved": "case 1 now stores [cancelled, cancelled, passed] where it stored [cancelled, passed]; the additional cancellation is a supersession that was previously lost"
+  },
+  "evidencePaths": {
+    "lifecycle": ".cocurrent-local/service-lifecycle-pycJJV",
+    "bootstrap": ".cocurrent-local/service-bootstrap-lGnfE1",
+    "integration": ".cocurrent-local/service-integration-eMAd6r"
+  },
+  "preservedSemantics": {
+    "contextHashes": "unchanged",
+    "canStartAndR13": "unchanged",
+    "executionGuarantee": "at-least-once with idempotent persisted results; exactly-once physical execution after a crash is NOT claimed"
+  },
+  "blockers": [
+    { "id": "B1", "severity": "high", "title": "integrated mid-assembly supersession not_run", "detail": "corrected source note: Aditya 2 now has beb4cdc/7fae265, but that candidate is held for additional fixes; no integration with a held candidate is claimed or attempted. Proven in isolation only; an abort taking effect inside preparation is unproven" },
+    { "id": "B2", "severity": "medium", "title": "edits saved while no service runs are never captured", "detail": "capture is a live watcher, not a boot-time scan" },
+    { "id": "B3", "severity": "medium", "title": "Windows/WSL2 and AMD64 execution unexecuted", "detail": "local macOS/arm64 only" },
+    { "id": "B4", "severity": "medium", "title": "no retention or GC", "detail": "unchanged by decision" },
+    { "id": "B5", "severity": "medium", "title": "restore portability", "detail": "session_snapshots.blobs_dir is absolute" },
+    { "id": "B6", "severity": "low", "title": "advisory lock is per PostgreSQL instance", "detail": "two services on different databases for one project id would both believe they own it" },
+    { "id": "B7", "severity": "medium", "title": "one exited candidate container from an earlier aborted run survives", "detail": "left in place as evidence; no reaper added because sweeping by name prefix could hit another agent's containers" },
+    { "id": "B8", "severity": "low", "title": "bootstrap now refuses when Docker metadata cannot be read", "detail": "deliberate - an unverifiable platform is not a verified one - but the service will not start while Docker is down rather than starting and reporting setup_required" }
+  ],
+  "resourceOwnership": {
+    "mineRunning": ["container cc-sr-a1-postgres", "databases cc_sr_a1_vitest04_1788766839, cc_sr_a1_integ04_1788766839, cc_sr_a1_life04_1788766839"],
+    "mineStopped": ["all probe services and lifecycle child processes from this round"],
+    "untouched": ["every other container, database, worktree, branch and report", "the coordinator's cc-c1-server-main-pg and its retained review evidence"]
+  },
+  "notDone": ["push", "merge", "write to main", "UI", "reaper", "peer-container cleanup"]
+}
