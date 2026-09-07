@@ -150,11 +150,20 @@ export const PILOT_UPLOAD_LIMITS = Object.freeze({
   mediaTypes: ["text/plain", "text/markdown", "application/json"] as const,
 });
 
-export function mediaTypeForFilename(filename: string): string {
+/**
+ * Map a filename to an allowed media type, or null when it cannot be mapped.
+ *
+ * Deliberately NOT defaulting to `text/plain`. Guessing that would declare a media type the
+ * caller never chose: an `.png` would be uploaded as text, and the request would assert
+ * something false about its own body. An unmappable extension is refused instead, which is the
+ * honest answer at a trust boundary.
+ */
+export function mediaTypeForFilename(filename: string): string | null {
   const lower = filename.toLowerCase();
   if (lower.endsWith(".json")) return "application/json";
   if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "text/markdown";
-  return "text/plain";
+  if (lower.endsWith(".txt") || lower.endsWith(".text")) return "text/plain";
+  return null;
 }
 
 /**
@@ -162,8 +171,18 @@ export function mediaTypeForFilename(filename: string): string {
  *
  * Valid UTF-8, no NUL or other C0 control byte except tab, LF and CR, and JSON must parse.
  */
-export function uploadProblems(bytes: Buffer, filename: string, mediaType: string): string[] {
+export function uploadProblems(
+  bytes: Buffer,
+  filename: string,
+  mediaType: string | null,
+): string[] {
   const problems: string[] = [];
+  if (mediaType === null) {
+    problems.push(
+      `the file type of ${filename} is not one this pilot accepts; only .txt, .md and .json are supported`,
+    );
+    return problems;
+  }
   if (bytes.byteLength === 0) problems.push("the file is empty");
   if (bytes.byteLength > PILOT_UPLOAD_LIMITS.maxBytes) {
     problems.push(`the file is ${String(bytes.byteLength)} bytes, over the 262144 byte limit`);
@@ -200,8 +219,10 @@ export async function uploadFile(
 ): Promise<PilotFileUploadResult> {
   const mediaType = mediaTypeForFilename(filename);
   const problems = uploadProblems(bytes, filename, mediaType);
-  if (problems.length > 0)
+  if (mediaType === null || problems.length > 0) {
     throw new PilotRefusal("INVALID_INPUT", "this file cannot be uploaded", problems);
+  }
+  const declaredType: string = mediaType;
 
   const origin = canonicalLoopbackOrigin(options.origin);
   const target = new URL(`${origin}${project(projectId)}/files`);
@@ -213,7 +234,7 @@ export async function uploadFile(
     response = await doFetch(target, {
       method: "POST",
       headers: {
-        "content-type": mediaType,
+        "content-type": declaredType,
         "x-cocurrent-filename": filename,
         ...(options.credential === undefined
           ? {}

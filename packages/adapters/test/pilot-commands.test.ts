@@ -46,6 +46,18 @@ describe("upload validation", () => {
     );
   });
 
+  /*
+   * Regression: an unmappable extension used to fall back to text/plain, so `a.png` uploaded
+   * successfully while declaring a media type its author never chose. Found against the real
+   * backend, not by the loopback fake.
+   */
+  it("refuses an extension it cannot map instead of calling it text/plain", () => {
+    expect(mediaTypeForFilename("a.png")).toBeNull();
+    expect(mediaTypeForFilename("Makefile")).toBeNull();
+    const problems = uploadProblems(Buffer.from("x"), "a.png", mediaTypeForFilename("a.png"));
+    expect(problems.join(" ")).toContain("not one this pilot accepts");
+  });
+
   it("refuses json that does not parse", () => {
     expect(uploadProblems(Buffer.from("{nope"), "a.json", "application/json").join(" ")).toContain(
       "does not parse",

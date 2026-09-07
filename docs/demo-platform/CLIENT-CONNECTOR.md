@@ -153,7 +153,74 @@ cocurrent-pilot smoke --workspace <bound workspace>
 It runs status, fetches a full bundle, re-fetches with the returned hash to prove the unchanged
 path, and validates the hook's stdout as JSON. It prints `RESULT: PASS` or `RESULT: FAIL`.
 
-## Human rehearsal (after the server is up)
+## Human rehearsal — exact commands
+
+The runtime provisioned on 2026-09-07 (see CLIENT-INTEGRATION-EVIDENCE.md) is
+already paired and installed. Server origin `http://127.0.0.1:14320`.
+
+If the server is not running, start it first (see Blocker 1 in the evidence file
+— the shipped CLI does not yet mount /pilot/v1).
+
+### Terminal 1 — the backend engineer (PM, taskRole backend)
+
+```
+cd ~/cocurrent-a3-workspace
+claude
+```
+
+Then, inside that session, in order:
+
+```
+/co-current help
+/co-current context
+/co-current publish "<the fact the judge gives you>" --title "Judge fact" --with project
+```
+
+For the publish step, if the fact contains characters a shell would mangle, put
+it in a file first and let Claude use the file form; the connector reads the
+bytes and never retypes them.
+
+### Terminal 2 — the frontend engineer (member, taskRole frontend)
+
+Start this AFTER the publish above, in a separate terminal:
+
+```
+cd ~/cocurrent-a3-workspace-frontend
+claude
+```
+
+```
+/co-current context
+```
+
+The judge's fact appears here, byte for byte, because it was published to the
+whole project. The backend-only requirement `req-refund` does NOT appear — that
+is the audience boundary doing its job.
+
+### Back in Terminal 1 — what moved
+
+```
+/co-current changes
+```
+
+It reads the `sessionKey` from the Cocurrent block already in that session's
+context and reports the delta for that session only.
+
+### What to watch for
+
+- The Cocurrent block appears before Claude's first answer in each session,
+  without any extra flags on `claude`.
+- Terminal 2's first prompt gets a FULL bundle even though Terminal 1 already
+  holds the same content — the sessions are independent.
+- Nothing in either session prints a credential.
+
+### Optional: prove revocation
+
+Revoke the frontend device (dashboard, or `POST /pilot/v1/devices/<id>/revoke`
+from a PM browser session), then send one more prompt in Terminal 2. It is
+blocked, with recovery instructions, before Claude answers.
+
+## Older sketch (superseded by the section above)
 
 1. `cocurrent-pilot pair --project <id>` on each laptop; a member approves each in the dashboard.
 2. `cocurrent-pilot install` in each bound workspace.
