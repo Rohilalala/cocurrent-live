@@ -8,13 +8,13 @@ service on 127.0.0.1:4361, both chosen to avoid every port and container that
 was already in use. Node v24.20.0. Nothing shared with another agent, nothing
 deployed, the dedicated server untouched.
 
-## BLOCKER 1 — the documented entry point does not mount the pilot surface
+## FINDING 1 (superseded by 8169a34) — demo-cli.js is not the pilot entry point
 
-`node apps/server/dist/demo-cli.js` starts, prints `demo server listening`, and
-serves **neither `/pilot/v1` nor the dashboard**. Every pilot route answers
-Fastify's own 404 and `/` answers 404.
+Recorded against 1f8f823, and **resolved by 8169a34**, which supplies
+`apps/server/dist/pilot-serve-cli.js`. Kept here because the original wording
+called it a bug in `demo-cli.js`, and that was the wrong reading.
 
-Reproduction, exactly as RUNBOOK.md §5 prescribes:
+What I observed at 1f8f823, following RUNBOOK.md §5 as written:
 
 ```
 export COCURRENT_PILOT_ENABLED=1
@@ -23,41 +23,42 @@ export COCURRENT_PILOT_WEB_DIR=/abs/path/apps/web
 node apps/server/dist/demo-cli.js
 curl -s http://127.0.0.1:4361/pilot/v1/auth/me
 # {"message":"Route GET:/pilot/v1/auth/me not found","error":"Not Found","statusCode":404}
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4361/
-# 404
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4361/     # 404
 ```
 
-Cause: `demo-server.ts` accepts an optional `pilot?: PilotDeps` and mounts
-`registerPilot` + `registerStatic` only when it is present (`demo-server.ts:227`).
-`loadPilotConfig` exists and reads every documented variable
-(`pilot/config.ts:23`), but **nothing calls it** — `demo-cli.ts` never
-references `pilot` and calls `startDemoServer({ runtime, tokenFile, port })`.
-The env vars are read by no one.
+`demo-server.ts:227` mounts `registerPilot` + `registerStatic` only when an
+optional `pilot` option is present, and `demo-cli.ts` never passes it, so the
+`COCURRENT_PILOT_*` variables were read by nothing on that path.
 
-Fix is three lines in `demo-cli.ts` (yours, not mine — I did not touch
-`apps/server`):
+**That is by design, not an oversight.** `pilot-serve-cli.ts` states the reason:
+`demo-cli.js` needs a trusted bootstrap naming an approved graph, ref and
+profile with recorded digests, and wiring a dashboard into it would have meant
+inventing approval state to make the dashboard testable. The two entry points
+are now distinct on purpose:
 
-```ts
-const { config: pilotConfig, problems } = loadPilotConfig(process.env);
-if (problems.length > 0) { /* refuse, as the runbook implies */ }
-const started = await startDemoServer({ runtime, tokenFile: config.tokenFile,
-  port: config.port ?? 4319, pilot: { pool, config: pilotConfig } });
-```
+| entry point | serves | use it for |
+|---|---|---|
+| `pilot-serve-cli.js` | `/pilot/v1` + the static dashboard, loopback only, no verification runtime | dashboard and connector integration — **the supported path** |
+| `demo-cli.js` | the `/demo/*` verification runtime | when those endpoints are wanted on the same port; it does not serve the pilot surface |
 
-To get the run done I launched **your** built modules unchanged from a scratch
-script that supplies that one option. Every route, check and query exercised
-below is your code; only the wiring differed.
+The real defect at 1f8f823 was therefore documentation, not code: RUNBOOK.md §5
+pointed at `demo-cli.js` for a bring-up it cannot perform. My workaround at that
+commit — launching the built modules from a scratch script that supplied the one
+missing option — is obsolete and has been dropped.
 
-## BLOCKER 2 — proposals routes are not on the server
+## FINDING 2 (open) — proposals routes are not answering
 
-`GET /pilot/v1/projects/:id/proposals` answers Fastify's 404, so the Proposals
-screen cannot be integration-tested. Expected — you said it is pending.
+`GET /pilot/v1/projects/:id/proposals` answers Fastify's own 404 at 1f8f823 and
+still at 8169a34, so the Proposals screen has never been integration-tested.
+Expected — it is pending.
 
-Dashboard change made for it: a 404 that is **not** a pilot envelope is now
-reported as "Not on this server yet — the endpoint has not been deployed",
-never as the contract's `NOT_FOUND`. Telling a user they lack access when the
-feature has not shipped would be a lie. The screen stays in the nav, honest and
-harmless, and needs no change when the routes land.
+Dashboard change made for it: a 404 whose body is **not** a pilot envelope is
+reported as `ENDPOINT_UNAVAILABLE`, "this endpoint is unavailable on this
+server", never as the contract's `NOT_FOUND`. Telling a user they lack access
+when the endpoint is not there would be wrong. The wording deliberately stops at
+what is observable: the response cannot distinguish an unbuilt feature from a
+disabled surface from a path routed elsewhere, so the screen says so and guesses
+at none of them. It needs no change when the routes land.
 
 ## Verified in a real browser against the real API
 
