@@ -6,6 +6,7 @@ export * from "./fixtures.js";
 export * from "./graph.js";
 export * from "./operations.js";
 export * from "./pilot.js";
+export * from "./pilot-validate.js";
 export * from "./schemas.js";
 export * from "./runnerjob.js";
 export * from "./snapshot.js";

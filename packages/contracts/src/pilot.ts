@@ -759,3 +759,255 @@ export const PILOT_POLL_SECRET_HEADER = "x-cocurrent-pairing-secret";
 
 /** Header carrying the filename on a raw-bytes file upload. */
 export const PILOT_FILENAME_HEADER = "x-cocurrent-filename";
+
+/* ------------------------------------------------- device identity/status */
+
+/**
+ * `GET /pilot/v1/device/me` — device credential ONLY.
+ *
+ * Safe identity for a connector's status line. Everything here is re-resolved
+ * from the database on the request: a revoked device, a removed membership or a
+ * changed task role is reflected immediately, and none of it is client-supplied.
+ *
+ * Deliberately excludes anything a status line does not need: no other
+ * project, no member list, no credential, no filesystem path.
+ */
+export interface PilotDeviceIdentity {
+  readonly device: {
+    readonly id: string;
+    readonly name: string;
+    readonly createdAt: string;
+    readonly lastSeenAt: string | null;
+  };
+  readonly user: { readonly id: string; readonly username: string; readonly displayName: string };
+  readonly organization: { readonly id: string; readonly name: string };
+  readonly project: { readonly id: string; readonly name: string };
+  readonly authority: PilotAuthority;
+  readonly taskRole: PilotTaskRole;
+  /** The project's context revision at read time. */
+  readonly contextRevision: number;
+  /**
+   * The most recent observed session for THIS device, or null. Same honest
+   * semantics as §8bis: `recentActivity` is freshness of received events, never
+   * a claim about a running process.
+   */
+  readonly latestSession: PilotSessionActivity | null;
+}
+
+/* ------------------------------------------------------ mutation receipts */
+
+/**
+ * Every publishing mutation returns its own committed result, including the
+ * resulting `contextRevision`. A client must never have to infer the revision
+ * from a later context fetch, which can race another publisher.
+ */
+export interface PilotNoteResult {
+  readonly note: PilotNote;
+  /** The project's contextRevision AFTER this committed mutation. */
+  readonly contextRevision: number;
+  readonly actor: PilotPublicationActor;
+}
+
+export interface PilotFileShareResult {
+  readonly file: PilotFile;
+  readonly audience: PilotAudience;
+  readonly contextRevision: number;
+  readonly actor: PilotPublicationActor;
+}
+
+export interface PilotFileUploadResult {
+  readonly file: PilotFile;
+  /**
+   * Unchanged by a private upload — a private file is in nobody's bundle, so
+   * nothing about any context can have moved. Returned anyway so a client never
+   * has to guess whether it moved.
+   */
+  readonly contextRevision: number;
+}
+
+/** Who performed a publication, with the authority recorded on it. */
+export interface PilotPublicationActor {
+  readonly userId: string;
+  readonly username: string;
+  readonly authority: PilotPublisherAuthority;
+}
+
+/* -------------------------------------------- knowledge replacement */
+
+/**
+ * `POST /pilot/v1/projects/:projectId/knowledge/import`.
+ *
+ * An import REPLACES the project's current knowledge document in full. It is
+ * not a node merge: nodes absent from the new document are absent from the new
+ * current revision. Earlier revisions remain immutable and readable.
+ *
+ * `expectedKnowledgeRevision` is the revision the publisher believes is
+ * current, checked atomically inside the same transaction that writes the new
+ * one. Use `0` when the project has never had a knowledge document. A mismatch
+ * is CONFLICT and nothing is written.
+ */
+export interface PilotKnowledgeImportRequest {
+  readonly expectedKnowledgeRevision: number;
+  readonly document: PilotKnowledgeImport;
+}
+
+/** Result of the side-effect-free validation route. Writes nothing, ever. */
+export interface PilotKnowledgeValidationResult {
+  readonly valid: boolean;
+  readonly problems: readonly string[];
+  readonly nodeCount: number;
+  readonly edgeCount: number;
+  /** Present only when the document is valid. Never applied by this route. */
+  readonly impact: PilotKnowledgeImpact | null;
+  readonly currentKnowledgeRevision: number;
+  readonly contextRevision: number;
+}
+
+/**
+ * What a replacement would do, computed against the CURRENT full document.
+ * Lets a publisher see removals before committing to them.
+ */
+export interface PilotKnowledgeImpact {
+  readonly addedNodeIds: readonly string[];
+  readonly removedNodeIds: readonly string[];
+  readonly changedNodeIds: readonly string[];
+  readonly addedEdgeIds: readonly string[];
+  readonly removedEdgeIds: readonly string[];
+  /** Task roles whose visible node count changes, with before/after counts. */
+  readonly roleImpact: readonly {
+    readonly roleKey: PilotTaskRole;
+    readonly before: number;
+    readonly after: number;
+  }[];
+}
+
+/**
+ * `GET /pilot/v1/projects/:projectId/knowledge/full` — PM/Admin only.
+ *
+ * The UNFILTERED current document, so a replacement is authored against the
+ * whole graph. This exists precisely so nobody constructs a whole-project
+ * replacement out of the role-filtered view returned by `GET .../knowledge`,
+ * which would silently delete every node the author could not see. It is an
+ * explicit, project-scoped management read.
+ */
+export interface PilotKnowledgeFull {
+  readonly revision: PilotKnowledgeRevision | null;
+  readonly knowledgeRevision: number;
+  readonly contextRevision: number;
+  readonly document: PilotKnowledgeImport | null;
+}
+
+/* -------------------------------------------------------------- proposals */
+
+/**
+ * The smallest real proposal workflow: any current member may propose a
+ * change; a PM or Admin reviews it in the browser; an accepted proposal is
+ * published as a DECISION NOTE.
+ *
+ * Publishing a proposal never rewrites the knowledge graph. Changing the graph
+ * is the explicit import workflow above, and the published note says so.
+ */
+export const PILOT_PROPOSAL_STATES = ["pending", "accepted", "rejected", "published"] as const;
+export type PilotProposalState = (typeof PILOT_PROPOSAL_STATES)[number];
+
+export const PILOT_PROPOSAL_LIMITS = Object.freeze({
+  maxTitleChars: 200,
+  maxRequestedChangeChars: 4_000,
+  maxRationaleChars: 4_000,
+  maxExpectedImpactChars: 2_000,
+  maxAffectedSourceRefs: 32,
+  maxSourceRefChars: 200,
+  maxUnresolvedQuestions: 16,
+  maxUnresolvedQuestionChars: 500,
+  maxReviewReasonChars: 2_000,
+});
+
+/**
+ * `POST /pilot/v1/projects/:projectId/proposals`.
+ *
+ * Accepted from a browser session OR a device credential — a member may
+ * propose from either. Identity, timestamps and the `pending` state are
+ * generated by the server. There is no `state`, `author` or `approved` field:
+ * a client-supplied approval is not accepted anywhere in this API.
+ */
+export interface PilotCreateProposalRequest {
+  readonly title: string;
+  readonly requestedChange: string;
+  readonly rationale: string;
+  readonly affectedSourceRefs?: readonly string[];
+  readonly expectedImpact?: string;
+  readonly unresolvedQuestions?: readonly string[];
+}
+
+export interface PilotProposal {
+  readonly id: string;
+  readonly projectId: string;
+  readonly state: PilotProposalState;
+  readonly title: string;
+  readonly requestedChange: string;
+  readonly rationale: string;
+  readonly affectedSourceRefs: readonly string[];
+  readonly expectedImpact: string | null;
+  readonly unresolvedQuestions: readonly string[];
+
+  readonly authorUserId: string;
+  readonly authorUsername: string;
+  readonly authorMemberId: string;
+  /** Author's task role when they submitted. Frozen, like a prepared role. */
+  readonly authorTaskRole: PilotTaskRole;
+  readonly submittedVia: PilotActorKind;
+  readonly createdAt: string;
+
+  /** Project state the proposal was WRITTEN against. Never overwritten. */
+  readonly baseContextRevision: number;
+  readonly baseKnowledgeRevision: number | null;
+
+  readonly reviewerUserId: string | null;
+  readonly reviewerUsername: string | null;
+  readonly reviewedAt: string | null;
+  /** Project state the reviewer actually looked at. Distinct from the base. */
+  readonly reviewedAgainstContextRevision: number | null;
+  readonly reviewedAgainstKnowledgeRevision: number | null;
+  /** Required on a rejection. */
+  readonly reviewReason: string | null;
+
+  readonly publishedAt: string | null;
+  readonly publishedNoteId: string | null;
+  readonly publishedContextRevision: number | null;
+}
+
+/**
+ * `POST /pilot/v1/projects/:projectId/proposals/:proposalId/review`.
+ * Browser session only, PM/Admin, with the §3.1 Origin check. A device
+ * credential is refused here: the human review transition is a browser act.
+ */
+export interface PilotReviewProposalRequest {
+  readonly decision: "accept" | "reject";
+  /** Required when rejecting; optional and recorded when accepting. */
+  readonly reason?: string;
+  /** The project state the reviewer actually read. Checked, not trusted. */
+  readonly reviewedAgainstContextRevision: number;
+}
+
+/**
+ * `POST /pilot/v1/projects/:projectId/proposals/:proposalId/publish`.
+ * Browser session only, PM/Admin. Publishes the accepted decision as a note in
+ * ONE transaction with the state change, so a failed publication can never
+ * leave a proposal marked published.
+ *
+ * `expectedContextRevision` must equal the project's current revision AND the
+ * revision the proposal was reviewed against. If the project moved since the
+ * review, this is CONFLICT and a refreshed review is required — intervening
+ * knowledge is never silently overwritten.
+ */
+export interface PilotPublishProposalRequest {
+  readonly note: PilotCreateNoteRequest;
+  readonly expectedContextRevision: number;
+}
+
+export interface PilotProposalResult {
+  readonly proposal: PilotProposal;
+  /** Present only on publish. */
+  readonly note: PilotNote | null;
+  readonly contextRevision: number;
+}
