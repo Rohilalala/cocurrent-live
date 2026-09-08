@@ -62,11 +62,8 @@ export default function Home({ goTo }) {
           <p className="lede">
             People and AI agents work in parallel. A shared context keeps everyone — human or agent — aligned on where the work is going.
           </p>
-          <div>
-            <div className="cta-row">
-              <Button variant="secondary" onClick={() => goTo('connection')}>See how it works</Button>
-            </div>
-            <p className="cta-note">Free for teams up to 5 · No credit card</p>
+          <div className="cta-row">
+            <Button variant="secondary" onClick={() => goTo('connection')}>See how it works</Button>
           </div>
         </div>
       </div>

@@ -153,7 +153,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .btn--secondary:hover { background: rgba(var(--fg-rgb), 0.14); }
 .btn--block { width: 100%; justify-content: center; }
 .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-.cta-note { font-size: 13px; color: rgba(var(--fg-rgb), 0.45); margin-top: 16px; }
 
 /* ---------- status indicator ---------- */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
