@@ -22,7 +22,7 @@ Host: macOS, Darwin 25.6.0, arm64. Repository base commit
 
 | Client / platform | Version | Manifest + install | Connector smoke | Native context retrieval |
 |---|---|---|---|---|
-| Claude Code, macOS | 2.1.263 | **CLI verified** — `claude plugin validate` (default and `--strict`) passes on both manifests; marketplace added from a local path and the plugin installed into an isolated `CLAUDE_CONFIG_DIR`; `claude plugin details` reports 2 skills, 0 hooks, 0 MCP servers, 0 agents | not tested | not tested |
+| Claude Code, macOS | 2.1.263 | **CLI verified** — `claude plugin validate` (default and `--strict`) passes on both manifests; marketplace added both from a local path and from the pushed remote branch (`Rohilalala/cocurrent-live@codex/agent-onboarding-marketplace`), and the plugin installed into an isolated `CLAUDE_CONFIG_DIR` in both cases; `claude plugin details` reports 2 skills, 0 hooks, 0 MCP servers, 0 agents | not tested | not tested |
 | Codex CLI, macOS | codex-cli 0.153.0 | **CLI verified** — `codex mcp add` writes `[mcp_servers.*]` into `~/.codex/config.toml` and reports "Added global MCP server"; a project `.codex/config.toml` appears in `codex mcp list` when `[projects."<path>"] trust_level = "trusted"` is present and is ignored when it is not (both directions observed in an isolated `CODEX_HOME`) | not tested | not tested |
 | OpenCode, macOS | 1.18.27 | **CLI verified** — a project-level `opencode.json` `mcp` entry appears in `opencode mcp list` run from that directory, merged with the global ones | not tested | not tested |
 | Claude Code / Codex / OpenCode, Linux | — | documentation verified | not tested | not tested |

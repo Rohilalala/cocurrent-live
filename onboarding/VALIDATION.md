@@ -82,6 +82,26 @@ The install cache contained **only** the plugin directory
 `README.md`, `AGENTS.md`). `onboarding/` and the repository's `apps/` are not
 there — which is why the skills reference neither.
 
+### 3a. From the pushed remote branch
+
+```bash
+export CLAUDE_CONFIG_DIR=/tmp/cocurrent-remote-check
+claude plugin marketplace add Rohilalala/cocurrent-live@codex/agent-onboarding-marketplace
+claude plugin install cocurrent-onboarding@cocurrent
+claude plugin details cocurrent-onboarding
+```
+
+Result: **pass**. The client cloned the repository at that ref, validated the
+marketplace, registered it as `cocurrent` and installed the plugin, recording
+`gitCommitSha` `b730bf70ff7060cfb69ffd09d909b74551739e8b` — the branch's first
+commit. The inventory was again 2 skills, 0 hooks, 0 MCP servers, 0 agents.
+
+Marketplace installation is therefore verified **locally from a path** and
+**remotely from this branch**. It is *not* yet verified from the published
+default branch: `claude plugin marketplace add Rohilalala/cocurrent-live` without
+a ref resolves `main`, which will not carry the marketplace until this work is
+merged.
+
 ## 4. Client configuration mechanisms
 
 **Codex** (isolated `CODEX_HOME`):
