@@ -1,0 +1,26 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "cocurrent",
+  "description": "Onboarding for Cocurrent: approved shared context and live verification for human-operated coding agents.",
+  "owner": {
+    "name": "Cocurrent",
+    "url": "https://github.com/Rohilalala/cocurrent-live"
+  },
+  "plugins": [
+    {
+      "name": "cocurrent-onboarding",
+      "source": "./plugins/cocurrent-onboarding",
+      "displayName": "Cocurrent onboarding",
+      "description": "Guided setup and diagnosis for joining an existing Cocurrent project from Claude Code. Installs nothing on its own.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Cocurrent",
+        "url": "https://github.com/Rohilalala/cocurrent-live"
+      },
+      "homepage": "https://github.com/Rohilalala/cocurrent-live/tree/main/onboarding",
+      "repository": "https://github.com/Rohilalala/cocurrent-live",
+      "category": "development",
+      "keywords": ["onboarding", "mcp", "context", "setup", "diagnostics"]
+    }
+  ]
+}
