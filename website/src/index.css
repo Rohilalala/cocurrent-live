@@ -70,7 +70,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
   isolation: isolate;
   contain: layout paint;
 }
-.page__bg { position: absolute; inset: 0; z-index: 0; }
+.page__bg {
+  position: absolute; inset: 0; z-index: 0;
+  /* Blend the seams. Each page's artwork dissolves into the page background, which is the
+     same colour under every section, so adjoining full-height pages meet in a soft band
+     instead of a hard cut. A 0% top stop / 100% bottom stop is an instant transition, i.e.
+     no fade — that is the default, and the two rules below switch it on only where two
+     pages actually touch. */
+  --fade-top: 0%;
+  --fade-bottom: 100%;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 var(--fade-top), #000 var(--fade-bottom), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 var(--fade-top), #000 var(--fade-bottom), transparent 100%);
+}
+.page + .page .page__bg { --fade-top: 12%; }
+.page:not(:last-child) .page__bg { --fade-bottom: 88%; }
 .page__bg img, .page__bg .distortion-container {
   width: 100%; height: 100%; object-fit: cover; display: block;
   opacity: var(--image-opacity);
