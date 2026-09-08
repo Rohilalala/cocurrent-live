@@ -63,7 +63,7 @@ export default function App() {
         ))}
       </nav>
       <main>
-        {show('home') && <Home onOpenAuth={setAuth} goTo={goTo} />}
+        {show('home') && <Home goTo={goTo} />}
         {show('connection') && <Connection />}
         {show('workspace') && <WorkspacePage />}
         {show('advantages') && <Advantages theme={theme} />}

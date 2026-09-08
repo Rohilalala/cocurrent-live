@@ -21,7 +21,7 @@ const DIRECTIONS = [
  * React Bits GridDistortion canvas, which covers the ENTIRE viewport: the whole corridor
  * bends organically with the pointer. Always mounted, full size, its own rAF loop.
  */
-export default function Home({ onOpenAuth, goTo }) {
+export default function Home({ goTo }) {
   return (
     <section className="page" id="home">
       <div className="page__bg home__bg" aria-hidden="true">
@@ -64,7 +64,6 @@ export default function Home({ onOpenAuth, goTo }) {
           </p>
           <div>
             <div className="cta-row">
-              <Button onClick={() => onOpenAuth('signup')}>Get started</Button>
               <Button variant="secondary" onClick={() => goTo('connection')}>See how it works</Button>
             </div>
             <p className="cta-note">Free for teams up to 5 · No credit card</p>
