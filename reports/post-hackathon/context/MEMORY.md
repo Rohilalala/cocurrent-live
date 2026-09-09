@@ -28,6 +28,18 @@ append-only migration 0007. Bounded conditional polling only — no SSE, no dura
 Contract and migration additions are review PROPOSALS. Nothing here is human-approved, no PR exists, and
 no native two-session delivery has been observed.
 
-Next: implement slice A, keep both reproductions as regressions, then slice B (intent and conflict
-warning), then slice C (freshness surfacing and a supported checkpoint, only after verifying installed
-Claude Code 2.1.263 behaviour against the official hook documentation).
+Slices A, B and C are COMMITTED (`e786e0a`, `56b2ead`, `8be48cf`, `fe3dbad`) and the native
+two-session demonstration is OBSERVED, not NOT_RUN — see CHECKPOINT-02.md for the timings.
+
+The installed client is 2.1.266, not the 2.1.263 the plan named. `PreToolUse` DOES accept
+`hookSpecificOutput.additionalContext` even though the reference's decision-control table for that
+event lists only `permissionDecision` and `permissionDecisionReason`; the client's own schema accepts
+it and a probe under `claude -p` had the model read it back. Re-verify this on any client upgrade,
+because the whole during-a-turn checkpoint rests on it.
+
+In the rehearsal, whoever APPROVES a pairing owns the device. Approving both as the admin gives both
+sessions the admin's role and the run proves nothing about two members; the tell is one bundle hash
+where there should be two.
+
+Next: nothing is pushed and no PR exists. Codex opens the PR after review. The contract types,
+migration 0007 and the API-contract section are still review proposals.

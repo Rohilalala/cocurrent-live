@@ -24,6 +24,9 @@ Integration needs a DISPOSABLE database. This workstream uses its own Compose pr
     docker compose -p cc-context-sync --env-file infra/.env -f infra/compose.yaml up -d
     set -a; . infra/.env; set +a; pnpm test:integration
 
+The native two-session evidence is reproduced by `rehearsal/two-session-checkpoint.mjs`; see that
+directory's guide. It spawns real `claude` sessions and resets the database it is given.
+
 # Debug
 `apps/server/test/pilot-context-consistency.integration.ts` forces the publish/read interleaving by
 wrapping the pool so the revision read parks until a publication has COMMITTED. The connector race lives

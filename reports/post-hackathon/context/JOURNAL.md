@@ -22,3 +22,43 @@ loopback fake server; the delayed one rolled the session's delivered revision fr
 
 Wrote CHECKPOINT-01.md with the observed output, the chosen minimal mechanism and the exact file list.
 No commit, no push, no PR, no native two-session evidence yet.
+
+## 2026-09-09 — slices A, B and C committed; the native demonstration is OBSERVED
+
+Slice A and slice B were committed as `e786e0a` and `56b2ead`. Slice C — the checkpoint that fires
+while a response is already running — was finished in this session and committed as `8be48cf`.
+
+The claim slice C rests on was checked before anything else. The published hook reference lists only
+`permissionDecision` and `permissionDecisionReason` under decision control for `PreToolUse`, which
+reads as if `additionalContext` were unavailable there. The installed client's own schema accepts it,
+and a throwaway probe hook under `claude -p` with an isolated settings file had the model print the
+injected token back. The installed client is 2.1.266, not the 2.1.263 the plan named; the source
+comment now says so and cites the probe rather than the reference.
+
+Slice C had no test coverage when this session picked it up. Eight regressions now cover delivery
+mid-turn, an unchanged poll claiming nothing, the interval holding across several tool calls in one
+turn, a session with no prior delivery, revocation mid-turn, corrupt state, an unbound workspace and
+the tool input never leaving the machine. They were mutation-checked, not assumed: neutering the hook
+fails three, removing the interval fails the throttle case, treating unchanged as a delivery fails the
+"claims nothing" case.
+
+Requirement 5 was mostly already met by `context`, `changes`, `identity` and the web inspector, so
+`changes` gained only what was missing: the state it is reporting from, the session's own revision,
+role and exact hash, and the last contact as an ISO instant. Offline marks the server check NOT DONE;
+unauthorized withholds the cached delta rather than printing it under a warning. Four regressions,
+committed as `fe3dbad`.
+
+The native two-session demonstration is no longer NOT_RUN. `rehearsal/two-session-checkpoint.mjs`
+stands up a real pilot, pairs two real devices each approved by its own member, installs the real
+connector into two real workspaces and spawns two real `claude` sessions, then publishes one note
+while both turns are running. Both models reported the marker: detection at +1.6s and +2.9s, delivery
+at +1.65s and +2.89s, the models saying so at +3.8s and +5.0s. The two revision-3 bundles have
+different hashes, so role scoping held under the same publication.
+
+The first run of that rehearsal approved both pairings as the admin, which silently made both devices
+the admin's own and proved nothing about two members. The printed roles said `reviewer` twice, which
+is what caught it. The rehearsal now logs each member in to approve its own code, and its directory
+guide records the trap.
+
+Still not claimed: nothing pushed, no PR, contracts and migration 0007 remain unapproved proposals,
+and `validate_pack` still fails on the pre-existing missing website guide.

@@ -629,9 +629,7 @@ async function commandHookPreToolUse(): Promise<number> {
       return EXIT_OK;
     }
 
-    process.stdout.write(
-      hookOutput("PreToolUse", renderFullInjection(context, stored.sessionKey)),
-    );
+    process.stdout.write(hookOutput("PreToolUse", renderFullInjection(context, stored.sessionKey)));
     const persisted = writeSessionState(sessionId, {
       sessionKey: stored.sessionKey,
       identity,
@@ -1462,7 +1460,9 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
           : "stale (the project has moved since this delivery)"
     }`,
   );
-  out(`delivered:    revision ${String(state.current.contextRevision)}  role ${state.current.taskRole}`);
+  out(
+    `delivered:    revision ${String(state.current.contextRevision)}  role ${state.current.taskRole}`,
+  );
   out(`hash:         ${state.current.bundleHash}`);
   out(`last contact: ${lastContact}`);
   out("");
@@ -1496,7 +1496,9 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
    */
   out("");
   if (fresh === null) {
-    out(`Server check: NOT DONE — the server could not be reached (${refusal?.code ?? "unknown"}).`);
+    out(
+      `Server check: NOT DONE — the server could not be reached (${refusal?.code ?? "unknown"}).`,
+    );
     out("  Nothing above has been confirmed against the server since the last contact shown.");
     return EXIT_ERROR;
   }
