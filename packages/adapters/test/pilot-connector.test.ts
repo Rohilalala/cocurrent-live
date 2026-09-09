@@ -1321,3 +1321,55 @@ describe("the checkpoint during a turn", () => {
     }
   });
 });
+
+describe("changes names the state it is reporting from", () => {
+  it("labels a current context with its exact revision, hash and last contact", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-state"));
+    const changes = await run(["changes", "--session", "s-state"]);
+    expect(changes.code).toBe(0);
+    expect(changes.stdout).toContain("state:        current");
+    expect(changes.stdout).toContain("delivered:    revision 3  role backend");
+    expect(changes.stdout).toContain(`hash:         ${bundleFor().hash}`);
+    /* an ISO instant, not "recently" */
+    expect(changes.stdout).toMatch(/last contact: \d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("labels a moved project stale rather than calling the cached delivery current", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-state"));
+    state.contextRevision = 9;
+    state.notes.push("moved on");
+    const changes = await run(["changes", "--session", "s-state"]);
+    expect(changes.stdout).toContain("state:        stale");
+  });
+
+  it("shows no cached delta once the device has been revoked", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
+    state.notes.push("delivered note");
+    await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
+    state.revoked = true;
+
+    const changes = await run(["changes", "--session", "s-revoked"]);
+    expect(changes.code).toBe(1);
+    expect(changes.stdout).toContain("state:        unauthorized");
+    expect(changes.stdout).toContain("no longer authorized");
+    /* Revocation cannot erase the conversation, but it must stop this command re-emitting it. */
+    expect(changes.stdout).not.toContain("delivered note");
+    expect(changes.stdout).not.toContain("added   ");
+  });
+
+  it("says offline and marks the server check NOT DONE when the server is unreachable", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-offline"));
+    state.delayMs = 9_000;
+
+    const changes = await run(["changes", "--session", "s-offline"]);
+    expect(changes.code).toBe(1);
+    expect(changes.stdout).toContain("state:        offline");
+    expect(changes.stdout).toContain("last delivery");
+    expect(changes.stdout).toContain("Server check: NOT DONE");
+    expect(changes.stdout).toContain("has been confirmed against the server");
+  }, 20_000);
+});

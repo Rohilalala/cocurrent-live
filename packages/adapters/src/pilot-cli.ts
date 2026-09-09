@@ -37,6 +37,7 @@ import {
 import {
   PILOT_INTENT_PHASES,
   validateKnowledgeImport,
+  type PilotCurrentContext,
   type PilotIntentPhase,
 } from "@cocurrent/contracts";
 import {
@@ -1419,13 +1420,52 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
    * Re-check with the server before describing anything cached. This both proves the credential
    * still authorises us — a revoked device must not be served cached content as authorized data
    * — and tells us whether the project moved since this prompt's delivery.
+   *
+   * A refusal is a STATE to report, not a stack trace: a human comparing context needs to know
+   * whether they are looking at something current, something stale, or the last thing this
+   * machine managed to fetch before it lost the server.
    */
-  const fresh = await fetchCurrentContext(http, state.current?.bundleHash ?? null);
+  let fresh: PilotCurrentContext | null = null;
+  let refusal: PilotRefusal | null = null;
+  try {
+    fresh = await fetchCurrentContext(http, state.current?.bundleHash ?? null);
+  } catch (cause) {
+    if (!(cause instanceof PilotRefusal)) throw cause;
+    refusal = cause;
+  }
+
+  const lastContact =
+    state.lastCheckpointAt === 0 ? "never" : new Date(state.lastCheckpointAt).toISOString();
+
+  /*
+   * Authorization could not be confirmed, so nothing this session cached may be shown. Revocation
+   * cannot erase what is already in the conversation, but it must stop this command re-emitting it.
+   */
+  if (refusal !== null && (refusal.code === "UNAUTHENTICATED" || refusal.code === "FORBIDDEN")) {
+    out(`state:        unauthorized — ${refusal.code}`);
+    out(`last contact: ${lastContact}`);
+    out("The recorded delta is not shown: this device is no longer authorized to read it.");
+    return EXIT_ERROR;
+  }
 
   if (state.current === null) {
     out("changes: unavailable — this session has no recorded delivery yet.");
     return EXIT_OK;
   }
+
+  out(
+    `state:        ${
+      refusal !== null
+        ? `offline — ${refusal.code} (showing this session's last delivery)`
+        : fresh?.unchanged === true
+          ? "current"
+          : "stale (the project has moved since this delivery)"
+    }`,
+  );
+  out(`delivered:    revision ${String(state.current.contextRevision)}  role ${state.current.taskRole}`);
+  out(`hash:         ${state.current.bundleHash}`);
+  out(`last contact: ${lastContact}`);
+  out("");
 
   if (state.previous === null) {
     out("This session has only its initial retrieval, so there is no previous baseline to");
@@ -1455,6 +1495,11 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
    * baseline, and rewriting it here would erase the delta the human is currently reading.
    */
   out("");
+  if (fresh === null) {
+    out(`Server check: NOT DONE — the server could not be reached (${refusal?.code ?? "unknown"}).`);
+    out("  Nothing above has been confirmed against the server since the last contact shown.");
+    return EXIT_ERROR;
+  }
   if (fresh.unchanged) {
     out("Server check: this session's context is still current.");
   } else {
