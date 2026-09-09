@@ -62,3 +62,9 @@ guide records the trap.
 
 Still not claimed: nothing pushed, no PR, contracts and migration 0007 remain unapproved proposals,
 and `validate_pack` still fails on the pre-existing missing website guide.
+
+Overlap with the AWS branch, checked rather than assumed: the two branches both touch
+`pilot-cli.ts`, `pilot-client.ts` and `pilot-connector.test.ts`, but in different regions — that
+branch owns origin canonicalisation and the pairing tests, this one owns the hooks, session state
+and the checkpoint tests. `git merge-tree` against `codex/aws-pilot-deploy@908abd7` produces a tree
+with no conflicts. Pushed `codex/live-context-sync` at `2660b52`; Codex opens the PR.

@@ -30,8 +30,9 @@
     "fe3dbad say which state a context comparison is being made from"
   ],
   "testCounts": { "adaptersAtBase": 173, "adaptersNow": 185, "integrationAtBase": 157, "integrationNow": 174 },
-  "pushed": false,
+  "pushed": "origin/codex/live-context-sync at 2660b52",
   "prCreated": false,
+  "mergesCleanlyWithAwsBranch": "verified with git merge-tree against codex/aws-pilot-deploy@908abd7",
   "nativeTwoSessionEvidence": "OBSERVED",
   "nativeEvidence": {
     "rehearsal": "reports/post-hackathon/context/rehearsal/two-session-checkpoint.mjs",
