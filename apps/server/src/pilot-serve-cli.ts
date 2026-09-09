@@ -25,6 +25,13 @@ import { registerStatic } from "./pilot/static.js";
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
  *   node apps/server/dist/pilot-serve-cli.js
+ *
+ * Behind a TLS reverse proxy, add all three together — the loader refuses the
+ * set if any is missing, because each one alone is a hole:
+ *
+ *   COCURRENT_PILOT_TRUST_PROXY=172.31.0.0/24 \
+ *   COCURRENT_PILOT_SECURE_COOKIES=1 \
+ *   COCURRENT_PILOT_ALLOWED_ORIGINS=https://pilot.example.com
  */
 
 /**
@@ -49,7 +56,7 @@ export async function main(): Promise<number> {
     process.stderr.write("COCURRENT_DATABASE_URL is required\n");
     return 2;
   }
-  const { config, problems } = loadPilotConfig();
+  const { config, trustProxy, problems } = loadPilotConfig();
   if (!config.enabled) {
     process.stderr.write("COCURRENT_PILOT_ENABLED=1 is required to serve /pilot/v1\n");
     return 2;
@@ -79,7 +86,15 @@ export async function main(): Promise<number> {
   }
   await migrate(pool);
 
-  const app = Fastify({ logger: false, bodyLimit: 1_048_576 });
+  /*
+   * trustProxy is OFF unless COCURRENT_PILOT_TRUST_PROXY names the proxy, and
+   * it is what makes `req.ip` (the rate-limit bucket key) and `req.protocol`
+   * mean the CLIENT rather than the nearest hop. Left off behind a proxy, every
+   * caller shares one bucket and one failed login streak locks out the team;
+   * turned on without a proxy, any client can set its own `X-Forwarded-For` and
+   * escape the throttle entirely. Neither is a safe default, so it is explicit.
+   */
+  const app = Fastify({ logger: false, bodyLimit: 1_048_576, trustProxy });
   // Liveness only. Touches no dependency, so a database outage cannot
   // restart-loop a healthy process.
   app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));

@@ -1,0 +1,138 @@
+{
+  "schemaVersion": "0.2.0",
+  "agent": "aws-pilot-deploy",
+  "assignment": "post-hackathon/aws",
+  "status": "READY_FOR_REVIEW",
+  "candidateLabel": "local evidence only; NOT an AWS deployment test and NOT remote-deployment acceptance",
+  "worktree": ".cocurrent-local/aws-pilot-deploy",
+  "branch": "codex/aws-pilot-deploy",
+  "baseCommit": "a31d8bbc865fdb57d34341c8b99eb11c62fa08b2",
+  "headAtReport": "a31d8bbc865fdb57d34341c8b99eb11c62fa08b2",
+  "workingTreeCommitted": false,
+  "reportedAt": "2026-09-09",
+  "toolchain": {
+    "node": "v24.20.0",
+    "pnpm": "10.11.0",
+    "docker": "29.5.2",
+    "git": "2.50.1 (Apple Git-155)",
+    "awsCli": "2.36.30"
+  },
+  "resources": {
+    "composeProject": "cc-aws-pilot",
+    "httpsCheckDomain": "pilot.localtest.me",
+    "scratchDir": "~/.cocurrent-aws-check",
+    "integrationDbContainer": "cc-awspd-itest",
+    "integrationDbPort": 55434,
+    "note": "cc-aws-pilot-itest on 55433 belongs to the earlier background session and was left untouched"
+  },
+  "aws": {
+    "authenticated": true,
+    "account": "179356848030",
+    "region": "ap-south-1",
+    "principal": "arn:aws:iam::179356848030:root",
+    "principalIsRoot": true,
+    "stackName": "cocurrent-pilot",
+    "stackExists": false,
+    "resourcesCreated": false,
+    "chargeableResourcesLaunched": false
+  },
+  "gates": {
+    "implemented": [
+      "infra/aws/pilot-stack.yaml: one-host CloudFormation stack, EBS retained, ECR, private S3, SSM-only access",
+      "infra/aws/host/compose.aws.yaml: digest-pinned image, two networks, pilot bound to instance loopback",
+      "infra/aws/host/Caddyfile: TLS termination, HSTS, bounded body, X-Forwarded-* replaced not appended",
+      "infra/aws/host/bootstrap.sh: idempotent deploy, backup-before-upgrade, rollback, digest assertion",
+      "infra/aws/host/backup.sh: backup to private S3 and restore-check into separate storage",
+      "infra/aws/deploy.sh: preflight, image, bundle, release, tunnel; refuses a dirty tree",
+      "infra/aws/README.md: operator runbook incl. Session Manager plugin and per-person IAM",
+      "infra/aws/COSTS.md: priced inventory, USD 32.05/month against a USD 50 ceiling",
+      "packages/adapters/src/pilot-client.ts: canonicalPilotOrigin, the single origin decision",
+      "apps/server/src/pilot/config.ts: COCURRENT_PILOT_TRUST_PROXY, origin validation, all-or-nothing proxy set",
+      "apps/server/src/pilot/auth.ts: allow list replaces Host reflection once configured"
+    ],
+    "locallyTested": [
+      { "gate": "pnpm build", "exit": 0 },
+      { "gate": "pnpm typecheck", "exit": 0 },
+      { "gate": "pnpm lint", "exit": 0 },
+      {
+        "gate": "pnpm test",
+        "exit": 0,
+        "detail": "contracts 364, server 158, analysis 167, context 106, adapters 180, runner+companion pass"
+      },
+      { "gate": "pnpm test:contracts", "exit": 0, "detail": "10 files, 364 tests" },
+      {
+        "gate": "pnpm --filter @cocurrent/server test:integration",
+        "exit": 0,
+        "detail": "7 files, 157 tests, own disposable database on 127.0.0.1:55434"
+      },
+      { "gate": "git diff --check", "exit": 0 },
+      { "gate": "bash -n on all four scripts", "exit": 0 },
+      { "gate": "shellcheck stable on all four scripts", "exit": 0, "detail": "no findings" },
+      { "gate": "docker compose -f host/compose.aws.yaml --profile https config", "exit": 0 },
+      {
+        "gate": "docker image build linux/arm64",
+        "exit": 0,
+        "detail": "sha256:0800d415b4f0fc7e095d03e863ec15401b9c5299e3dceaf5f2ea4f80d96b64ab"
+      },
+      {
+        "gate": "aws cloudformation validate-template",
+        "exit": 0,
+        "detail": "read-only; no resources created"
+      },
+      {
+        "gate": "infra/aws/local-https-check.sh",
+        "exit": 0,
+        "detail": "RESULT: PASS, 21 checks, real stack behind the real Caddyfile over real TLS"
+      }
+    ],
+    "cloudTested": [],
+    "notRun": [
+      "authenticated account/region match against a deployed stack (no stack exists)",
+      "healthy instance and ready application on AWS",
+      "native remote pairing and context retrieval against the AWS host",
+      "role isolation and revocation on AWS",
+      "process and host restart persistence",
+      "backup restore in separate storage on the AWS host",
+      "rollback rehearsal on the AWS host",
+      "a real browser against a real Let's Encrypt certificate",
+      "a genuinely second laptop"
+    ],
+    "preExistingFailures": [
+      "python3 scripts/validate_pack.py reports 'Missing top-level guide website'. website/AGENTS.md is absent at the base commit a31d8bb and this branch does not touch website/.",
+      "pnpm format:check fails on 108 files, pre-existing; not reformatted."
+    ]
+  },
+  "httpsCheck": {
+    "result": "PASS",
+    "checks": 21,
+    "failures": 0,
+    "domain": "pilot.localtest.me",
+    "proves": [
+      "TLS serves and plain http is redirected 308, never served",
+      "HSTS is set",
+      "login through the proxy sets a Secure, HttpOnly, SameSite=Lax cookie",
+      "a foreign Origin, the host's own name over http, and a missing Origin are all refused",
+      "the connector pairs at an https DNS origin and stores that origin",
+      "the device credential file is owner-only",
+      "identity, upload, listing, smoke and download all work over TLS",
+      "downloaded bytes are identical to what was uploaded"
+    ],
+    "doesNotProve": [
+      "a real browser (Caddy's local CA is not in the system keychain)",
+      "a real Let's Encrypt certificate",
+      "a second laptop",
+      "anything about AWS"
+    ]
+  },
+  "scopeNotes": {
+    "pilotCliTouched": true,
+    "pilotCliDetail": "import and two call sites renamed canonicalLoopbackOrigin -> canonicalPilotOrigin. No session-state or checkpoint logic touched. Flagged to Codex because the context branch may also touch this file.",
+    "dockerSocketMounted": false,
+    "verificationRunnerDeployed": false
+  },
+  "blockedOnHuman": [
+    "The AWS principal is the account ROOT. Create a scoped IAM user or role before provisioning.",
+    "No deployment hostname chosen; the tunnel-only milestone needs none, the HTTPS milestone does.",
+    "Provisioning itself: region ap-south-1 and the USD 50 ceiling are authorized, creating resources is not."
+  ]
+}

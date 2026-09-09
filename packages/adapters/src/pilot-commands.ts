@@ -10,7 +10,7 @@
  * module reports what it decided, including the refusal.
  */
 
-import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import { PilotRefusal, canonicalPilotOrigin } from "./pilot-client.js";
 import {
   PILOT_MAX_RESPONSE_BYTES,
   PILOT_REQUEST_TIMEOUT_MS,
@@ -224,7 +224,7 @@ export async function uploadFile(
   }
   const declaredType: string = mediaType;
 
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalPilotOrigin(options.origin);
   const target = new URL(`${origin}${project(projectId)}/files`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS);

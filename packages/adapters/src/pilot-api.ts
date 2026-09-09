@@ -10,7 +10,7 @@
  * module returns it to a caller.
  */
 
-import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
+import { PilotRefusal, canonicalPilotOrigin } from "./pilot-client.js";
 import type {
   PilotCurrentContext,
   PilotDevicePairingCreated,
@@ -88,7 +88,7 @@ export async function pilotRequest<T>(
   routePath: string,
   body?: unknown,
 ): Promise<T> {
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalPilotOrigin(options.origin);
   if (!routePath.startsWith("/pilot/v1/")) {
     throw new PilotRefusal("INVALID_ROUTE", "refusing a request outside the /pilot/v1 surface");
   }
@@ -123,7 +123,7 @@ export async function pilotRequest<T>(
     }
     throw new PilotRefusal(
       "UNREACHABLE",
-      "the Cocurrent server could not be reached on the bound loopback origin",
+      "the Cocurrent server could not be reached on the bound origin",
     );
   } finally {
     clearTimeout(timer);
@@ -294,7 +294,7 @@ export async function fetchAuthorizedFileText(
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(fileId)) {
     throw new PilotRefusal("INVALID_INPUT", "the file id is not a usable identifier");
   }
-  const origin = canonicalLoopbackOrigin(options.origin);
+  const origin = canonicalPilotOrigin(options.origin);
   const target = new URL(
     `${origin}/pilot/v1/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(fileId)}/download`,
   );

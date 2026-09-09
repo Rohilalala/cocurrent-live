@@ -1,0 +1,198 @@
+# The Cocurrent pilot as deployed on the AWS host: a TLS reverse proxy, the
+# pilot image pulled BY DIGEST from ECR, and PostgreSQL, with the project's data
+# on the attached EBS volume.
+#
+# This is a THIRD, standalone stack. infra/compose.yaml is a per-worktree
+# development database and infra/compose.product.yaml builds the image from a
+# source checkout; neither of those exists on this host, and this file shares
+# nothing with them on purpose. Merging them with `-f` would drag a `build:`
+# stanza pointing at a repository that is not here onto a production host.
+#
+# Values come from --env-file: /opt/cocurrent/stack.env (written once by the
+# instance's user data) and /opt/cocurrent/current/release.env (rewritten by
+# every deploy). bootstrap.sh is what passes them.
+name: cocurrent-aws
+
+secrets:
+  postgres_password:
+    # Written 0600 by bootstrap.sh from AWS Systems Manager Parameter Store. It
+    # is not in this file, not in an image layer, not in `docker inspect`, and
+    # not in the deployment bundle.
+    file: /opt/cocurrent/secrets/postgres_password
+
+networks:
+  # Two networks with fixed addressing, because the pilot's trustProxy setting
+  # names an address. Caddy is the only thing on `edge` besides the pilot, and
+  # it is pinned, so `X-Forwarded-For` is believed from exactly one peer.
+  edge:
+    ipam:
+      config:
+        # ip_range is what keeps 172.31.240.2 free for Caddy's static address.
+        # Without it Docker hands out addresses from the start of the subnet,
+        # the pilot takes .2 first, and Caddy fails to start with "Address
+        # already in use" — a startup failure, not a silent misconfiguration.
+        - subnet: 172.31.240.0/28
+          ip_range: 172.31.240.8/29
+  data:
+    # PostgreSQL is not on `edge` at all: nothing that terminates a public
+    # connection can address the database, even by IP.
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.31.240.16/28
+
+x-logging: &logging
+  driver: json-file
+  options:
+    # A single-host pilot with a 20 GiB root volume. Unbounded container logs
+    # are the ordinary way such a host fills its disk and stops serving.
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [data]
+    environment:
+      POSTGRES_USER: cocurrent
+      POSTGRES_DB: cocurrent
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - postgres_password
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cocurrent -d cocurrent"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+
+  pilot:
+    # Always a digest, never a tag. bootstrap.sh refuses to deploy a reference
+    # that is not `<repository>@sha256:<64 hex>`, so "what is running" is an
+    # answerable question and a rollback has something exact to go back to.
+    image: ${COCURRENT_IMAGE:?COCURRENT_IMAGE must be a digest-pinned reference}
+    restart: unless-stopped
+    logging: *logging
+    networks: [edge, data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      COCURRENT_DATABASE_HOST: postgres
+      COCURRENT_DATABASE_PORT: "5432"
+      COCURRENT_DATABASE_NAME: cocurrent
+      COCURRENT_DATABASE_USER: cocurrent
+      COCURRENT_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      COCURRENT_PILOT_HOST: 0.0.0.0
+      COCURRENT_PILOT_PORT: "4325"
+      COCURRENT_PILOT_ENABLED: "1"
+      COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      COCURRENT_PILOT_WEB_DIR: /app/apps/web
+      # --- behind the proxy ---
+      # One literal address: Caddy's pinned IP on `edge`. Anything else that
+      # reaches this process is not believed about X-Forwarded-For, so the
+      # rate-limit bucket key stays the real client only when the real client
+      # actually came through Caddy.
+      COCURRENT_PILOT_TRUST_PROXY: 172.31.240.2
+      # TLS terminates at Caddy, so this process only ever sees plain HTTP and
+      # would otherwise issue a cookie without Secure.
+      COCURRENT_PILOT_SECURE_COOKIES: "1"
+      # The exact browser origin, which is also what stops the reflected Host
+      # header from admitting a second name pointed at the same proxy.
+      COCURRENT_PILOT_ALLOWED_ORIGINS: https://${COCURRENT_DOMAIN}
+    secrets:
+      - postgres_password
+    ports:
+      # Loopback on the INSTANCE, never the security group. This is the SSM
+      # port-forward target: `aws ssm start-session --document-name
+      # AWS-StartPortForwardingSession` reaches exactly this and nothing else,
+      # which is the private milestone and, afterwards, the operator path.
+      - "127.0.0.1:4325:4325"
+    volumes:
+      - uploads:/var/lib/cocurrent/pilot
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4325/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    logging: *logging
+    # Started only when a domain is configured. Before DNS exists there is
+    # nothing for ACME to validate, and a proxy that cannot get a certificate
+    # would restart-loop against Let's Encrypt's rate limits.
+    profiles: [https]
+    networks:
+      edge:
+        ipv4_address: 172.31.240.2
+    depends_on:
+      pilot:
+        condition: service_healthy
+    environment:
+      COCURRENT_DOMAIN: ${COCURRENT_DOMAIN}
+      COCURRENT_ACME_EMAIL: ${COCURRENT_ACME_EMAIL}
+      # Empty here on purpose: production uses Caddy's default ACME issuer.
+      COCURRENT_TLS_DIRECTIVE: ${COCURRENT_TLS_DIRECTIVE:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /opt/cocurrent/current/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and account keys. Losing this volume means re-issuing from
+      # Let's Encrypt, which is rate limited; it is a named volume on the data
+      # disk for that reason.
+      - caddydata:/data
+      - caddyconfig:/config
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.5"
+
+volumes:
+  # Bound to the attached EBS volume rather than Docker's default location on
+  # the root disk, so replacing the instance keeps the project and the root
+  # volume can stay small.
+  dbdata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/cocurrent-data/postgres
+  uploads:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/cocurrent-data/uploads
+  caddydata:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /var/lib/cocurrent-data/caddy
+  caddyconfig:

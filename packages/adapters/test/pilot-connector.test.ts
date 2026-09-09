@@ -446,14 +446,19 @@ describe("pairing", () => {
     expect(result.stderr).toContain("expired");
   });
 
-  it("refuses a non-loopback origin", async () => {
+  it("refuses a remote origin over plain http", async () => {
+    /*
+     * A remote host is now reachable, but only under TLS: pairing over http would put the
+     * device credential on the wire in the clear. See test/pilot-origin.test.ts for the full
+     * accept/refuse table.
+     */
     const result = await run(["pair", "--project", "p1", "--origin", "http://example.com"]);
     expect(result.code).not.toBe(0);
-    expect(result.stderr).toContain("loopback");
+    expect(result.stderr).toContain("https");
   });
 
   it("refuses the localhost hostname so name resolution cannot move the target", async () => {
-    const result = await run(["pair", "--project", "p1", "--origin", "http://localhost:14317"]);
+    const result = await run(["pair", "--project", "p1", "--origin", "https://localhost:14317"]);
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain("loopback");
   });
