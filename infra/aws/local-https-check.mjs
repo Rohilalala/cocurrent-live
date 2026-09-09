@@ -80,7 +80,9 @@ check("TLS: /healthz answers over a validated certificate", health.status === 20
 const plain = await fetch(`http://${DOMAIN}/healthz`, { redirect: "manual" });
 check(
   "TLS: plain http is redirected, never served",
-  plain.status >= 300 && plain.status < 400 && (plain.headers.get("location") ?? "").startsWith("https://"),
+  plain.status >= 300 &&
+    plain.status < 400 &&
+    (plain.headers.get("location") ?? "").startsWith("https://"),
   `status ${String(plain.status)} -> ${plain.headers.get("location") ?? "(none)"}`,
 );
 check(
@@ -92,7 +94,11 @@ const login = await call("POST", "/pilot/v1/auth/login", {
   username: ADMIN_USER,
   password: adminPassword,
 });
-check("login: succeeds through the proxy", login.response.status === 200, JSON.stringify(login.parsed?.error ?? ""));
+check(
+  "login: succeeds through the proxy",
+  login.response.status === 200,
+  JSON.stringify(login.parsed?.error ?? ""),
+);
 
 const setCookie = login.response.headers.get("set-cookie") ?? "";
 check("cookie: Secure", /;\s*Secure/i.test(setCookie), setCookie.replace(/=[^;]+/, "=<redacted>"));
@@ -102,14 +108,24 @@ cookie = setCookie.split(";")[0];
 
 /* --------------------------------------------------------------------- 3 */
 
-const wrongOrigin = await call("POST", "/pilot/v1/organizations", { name: "nope" }, {
-  origin: "https://lookalike.example",
-});
+const wrongOrigin = await call(
+  "POST",
+  "/pilot/v1/organizations",
+  { name: "nope" },
+  {
+    origin: "https://lookalike.example",
+  },
+);
 check("CSRF: a foreign Origin is refused", wrongOrigin.response.status === 403);
 
-const httpOrigin = await call("POST", "/pilot/v1/organizations", { name: "nope" }, {
-  origin: `http://${DOMAIN}`,
-});
+const httpOrigin = await call(
+  "POST",
+  "/pilot/v1/organizations",
+  { name: "nope" },
+  {
+    origin: `http://${DOMAIN}`,
+  },
+);
 check(
   "CSRF: our own host over http is refused, which the reflected Host used to admit",
   httpOrigin.response.status === 403,
@@ -122,14 +138,22 @@ check("CSRF: a missing Origin is refused", noOrigin.response.status === 403);
 
 const stamp = Date.now().toString(36);
 const org = await call("POST", "/pilot/v1/organizations", { name: `check-org-${stamp}` });
-check("admin: organization created", org.response.status === 201, JSON.stringify(org.parsed?.error ?? ""));
+check(
+  "admin: organization created",
+  org.response.status === 201,
+  JSON.stringify(org.parsed?.error ?? ""),
+);
 const organizationId = org.parsed?.data?.id;
 
 const project = await call("POST", "/pilot/v1/projects", {
   organizationId,
   name: `check-project-${stamp}`,
 });
-check("admin: project created", project.response.status === 201, JSON.stringify(project.parsed?.error ?? ""));
+check(
+  "admin: project created",
+  project.response.status === 201,
+  JSON.stringify(project.parsed?.error ?? ""),
+);
 const projectId = project.parsed?.data?.id;
 
 const me = await call("GET", "/pilot/v1/auth/me");
@@ -139,7 +163,11 @@ const member = await call("POST", `/pilot/v1/projects/${projectId}/members`, {
   authority: "pm",
   taskRole: "backend",
 });
-check("admin: membership created", member.response.status === 201, JSON.stringify(member.parsed?.error ?? ""));
+check(
+  "admin: membership created",
+  member.response.status === 201,
+  JSON.stringify(member.parsed?.error ?? ""),
+);
 
 /* --------------------------------------------------------------------- 4 */
 
@@ -175,7 +203,17 @@ const pairing = new Promise((resolve) => {
   let approved = false;
   const child = spawn(
     process.execPath,
-    [CLI, "pair", "--project", projectId, "--origin", ORIGIN, "--workspace", workspace, "--no-browser"],
+    [
+      CLI,
+      "pair",
+      "--project",
+      projectId,
+      "--origin",
+      ORIGIN,
+      "--workspace",
+      workspace,
+      "--no-browser",
+    ],
     {
       env: {
         ...process.env,
@@ -234,10 +272,18 @@ const upload = await runCli(["upload", uploadPath, "--workspace", workspace]);
 check("connector: upload over TLS", upload.code === 0, upload.stderr.trim());
 
 const files = await runCli(["files", "--workspace", workspace]);
-check("connector: the uploaded file is listed", files.stdout.includes("upload-sample.md"), files.stderr.trim());
+check(
+  "connector: the uploaded file is listed",
+  files.stdout.includes("upload-sample.md"),
+  files.stderr.trim(),
+);
 
 const smoke = await runCli(["smoke", "--workspace", workspace]);
-check("connector: smoke reports PASS over TLS", smoke.stdout.includes("RESULT: PASS"), smoke.stderr.trim());
+check(
+  "connector: smoke reports PASS over TLS",
+  smoke.stdout.includes("RESULT: PASS"),
+  smoke.stderr.trim(),
+);
 
 /* Byte-identical round trip, read back through the download route. */
 const listed = /\b([0-9a-f-]{36})\b/.exec(files.stdout);

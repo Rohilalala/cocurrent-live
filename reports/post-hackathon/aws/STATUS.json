@@ -86,11 +86,51 @@
       {
         "gate": "infra/aws/local-https-check.sh",
         "exit": 0,
-        "detail": "RESULT: PASS, 21 checks, real stack behind the real Caddyfile over real TLS"
-      }
+        "detail": "RESULT: PASS, 21 checks, real stack behind the real Caddyfile over real TLS; re-run twice on 2026-09-09 during the cost review, including after formatting"
+      },
+      {
+        "gate": "infra/aws/small-load-check.mjs",
+        "exit": 0,
+        "detail": "5/5 clients paired, 60s, 0 errors. context 585 ok p95 19ms, note 20 ok p95 38ms, upload 20 ok p95 155ms, dump during traffic ok 0.6MiB. Peak RSS pilot 108 + postgres 44 + caddy 19 = 170 MiB. Swap 0. No OOM kills. Restart preserved data (notes 20->20, files 20->20). MEASURED WITH t4g.medium LIMITS ON A 6.2 GiB DOCKER VM - not a 2 GiB host."
+      },
+      {
+        "gate": "docker compose -f compose.aws.yaml -f compose.small.yaml config",
+        "exit": 0,
+        "detail": "overlay applies: postgres 805306368, pilot 469762048, caddy 134217728 bytes"
+      },
+      { "gate": "node --check on both .mjs harnesses", "exit": 0 },
+      { "gate": "ECR LifecyclePolicyText parsed as JSON", "exit": 0, "detail": "countNumber=3" },
+      { "gate": "prettier --check infra/aws/ and reports/post-hackathon/aws/", "exit": 0 }
     ],
     "cloudTested": [],
+    "costReview2026_09_09": {
+      "reducedConsumption": [
+        "DataVolumeSizeGiB default 20 -> 10 GiB (-0.91/mo). Applies to NEW stacks only; the volume is retained and this parameter cannot shrink an existing one.",
+        "ECR retention 5 -> 3 images (-0.08/mo). A count is not rollback safety; confirm running and previous digests with `deploy.sh run status` after a burst of releases."
+      ],
+      "changedAssumptionsNotSavings": [
+        "The optional EBS snapshot line moved out of the base table. The stack never scheduled snapshots, so this was never an incurred charge; it is priced separately.",
+        "Transfer estimate moved from 20 GiB to 5 GiB for the realistic case. Nothing about the system changed; a conservative 50 GiB case is carried alongside it."
+      ],
+      "rootVolume": "UNCHANGED at 20 GiB, deliberately. Unpacked images ~850 MB, a second pilot image during a release, overlay diffs, up to 90 MB bounded logs, mktemp dump staging, the restore-check database in a Docker named volume, and an optional 1 GiB swapfile all live there.",
+      "instanceType": "UNCHANGED at t4g.medium. t4g.small is drafted but not adopted.",
+      "totals": {
+        "realistic": "USD 27.75/mo incl 18% GST (5 GiB transfer)",
+        "conservative": "USD 33.56/mo incl 18% GST (50 GiB transfer, allowance assumed spent)",
+        "ceiling": "USD 50/mo",
+        "creditsOrFreeTierAssumed": false
+      }
+    },
+    "findings": [
+      "Backups are NOT scheduled. The only automatic backup is bootstrap.sh deploy's pre-upgrade one; S3 retention is 30 days. Worst-case data-loss window is unbounded between manual runs.",
+      "restore-check consumes BOTH volumes: it downloads and extracts to /var/lib/cocurrent-data/restore-check (data volume) and restores the database into a Docker named volume under Docker's data root (root volume).",
+      "Pairing throttle: /device-pairings/approve and /preview share bucket pairing-code:<sessionId>, 10 attempts per 300s then a 300s lockout. Using both costs 2 attempts per device, so one admin session can approve only ~5 devices per 5 minutes.",
+      "Project-audience notes accumulate into every member's context bundle, which has a hard character budget; enough of them make GET /pilot/v1/context/current answer 422 CONTEXT_TOO_LARGE for all members. Observed at ~1715 notes rendering 328360 chars against a limit of 8000. The server refuses rather than truncating, which is correct, but there is no pruning path. Not fixed here: context-query routes are out of this workstream's scope."
+    ],
     "notRun": [
+      "SMALL-HOST CAPACITY: t4g.small under a 2 GiB total memory budget. No constrained environment was available - colima, lima and multipass are all absent, and resizing the Docker Desktop VM would have restarted it and killed 8 containers belonging to other sessions. t4g.medium therefore remains the default.",
+      "aws cloudformation validate-template was NOT re-run after the template edit: the CLI session expired mid-review. The embedded ECR LifecyclePolicyText was parsed as JSON and both compose files validated, but the template itself needs re-validation after `aws login --profile cocurrent`.",
+      "Live re-verification of S3 storage, S3 request, ECR storage and data-transfer rates (same expired session). EC2, gp3 and IPv4 rates WERE verified live.",
       "authenticated account/region match against a deployed stack (no stack exists)",
       "healthy instance and ready application on AWS",
       "native remote pairing and context retrieval against the AWS host",

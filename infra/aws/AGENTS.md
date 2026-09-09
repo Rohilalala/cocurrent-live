@@ -78,6 +78,32 @@ agent.
   with `exec format error`, so `deploy.sh image` checks the pushed platform.
 - `pilot.localtest.me` is a real public name resolving to 127.0.0.1. That is what lets the
   certificate subject, the SNI and the URL agree without `/etc/hosts` and without root.
+- **Nothing schedules a backup.** The only automatic one is `bootstrap.sh deploy`'s
+  pre-upgrade backup. The worst-case data-loss window is however long since a person last ran
+  `backup.sh backup`. Do not describe backups as nightly.
+- **`restore-check` scratch lands on BOTH volumes.** It downloads the set and extracts the
+  uploads archive to `/var/lib/cocurrent-data/restore-check` (the data volume), and restores
+  the database into a Docker named volume under Docker's data root (the ROOT volume). At the
+  10 GiB data default, keep live uploads under ~2.5 GiB and alert at 70%.
+- **The root volume stays 20 GiB deliberately.** Unpacked images (~850 MB), a second pilot
+  image during a release, overlay diffs, up to 90 MB of bounded logs, `mktemp` dump staging
+  and the restore-check database all live there. Shrink only from measured peak usage.
+- **ECR retention is a count, not rollback safety.** It expires by push recency and knows
+  nothing about the running digest or the rollback target. After a burst of releases, confirm
+  with `deploy.sh run status` that both are still present. Lowering it also does not free host
+  disk — that is `docker image prune`.
+- **The pairing throttle is tighter than it looks.** `/device-pairings/approve` and
+  `/preview` share `pairing-code:<sessionId>`: 10 attempts per 300s, then a 300s lockout. Using
+  both costs two attempts per device, so one admin session can approve only ~5 devices per 5
+  minutes. A refused approval leaves that device waiting until its code expires.
+- **Project-audience notes accumulate into every member's context bundle**, which has a hard
+  character budget. Enough of them and `GET /context/current` answers `422 CONTEXT_TOO_LARGE`
+  for everyone until they are pruned. It refuses rather than truncating, which is right, but a
+  load generator that floods notes will measure that budget instead of host capacity.
+- **`compose.small.yaml` limits are ceilings, not reservations.** Docker does not reserve the
+  memory; it kills the process at the limit. On a 2 GiB host the kernel, page cache, Docker
+  daemon and SSM agent sit outside every cgroup and take the same 2 GiB, which is why that file
+  also tunes PostgreSQL and the Node heap rather than relying on caps alone.
 
 # Last updated
 

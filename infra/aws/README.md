@@ -4,8 +4,10 @@ One EC2 host in **ap-south-1 (Mumbai)** running the existing Docker Compose prod
 Caddy, with PostgreSQL and uploaded bytes on an encrypted EBS volume that outlives the
 instance, private S3 backups, and Systems Manager instead of SSH.
 
-Priced inventory: [COSTS.md](COSTS.md). Budget ceiling USD 50/month; the sized default comes
-to about **USD 32/month including GST**.
+Priced inventory: [COSTS.md](COSTS.md). Budget ceiling USD 50/month. The default
+configuration comes to about **USD 27.75/month including GST** on realistic transfer, and
+**USD 33.56** on a conservative estimate that assumes the account's shared transfer allowance
+is already spent. No credit or free-tier eligibility is assumed anywhere.
 
 This is a **single-host pilot**. Every redeploy has downtime and there is no failover. It is
 not high availability and must not be described as one.
@@ -21,6 +23,8 @@ not high availability and must not be described as one.
 | `host/compose.aws.yaml` | The stack as it runs on the host                                            |
 | `host/Caddyfile`        | TLS termination and the only public entry point                             |
 | `local-https-check.sh`  | The whole HTTPS path exercised on a laptop, no AWS involved                 |
+| `small-load-check.mjs`  | Capacity measurement: 5 paired clients, notes, uploads, backup, restart     |
+| `SMALL-PROFILE.md`      | The proposed t4g.small profile. NOT adopted; carries the gate it must pass  |
 
 `apps/runner` — the approved-verification runner — is **not deployed by any of this**. No
 Docker socket is mounted into any container. The host runs the pilot API, its database and
@@ -175,6 +179,68 @@ are never written, and the disposable container and volume are destroyed on ever
 
 A dump that merely completed is not evidence that anything can be read back, which is why
 that is not what this reports.
+
+### How often backups actually run
+
+**Nothing schedules one.** There is no cron job, systemd timer or EventBridge rule in this
+stack. Two things happen without you:
+
+- `bootstrap.sh deploy` takes a **pre-upgrade backup before every release** and refuses to
+  deploy if it fails.
+- The S3 lifecycle rule expires backup sets after **30 days**.
+
+Everything else is manual. **The worst-case data-loss window is therefore however long it has
+been since somebody last ran `backup.sh backup`** — potentially since the last release. Put a
+cadence in an operator's calendar, or add a scheduled backup. Decide it deliberately; the
+default is not "nightly", it is "never".
+
+### Growing the data volume
+
+The 10 GiB default suits a new pilot and trades headroom for cost. `restore-check` needs
+scratch on this same volume — it downloads the backup set to
+`/var/lib/cocurrent-data/restore-check` and extracts the uploads archive there — so during a
+restore the volume holds live data **plus roughly two copies of a backup set**.
+
+**Alert at 70% used**, and grow before running a restore check rather than during one:
+
+```sh
+df -h /var/lib/cocurrent-data          # on the host, over SSM
+```
+
+Growing is online and needs **two** steps. Resizing the EBS volume alone changes nothing the
+filesystem can see:
+
+```sh
+# 1. Grow the volume (AWS side). Takes effect while the instance keeps running.
+aws ec2 modify-volume --profile cocurrent --region ap-south-1 \
+  --volume-id <DataVolumeId> --size 20
+aws ec2 describe-volumes-modifications --profile cocurrent --region ap-south-1 \
+  --volume-id <DataVolumeId> --query 'VolumesModifications[0].[ModificationState,Progress]'
+
+# 2. Grow the filesystem (host side, over SSM). The data volume is formatted xfs
+#    and mounted whole, with no partition table, so there is no growpart step.
+sudo xfs_growfs /var/lib/cocurrent-data
+df -h /var/lib/cocurrent-data
+```
+
+Wait for the modification state to reach `optimizing` or `completed` before step 2. A volume
+can only be modified again after a cooldown, and it can grow but **never shrink** — so
+increase in deliberate steps. Never point a smaller `DataVolumeSizeGiB` at a stack whose
+volume already holds data: the volume is retained and the parameter will not shrink it.
+
+- <https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modify-volume.html>
+- <https://docs.aws.amazon.com/ebs/latest/userguide/recognize-expanded-volume-linux.html>
+
+### Onboarding more than a few devices at once
+
+`POST /device-pairings/approve` and `/preview` share one throttle bucket,
+`pairing-code:<sessionId>`: **10 attempts per 300 seconds, then a 300-second lockout**. Both
+routes consume it, so previewing before approving costs two attempts per device. One admin
+session can therefore approve roughly **five devices per five minutes** before locking itself
+out, and a device whose approval is refused sits waiting until its pairing code expires.
+
+Pace a team onboarding, or approve from more than one admin session. The bucket is keyed on
+the session, not the address, so signing in again gives a fresh budget.
 
 ## Verifying the HTTPS path without AWS
 

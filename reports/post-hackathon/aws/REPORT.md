@@ -1,11 +1,15 @@
 # AWS pilot deployment — implementation report
 
-Branch `codex/aws-pilot-deploy`, base `a31d8bb`, HEAD `8830891`, pushed to `origin`.
-Worktree `.cocurrent-local/aws-pilot-deploy`. Reported 2026-09-09.
+Branch `codex/aws-pilot-deploy`, base `a31d8bb`. Worktree `.cocurrent-local/aws-pilot-deploy`.
+Reported 2026-09-09.
 
-The gate results below were all produced against the tree that became `8830891`. No pull
-request has been opened — Codex creates the draft PR, per the dispatch. `origin/main` is
-untouched at `a31d8bb`.
+Commits so far: `8830891` the deployment package, `908abd7` a report-state correction, and the
+cost review recorded here on top of them. The implementation gates below were produced against
+the tree that became `8830891` and are unchanged by the cost review; the cost-review section
+carries its own, separately re-run.
+
+No pull request has been opened — Codex creates the draft PR, per the dispatch. `origin/main`
+is untouched at `a31d8bb`.
 
 **Nothing has been provisioned on AWS.** No stack exists, no chargeable resource has been
 launched. Everything below marked "locally tested" stops at the laptop boundary.
@@ -115,6 +119,79 @@ Nothing. No stack exists.
   `website/AGENTS.md` is absent at the base commit `a31d8bb` and this branch does not touch
   `website/`. Verified with `git ls-tree a31d8bb website/AGENTS.md` → empty.
 - `pnpm format:check` fails on 108 files, pre-existing. Not reformatted.
+
+## Cost review, 2026-09-09
+
+The full table is [`infra/aws/COSTS.md`](../../../infra/aws/COSTS.md). Two totals, because
+data transfer is the only line that genuinely varies, and **no credit, free tier or transfer
+allowance is subtracted anywhere**:
+
+| Case                                                     | Transfer        | Subtotal | GST 18% |     Total |
+| -------------------------------------------------------- | --------------- | -------: | ------: | --------: |
+| **Realistic** — small team, tunnel-only or light browser | 5 GiB × 0.1093  |    23.52 |    4.23 | **27.75** |
+| **Conservative** — allowance already spent, heavier use  | 50 GiB × 0.1093 |    28.44 |    5.12 | **33.56** |
+
+Both are inside the USD 50 ceiling; the conservative case leaves USD 16.44 of headroom.
+
+**Only USD 0.99/month of the change is a real reduction in consumption.** The previous figure
+was USD 32.05 and the new realistic figure is USD 27.75, but those are two different kinds of
+difference and reporting them as one number would be wrong:
+
+- **Reduced consumption:** data volume default 20 → 10 GiB (−0.91) and ECR retention 5 → 3
+  images (−0.08). That is USD 1.17/month with GST.
+- **Changed budgeting assumption, not a saving:** the optional snapshot line moved out of the
+  base table (the stack never scheduled snapshots, so it was never being charged), and the
+  realistic transfer estimate moved from 20 GiB to 5 GiB. Nothing about the system changed.
+
+Root volume **stays at 20 GiB** and the instance type **stays `t4g.medium`**.
+
+### Findings from this review
+
+**Backups are not scheduled.** No cron job, systemd timer or EventBridge rule exists. The only
+automatic backup is the pre-upgrade one in `bootstrap.sh deploy`; S3 retention is 30 days.
+**The worst-case data-loss window is therefore unbounded** — however long since a person last
+ran `backup.sh backup`. That is a cadence decision for a human, not something a cost review
+should quietly change.
+
+**`restore-check` consumes both volumes.** It downloads the backup set and extracts the
+uploads archive to `/var/lib/cocurrent-data/restore-check` on the **data** volume, and
+restores the database into a Docker named volume under Docker's data root on the **root**
+volume. So a restore needs live data plus roughly two copies of a backup set on the data
+volume — which is why 10 GiB comes with a 2.5 GiB live-uploads guideline and a 70% alert
+threshold, and a large part of why root stays at 20 GiB.
+
+**The pairing throttle is tighter than it looks.** `/device-pairings/approve` and `/preview`
+share the bucket `pairing-code:<sessionId>` at 10 attempts per 300s with a 300s lockout. Using
+both costs two attempts per device, so **one admin session can approve only about five devices
+per five minutes**, and a device whose approval is refused waits until its code expires. Found
+because it broke the load harness; now documented in the runbook.
+
+**Project-audience notes can lock everyone out of context.** Notes with `audience.kind:
+"project"` accumulate into every member's context bundle, which has a hard character budget.
+At ~1,715 notes the bundle rendered 328,360 characters against a limit of 8,000 and
+`GET /pilot/v1/context/current` returned `422 CONTEXT_TOO_LARGE` for every member. The server
+refusing rather than silently truncating is the right behaviour, but there is no pruning path,
+so a long-lived pilot will reach it. **Not fixed here** — context-query routes are outside this
+workstream's scope. Flagged for Codex.
+
+### Small-host capacity: NOT_RUN
+
+`t4g.small` would save USD 8.18/month. It is drafted in
+[`SMALL-PROFILE.md`](../../../infra/aws/SMALL-PROFILE.md) with `compose.small.yaml` setting
+PostgreSQL 768 MiB, pilot 448 MiB and Caddy 128 MiB, plus PostgreSQL connection/work-memory
+tuning and a Node heap cap — because a limit is a ceiling that kills, not a reservation.
+
+**It has not been validated and is not adopted.** No 2 GiB environment was available: colima,
+lima and multipass are all absent, and resizing the Docker Desktop VM would have restarted it
+and destroyed 8 containers belonging to other sessions. Per the brief, `t4g.medium` remains
+the default pending the AWS tunnel milestone. Both sizes fit the budget.
+
+What _was_ measured, on the default limits and a 6.2 GiB VM: 5/5 clients paired, 60s, **zero
+errors**; context 585 ok (p95 19 ms), notes 20 ok (p95 38 ms), uploads 20 ok (p95 155 ms), a
+dump taken while traffic continued (0.6 MiB, 272 ms); **peak RSS 170 MiB across all three
+containers**; zero swap; no OOM kills; and a restart with data preserved (notes 20→20, files
+20→20). Encouraging, but it exercised a nearly-empty database with no host-level memory
+pressure, so it is evidence towards the decision and not the decision.
 
 ## Cost
 

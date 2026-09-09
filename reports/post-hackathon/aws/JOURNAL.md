@@ -103,3 +103,60 @@ server suite (158) were re-run afterwards and stayed green.
 Teardown: the kept HTTPS stack and the disposable database `cc-awspd-itest` were removed;
 ports 80/443 are free. `cc-aws-pilot-itest` on 55433 belongs to the earlier session and was
 left running.
+
+## 2026-09-09 — cost review (local only)
+
+A bounded cost-optimisation pass on the same branch. No provisioning, no deploy, no permission
+change, no data deleted.
+
+### Changed
+
+- `pilot-stack.yaml`: `DataVolumeSizeGiB` default 20 → 10, ECR retention 5 → 3 images.
+  `RootVolumeSizeGiB` and `InstanceType` deliberately unchanged, with the reasoning recorded in
+  the parameter descriptions rather than left implicit.
+- `COSTS.md`: rewritten. Separates reduced consumption from re-estimated assumptions, carries a
+  realistic and a conservative total, makes S3 requests explicit, and marks which rates were
+  verified live and which were not.
+- `SMALL-PROFILE.md` + `host/compose.small.yaml`: the t4g.small draft, labelled unproven, with
+  PostgreSQL and Node tuning rather than bare caps, and an optional idempotent swapfile.
+- `small-load-check.mjs`: new capacity harness.
+- `README.md`: backup cadence, EBS growth with the filesystem step, the 70% threshold, and the
+  pairing-throttle limit.
+
+### Measured, not assumed
+
+`local-https-check.sh` re-run twice — **21/21 PASS** both times, the second after prettier
+reformatted `local-https-check.mjs`.
+
+`small-load-check.mjs`, default limits, 6.2 GiB Docker VM: 5/5 paired, 60 s, **zero errors**;
+context 585 ok p95 19 ms; notes 20 ok p95 38 ms; uploads 20 ok p95 155 ms; dump during traffic
+0.6 MiB in 272 ms; **peak RSS 170 MiB total**; swap 0; no OOM kills; restart preserved data.
+
+Image disk measured for the root-volume argument: pilot 381 MB, postgres 386 MB, caddy 80 MB
+unpacked.
+
+### Three harness defects found and fixed before trusting any number
+
+1. Reused pairing homes made `pair` refuse, silently reducing a "5 client" run to 1. Now
+   per-run paths, and fewer than the requested clients is a hard failure.
+2. Unpaced hot loops measured the laptop, not the host. Now cadenced, with a note budget.
+3. `preview` + `approve` per device spent the pairing throttle exactly, stranding the fifth
+   client until its code expired. Now `approve` only — which is how the throttle limit was
+   found.
+
+### Findings
+
+Backups are unscheduled (unbounded data-loss window). `restore-check` needs scratch on **both**
+volumes. The pairing throttle allows ~5 devices per admin session per 5 minutes. Project-audience
+notes accumulate into every context bundle and eventually return `422 CONTEXT_TOO_LARGE` for all
+members — real, out of scope here, flagged for Codex.
+
+### Not run
+
+Small-host capacity under a true 2 GiB budget: no constrained environment available (colima,
+lima, multipass absent; resizing the Docker Desktop VM would have killed 8 containers belonging
+to other sessions). `t4g.medium` stays the default.
+
+`aws cloudformation validate-template` was not re-run after the template edit — the CLI session
+expired mid-review. The embedded lifecycle JSON was parsed and both compose files validated, but
+the template needs re-validation after `aws login --profile cocurrent`.

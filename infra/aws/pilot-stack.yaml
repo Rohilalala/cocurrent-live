@@ -67,16 +67,32 @@ Parameters:
     Default: 20
     MinValue: 8
     MaxValue: 100
+    Description: >-
+      Deliberately NOT reduced. The root volume carries more than the OS: the
+      unpacked pilot, PostgreSQL and Caddy images (~850 MB together), a second
+      pilot image during every release, Docker metadata and overlay diffs,
+      bounded json-file logs (up to 90 MB), the deployment bundle, `backup.sh`
+      staging its dump through /tmp, and `restore-check` restoring a disposable
+      PostgreSQL into a Docker named volume under Docker's data root. An
+      optional 1 GiB swapfile lands here too. Reduce this only from measured
+      peak usage with real headroom, never from an estimate.
 
   DataVolumeSizeGiB:
     Type: Number
-    Default: 20
+    Default: 10
     MinValue: 8
     MaxValue: 200
     Description: >-
       PostgreSQL data and uploaded bytes. Separate from the root volume and
       retained on stack delete, so replacing the instance does not destroy the
-      project.
+      project. 10 GiB suits a NEW pilot and is a trade, not a free win:
+      `restore-check` downloads a backup set to this volume AND extracts the
+      uploads archive there, so during a restore it holds live data plus roughly
+      two copies of a backup set. Keep live uploads under about 2.5 GiB at this
+      size and alert at 70% used. Growing later is online and needs a filesystem
+      extension as well - see infra/aws/README.md. Never apply a smaller value
+      to a stack whose volume already holds data; the volume is retained and
+      this parameter does not shrink it.
 
 Conditions:
   # An empty DomainName is the tunnel-only milestone, not a misconfiguration.
@@ -223,10 +239,18 @@ Resources:
       ImageScanningConfiguration: { ScanOnPush: true }
       # Tags are informational here; the host always pulls by digest.
       ImageTagMutability: MUTABLE
+      # Retention is a COUNT, and a count is not a safety guarantee. It expires by
+      # push recency, so it knows nothing about which digest the host is actually
+      # running or which one `bootstrap.sh rollback` would go back to. Three keeps
+      # the running release, the rollback target and one spare; before lowering it
+      # further, or after a burst of releases, confirm with
+      # `deploy.sh run status` that the running and previous digests are both
+      # still present. Reducing this does NOT reduce disk on the host - the
+      # instance stores whatever it has pulled, which `docker image prune` clears.
       LifecyclePolicy:
         LifecyclePolicyText: |
-          {"rules":[{"rulePriority":1,"description":"keep the last 5 images so a rollback target survives",
-          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":5},
+          {"rules":[{"rulePriority":1,"description":"keep the last 3 images: running, rollback target, one spare",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},
           "action":{"type":"expire"}}]}
 
   PrivateBucket:
