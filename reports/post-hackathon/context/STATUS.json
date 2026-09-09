@@ -29,7 +29,7 @@
     "8be48cf deliver newly published context during a turn, not only at the next prompt",
     "fe3dbad say which state a context comparison is being made from"
   ],
-  "testCounts": { "adaptersAtBase": 173, "adaptersNow": 185, "integrationAtBase": 157, "integrationNow": 174 },
+  "testCounts": { "adaptersAtBase": 173, "adaptersNow": 186, "integrationAtBase": 157, "integrationNow": 174 },
   "pushed": "origin/codex/live-context-sync at 2660b52",
   "prCreated": false,
   "mergesCleanlyWithAwsBranch": "verified with git merge-tree against codex/aws-pilot-deploy@908abd7",

@@ -68,3 +68,15 @@ Overlap with the AWS branch, checked rather than assumed: the two branches both 
 branch owns origin canonicalisation and the pairing tests, this one owns the hooks, session state
 and the checkpoint tests. `git merge-tree` against `codex/aws-pilot-deploy@908abd7` produces a tree
 with no conflicts. Pushed `codex/live-context-sync` at `2660b52`; Codex opens the PR.
+
+Audited requirements 0–6 against actual test names rather than assuming the earlier slices covered
+them. Requirement 0 (idempotency, lease expiry, pause/finish, reconnect, role-filtered progress,
+identity never from the body), requirement 1, requirement 2 and requirement 6 are all pinned by
+named cases. Requirement 4 had one gap: corrupt state was proven safe at the CHECKPOINT, where the
+right answer is to do nothing, but never on the PROMPT path, where the requirement is a safe full
+refresh. The behaviour was already correct; it is now pinned, and mutation-checked by making
+`readSessionState` refuse instead of degrading, which fails the case.
+
+apps/web is deliberately untouched. The dispatch allows it "only as needed for the acceptance
+criteria", and freshness, the delta and the intent warnings are all reachable from the connector
+surfaces the criteria name.

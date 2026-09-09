@@ -1373,3 +1373,38 @@ describe("changes names the state it is reporting from", () => {
     expect(changes.stdout).toContain("has been confirmed against the server");
   }, 20_000);
 });
+
+describe("state that cannot be read is not state", () => {
+  /**
+   * The checkpoint answers a corrupt state file by doing nothing, because it has no baseline to
+   * advance. The PROMPT is where recovery has to happen, and it must be a full refresh: a session
+   * whose file was truncated by a crash or a full disk must not be handed a delta computed from
+   * a baseline that no longer exists, and must not be refused either.
+   */
+  it("recovers a corrupt session file with a full delivery, not a delta and not a refusal", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+    state.notes.push("one");
+    await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+
+    const digest = createHash("sha256").update("s-corrupt", "utf8").digest("hex").slice(0, 32);
+    fs.writeFileSync(path.join(home, "sessions", `${digest}.json`), "{ truncated by a crash");
+    const before = contextCalls();
+
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+    expect(result.code).toBe(0);
+    expect(contextCalls()).toBe(before + 1);
+
+    const text = (
+      JSON.parse(result.stdout) as { hookSpecificOutput: { additionalContext: string } }
+    ).hookSpecificOutput.additionalContext;
+    /* the whole bundle, not the compact "unchanged" receipt */
+    expect(text).toContain("build the backend slice");
+    expect(text).toContain("one");
+
+    /* and no baseline was invented for a comparison that has no history to compare */
+    const after = sessionState("s-corrupt");
+    expect(after.previous).toBeNull();
+    expect(after.current?.contextRevision).toBe(3);
+  });
+});
