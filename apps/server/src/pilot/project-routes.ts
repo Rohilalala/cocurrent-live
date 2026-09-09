@@ -27,6 +27,7 @@ import {
 } from "./auth.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
 import { registerProposalRoutes } from "./proposal-routes.js";
+import { registerIntentRoutes } from "./intent-routes.js";
 import {
   type ContextFileSource,
   type ContextNoteSource,
@@ -504,6 +505,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: PilotDeps): vo
   registerNoteRoutes(app, deps);
   registerFileRoutes(app, deps);
   registerProposalRoutes(app, deps);
+  registerIntentRoutes(app, deps);
 }
 
 /* ----------------------------------------------------------------- context */

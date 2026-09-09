@@ -34,7 +34,16 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
-import { validateKnowledgeImport } from "@cocurrent/contracts";
+import {
+  PILOT_INTENT_PHASES,
+  validateKnowledgeImport,
+  type PilotIntentPhase,
+} from "@cocurrent/contracts";
+import {
+  declareWorkIntent,
+  readCurrentIntent,
+  renderIntentDecision,
+} from "./pilot-intent-client.js";
 import {
   deviceIdentity,
   listFiles,
@@ -82,6 +91,15 @@ function flag(argv: readonly string[], name: string): string | undefined {
   const index = argv.indexOf(`--${name}`);
   if (index === -1 || index + 1 >= argv.length) return undefined;
   return argv[index + 1];
+}
+
+/** Every occurrence of a repeatable flag, in the order given. */
+function repeatedFlags(argv: readonly string[], name: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < argv.length - 1; i += 1) {
+    if (argv[i] === `--${name}`) values.push(argv[i + 1] as string);
+  }
+  return values;
 }
 
 /** Fingerprint a delivered bundle for later comparison. Identity and digests only. */
@@ -951,6 +969,10 @@ async function main(): Promise<number> {
       return commandProposals(argv);
     case "changes":
       return commandChanges(argv);
+    case "declare-intent":
+      return commandDeclareIntent(argv);
+    case "intent":
+      return commandIntent(argv);
     case "upload":
       return commandUpload(argv);
     case "share":
@@ -1563,6 +1585,13 @@ Read
   notes                                  Authorized notes
   proposals                              Proposals visible to this member
   changes --session-key <key>            What moved since this session's previous delivery
+  intent --session-key <key>             This session's declared claim and any overlaps
+
+Declare  (coordination only; nothing here can stop an edit)
+  declare-intent --session-key <key> --summary "<task>" [--phase <p>]
+                 [--paths a,b] [--components a,b] [--contracts a,b]
+                 [--symbol "<scope>#<name>=<declared shape>"]... [--progress "<note>"]
+                 [--expect-revision <n>] [--expect-context-revision <n>]
 
 Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
@@ -1580,6 +1609,103 @@ Not available from a device credential (browser only, by contract):
   proposal review and proposal publication, another member's context preview,
   the project activity feed and the cross-session activity list.
 `;
+
+/**
+ * `declare-intent` — state what this session means to change.
+ *
+ * A DECLARATION, not evidence: nothing here reads the working tree, and the answer never says an
+ * edit is forbidden. `coordinated: NO` means the work is not coordinated, which is a fact about
+ * agreement between sessions and not a permission the server could enforce anyway.
+ *
+ * A symbol is declared as `<module or contract scope>#<name>=<shape>`. The scope is required so a
+ * genuinely shared field is distinguishable from a local of the same name; the server refuses a
+ * bare name for that reason.
+ */
+async function commandDeclareIntent(argv: readonly string[]): Promise<number> {
+  const sessionKey = flag(argv, "session-key");
+  const summary = flag(argv, "summary");
+  if (sessionKey === undefined || summary === undefined) {
+    err(
+      'usage: cocurrent-pilot declare-intent --session-key <key> --summary "<task>" [--phase <p>]',
+    );
+    err(
+      "The sessionKey is published in the Cocurrent context block this session already received.",
+    );
+    return EXIT_ERROR;
+  }
+  const phase = (flag(argv, "phase") ?? "implementing") as PilotIntentPhase;
+  if (!PILOT_INTENT_PHASES.includes(phase)) {
+    err(`--phase must be one of ${PILOT_INTENT_PHASES.join(", ")}`);
+    return EXIT_ERROR;
+  }
+  const list = (name: string): string[] => {
+    const raw = flag(argv, name);
+    return raw === undefined
+      ? []
+      : raw
+          .split(",")
+          .map((v) => v.trim())
+          .filter((v) => v !== "");
+  };
+  const symbols: Record<string, string> = {};
+  for (const entry of repeatedFlags(argv, "symbol")) {
+    const split = entry.indexOf("=");
+    if (split <= 0) {
+      err(`--symbol expects "<scope>#<name>=<declared shape>", got: ${entry}`);
+      return EXIT_ERROR;
+    }
+    symbols[entry.slice(0, split).trim()] = entry.slice(split + 1).trim();
+  }
+  const numeric = (name: string): number | undefined => {
+    const raw = flag(argv, name);
+    if (raw === undefined) return undefined;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return undefined;
+    return parsed;
+  };
+
+  const progress = flag(argv, "progress");
+  const expectedRevision = numeric("expect-revision");
+  const expectedContextRevision = numeric("expect-context-revision");
+
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const { http } = loadBound(cwd);
+  const decision = await declareWorkIntent(http, {
+    sessionKey,
+    summary,
+    phase,
+    scope: {
+      paths: list("paths"),
+      components: list("components"),
+      contracts: list("contracts"),
+      symbols,
+    },
+    ...(progress === undefined ? {} : { progress }),
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    ...(expectedContextRevision === undefined ? {} : { expectedContextRevision }),
+  });
+  out(renderIntentDecision(decision));
+  return EXIT_OK;
+}
+
+/** `intent` — read this session's own claim back, with whatever now overlaps it. */
+async function commandIntent(argv: readonly string[]): Promise<number> {
+  const sessionKey = flag(argv, "session-key");
+  if (sessionKey === undefined) {
+    err("intent needs this Claude session's identity.");
+    err("Pass --session-key <key> using the sessionKey published in the Cocurrent context block.");
+    return EXIT_ERROR;
+  }
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const { http } = loadBound(cwd);
+  const decision = await readCurrentIntent(http, sessionKey);
+  if (decision === null) {
+    out("intent: this session has declared no work intent yet.");
+    return EXIT_OK;
+  }
+  out(renderIntentDecision(decision));
+  return EXIT_OK;
+}
 
 /**
  * A hook must never crash into Claude's stdout. Any unexpected fault is reported on stderr and

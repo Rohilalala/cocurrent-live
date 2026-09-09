@@ -50,6 +50,7 @@ const state = {
   knowledgeRevision: 2,
   knowledgeConflict: false,
   importsReceived: [] as unknown[],
+  intentsReceived: [] as unknown[],
 };
 
 function itemsFor(): {
@@ -183,6 +184,56 @@ beforeAll(async () => {
           send(res, 401, {
             ok: false,
             error: { code: "UNAUTHENTICATED", message: "device credential is not valid" },
+          });
+          return;
+        }
+
+        if (url === "/pilot/v1/work-intents" && req.method === "POST") {
+          state.intentsReceived.push(JSON.parse(body) as unknown);
+          send(res, 201, {
+            ok: true,
+            data: {
+              intent: {
+                intentId: "intent-1",
+                projectId: "p1",
+                sessionKey: "k1",
+                memberId: "m1",
+                username: "ana",
+                taskRole: "backend",
+                summary: "change the create-user response",
+                phase: "implementing",
+                progress: "",
+                scope: { paths: ["apps/server"], components: [], contracts: [], symbols: {} },
+                baseContextRevision: 3,
+                revision: 1,
+                declaredAt: new Date(0).toISOString(),
+                updatedAt: new Date(0).toISOString(),
+                leaseExpiresAt: new Date(0).toISOString(),
+                leaseState: "active",
+                endedAt: null,
+                endedReason: null,
+              },
+              conflicts: [
+                {
+                  severity: "blocking",
+                  kind: "incompatible_interface",
+                  value: "CreateUserResponse#userId",
+                  withIntentId: "intent-2",
+                  withSessionKey: "k2",
+                  withUsername: "ben",
+                  withTaskRole: "frontend",
+                  withSummary: "consume the create-user response",
+                  withPhase: "implementing",
+                  withLeaseState: "stale",
+                  detail: "declared as userId: string here and as id: string by the other session",
+                },
+              ],
+              scopeEligibility: "conflict",
+              coordinatedStart: false,
+              reasons: [{ code: "SCOPE_CONFLICT", detail: "scope eligibility is conflict" }],
+              contextRevision: 3,
+              serverTime: new Date(0).toISOString(),
+            },
           });
           return;
         }
@@ -339,6 +390,7 @@ beforeEach(() => {
     knowledgeRevision: 2,
     knowledgeConflict: false,
     importsReceived: [],
+    intentsReceived: [],
   });
 });
 
@@ -1069,5 +1121,60 @@ describe("session state recovery", () => {
     expect(afterSlow.lastBundleHash).toBe(afterFast.lastBundleHash);
     /* And the delta baseline must not have been rewritten to a newer snapshot than `current`. */
     expect(afterSlow.previous?.contextRevision ?? 0).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("declaring work intent", () => {
+  it("sends only what the session declared, and reports the server's answer verbatim", async () => {
+    bindWorkspace();
+    const result = await run([
+      "declare-intent",
+      "--session-key",
+      "k1",
+      "--summary",
+      "change the create-user response",
+      "--paths",
+      "apps/server/src/pilot,apps/server/src/pilot/context.ts",
+      "--symbol",
+      "CreateUserResponse#userId=userId: string",
+    ]);
+    expect(result.code).toBe(0);
+
+    const sent = state.intentsReceived[0] as Record<string, unknown>;
+    expect(sent.sessionKey).toBe("k1");
+    expect((sent.scope as { paths: string[] }).paths).toEqual([
+      "apps/server/src/pilot",
+      "apps/server/src/pilot/context.ts",
+    ]);
+    expect((sent.scope as { symbols: Record<string, string> }).symbols).toEqual({
+      "CreateUserResponse#userId": "userId: string",
+    });
+    /* No identity, no path of this machine and no prompt text is ever sent. */
+    expect(sent.memberId).toBeUndefined();
+    expect(sent.taskRole).toBeUndefined();
+    expect(JSON.stringify(sent)).not.toContain(workspace);
+
+    expect(result.stdout).toContain("coordinated:     NO");
+    expect(result.stdout).toContain("incompatible_interface CreateUserResponse#userId");
+    expect(result.stdout).toContain("lease stale");
+    /* The warning must not read as a prohibition. */
+    expect(result.stdout).toContain("not a proven Git conflict");
+  });
+
+  it("refuses a symbol without its scope before contacting the server", async () => {
+    bindWorkspace();
+    const before = state.intentsReceived.length;
+    const result = await run([
+      "declare-intent",
+      "--session-key",
+      "k1",
+      "--summary",
+      "x",
+      "--symbol",
+      "userId",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("<scope>#<name>");
+    expect(state.intentsReceived.length).toBe(before);
   });
 });
