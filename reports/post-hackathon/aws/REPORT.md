@@ -1,7 +1,11 @@
 # AWS pilot deployment — implementation report
 
-Branch `codex/aws-pilot-deploy`, base and HEAD `a31d8bb`, working tree not yet committed.
+Branch `codex/aws-pilot-deploy`, base `a31d8bb`, HEAD `8830891`, pushed to `origin`.
 Worktree `.cocurrent-local/aws-pilot-deploy`. Reported 2026-09-09.
+
+The gate results below were all produced against the tree that became `8830891`. No pull
+request has been opened — Codex creates the draft PR, per the dispatch. `origin/main` is
+untouched at `a31d8bb`.
 
 **Nothing has been provisioned on AWS.** No stack exists, no chargeable resource has been
 launched. Everything below marked "locally tested" stops at the laptop boundary.

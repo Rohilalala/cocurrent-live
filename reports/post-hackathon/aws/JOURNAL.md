@@ -78,4 +78,28 @@ USD 0.005/hr (idle and in-use alike). All three match the committed table exactl
 
 ### Not done
 
-No commit yet. No push. No AWS resource created. Every cloud gate remains `not_run`.
+No AWS resource created. Every cloud gate remains `not_run`.
+
+### Commit and push
+
+Committed as `8830891` — 27 files, +3303/-38 — and pushed with an explicit refspec:
+
+```sh
+git push origin codex/aws-pilot-deploy:refs/heads/codex/aws-pilot-deploy
+```
+
+The refspec is not decoration. This branch carried `branch.codex/aws-pilot-deploy.merge =
+refs/heads/main` and had never been pushed, so `@{u}` resolved to `origin/main` and a bare
+`git push` would have put a feature branch onto **main**, which the dispatch forbids. Verified
+after the push that `origin/main` is still `a31d8bb`.
+
+No pull request opened; Codex creates the draft PR.
+
+Before committing, `prettier --write` was run over the files this branch owns only —
+`infra/aws/**`, `reports/post-hackathon/aws/**` and the two new test files. The 108
+pre-existing `format:check` failures were left alone. `lint`, the adapters suite (180) and the
+server suite (158) were re-run afterwards and stayed green.
+
+Teardown: the kept HTTPS stack and the disposable database `cc-awspd-itest` were removed;
+ports 80/443 are free. `cc-aws-pilot-itest` on 55433 belongs to the earlier session and was
+left running.
