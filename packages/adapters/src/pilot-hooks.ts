@@ -8,8 +8,12 @@
  *
  *  - `UserPromptSubmit` runs BEFORE a newly submitted prompt is answered, so it can refresh
  *    context for the turn that is about to start.
- *  - It CANNOT interrupt a response that is already running. A role change or a revocation takes
- *    effect on the next prompt, not the current one.
+ *  - `PreToolUse` runs before each tool call, which is the only supported checkpoint that occurs
+ *    DURING active work. Verified against the hook reference and the installed client: both events
+ *    accept `hookSpecificOutput.additionalContext`.
+ *  - Neither CAN interrupt a response that is already running. A role change or a revocation takes
+ *    effect at the next checkpoint — the next tool call, or the next prompt — not mid-sentence.
+ *    A session whose model is reasoning without calling a tool receives nothing until it does.
  *  - Injecting context is evidence that the connector PREPARED it. It is not evidence that the
  *    model read, understood or followed it.
  *
@@ -133,9 +137,22 @@ export function renderReceiptInjection(context: PilotCurrentContext, sessionKey?
   ].join("\n");
 }
 
+/**
+ * How long a session waits between checkpoint polls DURING a turn.
+ *
+ * A checkpoint hook fires on every tool call, which can be dozens of times in one turn. Bounded
+ * conditional polling is the mechanism: at most one conditional request per interval per session,
+ * carrying the known bundle hash, so an unchanged project costs one small unchanged answer.
+ *
+ * Five seconds is the product's stated DETECTION target. Detection is not delivery: the connector
+ * can only inject at the next supported checkpoint, so a session whose model is mid-response with
+ * no tool call in flight sees nothing until it next calls a tool.
+ */
+export const PILOT_CHECKPOINT_MIN_INTERVAL_MS = 5_000;
+
 /** Structured stdout for a hook that has context to add. Stdout carries nothing else. */
 export function hookOutput(
-  eventName: "UserPromptSubmit" | "SessionStart",
+  eventName: "UserPromptSubmit" | "SessionStart" | "PreToolUse",
   additionalContext: string,
 ): string {
   return JSON.stringify({

@@ -1178,3 +1178,146 @@ describe("declaring work intent", () => {
     expect(state.intentsReceived.length).toBe(before);
   });
 });
+
+/* --------------------------------------------- the checkpoint during a turn */
+
+/**
+ * `PreToolUse` is the only supported event that fires while a response is already running.
+ * Verified against the installed client (2.1.266) rather than assumed: its `hookSpecificOutput`
+ * accepts `additionalContext`, and a command hook emitting one reaches the model mid-turn.
+ */
+function checkpointInput(sessionId: string): string {
+  return JSON.stringify({
+    session_id: sessionId,
+    cwd: fs.realpathSync(workspace),
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "echo SECRETTOOLINPUT" },
+    transcript_path: "/tmp/should-never-be-read.jsonl",
+  });
+}
+
+/** Push this session's checkpoint stamp back so the poll interval has elapsed. */
+function ageCheckpoint(sessionId: string): void {
+  const digest = createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  const file = path.join(home, "sessions", `${digest}.json`);
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  parsed.lastCheckpointAt = 0;
+  fs.writeFileSync(file, JSON.stringify(parsed));
+}
+
+const eventsSent = (): string[] =>
+  requests
+    .filter((entry) => entry.url === "/pilot/v1/sessions/events")
+    .map((entry) => (JSON.parse(entry.body) as { event: string }).event);
+
+describe("the checkpoint during a turn", () => {
+  it("delivers a note published after the prompt, without waiting for the next one", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp") /* identity only */);
+    expect(sessionState("s-cp").current?.contextRevision).toBe(3);
+
+    state.contextRevision = 4;
+    state.notes.push("published while the turn was already running");
+    ageCheckpoint("s-cp");
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+
+    const emitted = JSON.parse(result.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    expect(emitted.hookSpecificOutput.hookEventName).toBe("PreToolUse");
+    expect(emitted.hookSpecificOutput.additionalContext).toContain(
+      "published while the turn was already running",
+    );
+    expect(sessionState("s-cp").current?.contextRevision).toBe(4);
+    expect(eventsSent()).toContain("context.prepared");
+  });
+
+  it("claims nothing when the poll finds nothing new", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    const before = contextCalls();
+    ageCheckpoint("s-cp");
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+    /* It contacted the server, */
+    expect(contextCalls()).toBe(before + 1);
+    /* delivered nothing, */
+    expect(result.stdout).toBe("");
+    /* and recorded no delivery it did not make. */
+    expect(eventsSent().filter((event) => event === "context.prepared")).toHaveLength(1);
+    expect(eventsSent()).toContain("session.active");
+  });
+
+  it("polls at most once per interval, however many tools one turn calls", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    ageCheckpoint("s-cp");
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    const afterFirst = contextCalls();
+
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(contextCalls()).toBe(afterFirst);
+  });
+
+  it("never invents a first delivery for a session that has had none", async () => {
+    bindWorkspace();
+    const before = contextCalls();
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-never-started"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(contextCalls()).toBe(before);
+  });
+
+  it("never blocks the tool when the device has been revoked mid-turn", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    ageCheckpoint("s-cp");
+    state.revoked = true;
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    /* A denied TOOL is a broken session; a missing required context belongs at the next prompt. */
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("checkpoint refresh skipped");
+    /* Revocation prevented the retrieval, and nothing stale was re-delivered. */
+    expect(sessionState("s-cp").current?.contextRevision).toBe(3);
+  });
+
+  it("treats corrupt session state as no state instead of crashing", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    const digest = createHash("sha256").update("s-cp", "utf8").digest("hex").slice(0, 32);
+    fs.writeFileSync(path.join(home, "sessions", `${digest}.json`), "{ not json");
+    const before = contextCalls();
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    /* No baseline to compare, so it waits for the next prompt to re-deliver in full. */
+    expect(contextCalls()).toBe(before);
+  });
+
+  it("leaves an unbound workspace completely alone", async () => {
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-unbound"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("never sends the tool input anywhere", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    state.contextRevision = 4;
+    ageCheckpoint("s-cp");
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    for (const entry of requests) {
+      expect(entry.body).not.toContain("SECRETTOOLINPUT");
+      expect(entry.url).not.toContain("SECRETTOOLINPUT");
+    }
+  });
+});

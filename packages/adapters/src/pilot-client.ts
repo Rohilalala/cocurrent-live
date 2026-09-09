@@ -363,6 +363,11 @@ export interface PilotSessionState {
    * within one binding; 0 means nothing has been applied yet.
    */
   deliveredRevision: number;
+  /**
+   * Epoch milliseconds of this session's last checkpoint poll. A local rate limiter for the
+   * during-a-turn checkpoint, never an ordering key and never evidence of anything.
+   */
+  lastCheckpointAt: number;
 }
 
 /** True when cached state was captured under exactly this binding. */
@@ -412,6 +417,7 @@ export function readSessionState(
     current: null,
     previous: null,
     deliveredRevision: 0,
+    lastCheckpointAt: 0,
   };
   if (!fs.existsSync(file)) return fallback;
   try {
@@ -430,6 +436,10 @@ export function readSessionState(
         typeof parsed.deliveredRevision === "number" &&
         Number.isSafeInteger(parsed.deliveredRevision)
           ? parsed.deliveredRevision
+          : 0,
+      lastCheckpointAt:
+        typeof parsed.lastCheckpointAt === "number" && Number.isFinite(parsed.lastCheckpointAt)
+          ? parsed.lastCheckpointAt
           : 0,
     };
   } catch {
@@ -482,8 +492,13 @@ export function writeSessionState(
         ...stored,
         /* An event this hook really did report stays reported, whichever answer won. */
         startedReported: stored.startedReported || state.startedReported,
+        /*
+         * The checkpoint stamp is a local rate limiter, not delivery state. Losing it here would
+         * let a refused write turn into a poll storm, so it always takes the later value.
+         */
+        lastCheckpointAt: Math.max(stored.lastCheckpointAt, state.lastCheckpointAt),
       }
-    : state;
+    : { ...state, lastCheckpointAt: Math.max(stored.lastCheckpointAt, state.lastCheckpointAt) };
 
   ensurePrivateDir(path.dirname(file));
   const temp = `${file}.${String(process.pid)}.tmp`;

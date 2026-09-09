@@ -67,6 +67,7 @@ import {
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
+  PILOT_CHECKPOINT_MIN_INTERVAL_MS,
   blockingMessage,
   hookOutput,
   readHookIdentity,
@@ -447,6 +448,8 @@ async function commandHookSessionStart(): Promise<number> {
         current: snapshotOf(context),
         previous: null,
         deliveredRevision: context.receipt.contextRevision,
+        /* A prompt-time delivery is also a contact; the checkpoint clock starts here. */
+        lastCheckpointAt: Date.now(),
       });
       await reportQuietly(http, "session.started", key);
       await reportQuietly(http, "context.prepared", key, context.receipt.bundleHash);
@@ -542,6 +545,7 @@ async function commandHookUserPromptSubmit(): Promise<number> {
         current: changed ? snapshotOf(context) : state.current,
         previous: changed ? state.current : state.previous,
         deliveredRevision: receipt.contextRevision,
+        lastCheckpointAt: Date.now(),
       });
       /*
        * Only the answer that actually became this session's state may claim it was prepared. A
@@ -558,6 +562,98 @@ async function commandHookUserPromptSubmit(): Promise<number> {
     if (cause instanceof PilotRefusal) {
       err(blockingMessage(cause, binding.origin));
       return EXIT_BLOCK_PROMPT;
+    }
+    throw cause;
+  }
+}
+
+/**
+ * PreToolUse — the supported checkpoint DURING active work.
+ *
+ * Verified, not assumed. The hook reference's decision-control table for `PreToolUse` lists only
+ * `permissionDecision` and `permissionDecisionReason`, so acceptance was confirmed against the
+ * client actually installed here (2.1.266; the plan named 2.1.263): its `PreToolUse`
+ * `hookSpecificOutput` schema accepts `additionalContext`, and a probe hook emitting one was read
+ * back by the model mid-turn. A deterministic command hook can therefore deliver newly published
+ * context part-way through a turn with no model call, transcript read or wrapper around Claude.
+ * A client that drops the field degrades to the next prompt; it never breaks the tool call.
+ *
+ * What it deliberately does NOT do:
+ *
+ *  - it never blocks a tool. A prompt with no context is the failure this product prevents; a
+ *    TOOL denied because a poll failed is just a broken session, so every path here exits 0;
+ *  - it never polls on every tool call. At most one conditional request per
+ *    PILOT_CHECKPOINT_MIN_INTERVAL_MS per session, carrying the known bundle hash;
+ *  - it never writes a `context.prepared` receipt for an UNCHANGED answer. A poll that found
+ *    nothing new delivered nothing, and recording otherwise would fabricate provenance;
+ *  - it never claims the model read what was injected. Injection is preparation, not
+ *    comprehension, and a session that calls no tool receives nothing at all.
+ */
+async function commandHookPreToolUse(): Promise<number> {
+  const input = await readHookStdin();
+  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+  if (sessionId === "") return EXIT_OK;
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) return EXIT_OK;
+
+  const identity = identityOf(binding);
+  const stored = readSessionState(sessionId);
+  /*
+   * A session with no delivery of its own has nothing to compare and no baseline to advance.
+   * SessionStart and UserPromptSubmit own the first delivery; a checkpoint never invents one.
+   */
+  if (!stateIdentityMatches(stored, identity) || stored.lastBundleHash === null) return EXIT_OK;
+  if (Date.now() - stored.lastCheckpointAt < PILOT_CHECKPOINT_MIN_INTERVAL_MS) return EXIT_OK;
+
+  let http: PilotHttpOptions;
+  try {
+    ({ http } = loadBound(cwd));
+  } catch {
+    return EXIT_OK; /* diagnosed at the next prompt, which is the event that may block */
+  }
+
+  try {
+    const context = await fetchCurrentContext({ ...http, timeoutMs: 2_000 }, stored.lastBundleHash);
+    const receipt = context.receipt;
+    const changed = context.unchanged === false;
+    if (!changed) {
+      /* Contact happened and nothing moved: record the contact, deliver nothing, claim nothing. */
+      writeSessionState(sessionId, {
+        ...stored,
+        identity,
+        deliveredRevision: Math.max(stored.deliveredRevision, receipt.contextRevision),
+        lastCheckpointAt: Date.now(),
+      });
+      await reportQuietly(http, "session.active", stored.sessionKey);
+      return EXIT_OK;
+    }
+
+    process.stdout.write(
+      hookOutput("PreToolUse", renderFullInjection(context, stored.sessionKey)),
+    );
+    const persisted = writeSessionState(sessionId, {
+      sessionKey: stored.sessionKey,
+      identity,
+      lastBundleHash: receipt.bundleHash,
+      startedReported: true,
+      current: snapshotOf(context),
+      previous: stored.current,
+      deliveredRevision: receipt.contextRevision,
+      lastCheckpointAt: Date.now(),
+    });
+    if (persisted.lastBundleHash === receipt.bundleHash) {
+      await reportQuietly(http, "context.prepared", stored.sessionKey, receipt.bundleHash);
+    }
+    return EXIT_OK;
+  } catch (cause) {
+    /*
+     * Offline mid-turn is reported on stderr and never blocks the tool. The next prompt still
+     * blocks, which is where a missing required context belongs.
+     */
+    if (cause instanceof PilotRefusal) {
+      err(`cocurrent: checkpoint refresh skipped (${cause.code})`);
+      writeSessionState(sessionId, { ...stored, identity, lastCheckpointAt: Date.now() });
+      return EXIT_OK;
     }
     throw cause;
   }
@@ -656,6 +752,11 @@ function commandInstall(argv: readonly string[]): number {
   };
   install("SessionStart", "session-start", 10);
   install("UserPromptSubmit", "user-prompt-submit", 10);
+  /*
+   * The during-a-turn checkpoint. No matcher, so it sees every tool call and applies its own
+   * interval; a short timeout so a slow server can never stall a tool.
+   */
+  install("PreToolUse", "pre-tool-use", 5);
   install("SessionEnd", "session-end", 5);
   settings.hooks = hooks;
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
@@ -1000,6 +1101,8 @@ async function main(): Promise<number> {
           return commandHookSessionStart();
         case "user-prompt-submit":
           return commandHookUserPromptSubmit();
+        case "pre-tool-use":
+          return commandHookPreToolUse();
         case "session-end":
           return commandHookSessionEnd();
         default:
