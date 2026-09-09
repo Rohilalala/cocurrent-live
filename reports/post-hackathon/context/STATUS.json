@@ -1,0 +1,29 @@
+{
+  "date": "2026-09-09",
+  "branch": "codex/live-context-sync",
+  "baseSha": "a31d8bbc865fdb57d34341c8b99eb11c62fa08b2",
+  "phase": "gaps_reproduced_slice_a_in_progress",
+  "worktree": ".cocurrent-local/live-context-sync",
+  "isolatedDatabase": { "composeProject": "cc-context-sync", "port": 55432, "disposable": true },
+  "toolchain": { "node": "24.20.0", "pnpm": "10.11.0" },
+  "baselineGates": {
+    "build": 0,
+    "typecheck": 0,
+    "lint": 0,
+    "test": 0,
+    "test:contracts": 0,
+    "test:integration": 0,
+    "validate_pack": 1,
+    "gitDiffCheck": 0
+  },
+  "preexistingFailures": ["validate_pack: Missing top-level guide website"],
+  "reproducedGaps": [
+    "context read has no atomic consistency point: revision 1 receipt carried revision 2 content",
+    "delayed hook response rolled session delivered revision 4 back to 3"
+  ],
+  "commits": [],
+  "pushed": false,
+  "prCreated": false,
+  "nativeTwoSessionEvidence": "NOT_RUN",
+  "contractsFrozen": false
+}

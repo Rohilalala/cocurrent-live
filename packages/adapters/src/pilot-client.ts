@@ -354,6 +354,15 @@ export interface PilotSessionState {
   startedReported: boolean;
   current: PilotSnapshot | null;
   previous: PilotSnapshot | null;
+  /**
+   * The context revision of the response this state was applied from — the SERVER's current
+   * revision at that moment, which is not the same as `current.contextRevision` when the answer
+   * was `unchanged` and `current` was carried forward.
+   *
+   * This is the ordering key that makes a delayed answer harmless. It only ever moves forward
+   * within one binding; 0 means nothing has been applied yet.
+   */
+  deliveredRevision: number;
 }
 
 /** True when cached state was captured under exactly this binding. */
@@ -402,6 +411,7 @@ export function readSessionState(
     startedReported: false,
     current: null,
     previous: null,
+    deliveredRevision: 0,
   };
   if (!fs.existsSync(file)) return fallback;
   try {
@@ -413,6 +423,14 @@ export function readSessionState(
       startedReported: parsed.startedReported === true,
       current: (parsed.current as PilotSnapshot | undefined) ?? null,
       previous: (parsed.previous as PilotSnapshot | undefined) ?? null,
+      /* A state file written before this field existed reads as 0, which simply lets the next
+         response apply. Absent or corrupt state must degrade to a full refresh, never to a
+         refusal. */
+      deliveredRevision:
+        typeof parsed.deliveredRevision === "number" &&
+        Number.isSafeInteger(parsed.deliveredRevision)
+          ? parsed.deliveredRevision
+          : 0,
     };
   } catch {
     return fallback;
@@ -420,22 +438,58 @@ export function readSessionState(
 }
 
 /**
- * Replace the state file atomically.
+ * Persist session state atomically, and never backwards.
  *
  * Two hooks can run close together, and a torn state file would silently corrupt the delta a
  * later `changes` call depends on. Write a sibling temp file and rename it, which is atomic on
  * both supported platforms.
+ *
+ * Atomicity alone is not enough. Each hook reads state, waits on the network and writes at the
+ * end, so two overlapping hooks for ONE session resolve last-writer-wins — and the last writer
+ * can be the OLDER answer. That would move the session's delivered revision, its known bundle
+ * hash and its delta baseline back in time, then report a fabricated delta on the next prompt.
+ * So a write whose `deliveredRevision` is behind what is already stored UNDER THE SAME BINDING
+ * is refused, and the stored delivery survives.
+ *
+ * The guard lives here rather than in each hook because every caller routes through this
+ * function; a check per caller would leave the next caller unguarded.
+ *
+ * A different binding is not compared at all: revisions from another project or another device
+ * are a different sequence entirely, and a re-pairing legitimately lowers the number.
+ *
+ * Returns what was actually persisted, which is not always what was passed.
+ *
+ * ponytail: last-writer-wins remains possible inside the read-to-rename window, and two answers
+ * at the SAME revision (a task-role change moves the hash without moving the revision) still
+ * resolve by arrival order. Neither loses authorized content — the next prompt reconciles
+ * against the server. Take an O_EXCL lock file only if hooks are ever observed overlapping that
+ * tightly.
  */
 export function writeSessionState(
   sessionId: string,
   state: PilotSessionState,
   env: NodeJS.ProcessEnv = process.env,
-): void {
+): PilotSessionState {
   const file = sessionStateFile(sessionId, env);
+  const stored = readSessionState(sessionId, env);
+  const sameBinding =
+    state.identity !== null &&
+    stored.identity !== null &&
+    stateIdentityMatches(stored, state.identity);
+  const outOfOrder = sameBinding && stored.deliveredRevision > state.deliveredRevision;
+  const next: PilotSessionState = outOfOrder
+    ? {
+        ...stored,
+        /* An event this hook really did report stays reported, whichever answer won. */
+        startedReported: stored.startedReported || state.startedReported,
+      }
+    : state;
+
   ensurePrivateDir(path.dirname(file));
   const temp = `${file}.${String(process.pid)}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(state)}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.writeFileSync(temp, `${JSON.stringify(next)}\n`, { encoding: "utf8", mode: 0o600 });
   fs.renameSync(temp, file);
+  return next;
 }
 
 /** Fingerprint a delivered bundle: stable identity plus a body digest, never the body. */

@@ -428,6 +428,7 @@ async function commandHookSessionStart(): Promise<number> {
         startedReported: true,
         current: snapshotOf(context),
         previous: null,
+        deliveredRevision: context.receipt.contextRevision,
       });
       await reportQuietly(http, "session.started", key);
       await reportQuietly(http, "context.prepared", key, context.receipt.bundleHash);
@@ -486,7 +487,16 @@ async function commandHookUserPromptSubmit(): Promise<number> {
       ? null
       : stateIdentityMatches(stored, identity)
         ? stored
-        : { ...stored, identity, lastBundleHash: null, current: null, previous: null };
+        : {
+            ...stored,
+            identity,
+            lastBundleHash: null,
+            current: null,
+            previous: null,
+            /* Another binding's revision is a different sequence; carrying it over would let a
+               foreign number order this binding's deliveries. */
+            deliveredRevision: 0,
+          };
   const known = state === null ? null : state.lastBundleHash;
 
   try {
@@ -506,15 +516,23 @@ async function commandHookUserPromptSubmit(): Promise<number> {
        * Capture the outgoing bundle as `previous` BEFORE the refresh replaces it, so an explicit
        * `changes` call in the same turn still has the baseline this refresh moved away from.
        */
-      writeSessionState(sessionId, {
+      const persisted = writeSessionState(sessionId, {
         sessionKey: key,
         identity,
         lastBundleHash: receipt.bundleHash,
         startedReported: true,
         current: changed ? snapshotOf(context) : state.current,
         previous: changed ? state.current : state.previous,
+        deliveredRevision: receipt.contextRevision,
       });
-      if (changed) await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
+      /*
+       * Only the answer that actually became this session's state may claim it was prepared. A
+       * response another hook has already superseded is refused above, and reporting
+       * context.prepared for it would roll the SERVER's prepared bundle back to an older one.
+       */
+      const applied = persisted.lastBundleHash === receipt.bundleHash;
+      if (changed && applied)
+        await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
       else await reportQuietly(http, "session.active", key);
     }
     return EXIT_OK;

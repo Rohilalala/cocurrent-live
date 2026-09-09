@@ -232,7 +232,7 @@ function revisionPayload(r: KnowledgeRow, projectId: string): Record<string, unk
 }
 
 export async function currentKnowledge(
-  pool: Pool,
+  pool: { query: Pool["query"] },
   projectId: string,
 ): Promise<KnowledgeRow | null> {
   const res = await pool.query<KnowledgeRow>(
@@ -246,24 +246,34 @@ export async function currentKnowledge(
  * Load everything the builder needs. Shared files only — a private upload is
  * never handed to the builder, so it cannot reach a bundle by any path.
  *
- * ponytail: reads each shared file from disk on every build. At demo scale that
- * is a handful of small files; add a content cache keyed by sha256 only if a
- * measurement says it matters.
+ * THE CONSISTENCY POINT. The four reads — revision, knowledge, notes, shared
+ * files — run inside ONE `REPEATABLE READ` transaction, so PostgreSQL serves
+ * them all from a single snapshot taken at the first statement. Without it each
+ * query runs on its own pooled connection at its own instant, and a publication
+ * committing between the revision read and the note read produces a bundle
+ * whose CONTENT is newer than the revision printed on its receipt and written
+ * to pilot_context_deliveries. That mixed answer describes a state that never
+ * existed, and everything downstream — the prepared receipt, the staleness
+ * comparison, the delivery provenance — inherits it.
+ *
+ * Read-only, so the transaction can never take a row lock or block a publisher.
+ *
+ * ponytail: reads each shared file from disk on every build, outside the
+ * transaction, to keep the connection held only for the row reads. The SNAPSHOT
+ * fixes which files are shared; stored bytes are written once and never
+ * rewritten in place, so reading them afterwards cannot mix revisions. At demo
+ * scale that is a handful of small files; add a content cache keyed by sha256
+ * only if a measurement says it matters.
  */
 async function loadContextSources(
   pool: Pool,
   config: PilotConfig,
   projectId: string,
 ): Promise<ContextSources> {
-  const project = await pool.query<{ context_revision: number }>(
-    "SELECT context_revision FROM pilot_projects WHERE id = $1",
-    [projectId],
-  );
-  const contextRevision = project.rows[0]?.context_revision;
-  if (contextRevision === undefined) throw notFound("no such project");
-
-  const knowledgeRow = await currentKnowledge(pool, projectId);
-  const notesRes = await pool.query<{
+  const client = await pool.connect();
+  let contextRevision: number;
+  let knowledgeRow: KnowledgeRow | null;
+  let noteRows: {
     id: string;
     title: string;
     body: string;
@@ -271,27 +281,49 @@ async function loadContextSources(
     audience_role_keys: string[];
     author_authority: PilotPublisherAuthority;
     created_at: Date;
-  }>(
-    `SELECT id, title, body, audience_kind, audience_role_keys, author_authority, created_at
-       FROM pilot_notes WHERE project_id = $1 ORDER BY created_at, id`,
-    [projectId],
-  );
-  const filesRes = await pool.query<{
+  }[];
+  let fileRows: {
     id: string;
     filename: string;
     storage_name: string;
     audience_kind: "project" | "roles";
     audience_role_keys: string[];
     shared_by_authority: PilotPublisherAuthority;
-  }>(
-    `SELECT id, filename, storage_name, audience_kind, audience_role_keys, shared_by_authority
-       FROM pilot_files
-      WHERE project_id = $1 AND visibility = 'shared'
-      ORDER BY filename, id`,
-    [projectId],
-  );
+  }[];
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+    const project = await client.query<{ context_revision: number }>(
+      "SELECT context_revision FROM pilot_projects WHERE id = $1",
+      [projectId],
+    );
+    const revision = project.rows[0]?.context_revision;
+    if (revision === undefined) throw notFound("no such project");
+    contextRevision = revision;
 
-  const notes: ContextNoteSource[] = notesRes.rows.map((r) => ({
+    knowledgeRow = await currentKnowledge(client, projectId);
+    const notesRes = await client.query<(typeof noteRows)[number]>(
+      `SELECT id, title, body, audience_kind, audience_role_keys, author_authority, created_at
+         FROM pilot_notes WHERE project_id = $1 ORDER BY created_at, id`,
+      [projectId],
+    );
+    noteRows = notesRes.rows;
+    const filesRes = await client.query<(typeof fileRows)[number]>(
+      `SELECT id, filename, storage_name, audience_kind, audience_role_keys, shared_by_authority
+         FROM pilot_files
+        WHERE project_id = $1 AND visibility = 'shared'
+        ORDER BY filename, id`,
+      [projectId],
+    );
+    fileRows = filesRes.rows;
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const notes: ContextNoteSource[] = noteRows.map((r) => ({
     id: r.id,
     title: r.title,
     body: r.body,
@@ -302,7 +334,7 @@ async function loadContextSources(
   }));
 
   const files: ContextFileSource[] = [];
-  for (const r of filesRes.rows) {
+  for (const r of fileRows) {
     const bytes = await readStoredFile(config.dataDir, r.storage_name).catch(() => null);
     if (bytes === null) continue;
     files.push({

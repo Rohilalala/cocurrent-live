@@ -43,6 +43,8 @@ const state = {
   pairingClaimed: false,
   pairingExpired: false,
   delayMs: 0,
+  /** One-shot: the next /context/current answer waits on this before it is sent. */
+  holdContext: null as Promise<void> | null,
   malformed: false,
   oversized: false,
   knowledgeRevision: 2,
@@ -207,18 +209,24 @@ beforeAll(async () => {
             renderedCharacters: rendered.length,
             itemCount: 1 + state.notes.length,
           };
-          if (known === hash) {
-            send(res, 200, { ok: true, data: { unchanged: true, receipt, bundle: null } });
-            return;
-          }
-          send(res, 200, {
-            ok: true,
-            data: {
-              unchanged: false,
-              receipt,
-              bundle: { renderedContext: rendered, items: itemsFor(), omittedOptionalItems: [] },
-            },
-          });
+          const payload =
+            known === hash
+              ? { unchanged: true, receipt, bundle: null }
+              : {
+                  unchanged: false,
+                  receipt,
+                  bundle: {
+                    renderedContext: rendered,
+                    items: itemsFor(),
+                    omittedOptionalItems: [],
+                  },
+                };
+          /* One-shot hold: the payload is fixed HERE, so a released response carries the
+             revision that was current when the request arrived, not when it was answered. */
+          const hold = state.holdContext;
+          state.holdContext = null;
+          if (hold === null) send(res, 200, { ok: true, data: payload });
+          else void hold.then(() => send(res, 200, { ok: true, data: payload }));
           return;
         }
         if (url === "/pilot/v1/projects/p1/knowledge/full") {
@@ -325,6 +333,7 @@ beforeEach(() => {
     pairingClaimed: false,
     pairingExpired: false,
     delayMs: 0,
+    holdContext: null,
     malformed: false,
     oversized: false,
     knowledgeRevision: 2,
@@ -994,5 +1003,71 @@ describe("knowledge publication is separate from note publication", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("INVALID");
     expect(state.importsReceived).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------- session state recovery */
+
+/** The state file the connector keeps for one Claude session id. */
+function sessionState(sessionId: string): {
+  lastBundleHash: string | null;
+  current: { contextRevision: number; bundleHash: string } | null;
+  previous: { contextRevision: number } | null;
+} {
+  const digest = createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  const file = path.join(home, "sessions", `${digest}.json`);
+  return JSON.parse(fs.readFileSync(file, "utf8")) as ReturnType<typeof sessionState>;
+}
+
+const contextCalls = (): number =>
+  requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current")).length;
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+describe("session state recovery", () => {
+  /**
+   * Two hooks for ONE session overlap: the first is answered from the revision that was
+   * current when it arrived, the second from a newer one. Whichever finishes last, the
+   * session's delivered revision may only move forward.
+   */
+  it("a delayed refresh never rolls the session's delivered revision backwards", async () => {
+    bindWorkspace();
+    await run(
+      ["hook", "session-start"],
+      JSON.stringify({ session_id: "s-race", cwd: fs.realpathSync(workspace), source: "startup" }),
+    );
+    expect(sessionState("s-race").current?.contextRevision).toBe(3);
+
+    /* A is parked with its revision-3 answer already fixed. */
+    let release!: () => void;
+    state.holdContext = new Promise<void>((resolve) => (release = resolve));
+    const before = contextCalls();
+    const slow = run(["hook", "user-prompt-submit"], hookInput("s-race"));
+    await waitFor(() => contextCalls() > before, "the parked refresh to reach the server");
+
+    /* The project moves while A is in flight. */
+    state.contextRevision = 4;
+    state.notes.push("published while a refresh was in flight");
+
+    /* B completes against revision 4. */
+    const fast = await run(["hook", "user-prompt-submit"], hookInput("s-race"));
+    expect(fast.code).toBe(0);
+    const afterFast = sessionState("s-race");
+    expect(afterFast.current?.contextRevision).toBe(4);
+
+    release();
+    await slow;
+
+    const afterSlow = sessionState("s-race");
+    expect(afterSlow.current?.contextRevision).toBe(4);
+    expect(afterSlow.lastBundleHash).toBe(afterFast.lastBundleHash);
+    /* And the delta baseline must not have been rewritten to a newer snapshot than `current`. */
+    expect(afterSlow.previous?.contextRevision ?? 0).toBeLessThanOrEqual(4);
   });
 });
