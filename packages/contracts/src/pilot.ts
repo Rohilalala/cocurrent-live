@@ -696,6 +696,171 @@ export interface PilotSessionActivityPage {
   readonly serverTime: string;
 }
 
+/* ------------------------------------------------------- work intent (PROPOSAL) */
+
+/**
+ * PROPOSED, NOT FROZEN AND NOT HUMAN-APPROVED.
+ *
+ * Everything in this section is a review proposal for the declared-work-intent
+ * operations. It is drafted here so the server, the dashboard and the connector
+ * read one definition instead of three approximations, and it must not be cited
+ * as an approved contract until the designated lead approves the revision
+ * (R04). No existing type above is changed by it.
+ *
+ * A work intent is an agent's OWN statement of what it means to change. It is
+ * not observed saved-file evidence, not approval, and not proof that a process
+ * is running. A statement of intent is useful before a single file is saved,
+ * which is exactly why it is kept apart from evidence.
+ */
+
+export const PILOT_INTENT_PHASES = [
+  "planning",
+  "implementing",
+  "verifying",
+  "paused",
+  "finished",
+  "released",
+] as const;
+
+export type PilotIntentPhase = (typeof PILOT_INTENT_PHASES)[number];
+
+/** Terminal phases end the claim and release its advisory lease. */
+export const PILOT_TERMINAL_INTENT_PHASES: readonly PilotIntentPhase[] = ["finished", "released"];
+
+export const PILOT_INTENT_LIMITS = Object.freeze({
+  maxSummaryChars: 400,
+  maxProgressChars: 2000,
+  maxScopeEntries: 100,
+  maxSymbolShapeChars: 200,
+  maxRequestIdChars: 128,
+  /** How long a declaration stays fresh without a refresh. */
+  leaseSeconds: 900,
+  maxDeclarationsPerDevicePerMinute: 30,
+});
+
+/**
+ * What a session says it will change.
+ *
+ * `symbols` maps `"<module or contract scope>#<name>"` to the shape the session
+ * declares for it. The scope is half the identity on purpose: a field two
+ * sessions genuinely share is not the same symbol as a local variable that
+ * happens to have the same name, and a bare name would reserve every such local
+ * across the whole project.
+ */
+export interface PilotDeclaredScope {
+  readonly paths: readonly string[];
+  readonly components: readonly string[];
+  readonly contracts: readonly string[];
+  readonly symbols: Readonly<Record<string, string>>;
+}
+
+/** Mirrors the vocabulary `decideCanStart` consumes; see boundaries.ts. */
+export type PilotScopeEligibility = "granted" | "no_lease" | "conflict";
+
+export const PILOT_SCOPE_CONFLICT_KINDS = [
+  "same_path",
+  "same_component",
+  "same_contract",
+  "shared_symbol",
+  "incompatible_interface",
+] as const;
+
+export type PilotScopeConflictKind = (typeof PILOT_SCOPE_CONFLICT_KINDS)[number];
+
+/**
+ * One overlap between this session's declared scope and another live claim.
+ *
+ * An overlap is a coordination RISK, not a proven Git conflict: two sessions
+ * editing one file may never collide, and the existing runner evidence remains
+ * the source for actual assembly failures. Only a symbol declared with two
+ * different shapes is `blocking`, because that one cannot be resolved by
+ * sequencing the work.
+ */
+export interface PilotScopeConflict {
+  readonly severity: "warning" | "blocking";
+  readonly kind: PilotScopeConflictKind;
+  /** The overlapping path, component, contract or `scope#name`. */
+  readonly value: string;
+  readonly withIntentId: string;
+  readonly withSessionKey: string;
+  readonly withUsername: string;
+  readonly withTaskRole: string;
+  readonly withSummary: string;
+  readonly withPhase: PilotIntentPhase;
+  /** `stale` means the other claim was not refreshed, NOT that it stopped. */
+  readonly withLeaseState: "active" | "stale";
+  readonly detail: string;
+}
+
+/** A declared intent as any authorized reader sees it. */
+export interface PilotWorkIntent {
+  readonly intentId: string;
+  readonly projectId: string;
+  readonly sessionKey: string;
+  readonly memberId: string;
+  readonly username: string;
+  /** The role AT DECLARATION. A later role change never rewrites it. */
+  readonly taskRole: string;
+  readonly summary: string;
+  readonly phase: PilotIntentPhase;
+  /**
+   * Agent-written progress narrative, or null when the reader is not an
+   * authorized audience for it. Never a transcript and never inferred from one.
+   */
+  readonly progress: string | null;
+  readonly scope: PilotDeclaredScope;
+  readonly baseContextRevision: number;
+  /** The intent's own revision, for expected-revision checks. */
+  readonly revision: number;
+  readonly declaredAt: string;
+  readonly updatedAt: string;
+  readonly leaseExpiresAt: string;
+  readonly leaseState: "active" | "stale";
+  readonly endedAt: string | null;
+  readonly endedReason: "finished" | "released" | "pm_released" | null;
+}
+
+/** `POST /pilot/v1/work-intents`. Device credential only; identity is never in the body. */
+export interface PilotDeclareIntentRequest {
+  /** Idempotency key. The same id with different content is a CONFLICT. */
+  readonly requestId: string;
+  readonly sessionKey: string;
+  readonly summary: string;
+  readonly phase: PilotIntentPhase;
+  readonly progress?: string;
+  readonly scope: PilotDeclaredScope;
+  /** Optimistic check against the project's context revision. */
+  readonly expectedContextRevision?: number;
+  /** Optimistic check against this intent's own revision. */
+  readonly expectedRevision?: number;
+}
+
+/**
+ * The answer to a declaration, and to `GET /pilot/v1/work-intents/current`.
+ *
+ * `coordinatedStart` is a coordination statement, never permission: nothing on
+ * the server can stop a filesystem write, and an unresolved overlap must never
+ * be represented as authority to begin (R10).
+ */
+export interface PilotIntentDecision {
+  readonly intent: PilotWorkIntent;
+  readonly conflicts: readonly PilotScopeConflict[];
+  readonly scopeEligibility: PilotScopeEligibility;
+  readonly coordinatedStart: boolean;
+  /** Every failing condition, not only the first. */
+  readonly reasons: readonly { readonly code: string; readonly detail: string }[];
+  /** The project revision at the moment this decision was computed. */
+  readonly contextRevision: number;
+  readonly serverTime: string;
+}
+
+/** `GET /pilot/v1/projects/:projectId/work-intents` */
+export interface PilotWorkIntentPage {
+  readonly intents: readonly PilotWorkIntent[];
+  readonly contextRevision: number;
+  readonly serverTime: string;
+}
+
 /* ----------------------------------------------------------------- audit */
 
 export const PILOT_ACTIVITY_ACTIONS = [

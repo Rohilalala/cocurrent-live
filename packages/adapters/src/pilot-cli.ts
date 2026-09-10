@@ -34,7 +34,17 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
-import { validateKnowledgeImport } from "@cocurrent/contracts";
+import {
+  PILOT_INTENT_PHASES,
+  validateKnowledgeImport,
+  type PilotCurrentContext,
+  type PilotIntentPhase,
+} from "@cocurrent/contracts";
+import {
+  declareWorkIntent,
+  readCurrentIntent,
+  renderIntentDecision,
+} from "./pilot-intent-client.js";
 import {
   deviceIdentity,
   listFiles,
@@ -58,6 +68,7 @@ import {
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
+  PILOT_CHECKPOINT_MIN_INTERVAL_MS,
   blockingMessage,
   hookOutput,
   readHookIdentity,
@@ -82,6 +93,15 @@ function flag(argv: readonly string[], name: string): string | undefined {
   const index = argv.indexOf(`--${name}`);
   if (index === -1 || index + 1 >= argv.length) return undefined;
   return argv[index + 1];
+}
+
+/** Every occurrence of a repeatable flag, in the order given. */
+function repeatedFlags(argv: readonly string[], name: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < argv.length - 1; i += 1) {
+    if (argv[i] === `--${name}`) values.push(argv[i + 1] as string);
+  }
+  return values;
 }
 
 /** Fingerprint a delivered bundle for later comparison. Identity and digests only. */
@@ -428,6 +448,9 @@ async function commandHookSessionStart(): Promise<number> {
         startedReported: true,
         current: snapshotOf(context),
         previous: null,
+        deliveredRevision: context.receipt.contextRevision,
+        /* A prompt-time delivery is also a contact; the checkpoint clock starts here. */
+        lastCheckpointAt: Date.now(),
       });
       await reportQuietly(http, "session.started", key);
       await reportQuietly(http, "context.prepared", key, context.receipt.bundleHash);
@@ -486,7 +509,16 @@ async function commandHookUserPromptSubmit(): Promise<number> {
       ? null
       : stateIdentityMatches(stored, identity)
         ? stored
-        : { ...stored, identity, lastBundleHash: null, current: null, previous: null };
+        : {
+            ...stored,
+            identity,
+            lastBundleHash: null,
+            current: null,
+            previous: null,
+            /* Another binding's revision is a different sequence; carrying it over would let a
+               foreign number order this binding's deliveries. */
+            deliveredRevision: 0,
+          };
   const known = state === null ? null : state.lastBundleHash;
 
   try {
@@ -506,15 +538,24 @@ async function commandHookUserPromptSubmit(): Promise<number> {
        * Capture the outgoing bundle as `previous` BEFORE the refresh replaces it, so an explicit
        * `changes` call in the same turn still has the baseline this refresh moved away from.
        */
-      writeSessionState(sessionId, {
+      const persisted = writeSessionState(sessionId, {
         sessionKey: key,
         identity,
         lastBundleHash: receipt.bundleHash,
         startedReported: true,
         current: changed ? snapshotOf(context) : state.current,
         previous: changed ? state.current : state.previous,
+        deliveredRevision: receipt.contextRevision,
+        lastCheckpointAt: Date.now(),
       });
-      if (changed) await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
+      /*
+       * Only the answer that actually became this session's state may claim it was prepared. A
+       * response another hook has already superseded is refused above, and reporting
+       * context.prepared for it would roll the SERVER's prepared bundle back to an older one.
+       */
+      const applied = persisted.lastBundleHash === receipt.bundleHash;
+      if (changed && applied)
+        await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
       else await reportQuietly(http, "session.active", key);
     }
     return EXIT_OK;
@@ -522,6 +563,96 @@ async function commandHookUserPromptSubmit(): Promise<number> {
     if (cause instanceof PilotRefusal) {
       err(blockingMessage(cause, binding.origin));
       return EXIT_BLOCK_PROMPT;
+    }
+    throw cause;
+  }
+}
+
+/**
+ * PreToolUse — the supported checkpoint DURING active work.
+ *
+ * Verified, not assumed. The hook reference's decision-control table for `PreToolUse` lists only
+ * `permissionDecision` and `permissionDecisionReason`, so acceptance was confirmed against the
+ * client actually installed here (2.1.266; the plan named 2.1.263): its `PreToolUse`
+ * `hookSpecificOutput` schema accepts `additionalContext`, and a probe hook emitting one was read
+ * back by the model mid-turn. A deterministic command hook can therefore deliver newly published
+ * context part-way through a turn with no model call, transcript read or wrapper around Claude.
+ * A client that drops the field degrades to the next prompt; it never breaks the tool call.
+ *
+ * What it deliberately does NOT do:
+ *
+ *  - it never blocks a tool. A prompt with no context is the failure this product prevents; a
+ *    TOOL denied because a poll failed is just a broken session, so every path here exits 0;
+ *  - it never polls on every tool call. At most one conditional request per
+ *    PILOT_CHECKPOINT_MIN_INTERVAL_MS per session, carrying the known bundle hash;
+ *  - it never writes a `context.prepared` receipt for an UNCHANGED answer. A poll that found
+ *    nothing new delivered nothing, and recording otherwise would fabricate provenance;
+ *  - it never claims the model read what was injected. Injection is preparation, not
+ *    comprehension, and a session that calls no tool receives nothing at all.
+ */
+async function commandHookPreToolUse(): Promise<number> {
+  const input = await readHookStdin();
+  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+  if (sessionId === "") return EXIT_OK;
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) return EXIT_OK;
+
+  const identity = identityOf(binding);
+  const stored = readSessionState(sessionId);
+  /*
+   * A session with no delivery of its own has nothing to compare and no baseline to advance.
+   * SessionStart and UserPromptSubmit own the first delivery; a checkpoint never invents one.
+   */
+  if (!stateIdentityMatches(stored, identity) || stored.lastBundleHash === null) return EXIT_OK;
+  if (Date.now() - stored.lastCheckpointAt < PILOT_CHECKPOINT_MIN_INTERVAL_MS) return EXIT_OK;
+
+  let http: PilotHttpOptions;
+  try {
+    ({ http } = loadBound(cwd));
+  } catch {
+    return EXIT_OK; /* diagnosed at the next prompt, which is the event that may block */
+  }
+
+  try {
+    const context = await fetchCurrentContext({ ...http, timeoutMs: 2_000 }, stored.lastBundleHash);
+    const receipt = context.receipt;
+    const changed = context.unchanged === false;
+    if (!changed) {
+      /* Contact happened and nothing moved: record the contact, deliver nothing, claim nothing. */
+      writeSessionState(sessionId, {
+        ...stored,
+        identity,
+        deliveredRevision: Math.max(stored.deliveredRevision, receipt.contextRevision),
+        lastCheckpointAt: Date.now(),
+      });
+      await reportQuietly(http, "session.active", stored.sessionKey);
+      return EXIT_OK;
+    }
+
+    process.stdout.write(hookOutput("PreToolUse", renderFullInjection(context, stored.sessionKey)));
+    const persisted = writeSessionState(sessionId, {
+      sessionKey: stored.sessionKey,
+      identity,
+      lastBundleHash: receipt.bundleHash,
+      startedReported: true,
+      current: snapshotOf(context),
+      previous: stored.current,
+      deliveredRevision: receipt.contextRevision,
+      lastCheckpointAt: Date.now(),
+    });
+    if (persisted.lastBundleHash === receipt.bundleHash) {
+      await reportQuietly(http, "context.prepared", stored.sessionKey, receipt.bundleHash);
+    }
+    return EXIT_OK;
+  } catch (cause) {
+    /*
+     * Offline mid-turn is reported on stderr and never blocks the tool. The next prompt still
+     * blocks, which is where a missing required context belongs.
+     */
+    if (cause instanceof PilotRefusal) {
+      err(`cocurrent: checkpoint refresh skipped (${cause.code})`);
+      writeSessionState(sessionId, { ...stored, identity, lastCheckpointAt: Date.now() });
+      return EXIT_OK;
     }
     throw cause;
   }
@@ -620,6 +751,11 @@ function commandInstall(argv: readonly string[]): number {
   };
   install("SessionStart", "session-start", 10);
   install("UserPromptSubmit", "user-prompt-submit", 10);
+  /*
+   * The during-a-turn checkpoint. No matcher, so it sees every tool call and applies its own
+   * interval; a short timeout so a slow server can never stall a tool.
+   */
+  install("PreToolUse", "pre-tool-use", 5);
   install("SessionEnd", "session-end", 5);
   settings.hooks = hooks;
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
@@ -933,6 +1069,10 @@ async function main(): Promise<number> {
       return commandProposals(argv);
     case "changes":
       return commandChanges(argv);
+    case "declare-intent":
+      return commandDeclareIntent(argv);
+    case "intent":
+      return commandIntent(argv);
     case "upload":
       return commandUpload(argv);
     case "share":
@@ -960,6 +1100,8 @@ async function main(): Promise<number> {
           return commandHookSessionStart();
         case "user-prompt-submit":
           return commandHookUserPromptSubmit();
+        case "pre-tool-use":
+          return commandHookPreToolUse();
         case "session-end":
           return commandHookSessionEnd();
         default:
@@ -1276,13 +1418,54 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
    * Re-check with the server before describing anything cached. This both proves the credential
    * still authorises us — a revoked device must not be served cached content as authorized data
    * — and tells us whether the project moved since this prompt's delivery.
+   *
+   * A refusal is a STATE to report, not a stack trace: a human comparing context needs to know
+   * whether they are looking at something current, something stale, or the last thing this
+   * machine managed to fetch before it lost the server.
    */
-  const fresh = await fetchCurrentContext(http, state.current?.bundleHash ?? null);
+  let fresh: PilotCurrentContext | null = null;
+  let refusal: PilotRefusal | null = null;
+  try {
+    fresh = await fetchCurrentContext(http, state.current?.bundleHash ?? null);
+  } catch (cause) {
+    if (!(cause instanceof PilotRefusal)) throw cause;
+    refusal = cause;
+  }
+
+  const lastContact =
+    state.lastCheckpointAt === 0 ? "never" : new Date(state.lastCheckpointAt).toISOString();
+
+  /*
+   * Authorization could not be confirmed, so nothing this session cached may be shown. Revocation
+   * cannot erase what is already in the conversation, but it must stop this command re-emitting it.
+   */
+  if (refusal !== null && (refusal.code === "UNAUTHENTICATED" || refusal.code === "FORBIDDEN")) {
+    out(`state:        unauthorized — ${refusal.code}`);
+    out(`last contact: ${lastContact}`);
+    out("The recorded delta is not shown: this device is no longer authorized to read it.");
+    return EXIT_ERROR;
+  }
 
   if (state.current === null) {
     out("changes: unavailable — this session has no recorded delivery yet.");
     return EXIT_OK;
   }
+
+  out(
+    `state:        ${
+      refusal !== null
+        ? `offline — ${refusal.code} (showing this session's last delivery)`
+        : fresh?.unchanged === true
+          ? "current"
+          : "stale (the project has moved since this delivery)"
+    }`,
+  );
+  out(
+    `delivered:    revision ${String(state.current.contextRevision)}  role ${state.current.taskRole}`,
+  );
+  out(`hash:         ${state.current.bundleHash}`);
+  out(`last contact: ${lastContact}`);
+  out("");
 
   if (state.previous === null) {
     out("This session has only its initial retrieval, so there is no previous baseline to");
@@ -1312,6 +1495,13 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
    * baseline, and rewriting it here would erase the delta the human is currently reading.
    */
   out("");
+  if (fresh === null) {
+    out(
+      `Server check: NOT DONE — the server could not be reached (${refusal?.code ?? "unknown"}).`,
+    );
+    out("  Nothing above has been confirmed against the server since the last contact shown.");
+    return EXIT_ERROR;
+  }
   if (fresh.unchanged) {
     out("Server check: this session's context is still current.");
   } else {
@@ -1545,6 +1735,13 @@ Read
   notes                                  Authorized notes
   proposals                              Proposals visible to this member
   changes --session-key <key>            What moved since this session's previous delivery
+  intent --session-key <key>             This session's declared claim and any overlaps
+
+Declare  (coordination only; nothing here can stop an edit)
+  declare-intent --session-key <key> --summary "<task>" [--phase <p>]
+                 [--paths a,b] [--components a,b] [--contracts a,b]
+                 [--symbol "<scope>#<name>=<declared shape>"]... [--progress "<note>"]
+                 [--expect-revision <n>] [--expect-context-revision <n>]
 
 Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
@@ -1562,6 +1759,103 @@ Not available from a device credential (browser only, by contract):
   proposal review and proposal publication, another member's context preview,
   the project activity feed and the cross-session activity list.
 `;
+
+/**
+ * `declare-intent` — state what this session means to change.
+ *
+ * A DECLARATION, not evidence: nothing here reads the working tree, and the answer never says an
+ * edit is forbidden. `coordinated: NO` means the work is not coordinated, which is a fact about
+ * agreement between sessions and not a permission the server could enforce anyway.
+ *
+ * A symbol is declared as `<module or contract scope>#<name>=<shape>`. The scope is required so a
+ * genuinely shared field is distinguishable from a local of the same name; the server refuses a
+ * bare name for that reason.
+ */
+async function commandDeclareIntent(argv: readonly string[]): Promise<number> {
+  const sessionKey = flag(argv, "session-key");
+  const summary = flag(argv, "summary");
+  if (sessionKey === undefined || summary === undefined) {
+    err(
+      'usage: cocurrent-pilot declare-intent --session-key <key> --summary "<task>" [--phase <p>]',
+    );
+    err(
+      "The sessionKey is published in the Cocurrent context block this session already received.",
+    );
+    return EXIT_ERROR;
+  }
+  const phase = (flag(argv, "phase") ?? "implementing") as PilotIntentPhase;
+  if (!PILOT_INTENT_PHASES.includes(phase)) {
+    err(`--phase must be one of ${PILOT_INTENT_PHASES.join(", ")}`);
+    return EXIT_ERROR;
+  }
+  const list = (name: string): string[] => {
+    const raw = flag(argv, name);
+    return raw === undefined
+      ? []
+      : raw
+          .split(",")
+          .map((v) => v.trim())
+          .filter((v) => v !== "");
+  };
+  const symbols: Record<string, string> = {};
+  for (const entry of repeatedFlags(argv, "symbol")) {
+    const split = entry.indexOf("=");
+    if (split <= 0) {
+      err(`--symbol expects "<scope>#<name>=<declared shape>", got: ${entry}`);
+      return EXIT_ERROR;
+    }
+    symbols[entry.slice(0, split).trim()] = entry.slice(split + 1).trim();
+  }
+  const numeric = (name: string): number | undefined => {
+    const raw = flag(argv, name);
+    if (raw === undefined) return undefined;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return undefined;
+    return parsed;
+  };
+
+  const progress = flag(argv, "progress");
+  const expectedRevision = numeric("expect-revision");
+  const expectedContextRevision = numeric("expect-context-revision");
+
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const { http } = loadBound(cwd);
+  const decision = await declareWorkIntent(http, {
+    sessionKey,
+    summary,
+    phase,
+    scope: {
+      paths: list("paths"),
+      components: list("components"),
+      contracts: list("contracts"),
+      symbols,
+    },
+    ...(progress === undefined ? {} : { progress }),
+    ...(expectedRevision === undefined ? {} : { expectedRevision }),
+    ...(expectedContextRevision === undefined ? {} : { expectedContextRevision }),
+  });
+  out(renderIntentDecision(decision));
+  return EXIT_OK;
+}
+
+/** `intent` — read this session's own claim back, with whatever now overlaps it. */
+async function commandIntent(argv: readonly string[]): Promise<number> {
+  const sessionKey = flag(argv, "session-key");
+  if (sessionKey === undefined) {
+    err("intent needs this Claude session's identity.");
+    err("Pass --session-key <key> using the sessionKey published in the Cocurrent context block.");
+    return EXIT_ERROR;
+  }
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const { http } = loadBound(cwd);
+  const decision = await readCurrentIntent(http, sessionKey);
+  if (decision === null) {
+    out("intent: this session has declared no work intent yet.");
+    return EXIT_OK;
+  }
+  out(renderIntentDecision(decision));
+  return EXIT_OK;
+}
 
 /**
  * A hook must never crash into Claude's stdout. Any unexpected fault is reported on stderr and

@@ -892,9 +892,125 @@ text, rationale, unresolved questions or source references**, so the project
 feed cannot leak proposal content or private source metadata to a member who
 may not read the proposal itself.
 
+## 16. Declared work intent — REVIEW PROPOSAL, NOT FROZEN
+
+**Status: PROPOSED. Not frozen, not human-approved, and not part of the frozen
+surface above.** Drafted by the post-hackathon context session on branch
+`codex/live-context-sync` as an explicit contract-change request to Aditya 1,
+per section 12. It adds routes and types and changes none that exist. The
+implementation ships behind these exact shapes so a reviewer can read code and
+contract together; approving the revision is a separate human act (R04).
+
+Types: `PilotWorkIntent`, `PilotDeclaredScope`, `PilotScopeConflict`,
+`PilotDeclareIntentRequest`, `PilotIntentDecision`, `PilotWorkIntentPage`, and
+the `PILOT_INTENT_*` constants, all in `packages/contracts/src/pilot.ts` under a
+section marked PROPOSAL.
+
+### 16.1 What a declaration is, and is not
+
+A work intent is what a session SAYS it means to change: a task summary, the
+paths, components and contracts it expects to touch, the shared symbols it
+declares and the shape it declares for each, its current phase, and its own
+short progress note.
+
+It is **not** observed saved-file evidence, **not** approval, **not** proof that
+a process is running, and **not** a lock. Nothing here can stop a filesystem
+write (R10). A truthful statement of intent is useful before a single file is
+saved, which is exactly why it is stored apart from evidence, and why nothing in
+the context builder reads these tables — a declaration can never reach a context
+bundle.
+
+### 16.2 Routes
+
+| route | credential | purpose |
+|---|---|---|
+| `POST /pilot/v1/work-intents` | device | declare or advance THIS session's claim |
+| `GET /pilot/v1/work-intents/current?sessionKey=…` | device | read this session's own claim back |
+| `GET /pilot/v1/projects/:projectId/work-intents` | browser or device | live claims in the project |
+| `POST /pilot/v1/projects/:projectId/work-intents/:intentId/release` | PM or Admin | release an abandoned claim |
+
+Identity is never client-supplied, exactly as in section 8bis.1: the body
+carries no `projectId`, `memberId`, `userId` or `taskRole` and is refused if it
+does. The role recorded is the role AT DECLARATION and is frozen there, like a
+prepared context role. `GET .../current` for another session's key answers
+`NOT_FOUND`, indistinguishable from a key that does not exist.
+
+### 16.3 Scope identity
+
+`scope.paths` are relative POSIX paths; an absolute path or a traversal is
+refused. Two paths overlap when they are equal or one contains the other, by
+whole path segment: `apps/server` contains `apps/server/src`, and does not match
+`apps/server-readiness`.
+
+`scope.symbols` maps `"<module or contract scope>#<name>"` to the declared
+shape. **The scope half is mandatory.** `CreateUserResponse#userId` is a field
+two sessions genuinely share; a bare `userId` would reserve every local variable
+of that name in the project, so it is refused with `INVALID_INPUT`.
+
+### 16.4 Conflict severity
+
+| kind | severity |
+|---|---|
+| `same_path`, `same_component`, `same_contract`, `shared_symbol` | `warning` |
+| `incompatible_interface` | `blocking` |
+
+An overlap is a coordination RISK, not a proven Git conflict: two sessions
+editing one file may never collide, and the runner's existing evidence remains
+the only source for actual assembly failures. Only one symbol declared with two
+different shapes is blocking, because that cannot be resolved by sequencing.
+
+`scopeEligibility` and the reason codes reuse the vocabulary `decideCanStart`
+consumes (`packages/contracts/src/boundaries.ts`): `granted` / `no_lease` /
+`conflict`, with `SCOPE_CONFLICT` and `SCOPE_NOT_LEASED`. The pilot cannot call
+`decideCanStart` — it has no approved spec revision and no domain bundle — so
+`apps/server/src/pilot/intents.ts` mirrors the scope half of that rule and a
+parity test pins the mirror to the original.
+
+`coordinatedStart: false` means the work is not coordinated. It is never
+permission, and it is never a prohibition.
+
+### 16.5 Leases, staleness and ending
+
+A declaration holds a lease for `PILOT_INTENT_LIMITS.leaseSeconds`; declaring
+again refreshes it. Past expiry the claim is reported with
+`leaseState: "stale"` and **is still compared**: an unrefreshed lease says
+nobody refreshed it, never that the participant stopped editing. A claim ends
+only by an explicit `finished` or `released` phase, or a PM release — an abrupt
+exit never reaches the server, which is why expiry and ending are separate
+facts. A finished session declaring again opens a NEW claim rather than reviving
+the old one.
+
+### 16.6 Concurrency and idempotency
+
+`requestId` is required. Replaying it with identical canonical content returns
+the existing state unchanged; replaying it with different content answers
+`CONFLICT`. The canonical content excludes the transport credential, the
+`requestId` itself and both expected-revision fields, because those are
+authentication and concurrency control rather than what was declared. A
+`requestId` already superseded is not remembered: `expectedRevision` is what
+protects a stale retry, and a mismatch answers `CONFLICT`. A supplied
+`expectedContextRevision` that no longer matches the project also answers
+`CONFLICT`.
+
+### 16.7 Progress visibility
+
+The task `summary` and the declared scope are project-visible; coordination is
+the point. The agent-written `progress` narrative is delivered only to its
+author, to a PM or Admin, and to a session whose own live declared scope
+overlaps it. Every other reader receives `progress: null` — not a truncation —
+so "nothing written" stays distinguishable from "not yours to read". No
+transcript is read, stored or inferred anywhere in this section.
+
+### 16.8 Activity feed
+
+`intent.declared` and `intent.released` carry the intent id, the phase, the
+resulting revision, the conflict COUNT and `coordinatedStart`. They never carry
+the summary, the progress narrative or the declared scope, so the project feed
+cannot leak a declaration to a member who may not read it.
+
 ## 12. Change control
 
 Aditya 2 and Aditya 3: send contract-change requests to Aditya 1. Do not edit
 `packages/contracts/src/pilot.ts`, root manifests or the lockfile.
 
-Last updated: 2026-09-07
+Last updated: 2026-09-09 (section 16 added as a review proposal; sections 1-15 unchanged)

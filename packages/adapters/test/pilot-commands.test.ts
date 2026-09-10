@@ -12,7 +12,15 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { mediaTypeForFilename, uploadProblems } from "../src/pilot-commands.js";
-import { diffSnapshots, fingerprintItems, type PilotSnapshot } from "../src/pilot-client.js";
+import {
+  diffSnapshots,
+  fingerprintItems,
+  readSessionState,
+  writeSessionState,
+  type PilotSessionState,
+  type PilotSnapshot,
+  type PilotStateIdentity,
+} from "../src/pilot-client.js";
 
 const CLI = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -161,5 +169,81 @@ describe("changes without session identity", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("needs this Claude session's identity");
     expect(result.stderr).not.toContain("most recent");
+  });
+});
+
+/** Each case gets its own COCURRENT_PILOT_HOME so nothing leaks between them. */
+function withHome(run: (env: NodeJS.ProcessEnv) => void): void {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pilot-state-"));
+  try {
+    run({ COCURRENT_PILOT_HOME: home });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+describe("session state ordering", () => {
+  const identity: PilotStateIdentity = {
+    origin: "http://127.0.0.1:4325",
+    projectId: "p1",
+    deviceId: "dev-1",
+  };
+
+  const stateAt = (revision: number, over: Partial<PilotSessionState> = {}): PilotSessionState => ({
+    sessionKey: "k",
+    identity,
+    lastBundleHash: `hash-${String(revision)}`,
+    startedReported: true,
+    current: {
+      bundleHash: `hash-${String(revision)}`,
+      contextRevision: revision,
+      taskRole: "backend",
+      items: [],
+      capturedAt: new Date(0).toISOString(),
+    },
+    previous: null,
+    deliveredRevision: revision,
+    ...over,
+  });
+
+  it("refuses a write that would move the delivered revision backwards", () => {
+    withHome((env) => {
+      writeSessionState("s1", stateAt(4), env);
+      const persisted = writeSessionState("s1", stateAt(3), env);
+      expect(persisted.deliveredRevision).toBe(4);
+      expect(readSessionState("s1", env).deliveredRevision).toBe(4);
+      expect(readSessionState("s1", env).lastBundleHash).toBe("hash-4");
+    });
+  });
+
+  it("keeps startedReported when it refuses the stale write", () => {
+    withHome((env) => {
+      writeSessionState("s1", stateAt(4, { startedReported: false }), env);
+      writeSessionState("s1", stateAt(3, { startedReported: true }), env);
+      expect(readSessionState("s1", env).startedReported).toBe(true);
+    });
+  });
+
+  it("applies a write at the same revision, because a role change moves only the hash", () => {
+    withHome((env) => {
+      writeSessionState("s1", stateAt(4), env);
+      const roleChanged = stateAt(4, { lastBundleHash: "hash-4-reviewer" });
+      expect(writeSessionState("s1", roleChanged, env).lastBundleHash).toBe("hash-4-reviewer");
+    });
+  });
+
+  it("does not compare revisions across bindings, so a re-pairing still applies", () => {
+    withHome((env) => {
+      writeSessionState("s1", stateAt(9), env);
+      const rebound = stateAt(1, { identity: { ...identity, projectId: "p2" } });
+      expect(writeSessionState("s1", rebound, env).deliveredRevision).toBe(1);
+    });
+  });
+
+  it("treats absent state as nothing delivered rather than refusing", () => {
+    withHome((env) => {
+      expect(readSessionState("never-written", env).deliveredRevision).toBe(0);
+      expect(writeSessionState("never-written", stateAt(2), env).deliveredRevision).toBe(2);
+    });
   });
 });

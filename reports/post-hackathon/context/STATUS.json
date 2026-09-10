@@ -1,0 +1,50 @@
+{
+  "date": "2026-09-09",
+  "branch": "codex/live-context-sync",
+  "baseSha": "a31d8bbc865fdb57d34341c8b99eb11c62fa08b2",
+  "headSha": "fe3dbad5befa89fff40eab4a7d239cba759b09ae",
+  "phase": "slices_a_b_c_committed_native_evidence_observed",
+  "worktree": ".cocurrent-local/live-context-sync",
+  "isolatedDatabase": { "composeProject": "cc-context-sync", "port": 55432, "disposable": true },
+  "toolchain": { "node": "24.20.0", "pnpm": "10.11.0", "claudeCode": "2.1.266", "postgres": "17.6" },
+  "baselineGates": {
+    "build": 0,
+    "typecheck": 0,
+    "lint": 0,
+    "test": 0,
+    "test:contracts": 0,
+    "test:integration": 0,
+    "validate_pack": 1,
+    "gitDiffCheck": 0
+  },
+  "preexistingFailures": ["validate_pack: Missing top-level guide website"],
+  "reproducedGaps": [
+    "context read has no atomic consistency point: revision 1 receipt carried revision 2 content",
+    "delayed hook response rolled session delivered revision 4 back to 3",
+    "a note published after a prompt waited for the next prompt to reach a running session"
+  ],
+  "commits": [
+    "e786e0a give a context read one consistency point, and stop a late refresh going backwards",
+    "56b2ead let a session declare what it will change, and warn the sessions it overlaps",
+    "8be48cf deliver newly published context during a turn, not only at the next prompt",
+    "fe3dbad say which state a context comparison is being made from"
+  ],
+  "testCounts": { "adaptersAtBase": 173, "adaptersNow": 186, "integrationAtBase": 157, "integrationNow": 174 },
+  "pushed": "origin/codex/live-context-sync at 2660b52",
+  "prCreated": false,
+  "mergesCleanlyWithAwsBranch": "verified with git merge-tree against codex/aws-pilot-deploy@908abd7",
+  "nativeTwoSessionEvidence": "OBSERVED",
+  "nativeEvidence": {
+    "rehearsal": "reports/post-hackathon/context/rehearsal/two-session-checkpoint.mjs",
+    "client": "2.1.266",
+    "model": "claude-haiku-4-5-20251001",
+    "marker": "NOTE-EC6B16EF",
+    "publishedAt": "2026-09-09T16:53:11.079Z",
+    "detectionSeconds": { "frontend": 1.6, "backend": 2.9 },
+    "deliverySeconds": { "frontend": 1.65, "backend": 2.89 },
+    "modelReportedSeconds": { "frontend": 3.8, "backend": 5.0 },
+    "revision": 3,
+    "bundleHashes": { "frontend": "4a3773a0deb48054", "backend": "c7ffed592c11692a" }
+  },
+  "contractsFrozen": false
+}

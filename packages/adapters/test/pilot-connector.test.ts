@@ -43,11 +43,14 @@ const state = {
   pairingClaimed: false,
   pairingExpired: false,
   delayMs: 0,
+  /** One-shot: the next /context/current answer waits on this before it is sent. */
+  holdContext: null as Promise<void> | null,
   malformed: false,
   oversized: false,
   knowledgeRevision: 2,
   knowledgeConflict: false,
   importsReceived: [] as unknown[],
+  intentsReceived: [] as unknown[],
 };
 
 function itemsFor(): {
@@ -185,6 +188,56 @@ beforeAll(async () => {
           return;
         }
 
+        if (url === "/pilot/v1/work-intents" && req.method === "POST") {
+          state.intentsReceived.push(JSON.parse(body) as unknown);
+          send(res, 201, {
+            ok: true,
+            data: {
+              intent: {
+                intentId: "intent-1",
+                projectId: "p1",
+                sessionKey: "k1",
+                memberId: "m1",
+                username: "ana",
+                taskRole: "backend",
+                summary: "change the create-user response",
+                phase: "implementing",
+                progress: "",
+                scope: { paths: ["apps/server"], components: [], contracts: [], symbols: {} },
+                baseContextRevision: 3,
+                revision: 1,
+                declaredAt: new Date(0).toISOString(),
+                updatedAt: new Date(0).toISOString(),
+                leaseExpiresAt: new Date(0).toISOString(),
+                leaseState: "active",
+                endedAt: null,
+                endedReason: null,
+              },
+              conflicts: [
+                {
+                  severity: "blocking",
+                  kind: "incompatible_interface",
+                  value: "CreateUserResponse#userId",
+                  withIntentId: "intent-2",
+                  withSessionKey: "k2",
+                  withUsername: "ben",
+                  withTaskRole: "frontend",
+                  withSummary: "consume the create-user response",
+                  withPhase: "implementing",
+                  withLeaseState: "stale",
+                  detail: "declared as userId: string here and as id: string by the other session",
+                },
+              ],
+              scopeEligibility: "conflict",
+              coordinatedStart: false,
+              reasons: [{ code: "SCOPE_CONFLICT", detail: "scope eligibility is conflict" }],
+              contextRevision: 3,
+              serverTime: new Date(0).toISOString(),
+            },
+          });
+          return;
+        }
+
         if (url.startsWith("/pilot/v1/context/current")) {
           if (state.malformed) {
             res.writeHead(200, { "content-type": "application/json" });
@@ -207,18 +260,24 @@ beforeAll(async () => {
             renderedCharacters: rendered.length,
             itemCount: 1 + state.notes.length,
           };
-          if (known === hash) {
-            send(res, 200, { ok: true, data: { unchanged: true, receipt, bundle: null } });
-            return;
-          }
-          send(res, 200, {
-            ok: true,
-            data: {
-              unchanged: false,
-              receipt,
-              bundle: { renderedContext: rendered, items: itemsFor(), omittedOptionalItems: [] },
-            },
-          });
+          const payload =
+            known === hash
+              ? { unchanged: true, receipt, bundle: null }
+              : {
+                  unchanged: false,
+                  receipt,
+                  bundle: {
+                    renderedContext: rendered,
+                    items: itemsFor(),
+                    omittedOptionalItems: [],
+                  },
+                };
+          /* One-shot hold: the payload is fixed HERE, so a released response carries the
+             revision that was current when the request arrived, not when it was answered. */
+          const hold = state.holdContext;
+          state.holdContext = null;
+          if (hold === null) send(res, 200, { ok: true, data: payload });
+          else void hold.then(() => send(res, 200, { ok: true, data: payload }));
           return;
         }
         if (url === "/pilot/v1/projects/p1/knowledge/full") {
@@ -325,11 +384,13 @@ beforeEach(() => {
     pairingClaimed: false,
     pairingExpired: false,
     delayMs: 0,
+    holdContext: null,
     malformed: false,
     oversized: false,
     knowledgeRevision: 2,
     knowledgeConflict: false,
     importsReceived: [],
+    intentsReceived: [],
   });
 });
 
@@ -994,5 +1055,356 @@ describe("knowledge publication is separate from note publication", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("INVALID");
     expect(state.importsReceived).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------- session state recovery */
+
+/** The state file the connector keeps for one Claude session id. */
+function sessionState(sessionId: string): {
+  lastBundleHash: string | null;
+  current: { contextRevision: number; bundleHash: string } | null;
+  previous: { contextRevision: number } | null;
+} {
+  const digest = createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  const file = path.join(home, "sessions", `${digest}.json`);
+  return JSON.parse(fs.readFileSync(file, "utf8")) as ReturnType<typeof sessionState>;
+}
+
+const contextCalls = (): number =>
+  requests.filter((entry) => entry.url.startsWith("/pilot/v1/context/current")).length;
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+describe("session state recovery", () => {
+  /**
+   * Two hooks for ONE session overlap: the first is answered from the revision that was
+   * current when it arrived, the second from a newer one. Whichever finishes last, the
+   * session's delivered revision may only move forward.
+   */
+  it("a delayed refresh never rolls the session's delivered revision backwards", async () => {
+    bindWorkspace();
+    await run(
+      ["hook", "session-start"],
+      JSON.stringify({ session_id: "s-race", cwd: fs.realpathSync(workspace), source: "startup" }),
+    );
+    expect(sessionState("s-race").current?.contextRevision).toBe(3);
+
+    /* A is parked with its revision-3 answer already fixed. */
+    let release!: () => void;
+    state.holdContext = new Promise<void>((resolve) => (release = resolve));
+    const before = contextCalls();
+    const slow = run(["hook", "user-prompt-submit"], hookInput("s-race"));
+    await waitFor(() => contextCalls() > before, "the parked refresh to reach the server");
+
+    /* The project moves while A is in flight. */
+    state.contextRevision = 4;
+    state.notes.push("published while a refresh was in flight");
+
+    /* B completes against revision 4. */
+    const fast = await run(["hook", "user-prompt-submit"], hookInput("s-race"));
+    expect(fast.code).toBe(0);
+    const afterFast = sessionState("s-race");
+    expect(afterFast.current?.contextRevision).toBe(4);
+
+    release();
+    await slow;
+
+    const afterSlow = sessionState("s-race");
+    expect(afterSlow.current?.contextRevision).toBe(4);
+    expect(afterSlow.lastBundleHash).toBe(afterFast.lastBundleHash);
+    /* And the delta baseline must not have been rewritten to a newer snapshot than `current`. */
+    expect(afterSlow.previous?.contextRevision ?? 0).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("declaring work intent", () => {
+  it("sends only what the session declared, and reports the server's answer verbatim", async () => {
+    bindWorkspace();
+    const result = await run([
+      "declare-intent",
+      "--session-key",
+      "k1",
+      "--summary",
+      "change the create-user response",
+      "--paths",
+      "apps/server/src/pilot,apps/server/src/pilot/context.ts",
+      "--symbol",
+      "CreateUserResponse#userId=userId: string",
+    ]);
+    expect(result.code).toBe(0);
+
+    const sent = state.intentsReceived[0] as Record<string, unknown>;
+    expect(sent.sessionKey).toBe("k1");
+    expect((sent.scope as { paths: string[] }).paths).toEqual([
+      "apps/server/src/pilot",
+      "apps/server/src/pilot/context.ts",
+    ]);
+    expect((sent.scope as { symbols: Record<string, string> }).symbols).toEqual({
+      "CreateUserResponse#userId": "userId: string",
+    });
+    /* No identity, no path of this machine and no prompt text is ever sent. */
+    expect(sent.memberId).toBeUndefined();
+    expect(sent.taskRole).toBeUndefined();
+    expect(JSON.stringify(sent)).not.toContain(workspace);
+
+    expect(result.stdout).toContain("coordinated:     NO");
+    expect(result.stdout).toContain("incompatible_interface CreateUserResponse#userId");
+    expect(result.stdout).toContain("lease stale");
+    /* The warning must not read as a prohibition. */
+    expect(result.stdout).toContain("not a proven Git conflict");
+  });
+
+  it("refuses a symbol without its scope before contacting the server", async () => {
+    bindWorkspace();
+    const before = state.intentsReceived.length;
+    const result = await run([
+      "declare-intent",
+      "--session-key",
+      "k1",
+      "--summary",
+      "x",
+      "--symbol",
+      "userId",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("<scope>#<name>");
+    expect(state.intentsReceived.length).toBe(before);
+  });
+});
+
+/* --------------------------------------------- the checkpoint during a turn */
+
+/**
+ * `PreToolUse` is the only supported event that fires while a response is already running.
+ * Verified against the installed client (2.1.266) rather than assumed: its `hookSpecificOutput`
+ * accepts `additionalContext`, and a command hook emitting one reaches the model mid-turn.
+ */
+function checkpointInput(sessionId: string): string {
+  return JSON.stringify({
+    session_id: sessionId,
+    cwd: fs.realpathSync(workspace),
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "echo SECRETTOOLINPUT" },
+    transcript_path: "/tmp/should-never-be-read.jsonl",
+  });
+}
+
+/** Push this session's checkpoint stamp back so the poll interval has elapsed. */
+function ageCheckpoint(sessionId: string): void {
+  const digest = createHash("sha256").update(sessionId, "utf8").digest("hex").slice(0, 32);
+  const file = path.join(home, "sessions", `${digest}.json`);
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  parsed.lastCheckpointAt = 0;
+  fs.writeFileSync(file, JSON.stringify(parsed));
+}
+
+const eventsSent = (): string[] =>
+  requests
+    .filter((entry) => entry.url === "/pilot/v1/sessions/events")
+    .map((entry) => (JSON.parse(entry.body) as { event: string }).event);
+
+describe("the checkpoint during a turn", () => {
+  it("delivers a note published after the prompt, without waiting for the next one", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp") /* identity only */);
+    expect(sessionState("s-cp").current?.contextRevision).toBe(3);
+
+    state.contextRevision = 4;
+    state.notes.push("published while the turn was already running");
+    ageCheckpoint("s-cp");
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+
+    const emitted = JSON.parse(result.stdout) as {
+      hookSpecificOutput: { hookEventName: string; additionalContext: string };
+    };
+    expect(emitted.hookSpecificOutput.hookEventName).toBe("PreToolUse");
+    expect(emitted.hookSpecificOutput.additionalContext).toContain(
+      "published while the turn was already running",
+    );
+    expect(sessionState("s-cp").current?.contextRevision).toBe(4);
+    expect(eventsSent()).toContain("context.prepared");
+  });
+
+  it("claims nothing when the poll finds nothing new", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    const before = contextCalls();
+    ageCheckpoint("s-cp");
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+    /* It contacted the server, */
+    expect(contextCalls()).toBe(before + 1);
+    /* delivered nothing, */
+    expect(result.stdout).toBe("");
+    /* and recorded no delivery it did not make. */
+    expect(eventsSent().filter((event) => event === "context.prepared")).toHaveLength(1);
+    expect(eventsSent()).toContain("session.active");
+  });
+
+  it("polls at most once per interval, however many tools one turn calls", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    ageCheckpoint("s-cp");
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    const afterFirst = contextCalls();
+
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(contextCalls()).toBe(afterFirst);
+  });
+
+  it("never invents a first delivery for a session that has had none", async () => {
+    bindWorkspace();
+    const before = contextCalls();
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-never-started"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(contextCalls()).toBe(before);
+  });
+
+  it("never blocks the tool when the device has been revoked mid-turn", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    ageCheckpoint("s-cp");
+    state.revoked = true;
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    /* A denied TOOL is a broken session; a missing required context belongs at the next prompt. */
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("checkpoint refresh skipped");
+    /* Revocation prevented the retrieval, and nothing stale was re-delivered. */
+    expect(sessionState("s-cp").current?.contextRevision).toBe(3);
+  });
+
+  it("treats corrupt session state as no state instead of crashing", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    const digest = createHash("sha256").update("s-cp", "utf8").digest("hex").slice(0, 32);
+    fs.writeFileSync(path.join(home, "sessions", `${digest}.json`), "{ not json");
+    const before = contextCalls();
+
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    /* No baseline to compare, so it waits for the next prompt to re-deliver in full. */
+    expect(contextCalls()).toBe(before);
+  });
+
+  it("leaves an unbound workspace completely alone", async () => {
+    const result = await run(["hook", "pre-tool-use"], checkpointInput("s-unbound"));
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(requests).toHaveLength(0);
+  });
+
+  it("never sends the tool input anywhere", async () => {
+    bindWorkspace();
+    await run(["hook", "session-start"], checkpointInput("s-cp"));
+    state.contextRevision = 4;
+    ageCheckpoint("s-cp");
+    await run(["hook", "pre-tool-use"], checkpointInput("s-cp"));
+    for (const entry of requests) {
+      expect(entry.body).not.toContain("SECRETTOOLINPUT");
+      expect(entry.url).not.toContain("SECRETTOOLINPUT");
+    }
+  });
+});
+
+describe("changes names the state it is reporting from", () => {
+  it("labels a current context with its exact revision, hash and last contact", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-state"));
+    const changes = await run(["changes", "--session", "s-state"]);
+    expect(changes.code).toBe(0);
+    expect(changes.stdout).toContain("state:        current");
+    expect(changes.stdout).toContain("delivered:    revision 3  role backend");
+    expect(changes.stdout).toContain(`hash:         ${bundleFor().hash}`);
+    /* an ISO instant, not "recently" */
+    expect(changes.stdout).toMatch(/last contact: \d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("labels a moved project stale rather than calling the cached delivery current", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-state"));
+    state.contextRevision = 9;
+    state.notes.push("moved on");
+    const changes = await run(["changes", "--session", "s-state"]);
+    expect(changes.stdout).toContain("state:        stale");
+  });
+
+  it("shows no cached delta once the device has been revoked", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
+    state.notes.push("delivered note");
+    await run(["hook", "user-prompt-submit"], hookInput("s-revoked"));
+    state.revoked = true;
+
+    const changes = await run(["changes", "--session", "s-revoked"]);
+    expect(changes.code).toBe(1);
+    expect(changes.stdout).toContain("state:        unauthorized");
+    expect(changes.stdout).toContain("no longer authorized");
+    /* Revocation cannot erase the conversation, but it must stop this command re-emitting it. */
+    expect(changes.stdout).not.toContain("delivered note");
+    expect(changes.stdout).not.toContain("added   ");
+  });
+
+  it("says offline and marks the server check NOT DONE when the server is unreachable", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-offline"));
+    state.delayMs = 9_000;
+
+    const changes = await run(["changes", "--session", "s-offline"]);
+    expect(changes.code).toBe(1);
+    expect(changes.stdout).toContain("state:        offline");
+    expect(changes.stdout).toContain("last delivery");
+    expect(changes.stdout).toContain("Server check: NOT DONE");
+    expect(changes.stdout).toContain("has been confirmed against the server");
+  }, 20_000);
+});
+
+describe("state that cannot be read is not state", () => {
+  /**
+   * The checkpoint answers a corrupt state file by doing nothing, because it has no baseline to
+   * advance. The PROMPT is where recovery has to happen, and it must be a full refresh: a session
+   * whose file was truncated by a crash or a full disk must not be handed a delta computed from
+   * a baseline that no longer exists, and must not be refused either.
+   */
+  it("recovers a corrupt session file with a full delivery, not a delta and not a refusal", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+    state.notes.push("one");
+    await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+
+    const digest = createHash("sha256").update("s-corrupt", "utf8").digest("hex").slice(0, 32);
+    fs.writeFileSync(path.join(home, "sessions", `${digest}.json`), "{ truncated by a crash");
+    const before = contextCalls();
+
+    const result = await run(["hook", "user-prompt-submit"], hookInput("s-corrupt"));
+    expect(result.code).toBe(0);
+    expect(contextCalls()).toBe(before + 1);
+
+    const text = (
+      JSON.parse(result.stdout) as { hookSpecificOutput: { additionalContext: string } }
+    ).hookSpecificOutput.additionalContext;
+    /* the whole bundle, not the compact "unchanged" receipt */
+    expect(text).toContain("build the backend slice");
+    expect(text).toContain("one");
+
+    /* and no baseline was invented for a comparison that has no history to compare */
+    const after = sessionState("s-corrupt");
+    expect(after.previous).toBeNull();
+    expect(after.current?.contextRevision).toBe(3);
   });
 });

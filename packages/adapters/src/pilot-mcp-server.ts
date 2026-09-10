@@ -26,6 +26,12 @@ import {
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import { deviceIdentity, listFiles, publishNote } from "./pilot-commands.js";
+import {
+  declareWorkIntent,
+  readCurrentIntent,
+  renderIntentDecision,
+} from "./pilot-intent-client.js";
+import { PILOT_INTENT_PHASES, type PilotIntentPhase } from "@cocurrent/contracts";
 
 const SERVER_NAME = "cocurrent-pilot";
 const SERVER_VERSION = "0.1.0";
@@ -130,7 +136,74 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "cocurrent_pilot_declare_intent",
+    description:
+      "Declare what THIS session intends to change, and get back every live claim that overlaps it. " +
+      "This is a statement of intent, not evidence of a saved change and not permission: a warning " +
+      "means the work is not coordinated with another session, and nothing here can prevent an edit. " +
+      "sessionKey is the value published in the Cocurrent context block already delivered to this session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionKey: {
+          type: "string",
+          description: "The sessionKey from the Cocurrent context block for THIS session",
+        },
+        summary: { type: "string", description: "One line: the task this session is doing" },
+        phase: {
+          type: "string",
+          enum: [...PILOT_INTENT_PHASES],
+          description: "Current phase; finished or released ends the claim",
+        },
+        progress: {
+          type: "string",
+          description: "Your own short progress note. Never a transcript or a prompt.",
+        },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Relative POSIX paths or directories this session expects to change",
+        },
+        components: { type: "array", items: { type: "string" } },
+        contracts: { type: "array", items: { type: "string" } },
+        symbols: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description:
+            'Shared symbols only, as {"<module or contract scope>#<name>": "<declared shape>"}. ' +
+            "A bare name is refused, because it would reserve every local variable of that name.",
+        },
+      },
+      required: ["sessionKey", "summary"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "cocurrent_pilot_intent",
+    description:
+      "Read back THIS session's declared work intent and whatever now overlaps it. Use it after a " +
+      "restart or a reconnect rather than assuming an earlier answer is still true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionKey: {
+          type: "string",
+          description: "The sessionKey from the Cocurrent context block for THIS session",
+        },
+      },
+      required: ["sessionKey"],
+      additionalProperties: false,
+    },
+  },
 ];
+
+/** Read a bounded string array tool argument, ignoring anything that is not a string. */
+function stringList(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === "string")
+    : [];
+}
 
 async function callTool(name: unknown, args: Record<string, unknown>): Promise<unknown> {
   try {
@@ -216,6 +289,56 @@ async function callTool(name: unknown, args: Record<string, unknown>): Promise<u
             result.note.body,
           ].join("\n"),
         );
+      }
+      case "cocurrent_pilot_declare_intent": {
+        const sessionKey = args.sessionKey;
+        const summary = args.summary;
+        if (typeof sessionKey !== "string" || sessionKey === "")
+          return textResult(
+            "sessionKey must be the value from this session's context block.",
+            true,
+          );
+        if (typeof summary !== "string" || summary === "")
+          return textResult("summary must be a non-empty string.", true);
+        const phase = typeof args.phase === "string" ? args.phase : "implementing";
+        if (!PILOT_INTENT_PHASES.includes(phase as PilotIntentPhase)) {
+          return textResult(`phase must be one of ${PILOT_INTENT_PHASES.join(", ")}.`, true);
+        }
+        const symbols: Record<string, string> = {};
+        if (
+          typeof args.symbols === "object" &&
+          args.symbols !== null &&
+          !Array.isArray(args.symbols)
+        ) {
+          for (const [key, shape] of Object.entries(args.symbols as Record<string, unknown>)) {
+            if (typeof shape === "string") symbols[key] = shape;
+          }
+        }
+        const decision = await declareWorkIntent(context.http, {
+          sessionKey,
+          summary,
+          phase: phase as PilotIntentPhase,
+          scope: {
+            paths: stringList(args.paths),
+            components: stringList(args.components),
+            contracts: stringList(args.contracts),
+            symbols,
+          },
+          ...(typeof args.progress === "string" ? { progress: args.progress } : {}),
+        });
+        /* The SERVER's answer, rendered. Nothing here re-decides or softens it. */
+        return textResult(renderIntentDecision(decision));
+      }
+      case "cocurrent_pilot_intent": {
+        const sessionKey = args.sessionKey;
+        if (typeof sessionKey !== "string" || sessionKey === "")
+          return textResult(
+            "sessionKey must be the value from this session's context block.",
+            true,
+          );
+        const decision = await readCurrentIntent(context.http, sessionKey);
+        if (decision === null) return textResult("This session has declared no work intent yet.");
+        return textResult(renderIntentDecision(decision));
       }
       default:
         return textResult(`Unknown tool.`, true);
