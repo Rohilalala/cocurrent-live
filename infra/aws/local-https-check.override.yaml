@@ -1,0 +1,36 @@
+# Local override for infra/aws/local-https-check.sh.
+#
+# The point of an override rather than a fourth compose file is that the thing
+# under test stays host/compose.aws.yaml and host/Caddyfile — the files that
+# actually ship. Only three things change, and each is a laptop fact rather than
+# a behaviour:
+#
+#   1. the image is the one just built locally, not one pulled from ECR;
+#   2. Caddy issues from its own CA instead of Let's Encrypt, because a laptop
+#      has no publicly reachable name for an ACME challenge;
+#   3. storage is under a scratch directory instead of /var/lib/cocurrent-data,
+#      and the database password is a scratch file instead of Parameter Store.
+#
+# The proxy configuration, the trusted-proxy address, the secure cookies, the
+# exact allowed origin, the body bound and the private-port posture are NOT
+# overridden. Those are what the check is for.
+
+secrets:
+  postgres_password:
+    file: ${COCURRENT_LOCAL_DIR}/secrets/postgres_password
+
+services:
+  caddy:
+    volumes:
+      - ${COCURRENT_LOCAL_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  dbdata:
+    driver_opts:
+      device: ${COCURRENT_LOCAL_DIR}/postgres
+  uploads:
+    driver_opts:
+      device: ${COCURRENT_LOCAL_DIR}/uploads
+  caddydata:
+    driver_opts:
+      device: ${COCURRENT_LOCAL_DIR}/caddy

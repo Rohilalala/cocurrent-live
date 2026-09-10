@@ -17,7 +17,7 @@ import process from "node:process";
 import {
   PilotRefusal,
   bindingForWorkspace,
-  canonicalLoopbackOrigin,
+  canonicalPilotOrigin,
   canonicalRoot,
   pilotHome,
   readBindings,
@@ -141,7 +141,7 @@ async function commandPair(argv: readonly string[]): Promise<number> {
     );
     return EXIT_ERROR;
   }
-  const origin = canonicalLoopbackOrigin(originRaw);
+  const origin = canonicalPilotOrigin(originRaw);
 
   const existing = bindingForWorkspace(workspace);
   if (existing !== null && existing.workspaceRoot === workspace) {

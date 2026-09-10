@@ -1,0 +1,73 @@
+# TLS termination and the only public entry point.
+#
+# Caddy obtains and renews the certificate from Let's Encrypt over the http-01
+# challenge on port 80, which is why port 80 is open in the security group. It
+# also redirects http to https automatically for a named site.
+
+{
+	email {$COCURRENT_ACME_EMAIL}
+	# The admin API can reload configuration and read certificates. Nothing here
+	# uses it, so it is not listening.
+	admin off
+}
+
+{$COCURRENT_DOMAIN} {
+	# Empty in production, where Caddy's default ACME issuer is what we want.
+	# infra/aws/local-https-check.sh sets it to `tls internal` so the very same
+	# Caddyfile can be exercised against Caddy's own CA on a laptop, with the
+	# client still validating the certificate normally against that CA. It is a
+	# seam for the issuer only; nothing else about this site changes.
+	{$COCURRENT_TLS_DIRECTIVE}
+
+	encode zstd gzip
+
+	# A bound at the edge as well as in Fastify (bodyLimit 1 MiB). Two MiB here
+	# so an oversized upload is refused by the application with its own JSON
+	# envelope rather than being cut off mid-body by the proxy, while a body far
+	# beyond either bound never reaches the application at all.
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		# The pilot is only ever reached over TLS once this file is serving it.
+		Strict-Transport-Security "max-age=31536000"
+		# Nothing here is meant to be framed or sniffed.
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	reverse_proxy pilot:4325 {
+		# REPLACE rather than append. Caddy's default appends the peer address to
+		# any X-Forwarded-For the client sent, and while Fastify's proxy-addr
+		# would still resolve the rightmost untrusted entry correctly, a header
+		# the client can contribute to is not worth reasoning about twice.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+
+		transport http {
+			dial_timeout 5s
+			read_timeout 30s
+			write_timeout 30s
+		}
+
+		# /healthz is liveness only and touches no dependency, so an unhealthy
+		# database does not take the site down; it lets the application answer
+		# with its own error instead.
+		health_uri /healthz
+		health_interval 10s
+		health_timeout 5s
+	}
+
+	log {
+		output stdout
+		format json
+		# Caddy redacts Authorization and Cookie in access logs by default. The
+		# device credential travels in Authorization and the browser session in
+		# Cookie, so that default is load-bearing here: do not add a formatter
+		# that prints raw headers.
+	}
+}

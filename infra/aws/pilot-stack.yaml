@@ -1,0 +1,470 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+# One-host Cocurrent pilot in ap-south-1 (Mumbai).
+#
+#   aws cloudformation deploy --profile cocurrent --region ap-south-1 \
+#     --stack-name cocurrent-pilot --capabilities CAPABILITY_IAM \
+#     --template-file infra/aws/pilot-stack.yaml \
+#     --parameter-overrides DomainName=... AcmeEmail=...
+#
+# Deliberately absent, and each for a recurring-cost reason: no load balancer
+# (~USD 18/month for one listener), no NAT gateway (~USD 32/month plus per-GB),
+# no RDS, no CloudWatch agent, no KMS customer key. The instance sits in a
+# public subnet with one Elastic IP and reaches the internet directly, which is
+# what keeps this whole stack inside the budget. infra/aws/COSTS.md carries the
+# priced inventory.
+#
+# This is a SINGLE-HOST pilot. It has downtime during every redeploy and no
+# failover. It is not high availability and must not be described as such.
+
+Description: Cocurrent pilot - one EC2 host, encrypted EBS, private S3 backups, SSM operations
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t4g.medium
+    AllowedValues: [t4g.small, t4g.medium, t4g.large]
+    Description: >-
+      Graviton (arm64) burstable. t4g.medium (4 GiB) is the sized default: the
+      Compose stack reserves 1 GiB for PostgreSQL and 512 MiB for the pilot, and
+      t4g.small leaves almost nothing for the kernel, Caddy and page cache.
+
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-al2023/ami-al2023-latest-kernel-default-arm64
+    Description: >-
+      Amazon Linux 2023, arm64, resolved from the public SSM parameter at deploy
+      time. It must match the instance architecture AND the image architecture:
+      the pilot image is built and pushed as linux/arm64.
+
+  DomainName:
+    Type: String
+    Default: ""
+    Description: >-
+      The public DNS name the team will use, e.g. pilot.example.com. Leave empty
+      for the tunnel-only milestone: with no domain, Caddy is not started, the
+      pilot is reachable only through an SSM port forward, and ports 80/443 stay
+      closed.
+    AllowedPattern: "^$|^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+    ConstraintDescription: a lower-case DNS hostname of at least two labels, or empty
+
+  AcmeEmail:
+    Type: String
+    Default: ""
+    Description: Contact address for the Let's Encrypt account. Required when DomainName is set.
+
+  AllowedHttpsCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: >-
+      Who may reach 80/443. The default is the whole internet because Let's
+      Encrypt must reach port 80 from anywhere to issue the certificate. Narrow
+      it afterwards if the team has fixed addresses.
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[12][0-9]|3[0-2])$"
+
+  RootVolumeSizeGiB:
+    Type: Number
+    Default: 20
+    MinValue: 8
+    MaxValue: 100
+    Description: >-
+      Deliberately NOT reduced. The root volume carries more than the OS: the
+      unpacked pilot, PostgreSQL and Caddy images (~850 MB together), a second
+      pilot image during every release, Docker metadata and overlay diffs,
+      bounded json-file logs (up to 90 MB), the deployment bundle, `backup.sh`
+      staging its dump through /tmp, and `restore-check` restoring a disposable
+      PostgreSQL into a Docker named volume under Docker's data root. An
+      optional 1 GiB swapfile lands here too. Reduce this only from measured
+      peak usage with real headroom, never from an estimate.
+
+  DataVolumeSizeGiB:
+    Type: Number
+    Default: 10
+    MinValue: 8
+    MaxValue: 200
+    Description: >-
+      PostgreSQL data and uploaded bytes. Separate from the root volume and
+      retained on stack delete, so replacing the instance does not destroy the
+      project. 10 GiB suits a NEW pilot and is a trade, not a free win:
+      `restore-check` downloads a backup set to this volume AND extracts the
+      uploads archive there, so during a restore it holds live data plus roughly
+      two copies of a backup set. Keep live uploads under about 2.5 GiB at this
+      size and alert at 70% used. Growing later is online and needs a filesystem
+      extension as well - see infra/aws/README.md. Never apply a smaller value
+      to a stack whose volume already holds data; the volume is retained and
+      this parameter does not shrink it.
+
+Conditions:
+  # An empty DomainName is the tunnel-only milestone, not a misconfiguration.
+  HasDomain: !Not [!Equals [!Ref DomainName, ""]]
+
+Resources:
+  # ------------------------------------------------------------------ network
+
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-vpc" }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-igw" }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      # The instance carries an Elastic IP instead. Auto-assign is off so a
+      # rebuilt instance cannot come up on an address nobody has written down.
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public" }]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public" }]
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Cocurrent pilot host
+      VpcId: !Ref Vpc
+      # No SSH rule, at all. Operator access is Session Manager, which needs no
+      # inbound rule and no key pair, so there is no port 22 to leave open and
+      # no private key to distribute. Ports 80/443 exist only once a domain is
+      # configured; before that the host answers nothing from the internet.
+      SecurityGroupIngress: !If
+        - HasDomain
+        - - IpProtocol: tcp
+            FromPort: 80
+            ToPort: 80
+            CidrIp: !Ref AllowedHttpsCidr
+            Description: ACME http-01 challenge and the redirect to https
+          - IpProtocol: tcp
+            FromPort: 443
+            ToPort: 443
+            CidrIp: !Ref AllowedHttpsCidr
+            Description: the only application entry point
+        - !Ref AWS::NoValue
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: SSM, ECR, S3, ACME and package updates
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-host" }]
+
+  # -------------------------------------------------------------- identity
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Session Manager. This is what replaces SSH, and it is also what makes
+        # the port forward in step 3 of the plan possible without opening a port.
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: cocurrent-pilot-host
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PullTheOwnImage
+                Effect: Allow
+                Action:
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchCheckLayerAvailability
+                Resource: !GetAtt ImageRepository.Arn
+              - Sid: EcrAuthTokenIsAccountWide
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: BackupsAndDeploymentBundlesOnly
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:ListBucket]
+                Resource:
+                  - !GetAtt PrivateBucket.Arn
+                  - !Sub "${PrivateBucket.Arn}/*"
+              - Sid: TheDatabasePasswordAndNothingElse
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter]
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/cocurrent/${AWS::StackName}/*"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # --------------------------------------------------------------- storage
+
+  ImageRepository:
+    Type: AWS::ECR::Repository
+    # The digest the running host is pinned to lives here. Deleting it with the
+    # stack would destroy the rollback target.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Sub "${AWS::StackName}/pilot"
+      ImageScanningConfiguration: { ScanOnPush: true }
+      # Tags are informational here; the host always pulls by digest.
+      ImageTagMutability: MUTABLE
+      # Retention is a COUNT, and a count is not a safety guarantee. It expires by
+      # push recency, so it knows nothing about which digest the host is actually
+      # running or which one `bootstrap.sh rollback` would go back to. Three keeps
+      # the running release, the rollback target and one spare; before lowering it
+      # further, or after a burst of releases, confirm with
+      # `deploy.sh run status` that the running and previous digests are both
+      # still present. Reducing this does NOT reduce disk on the host - the
+      # instance stores whatever it has pulled, which `docker image prune` clears.
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"keep the last 3 images: running, rollback target, one spare",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":3},
+          "action":{"type":"expire"}}]}
+
+  PrivateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          # SSE-S3, not SSE-KMS: a customer managed key is USD 1/month plus per
+          # request, and the threat here is a public object, not an AWS operator.
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-backups
+            Status: Enabled
+            Prefix: backups/
+            ExpirationInDays: 30
+          - Id: expire-noncurrent-versions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 30
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 3 }
+
+  BucketTlsOnly:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PrivateBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyPlaintextTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt PrivateBucket.Arn
+              - !Sub "${PrivateBucket.Arn}/*"
+            Condition: { Bool: { "aws:SecureTransport": false } }
+
+  DataVolume:
+    Type: AWS::EC2::Volume
+    # The project lives here: PostgreSQL's data directory and every uploaded
+    # byte. Retained on delete and on replace, on purpose. An orphaned 20 GiB
+    # gp3 volume costs USD 1.82/month; losing the pilot's data costs more.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Size: !Ref DataVolumeSizeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-data" }]
+
+  DataVolumeAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      InstanceId: !Ref Instance
+      VolumeId: !Ref DataVolume
+      Device: /dev/sdf
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}" }]
+
+  ElasticIpAssociation:
+    Type: AWS::EC2::EIPAssociation
+    Properties:
+      AllocationId: !GetAtt ElasticIp.AllocationId
+      InstanceId: !Ref Instance
+
+  # ---------------------------------------------------------------- compute
+
+  Instance:
+    Type: AWS::EC2::Instance
+    # Without the gateway the SSM agent cannot register and the host is
+    # unreachable by every path this stack has.
+    DependsOn: [GatewayAttachment, DefaultRoute]
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref AmiId
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref InstanceSecurityGroup]
+      # No KeyName. There is no SSH path in or out of this host.
+      CreditSpecification:
+        # standard, NOT unlimited. Unlimited is the T4g default and it bills
+        # surplus credits by the vCPU-hour with no ceiling, which is exactly the
+        # kind of surprise a fixed monthly budget cannot absorb. Standard throttles
+        # instead of charging.
+        CPUCredits: standard
+      MetadataOptions:
+        HttpTokens: required
+        # One hop: the host itself can read instance metadata, a process inside a
+        # container cannot. That is what stops a compromised application container
+        # from assuming this instance's role.
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: !Ref RootVolumeSizeGiB
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${AWS::StackName}"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          # First boot only. Everything version-controlled lives in the
+          # deployment bundle this script fetches; the only thing written here is
+          # the fetcher itself, so a redeploy never depends on re-running user
+          # data. Output lands in /var/log/cloud-init-output.log.
+
+          dnf -y update
+          dnf -y install docker
+
+          # The Compose plugin is not in the AL2023 repositories. Pinned, and the
+          # download is checked against a recorded digest before it is installed:
+          # an unverified binary from the internet must not become the thing that
+          # starts the product.
+          install -d /usr/libexec/docker/cli-plugins
+          curl -fsSL -o /tmp/docker-compose \
+            https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64
+          echo "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137  /tmp/docker-compose" \
+            | sha256sum -c -
+          install -m 0755 /tmp/docker-compose /usr/libexec/docker/cli-plugins/docker-compose
+          rm -f /tmp/docker-compose
+
+          systemctl enable --now docker
+
+          # --- the data volume -------------------------------------------------
+          # Wait for the attachment; /dev/sdf is a udev symlink created by
+          # amazon-ec2-utils over the underlying NVMe device.
+          for _ in $(seq 1 60); do [ -e /dev/sdf ] && break; sleep 2; done
+          # mkfs ONLY on a volume with no filesystem. This script runs on every
+          # instance replacement and the volume is retained across them, so an
+          # unconditional mkfs would silently destroy the project.
+          if ! blkid /dev/sdf >/dev/null 2>&1; then
+            mkfs.xfs -L cocurrent /dev/sdf
+          fi
+          mkdir -p /var/lib/cocurrent-data
+          grep -q '^LABEL=cocurrent' /etc/fstab \
+            || echo 'LABEL=cocurrent /var/lib/cocurrent-data xfs defaults,nofail 0 2' >> /etc/fstab
+          mount -a
+          mkdir -p /var/lib/cocurrent-data/postgres /var/lib/cocurrent-data/uploads
+          mkdir -p /opt/cocurrent/secrets
+          chmod 0700 /opt/cocurrent/secrets
+
+          # --- the stable fetcher ----------------------------------------------
+          cat > /usr/local/bin/cocurrent-fetch <<FETCH
+          #!/bin/bash
+          # Replace the staging directory with the bundle currently in S3. This
+          # is the ONLY deployment file written by user data, so a redeploy never
+          # re-runs first-boot provisioning to pick up a change.
+          set -euo pipefail
+          rm -rf /opt/cocurrent/staging
+          mkdir -p /opt/cocurrent/staging
+          aws s3 cp s3://${PrivateBucket}/deploy/bundle.tar.gz /tmp/bundle.tar.gz --region ${AWS::Region}
+          tar -xzf /tmp/bundle.tar.gz -C /opt/cocurrent/staging
+          rm -f /tmp/bundle.tar.gz
+          chmod +x /opt/cocurrent/staging/*.sh
+          FETCH
+          chmod 0755 /usr/local/bin/cocurrent-fetch
+
+          cat > /opt/cocurrent/stack.env <<STACKENV
+          COCURRENT_STACK_NAME=${AWS::StackName}
+          COCURRENT_REGION=${AWS::Region}
+          COCURRENT_BUCKET=${PrivateBucket}
+          COCURRENT_ECR_REPOSITORY=${ImageRepository.RepositoryUri}
+          COCURRENT_SSM_PREFIX=/cocurrent/${AWS::StackName}
+          COCURRENT_DOMAIN=${DomainName}
+          COCURRENT_ACME_EMAIL=${AcmeEmail}
+          STACKENV
+          chmod 0644 /opt/cocurrent/stack.env
+
+          # No first deploy here: the bundle is uploaded from an operator's
+          # machine after the stack exists, and `infra/aws/deploy.sh` runs it
+          # through SSM. A half-configured host that answers requests would be
+          # worse than one that answers nothing.
+
+Outputs:
+  InstanceId:
+    Value: !Ref Instance
+  PublicIp:
+    Value: !Ref ElasticIp
+    Description: Point the DomainName A record here.
+  EcrRepositoryUri:
+    Value: !GetAtt ImageRepository.RepositoryUri
+  PrivateBucketName:
+    Value: !Ref PrivateBucket
+  DataVolumeId:
+    Value: !Ref DataVolume
+    Description: Retained on stack delete. Delete it by hand, deliberately, or never.
+  StartSessionCommand:
+    Value: !Sub "aws ssm start-session --profile cocurrent --region ${AWS::Region} --target ${Instance}"
+  PortForwardCommand:
+    Value: !Sub >-
+      aws ssm start-session --profile cocurrent --region ${AWS::Region} --target ${Instance}
+      --document-name AWS-StartPortForwardingSession
+      --parameters '{"portNumber":["4325"],"localPortNumber":["14317"]}'
+    Description: >-
+      The tunnel-only milestone. With this running, http://127.0.0.1:14317 is the
+      pilot, and the connector's literal-loopback rule is satisfied unchanged.

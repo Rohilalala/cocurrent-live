@@ -13,13 +13,14 @@
  *  - The credential is a bearer secret. It is written to an owner-only file outside any Git
  *    worktree, is never printed, never logged, never returned from a tool, and never placed
  *    anywhere a model can read it.
- *  - The origin is pinned to an explicit loopback address. Name resolution must not be able to
- *    move the target, so the `localhost` hostname is refused along with every non-loopback host:
- *    the demo reaches a private server through an SSH/Tailscale forward, and a credential must
- *    never be offered to whatever else might answer on a resolvable name.
+ *  - The origin is either a literal loopback address or an HTTPS DNS hostname, and nothing else.
+ *    Name resolution must not be able to move the target: on loopback there is no name to move,
+ *    and on a remote host the TLS certificate is what binds the name, so plain HTTP and bare IP
+ *    literals are both refused. The `localhost` hostname stays refused in every case.
  */
 
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs";
 import os from "node:os";
@@ -42,16 +43,39 @@ export class PilotRefusal extends Error {
 const LOOPBACK_V4 = /^127(?:\.\d{1,3}){3}$/;
 
 /**
- * Validate and canonicalise a base origin.
+ * An RFC 1123 hostname of at least two labels, with no trailing dot.
  *
- * Accepts only `http(s)://` on a literal loopback address. The `localhost` hostname is refused
- * on purpose even though it usually resolves to a loopback address: "usually" is not a security
- * property, and DNS or an `/etc/hosts` entry could point it elsewhere after the binding was
- * written. Embedded credentials (`http://user:pass@host`) are refused so a credential can never
- * be smuggled through the origin. A path, query or fragment is refused so a stored binding
- * cannot silently redirect requests to a different prefix.
+ * Two labels minimum is what refuses `localhost`; the absent trailing dot is what stops
+ * `example.com.` and `example.com` from being two spellings of one binding. `URL` has already
+ * lower-cased the hostname and punycoded any non-ASCII label before this is applied.
  */
-export function canonicalLoopbackOrigin(raw: string): string {
+const DNS_HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * Validate and canonicalise a base origin. THE origin decision for this connector: pairing, the
+ * `/pilot/v1` requests, uploads and downloads all resolve their target through this one function,
+ * so there is no second place where a rule could drift.
+ *
+ * Exactly two shapes are accepted.
+ *
+ *  - **Literal loopback**, `http:` or `https:` on `127.0.0.0/8` or `::1`. This is local
+ *    development and the SSM/SSH port forward that reaches a private server. The `localhost`
+ *    hostname is refused on purpose even though it usually resolves to a loopback address:
+ *    "usually" is not a security property, and DNS or an `/etc/hosts` entry could point it
+ *    elsewhere after the binding was written.
+ *  - **Remote HTTPS**, `https:` on a DNS hostname. A credential may leave the machine only under
+ *    TLS, and only to a name a certificate authority has bound to a certificate. `http:` on a
+ *    remote host is refused rather than upgraded — an upgrade would mean the first request had
+ *    already been sent in the clear. A bare IP literal is refused too: there is no name for a
+ *    normally-issued certificate to attest, so accepting one would make the check decorative.
+ *
+ * Embedded credentials (`https://user:pass@host`) are refused so a secret can never be smuggled
+ * through an origin, and a path, query or fragment is refused so a stored binding cannot silently
+ * redirect requests to a different prefix. Redirects are separately refused at every call site
+ * (`redirect: "error"`), so a 30x cannot move a credential off this origin either.
+ */
+export function canonicalPilotOrigin(raw: string): string {
   let url: URL;
   try {
     url = new URL(raw);
@@ -64,19 +88,37 @@ export function canonicalLoopbackOrigin(raw: string): string {
   if (url.username !== "" || url.password !== "") {
     throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not embed credentials");
   }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  const isLoopback = LOOPBACK_V4.test(host) || host === "::1";
-  if (!isLoopback) {
-    throw new PilotRefusal(
-      "INVALID_ORIGIN",
-      "the server origin must be a literal loopback address (127.0.0.1 or ::1); " +
-        "the localhost hostname is refused so name resolution cannot move the target",
-    );
-  }
   if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
     throw new PilotRefusal("INVALID_ORIGIN", "the server origin must not carry a path or query");
   }
-  return url.port === "" ? `${url.protocol}//${url.host}` : `${url.protocol}//${url.host}`;
+
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const isLoopback = LOOPBACK_V4.test(host) || host === "::1";
+  if (!isLoopback) {
+    if (url.protocol !== "https:") {
+      throw new PilotRefusal(
+        "INVALID_ORIGIN",
+        "a remote server origin must use https; plain http would send the device credential " +
+          "in the clear, and this client will not upgrade it for you",
+      );
+    }
+    if (isIP(host) !== 0) {
+      throw new PilotRefusal(
+        "INVALID_ORIGIN",
+        "a remote server origin must be a DNS hostname, not a bare IP address: the TLS " +
+          "certificate is what binds the target, and it attests a name",
+      );
+    }
+    if (!DNS_HOSTNAME.test(host)) {
+      throw new PilotRefusal(
+        "INVALID_ORIGIN",
+        "the server origin must be a literal loopback address (127.0.0.1 or ::1) or an https " +
+          "DNS hostname; the localhost hostname is refused so name resolution cannot move the " +
+          "target",
+      );
+    }
+  }
+  return `${url.protocol}//${url.host}`;
 }
 
 /* ------------------------------------------------------------------ storage */

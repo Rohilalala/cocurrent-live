@@ -82,6 +82,13 @@ export function clearSessionCookie(
  *
  * Device-credential requests carry no cookie and are exempt: there is no
  * ambient authority for a hostile page to borrow.
+ *
+ * `allowedOrigins`, when configured, is the WHOLE allow list. The reflected
+ * `scheme://Host` is a fallback for a directly-reachable loopback process,
+ * where Host cannot be anything but the address the browser dialled. Behind a
+ * reverse proxy Host is forwarded input, so an operator who has named the exact
+ * origins gets exactly those and no reflection: otherwise a second name
+ * resolving to the same proxy would admit itself.
  */
 export function assertBrowserOrigin(req: FastifyRequest, config: PilotConfig): void {
   const method = req.method.toUpperCase();
@@ -91,10 +98,10 @@ export function assertBrowserOrigin(req: FastifyRequest, config: PilotConfig): v
   if (typeof origin !== "string" || origin === "") {
     throw forbidden("an Origin header is required on a browser mutation");
   }
-  const allowed = new Set<string>([
-    `${req.protocol}://${req.headers.host ?? ""}`,
-    ...config.allowedOrigins,
-  ]);
+  const allowed =
+    config.allowedOrigins.length > 0
+      ? new Set<string>(config.allowedOrigins)
+      : new Set<string>([`${req.protocol}://${req.headers.host ?? ""}`]);
   if (!allowed.has(origin)) throw forbidden("Origin is not allowed for this service");
 }
 
