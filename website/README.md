@@ -2,6 +2,8 @@
 
 A clean, scroll-led landing page for Cocurrent. One Three.js canvas carries the original four-lane animation through the opening, a shorter pinned story, and the closing section. The dotted paths, checkpoint rings, and orange convergence reproduce the earlier film; dots follow the rendered curves precisely.
 
+For product context, implementation details, visual rules, and the next-builder guide, read [PRIYANSHU-HANDOFF.md](PRIYANSHU-HANDOFF.md).
+
 ## Run
 
 ```bash
