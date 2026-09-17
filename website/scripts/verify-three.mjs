@@ -135,6 +135,11 @@ async function scrollTo(page, y) {
   return readState(page);
 }
 
+async function capture(page, path) {
+  await new Promise(resolveDelay => setTimeout(resolveDelay, 450));
+  await page.screenshot({ path, fullPage: false });
+}
+
 async function runBrowserCase(browser, name, viewport, options = {}) {
   const page = await browser.newPage();
   const consoleErrors = [];
@@ -194,7 +199,7 @@ async function runBrowserCase(browser, name, viewport, options = {}) {
       const state = await scrollTo(page, bounds.storyTop + scrollableStory * amount);
       state.chapterTexts.forEach(text => observedChapters.add(text));
       check(state.sceneRect && Math.abs(state.sceneRect.top) <= 1 && Math.abs(state.sceneRect.width - viewport.width) <= 2, `${name}: scene moved during ${label} scroll`, JSON.stringify(state.sceneRect));
-      await page.screenshot({ path: join(screenshotDir, `${name}-story-${label}.png`), fullPage: false });
+      await capture(page, join(screenshotDir, `${name}-story-${label}.png`));
     }
     for (const amount of [0.17, 0.34, 0.67, 0.84]) {
       const state = await scrollTo(page, bounds.storyTop + scrollableStory * amount);
@@ -208,14 +213,14 @@ async function runBrowserCase(browser, name, viewport, options = {}) {
     const outro = await scrollTo(page, bounds.contactTop);
     check(outro.phase === 'outro', `${name}: contact scroll phase must be outro`, outro.phase);
     check(Number.isFinite(outro.progress) && outro.progress >= story.progress, `${name}: forward progress must be monotonic`);
-    await page.screenshot({ path: join(screenshotDir, `${name}-outro.png`), fullPage: false });
+    await capture(page, join(screenshotDir, `${name}-outro.png`));
     const reversed = await scrollTo(page, bounds.storyTop + scrollableStory * 0.22);
     check(reversed.phase === 'story', `${name}: reverse scroll must restore story phase`, reversed.phase);
     check(reversed.progress < story.progress, `${name}: reverse scroll must reduce progress`, `${reversed.progress} !< ${story.progress}`);
     const intro = await scrollTo(page, 0);
     check(intro.phase === 'intro', `${name}: reverse scroll must restore intro phase`, intro.phase);
     check(intro.progress <= reversed.progress, `${name}: intro progress must not exceed story progress`);
-    await page.screenshot({ path: join(screenshotDir, `${name}-intro.png`), fullPage: false });
+    await capture(page, join(screenshotDir, `${name}-intro.png`));
 
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     await settle(page);
@@ -234,7 +239,7 @@ async function runBrowserCase(browser, name, viewport, options = {}) {
     check(switched.canvasHidden && switched.svgVisible, `${name}: dynamic reduced-motion switch must hide WebGL and show SVG`, JSON.stringify(switched));
   }
 
-  if (options.noWebgl || options.reducedMotion) await page.screenshot({ path: join(screenshotDir, `${name}.png`), fullPage: false });
+  if (options.noWebgl || options.reducedMotion) await capture(page, join(screenshotDir, `${name}.png`));
   check(pageErrors.length === 0, `${name}: uncaught page errors`, pageErrors.join(' | '));
   const relevantConsoleErrors = options.noWebgl
     ? consoleErrors.filter(message => !/webgl|context/i.test(message))
