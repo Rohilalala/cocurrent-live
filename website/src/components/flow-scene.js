@@ -142,11 +142,12 @@ export function createFlowScene(host) {
     return { positions, geometry, material, line, marker, markerMaterial };
   });
 
-  const mergePositions = new Float32Array(6);
+  const mergePositions = new Float32Array(12);
   const mergeGeometry = new THREE.BufferGeometry();
   mergeGeometry.setAttribute('position', new THREE.BufferAttribute(mergePositions, 3).setUsage(THREE.DynamicDrawUsage));
-  const mergeMaterial = new THREE.LineBasicMaterial({ color: ORANGE, linewidth: 2.2, transparent: true, opacity: 0 });
-  const mergeLine = new THREE.Line(mergeGeometry, mergeMaterial);
+  mergeGeometry.setIndex([0, 1, 2, 0, 2, 3]);
+  const mergeMaterial = new THREE.MeshBasicMaterial({ color: ORANGE, side: THREE.DoubleSide, transparent: true, opacity: 0 });
+  const mergeLine = new THREE.Mesh(mergeGeometry, mergeMaterial);
   const mergeDotGeometry = new THREE.CircleGeometry(6, 18);
   const mergeDotMaterial = new THREE.MeshBasicMaterial({ color: ORANGE, side: THREE.DoubleSide, transparent: true, opacity: 0 });
   const mergeDot = new THREE.Mesh(mergeDotGeometry, mergeDotMaterial);
@@ -164,7 +165,8 @@ export function createFlowScene(host) {
     renderer.setSize(width, height, false);
     const viewportAspect = width / height;
     const designAspect = WIDTH / HEIGHT;
-    if (viewportAspect > designAspect) {
+    const contain = width <= 720;
+    if ((viewportAspect > designAspect) === contain) {
       const visibleWidth = HEIGHT * viewportAspect;
       camera.left = (WIDTH - visibleWidth) / 2;
       camera.right = (WIDTH + visibleWidth) / 2;
@@ -191,7 +193,11 @@ export function createFlowScene(host) {
       const lineColor = compact ? INK : BONE;
 
       composition.scale.setScalar(compact ? 0.43 : 1);
-      composition.position.set(compact ? 685 : 0, compact ? 32 : 0, 0);
+      composition.position.set(
+        compact ? camera.right - WIDTH * 0.43 - (camera.right - camera.left) * 0.025 : 0,
+        compact ? camera.top + (camera.bottom - camera.top) * 0.04 : 0,
+        0,
+      );
       composition.rotation.set(0, 0, 0);
 
       guideMaterial.color.setHex(lineColor);
@@ -221,7 +227,12 @@ export function createFlowScene(host) {
       });
 
       const mergedX = mix(940, 1200, merge);
-      mergePositions.set([936, 360, 0, mergedX, 360, 0]);
+      mergePositions.set([
+        936, 358.9, 0,
+        mergedX, 358.9, 0,
+        mergedX, 361.1, 0,
+        936, 361.1, 0,
+      ]);
       mergeGeometry.attributes.position.needsUpdate = true;
       mergeMaterial.opacity = merge;
       mergeDotMaterial.opacity = merge;
