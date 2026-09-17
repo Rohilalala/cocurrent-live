@@ -4,6 +4,7 @@ const WIDTH = 1280;
 const HEIGHT = 720;
 const SEGMENTS = 240;
 const LANE_Y = [150, 285, 435, 570];
+const INK = 0x090a09;
 const BONE = 0xf1eee6;
 const ORANGE = 0xff5a36;
 const clamp = value => THREE.MathUtils.clamp(value, 0, 1);
@@ -85,12 +86,12 @@ function lineGeometry(points) {
   return geometry;
 }
 
-function circleLine(radius, color) {
+function circleLine(radius, color, linewidth = 1) {
   const points = Array.from({ length: 65 }, (_, index) => {
     const angle = index / 64 * Math.PI * 2;
     return [936 + Math.cos(angle) * radius, HEIGHT / 2 + Math.sin(angle) * radius];
   });
-  const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0 });
+  const material = new THREE.LineBasicMaterial({ color, linewidth, transparent: true, opacity: 0 });
   return new THREE.Line(lineGeometry(points), material);
 }
 
@@ -112,7 +113,7 @@ export function createFlowScene(host) {
   const gateMaterial = new THREE.LineBasicMaterial({ color: BONE, transparent: true, opacity: 0 });
   const gate = new THREE.Line(lineGeometry([[936, 120], [936, 600]]), gateMaterial);
   const outerRing = circleLine(52, BONE);
-  const innerRing = circleLine(18, ORANGE);
+  const innerRing = circleLine(18, ORANGE, 1.5);
   composition.add(guide, gate, outerRing, innerRing);
 
   const markerGeometries = [4.2, 6, 4.2, 4.2].map(radius => new THREE.CircleGeometry(radius, 18));
@@ -122,6 +123,7 @@ export function createFlowScene(host) {
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
     const material = new THREE.LineDashedMaterial({
       color: BONE,
+      linewidth: 1.4,
       dashSize: 3,
       gapSize: 18,
       transparent: true,
@@ -131,6 +133,7 @@ export function createFlowScene(host) {
     line.frustumCulled = false;
     const markerMaterial = new THREE.MeshBasicMaterial({
       color: laneIndex === 1 ? ORANGE : BONE,
+      side: THREE.DoubleSide,
       transparent: true,
       opacity: 0,
     });
@@ -142,10 +145,10 @@ export function createFlowScene(host) {
   const mergePositions = new Float32Array(6);
   const mergeGeometry = new THREE.BufferGeometry();
   mergeGeometry.setAttribute('position', new THREE.BufferAttribute(mergePositions, 3).setUsage(THREE.DynamicDrawUsage));
-  const mergeMaterial = new THREE.LineBasicMaterial({ color: ORANGE, transparent: true, opacity: 0 });
+  const mergeMaterial = new THREE.LineBasicMaterial({ color: ORANGE, linewidth: 2.2, transparent: true, opacity: 0 });
   const mergeLine = new THREE.Line(mergeGeometry, mergeMaterial);
   const mergeDotGeometry = new THREE.CircleGeometry(6, 18);
-  const mergeDotMaterial = new THREE.MeshBasicMaterial({ color: ORANGE, transparent: true, opacity: 0 });
+  const mergeDotMaterial = new THREE.MeshBasicMaterial({ color: ORANGE, side: THREE.DoubleSide, transparent: true, opacity: 0 });
   const mergeDot = new THREE.Mesh(mergeDotGeometry, mergeDotMaterial);
   composition.add(mergeLine, mergeDot);
 
@@ -185,23 +188,29 @@ export function createFlowScene(host) {
       const merge = smooth((p - 0.68) / 0.24);
       const gateOpacity = smooth((p - 0.5) / 0.22);
       const compact = phase !== 'story';
+      const lineColor = compact ? INK : BONE;
 
       composition.scale.setScalar(compact ? 0.43 : 1);
       composition.position.set(compact ? 685 : 0, compact ? 32 : 0, 0);
       composition.rotation.set(0, 0, 0);
 
+      guideMaterial.color.setHex(lineColor);
+      gateMaterial.color.setHex(lineColor);
+      outerRing.material.color.setHex(lineColor);
       guideMaterial.opacity = 0.06;
       gateMaterial.opacity = gateOpacity * 0.16;
       outerRing.material.opacity = gateOpacity * 0.18;
       innerRing.material.opacity = gateOpacity * 0.72;
 
       lanes.forEach((lane, laneIndex) => {
+        lane.material.color.setHex(lineColor);
+        if (laneIndex !== 1) lane.markerMaterial.color.setHex(lineColor);
         updateLane(lane.positions, laneIndex, p);
         lane.geometry.attributes.position.needsUpdate = true;
         lane.line.computeLineDistances();
         const distances = lane.geometry.attributes.lineDistance;
         const dashOffset = -(p * 191 * 2.2) - laneIndex * 9;
-        for (let index = 0; index < distances.count; index += 1) distances.setX(index, distances.getX(index) - dashOffset);
+        for (let index = 0; index < distances.count; index += 1) distances.setX(index, distances.getX(index) + dashOffset);
         distances.needsUpdate = true;
         lane.material.opacity = (0.18 + reveal * 0.36) * (1 - merge * 0.78);
 
