@@ -165,6 +165,7 @@ async function runBrowserCase(browser, name, viewport, options = {}) {
   }
 
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+  await page.evaluate(() => document.fonts.ready);
   await page.waitForSelector('.experience__scene', { timeout: 10_000 });
   if (!options.reducedMotion) {
     await page.waitForFunction(() => ['true', 'false'].includes(document.querySelector('.experience__scene')?.dataset.ready), { timeout: 10_000 });
