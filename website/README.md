@@ -1,12 +1,11 @@
 # Cocurrent website
 
-A clean, scroll-led landing page for Cocurrent. A pinned H.264 film is scrubbed by page progress to show separate workstreams converging through shared context and live verification.
+A clean, scroll-led landing page for Cocurrent. One Three.js canvas carries the original four-lane animation through the opening, a shorter pinned story, and the closing section. The dotted paths, checkpoint rings, and orange convergence reproduce the earlier film; dots follow the rendered curves precisely.
 
 ## Run
 
 ```bash
 npm install
-npm run film
 npm run dev
 ```
 
@@ -18,4 +17,6 @@ npm run build
 npm run preview -- --host 127.0.0.1
 ```
 
-The film generator is deterministic and uses `sharp` plus the local `ffmpeg` binary. Reduced-motion visitors receive the generated WebP poster instead of a scrubbed video.
+The scene renders on input and pauses in hidden tabs. There is no video playback or continuous animation loop. Reduced-motion visitors and browsers without WebGL receive a static vector illustration. Copy and navigation remain accessible HTML.
+
+The earlier `public/cocurrent-flow` media and `scripts/generate-film.mjs` are preserved as animation references; the site no longer loads the video.

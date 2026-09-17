@@ -1,4 +1,5 @@
 import ScrollFilm from './components/ScrollFilm';
+import Experience from './components/Experience';
 
 const chapters = [
   {
@@ -30,6 +31,7 @@ const chapters = [
 export default function App() {
   return (
     <div className="site-shell">
+      <Experience />
       <header className="site-header">
         <a className="wordmark" href="#top" aria-label="Cocurrent home">cocurrent</a>
         <a className="header-link" href="#contact">Talk to us</a>

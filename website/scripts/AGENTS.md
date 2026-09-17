@@ -1,14 +1,14 @@
 # Purpose
-Owns reproducible local tooling for generating and validating marketing-site media. Generated assets are committed under `public/`; the scripts do not run in the browser.
+Owns local tooling for validating the marketing site and its animation reference. Scripts do not run in the browser.
 
 # Run / test
-From `website/`: `npm run film` regenerates the scroll film and poster. Then run `npm run build` and preview the site.
+From `website/`: `npm run build`, `npm run preview -- --host 127.0.0.1`, and `node scripts/verify-three.mjs http://127.0.0.1:4173`. `npm run film` only regenerates the preserved animation reference.
 
 # Debug
-Confirm `ffmpeg` is on `PATH` and `sharp` is installed through `npm install`. The generator reports frame progress and exits non-zero when encoding fails.
+For browser verification use local Chrome through Puppeteer. The preserved film generator additionally requires `ffmpeg` and `sharp`.
 
 # Landmines
-Keep generated output deterministic and free of external network calls. Preserve frequent keyframes for responsive scroll seeking and use browser-compatible H.264/yuv420p output.
+Keep geometric checks offline. Browser checks are explicit integration tests against the local preview; verify no video requests and preserve evidence of failed checks.
 
 # Last updated
 2026-09-17
