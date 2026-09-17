@@ -15,6 +15,7 @@ npm run dev
 npm run lint
 npm run build
 npm run preview -- --host 127.0.0.1
+node scripts/verify-three.mjs http://127.0.0.1:4173
 ```
 
 The scene renders on input and pauses in hidden tabs. There is no video playback or continuous animation loop. Reduced-motion visitors and browsers without WebGL receive a static vector illustration. Copy and navigation remain accessible HTML.

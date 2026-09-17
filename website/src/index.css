@@ -30,7 +30,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .experience__fallback .is-signal { color: var(--signal); opacity: 1; }
 .experience__scene:not([data-phase="story"]) .experience__fallback { top: 8%; left: 65%; width: 30%; height: 20%; }
 .experience__scene[data-ready="true"] .experience__fallback { display: none; }
-.experience__scene[data-ready="false"] canvas { display: none; }
+.experience__scene[data-ready="false"] canvas { display: none !important; }
 
 .site-header {
   position: absolute;
@@ -253,6 +253,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .film__chapter { animation: none; }
-  .experience__scene canvas { display: none; }
+  /* Three.js sets an inline display style when it creates the canvas. */
+  .experience__scene canvas { display: none !important; }
   .experience__scene[data-ready="true"] .experience__fallback { display: block; }
 }

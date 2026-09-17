@@ -61,19 +61,8 @@ export default function Experience() {
         loading = false;
       }
     };
-    const move = event => {
-      if (event.pointerType !== 'mouse' || reduced.matches) return;
-      pointer.x = event.clientX / host.clientWidth * 2 - 1;
-      pointer.y = event.clientY / host.clientHeight * 2 - 1;
-      schedule();
-    };
-    const leave = () => {
-      pointer.x = 0;
-      pointer.y = 0;
-      schedule();
-    };
     const preferenceChanged = () => {
-      leave();
+      schedule();
       load();
     };
     const lost = event => {
@@ -89,8 +78,6 @@ export default function Experience() {
 
     window.addEventListener('scroll', schedule, { passive: true });
     window.addEventListener('resize', schedule);
-    window.addEventListener('pointermove', move, { passive: true });
-    document.documentElement.addEventListener('pointerleave', leave);
     document.addEventListener('visibilitychange', schedule);
     reduced.addEventListener('change', preferenceChanged);
     host.addEventListener('webglcontextlost', lost, true);
@@ -103,8 +90,6 @@ export default function Experience() {
       cancelAnimationFrame(frame);
       window.removeEventListener('scroll', schedule);
       window.removeEventListener('resize', schedule);
-      window.removeEventListener('pointermove', move);
-      document.documentElement.removeEventListener('pointerleave', leave);
       document.removeEventListener('visibilitychange', schedule);
       reduced.removeEventListener('change', preferenceChanged);
       host.removeEventListener('webglcontextlost', lost, true);
