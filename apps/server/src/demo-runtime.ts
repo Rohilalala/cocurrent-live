@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   assertCanonicalManifest,
   canonicalHash,
@@ -17,6 +17,7 @@ import {
   type RunnerJob,
   type RunnerJobParticipant,
 } from "@cocurrent/contracts";
+import type { PersistedAttempt } from "./attempts.js";
 import { prepareDispatch, readCurrentDispatch, readDispatch } from "./dispatch.js";
 
 /**
@@ -137,6 +138,8 @@ export type ProjectDemoStatus = (input: {
   readonly profile?: unknown;
   readonly snapshots?: readonly DemoSnapshotInput[];
   readonly scopes?: unknown;
+  /** Required participants the candidate left out (room mode): its evidence is coverage-limited. */
+  readonly excludedSessions?: readonly string[];
 }) => Record<string, unknown>;
 
 export interface DemoBinding {
@@ -178,6 +181,65 @@ export interface DemoRuntimeOptions {
   readonly getContextEligibility?: GetContextEligibility | undefined;
   /** Awaited only after canStart === true, before an authorized response. */
   readonly onContextReady?: OnContextReady | undefined;
+  /**
+   * Room mode (M4). When set, the server decides per call which contributions a candidate
+   * requires, includes and excludes, and the job's pins, graph and profile come from the room
+   * rather than from the fixed values above; `bindings` is then unused.
+   */
+  readonly selection?: SelectionSource | undefined;
+}
+
+export interface SelectedSnapshot {
+  readonly sessionId: string;
+  readonly sequence: number;
+  readonly manifestHash: string;
+  readonly manifest: Record<string, unknown>;
+  readonly blobsDir: string;
+}
+
+/** One room selection: the included snapshots, the job pins, and the rest of its identity. */
+export interface SourceSelection {
+  /** Included contributions, in session-id order. */
+  readonly rows: readonly SelectedSnapshot[];
+  readonly pins: {
+    readonly epochId: string;
+    readonly baseCommit: string;
+    readonly specRevision: number;
+    readonly checkProfileDigest: string;
+    readonly runnerImageDigest: string;
+  };
+  /** Digest of everything that decides this candidate beyond `rows`: required and excluded. */
+  readonly identity: string;
+}
+
+export interface SelectionSource {
+  /** The selection now. Refuses (with the excluded reasons) when nothing can be included. */
+  select(db: {
+    query: Pool["query"];
+  }): Promise<DemoResult<{ readonly selection: SourceSelection }>>;
+  /**
+   * Inside the attempt's allocation transaction: re-derive the selection under the room lock,
+   * refuse when it moved, and persist it with the attempt.
+   */
+  bind(
+    client: PoolClient,
+    attempt: PersistedAttempt,
+    selection: SourceSelection,
+  ): Promise<readonly BoundaryProblem[]>;
+  /** The selection identity an attempt was prepared under, or null. */
+  identityOf(attemptId: string): Promise<string | null>;
+  /** The approved graph and profile a job pins (re-hashed), and the attempt's exclusions. */
+  approvedFor(
+    job: RunnerJob,
+    attemptId: string,
+  ): Promise<
+    DemoResult<{
+      readonly graph: unknown;
+      readonly profile: unknown;
+      readonly scopes: unknown;
+      readonly excludedSessions: readonly string[];
+    }>
+  >;
 }
 
 export interface DemoSourcePosition {
@@ -249,7 +311,7 @@ async function hashFile(path: string): Promise<string> {
  *
  * A deletion carries `sha256: null` and has no blob by definition.
  */
-async function verifyBlobs(
+export async function verifyBlobs(
   manifest: {
     files: ReadonlyArray<{ path: string; operation: string; sha256: string | null; size: number }>;
   },
@@ -564,15 +626,19 @@ export class DemoRuntime {
     | { readonly ok: false; readonly problems: readonly BoundaryProblem[] }
     | {
         readonly ok: true;
-        readonly rows: ReadonlyArray<{
-          sessionId: string;
-          sequence: number;
-          manifestHash: string;
-          manifest: Record<string, unknown>;
-          blobsDir: string;
-        }>;
+        readonly rows: readonly SelectedSnapshot[];
+        /** Room mode only: the whole selection the rows came from. */
+        readonly selection?: SourceSelection;
       }
   > {
+    // Room mode: the server's per-call selection (required / available / excluded), not a fixed
+    // pair of bindings.
+    const source = this.options.selection;
+    if (source !== undefined) {
+      const chosen = await source.select(this.options.pool);
+      if (!chosen.ok) return chosen;
+      return { ok: true, rows: chosen.selection.rows, selection: chosen.selection };
+    }
     const res = await this.options.pool.query<Record<string, unknown>>(
       `SELECT DISTINCT ON (session_id)
               session_id, sequence, manifest_hash, manifest, blobs_dir
@@ -608,7 +674,11 @@ export class DemoRuntime {
     const selection = await this.latestSelection();
     const sequences: Record<string, number> = {};
     if (selection.ok) for (const r of selection.rows) sequences[r.sessionId] = r.sequence;
-    return { specRevision: this.options.specRevision, sequences };
+    const specRevision =
+      selection.ok && selection.selection !== undefined
+        ? selection.selection.pins.specRevision
+        : this.options.specRevision;
+    return { specRevision, sequences };
   }
 
   /* ---------------------------------------------------------------------- */
@@ -616,9 +686,12 @@ export class DemoRuntime {
   /* ---------------------------------------------------------------------- */
 
   /** The shared RunnerJob for the latest admitted selection. */
-  async buildJob(): Promise<DemoResult<{ readonly job: RunnerJob }>> {
+  async buildJob(): Promise<
+    DemoResult<{ readonly job: RunnerJob; readonly selection?: SourceSelection }>
+  > {
     const selection = await this.latestSelection();
     if (!selection.ok) return { ok: false, problems: selection.problems };
+    const pins = selection.selection?.pins;
 
     const participants: RunnerJobParticipant[] = selection.rows.map((r) => ({
       sessionId: r.sessionId,
@@ -628,16 +701,18 @@ export class DemoRuntime {
 
     const job: RunnerJob = {
       projectId: this.options.projectId,
-      epochId: this.options.epochId,
-      baseCommit: this.options.baseCommit,
-      specRevision: this.options.specRevision,
+      epochId: pins?.epochId ?? this.options.epochId,
+      baseCommit: pins?.baseCommit ?? this.options.baseCommit,
+      specRevision: pins?.specRevision ?? this.options.specRevision,
       participants,
-      checkProfileDigest: this.options.approved.checkProfileDigest,
-      runnerImageDigest: this.options.approved.runnerImageDigest,
+      checkProfileDigest: pins?.checkProfileDigest ?? this.options.approved.checkProfileDigest,
+      runnerImageDigest: pins?.runnerImageDigest ?? this.options.approved.runnerImageDigest,
       imageIdentityKind: this.options.approved.imageIdentityKind,
       policyVersion: this.options.approved.policyVersion,
     };
-    return { ok: true, job };
+    return selection.selection === undefined
+      ? { ok: true, job }
+      : { ok: true, job, selection: selection.selection };
   }
 
   /**
@@ -668,10 +743,48 @@ export class DemoRuntime {
     if (!built.ok) return { ok: false, problems: built.problems };
     const digest = candidateDigest(built.job);
 
+    // Room mode: availability can return to an earlier state (a companion comes back), so the
+    // same candidate may recur after a different one. The current attempt is kept only when both
+    // its candidate and its selection identity match; otherwise a new attempt is prepared, keyed
+    // by what it follows so concurrent preparers of the same step replay one another.
+    const source = this.options.selection;
+    const selection = built.selection;
+    let requestId = `demo.${digest.slice(0, 32)}`;
+    if (source !== undefined && selection !== undefined) {
+      const current = await readCurrentDispatch(this.options.pool, this.options.projectId);
+      if (!current.ok) return { ok: false, problems: current.problems };
+      const attempt = current.dispatch?.attempt;
+      if (
+        current.dispatch !== null &&
+        attempt !== undefined &&
+        attempt.candidateDigest === digest &&
+        (await source.identityOf(attempt.attemptId)) === selection.identity
+      ) {
+        return {
+          ok: true,
+          attemptId: attempt.attemptId,
+          ordinal: attempt.ordinal,
+          replayed: true,
+          position: this.jobSourcePosition(current.dispatch.job),
+        };
+      }
+      requestId = `room.${canonicalHash({
+        digest,
+        identity: selection.identity,
+        after: attempt?.attemptId ?? null,
+      }).slice(0, 32)}`;
+    }
+
     const prepared = await prepareDispatch(this.options.pool, {
       projectId: this.options.projectId,
-      requestId: `demo.${digest.slice(0, 32)}`,
+      requestId,
       job: built.job,
+      ...(source !== undefined && selection !== undefined
+        ? {
+            within: (client: PoolClient, attempt: PersistedAttempt) =>
+              source.bind(client, attempt, selection),
+          }
+        : {}),
     });
     if (!prepared.ok) return { ok: false, problems: prepared.problems };
 
@@ -756,11 +869,20 @@ export class DemoRuntime {
 
     this.events.emit("running", { attemptId: attempt.attemptId, ordinal: attempt.ordinal });
 
+    // Room mode: the profile content is the room's APPROVED profile, re-hashed against the job's
+    // pin, never whatever this process was configured with.
+    let profile = this.options.approved.profile;
+    if (this.options.selection !== undefined) {
+      const approved = await this.options.selection.approvedFor(job, attempt.attemptId);
+      if (!approved.ok) return { ok: false, problems: approved.problems };
+      profile = approved.profile;
+    }
+
     const result = await runner({
       job,
       attemptId: attempt.attemptId,
       snapshots: inputs.snapshots,
-      profile: this.options.approved.profile,
+      profile,
     });
 
     const stored = await this.recordResult(result);
@@ -932,6 +1054,26 @@ export class DemoRuntime {
     const project = this.options.projectDemoStatus;
     if (project !== undefined) {
       const inputs = await this.snapshotsForJob(dispatch.dispatch.job);
+      // Room mode: the graph and profile the job pins, the declared scopes and the required
+      // participants this candidate excluded, all resolved by the server for THIS attempt.
+      let approved: {
+        graph: unknown;
+        profile: unknown;
+        scopes: unknown;
+        excludedSessions?: readonly string[];
+      } = {
+        graph: this.options.approved.graph,
+        profile: this.options.approved.profile,
+        scopes: this.options.scopes,
+      };
+      if (this.options.selection !== undefined) {
+        const resolved = await this.options.selection.approvedFor(
+          dispatch.dispatch.job,
+          result.attemptId,
+        );
+        if (!resolved.ok) return { ok: false, problems: resolved.problems };
+        approved = resolved;
+      }
       projection = project({
         job: dispatch.dispatch.job,
         attemptId: result.attemptId,
@@ -939,10 +1081,13 @@ export class DemoRuntime {
         sourcePosition: resultPosition,
         result,
         currentIdentity,
-        approvedGraph: this.options.approved.graph,
-        profile: this.options.approved.profile,
+        approvedGraph: approved.graph,
+        profile: approved.profile,
         ...(inputs.ok ? { snapshots: inputs.snapshots } : {}),
-        ...(this.options.scopes === undefined ? {} : { scopes: this.options.scopes }),
+        ...(approved.scopes === undefined ? {} : { scopes: approved.scopes }),
+        ...(approved.excludedSessions === undefined
+          ? {}
+          : { excludedSessions: approved.excludedSessions }),
       });
     }
 

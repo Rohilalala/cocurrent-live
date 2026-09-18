@@ -48,6 +48,7 @@ import {
   type ScopeConflict,
 } from "./scope.js";
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
+import { roomVerificationView } from "./verification.js";
 
 /**
  * Intents and claims (docs/mcp-collaboration/PLAN.md §7.3). A participant's EFFECTIVE ownership is
@@ -719,9 +720,12 @@ export async function roomStatus(
   pool: Pool,
   actor: DeviceActor,
   input: OperationInput,
+  runnerReady = false,
 ): Promise<OperationOutcome<DataStatus>> {
   return inSnapshot(pool, async (db) => {
     const { participant, room } = await resolveParticipant(db, actor, input);
+    // M4: verification, presence and contributions, read in this same snapshot.
+    const view = await roomVerificationView(db, room, runnerReady);
     const members = await db.query<ParticipantRow & { username: string; task_role: string }>(
       `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state, u.username, m.task_role
          FROM collab_participants p
@@ -752,8 +756,11 @@ export async function roomStatus(
       const intent = await intentOf(db, member.id);
       const claims = await activeClaims(db, member.id);
       const last = lastRequest.get(member.id);
+      const sessionId = wireId.participant(member.id);
       participants.push({
-        sessionId: wireId.participant(member.id),
+        sessionId,
+        companion: view.presence.get(sessionId) ?? { presence: "absent", lastHeartbeatAt: null },
+        contribution: { state: "required", retained: view.retained.get(sessionId) ?? null },
         memberId: wireId.member(member.member_id),
         username: member.username,
         taskRole: member.task_role,
@@ -779,18 +786,11 @@ export async function roomStatus(
       data: {
         binding: await bindingOf(db, participant, room),
         taskIds: mine?.task_ids ?? [],
-        candidate: null,
-        findings: [],
-        // Verification participants: nothing is admitted before M4's snapshots, and saying so is
-        // not a verification result.
-        participants: members.rows.map((m) => ({
-          sessionId: wireId.participant(m.id),
-          fresh: false,
-          included: false,
-          reason: "no snapshot admitted",
-          snapshotSequence: null,
-        })),
-        coverage: [],
+        candidate: view.candidate,
+        findings: view.findings,
+        participants: view.participants,
+        coverage: view.coverage,
+        verification: view.verification,
         eventCursor: toSeq(room.last_event_seq),
         room: {
           roomId: room.project_id,

@@ -20,6 +20,7 @@ import {
   type OperationInput,
   type OperationOutcome,
 } from "./participants.js";
+import { finishParticipant, type CollabVerification } from "./verification.js";
 
 /**
  * POST /pilot/v1/operations/:op — the registry operations M3 implements, in registry
@@ -34,25 +35,39 @@ import {
 
 export const OPERATIONS_BODY_LIMIT = 65_536;
 
+interface OperationDeps {
+  readonly pool: Pool;
+  readonly joinPolicy: JoinPolicy;
+  /** Room verification (M4); absent means status reports setup_required. */
+  readonly verification?: CollabVerification | undefined;
+}
+
 type Handler = (
-  pool: Pool,
-  joinPolicy: JoinPolicy,
+  deps: OperationDeps,
   actor: DeviceActor,
   input: OperationInput,
 ) => Promise<OperationOutcome<unknown>>;
 
 const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
-  "project.inspect": (pool, _policy, actor, input) => inspectProject(pool, actor, input),
-  "project.join": (pool, policy, actor, input) => joinRoom(pool, policy, actor, input),
-  "tasks.list": (pool, _policy, actor, input) => listTasks(pool, actor, input),
-  "tasks.inspect": (pool, _policy, actor, input) => inspectTasks(pool, actor, input),
-  define: (pool, _policy, actor, input) => declareIntent(pool, actor, input, "define"),
-  change: (pool, _policy, actor, input) => declareIntent(pool, actor, input, "change"),
-  context: (pool, _policy, actor, input) => readContext(pool, actor, input),
-  status: (pool, _policy, actor, input) => roomStatus(pool, actor, input),
+  "project.inspect": ({ pool }, actor, input) => inspectProject(pool, actor, input),
+  "project.join": ({ pool, joinPolicy }, actor, input) => joinRoom(pool, joinPolicy, actor, input),
+  "tasks.list": ({ pool }, actor, input) => listTasks(pool, actor, input),
+  "tasks.inspect": ({ pool }, actor, input) => inspectTasks(pool, actor, input),
+  define: ({ pool }, actor, input) => declareIntent(pool, actor, input, "define"),
+  change: ({ pool }, actor, input) => declareIntent(pool, actor, input, "change"),
+  context: ({ pool }, actor, input) => readContext(pool, actor, input),
+  status: ({ pool, verification }, actor, input) =>
+    roomStatus(pool, actor, input, verification?.runnerReady() ?? false),
+  finish: async ({ pool, verification }, actor, input) => {
+    const outcome = await finishParticipant(pool, actor, input);
+    if (verification !== undefined && outcome.data.replayed !== true) {
+      verification.poke(outcome.roomId, "finish");
+    }
+    return outcome;
+  },
 });
 
-export const M3_OPERATIONS: readonly string[] = Object.freeze(Object.keys(HANDLERS).toSorted());
+export const SERVED_OPERATIONS: readonly string[] = Object.freeze(Object.keys(HANDLERS).toSorted());
 
 /** The operation named by the trusted route, even when the body could not be read. */
 function routeOperation(req: FastifyRequest): string {
@@ -83,10 +98,7 @@ function sqlState(cause: unknown): string | undefined {
   return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
 }
 
-export function registerCollabOperations(
-  scope: FastifyInstance,
-  deps: { readonly pool: Pool; readonly joinPolicy: JoinPolicy },
-): void {
+export function registerCollabOperations(scope: FastifyInstance, deps: OperationDeps): void {
   void scope.register(async (ops: FastifyInstance) => {
     ops.setErrorHandler(async (err: FastifyError, req, reply) => {
       const operation = routeOperation(req);
@@ -122,7 +134,7 @@ export function registerCollabOperations(
             requestId,
             "CAPABILITY_MISSING",
             `${operation} is not implemented here`,
-            [`the collaboration surface implements ${M3_OPERATIONS.join(", ")}`],
+            [`the collaboration surface implements ${SERVED_OPERATIONS.join(", ")}`],
           );
         }
 
@@ -144,7 +156,7 @@ export function registerCollabOperations(
 
         let outcome: OperationOutcome<unknown>;
         try {
-          outcome = await handler(deps.pool, deps.joinPolicy, actor, body as OperationInput);
+          outcome = await handler(deps, actor, body as OperationInput);
         } catch (cause) {
           if (cause instanceof CollabRefusal) {
             return send(reply, operation, requestId, cause.code, cause.message, cause.details);

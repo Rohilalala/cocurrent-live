@@ -47,12 +47,13 @@ describe("room join policy stays undecided in production (HD-B)", () => {
     expect(allowing.map((f) => f.path)).toEqual([]);
   });
 
-  it("the collaboration surface serves exactly the M3 operations and no approval", async () => {
-    const { M3_OPERATIONS } = await import("../src/collab/operations.js");
-    expect(M3_OPERATIONS).toEqual([
+  it("the collaboration surface serves exactly the M3 operations plus M4's finish, and no approval", async () => {
+    const { SERVED_OPERATIONS } = await import("../src/collab/operations.js");
+    expect(SERVED_OPERATIONS).toEqual([
       "change",
       "context",
       "define",
+      "finish",
       "project.inspect",
       "project.join",
       "status",

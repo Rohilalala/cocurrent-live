@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
@@ -35,6 +36,8 @@ import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js"
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
+import { registerCollabTransport } from "../collab/transport.js";
+import type { CollabVerification } from "../collab/verification.js";
 
 export interface PilotDeps {
   readonly pool: Pool;
@@ -43,7 +46,11 @@ export interface PilotDeps {
    * Collaboration settings. Who may join a room is undecided (HD-B), so when this is absent, as in
    * every production entry point, no new join is admitted.
    */
-  readonly collab?: { readonly joinPolicy?: JoinPolicy };
+  readonly collab?: {
+    readonly joinPolicy?: JoinPolicy;
+    /** Room verification (M4). Absent: every room reports setup_required. */
+    readonly verification?: CollabVerification;
+  };
 }
 
 export const ok = <T>(reply: FastifyReply, data: T, status = 200): FastifyReply =>
@@ -159,6 +166,12 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerCollabOperations(scope, {
         pool: deps.pool,
         joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
+        verification: deps.collab?.verification,
+      });
+      registerCollabTransport(scope, {
+        pool: deps.pool,
+        blobRoot: join(deps.config.dataDir, "collab"),
+        verification: deps.collab?.verification,
       });
     },
     { prefix: "/pilot/v1" },

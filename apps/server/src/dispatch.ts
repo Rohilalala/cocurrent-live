@@ -105,6 +105,15 @@ export interface PrepareDispatchRequest {
    * and self-consistency, never provenance.
    */
   readonly job: RunnerJob;
+  /**
+   * Runs inside the SAME transaction, after the job and pending rows are written. A caller that
+   * resolved its job from state it must re-check under its own lock (a room's selection, M4)
+   * does that here; returned problems roll the whole preparation back. Not called on a replay.
+   */
+  readonly within?: (
+    client: PoolClient,
+    attempt: PersistedAttempt,
+  ) => Promise<readonly BoundaryProblem[]>;
 }
 
 export type PrepareDispatchResult =
@@ -320,6 +329,10 @@ export async function prepareDispatch(
         "INSERT INTO pending_dispatches (attempt_id, project_id, ordinal) VALUES ($1, $2, $3)",
         [attempt.attemptId, attempt.projectId, String(attempt.ordinal)],
       );
+      if (request.within !== undefined) {
+        const refused = await request.within(client, attempt);
+        if (refused.length > 0) return [...refused];
+      }
 
       // Read it back through the same validation a consumer would use, inside
       // the transaction, so a row that would not survive its own reader is never

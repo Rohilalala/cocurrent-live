@@ -1,0 +1,1357 @@
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import type { Pool, PoolClient } from "pg";
+import {
+  canonicalHash,
+  candidateDigest,
+  checkProfileDigest,
+  matchFailureClearances,
+  validateCheckProfile,
+  type BoundaryProblem,
+  type Candidate,
+  type CheckProfile,
+  type DataFinish,
+  type DataStatus,
+  type Finding,
+  type RoomCandidate,
+  type RoomVerification,
+  type RunnerJob,
+} from "@cocurrent/contracts";
+import { demoExecutionEvidence, projectDemoStatus } from "@cocurrent/analysis";
+import type { PersistedAttempt } from "../attempts.js";
+import {
+  createDemoRuntime,
+  type DemoResult,
+  type DemoRunnerResult,
+  type DemoRuntime,
+  type ProjectDemoStatus,
+  type SelectedSnapshot,
+  type SelectionSource,
+  type SourceSelection,
+} from "../demo-runtime.js";
+import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
+import type { DeviceActor } from "../pilot/auth.js";
+import { ServiceScheduler } from "../service.js";
+import { appendEvent } from "./events.js";
+import { runLedgered } from "./ledger.js";
+import {
+  CollabRefusal,
+  bindingOf,
+  freshRoom,
+  wireId,
+  type OperationInput,
+  type OperationOutcome,
+  type ParticipantRow,
+  type RoomRow,
+} from "./participants.js";
+import { toSeq, withRoomLock } from "./rooms.js";
+import { SpecRefusal, readApprovedSpec } from "./spec.js";
+
+/**
+ * Room verification (docs/mcp-collaboration/PLAN.md §7.7, §7.10; ACCEPTANCE A09-A13, A56, A60).
+ *
+ * The existing verification core does the work: `DemoRuntime` (candidate identity, durable
+ * dispatch, result storage), `ServiceScheduler` with a per-room ownership lock, the real
+ * constrained runner, the analysis projection and the shared clearance matcher. This module only
+ * supplies what a ROOM decides: which contributions are required, available and excluded on every
+ * dispatch, the pins the job carries (from the room row and its approved profile, never from a
+ * caller), and the status view read back through the `status` operation.
+ */
+
+type Queryable = { query: Pool["query"] };
+
+/** Companion presence windows (PLAN §7.7). Presence is observed heartbeats only. */
+export const PRESENCE_WINDOWS = Object.freeze({ staleAfterMs: 45_000, absentAfterMs: 90_000 });
+
+export type Presence = "observed" | "stale" | "absent";
+
+export function presenceOf(ageMs: number | null): Presence {
+  if (ageMs === null || ageMs > PRESENCE_WINDOWS.absentAfterMs) return "absent";
+  return ageMs > PRESENCE_WINDOWS.staleAfterMs ? "stale" : "observed";
+}
+
+export type ExclusionReason = RoomCandidate["excluded"][number]["reason"];
+
+export interface RoomPins {
+  readonly epochId: string;
+  readonly baseCommit: string;
+  readonly specRevision: number;
+  readonly checkProfileDigest: string;
+  readonly runnerImageDigest: string;
+}
+
+interface ParticipantFacts {
+  readonly participantId: string;
+  readonly sessionId: string;
+  readonly state: string;
+  readonly heartbeatAgeMs: number | null;
+  readonly lastHeartbeatAt: Date | null;
+  readonly intentRevision: number | null;
+  readonly retained: {
+    readonly sequence: number;
+    readonly manifestHash: string;
+    readonly attemptId: string;
+    readonly epochId: string;
+    readonly baseCommit: string;
+  } | null;
+  readonly latest: {
+    readonly sequence: number;
+    readonly manifestHash: string;
+    readonly epochId: string;
+    readonly baseCommit: string;
+    readonly specRevision: number;
+    readonly intentRevision: number;
+  } | null;
+}
+
+export interface Contribution {
+  readonly sessionId: string;
+  readonly sequence: number;
+  readonly manifestHash: string;
+  readonly retained: boolean;
+}
+
+export interface RoomSelection {
+  /** Null when the room cannot be verified at all; `setup` says why. */
+  readonly pins: RoomPins | null;
+  readonly setup: readonly BoundaryProblem[];
+  readonly required: readonly string[];
+  readonly included: readonly Contribution[];
+  readonly excluded: readonly { readonly sessionId: string; readonly reason: ExclusionReason }[];
+  /** Covers pins, required, included tuples and exclusions. Not whether a snapshot is retained. */
+  readonly digest: string;
+  readonly facts: readonly ParticipantFacts[];
+}
+
+const setupProblem = (detail: string): BoundaryProblem => ({ code: "SETUP_REQUIRED", detail });
+
+/** The room's approved, pinned profile, re-hashed from stored content. */
+async function pinnedProfile(
+  db: Queryable,
+  room: RoomRow,
+): Promise<{ profile: CheckProfile; digest: string } | BoundaryProblem> {
+  if (room.profile_id === null) return setupProblem("the room pins no check profile (HD-B)");
+  const res = await db.query<{ profile: CheckProfile; profile_digest: string; state: string }>(
+    `SELECT profile, profile_digest, state FROM collab_check_profiles
+      WHERE id = $1 AND pilot_project_id = $2`,
+    [room.profile_id, room.pilot_project_id],
+  );
+  const row = res.rows[0];
+  if (row === undefined || row.state !== "approved") {
+    return setupProblem("the pinned check profile is not an approved profile of this project");
+  }
+  if (
+    !validateCheckProfile(row.profile).ok ||
+    checkProfileDigest(row.profile) !== row.profile_digest
+  ) {
+    return setupProblem("the pinned check profile no longer hashes to its approved digest");
+  }
+  return { profile: row.profile, digest: row.profile_digest };
+}
+
+async function participantFacts(db: Queryable, room: RoomRow): Promise<ParticipantFacts[]> {
+  const res = await db.query<{
+    id: string;
+    state: string;
+    last_heartbeat_at: Date | null;
+    age_ms: string | null;
+    intent_revision: number | null;
+    final_sequence: string | null;
+    final_manifest_hash: string | null;
+    final_attempt_id: string | null;
+    f_epoch: string | null;
+    f_base: string | null;
+    sequence: string | null;
+    manifest_hash: string | null;
+    epoch_id: string | null;
+    base_commit: string | null;
+    spec_revision: number | null;
+    s_intent: number | null;
+  }>(
+    `SELECT p.id, p.state, p.last_heartbeat_at,
+            (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
+            i.revision AS intent_revision,
+            c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
+            f.epoch_id AS f_epoch, f.base_commit AS f_base,
+            s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
+            s.intent_revision AS s_intent
+       FROM collab_participants p
+       LEFT JOIN collab_intents i ON i.participant_id = p.id
+       LEFT JOIN collab_contributions c ON c.participant_id = p.id
+       LEFT JOIN session_snapshots f
+              ON f.project_id = c.project_id AND f.session_id = c.session_id
+             AND f.sequence = c.final_sequence
+       LEFT JOIN LATERAL (
+            SELECT sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision
+              FROM session_snapshots
+             WHERE project_id = $2 AND session_id = 'pt.' || p.id::text
+             ORDER BY sequence DESC LIMIT 1) s ON true
+      WHERE p.room_id = $1
+      ORDER BY p.id`,
+    [room.id, room.project_id],
+  );
+  return res.rows.map((r) => ({
+    participantId: r.id,
+    sessionId: wireId.participant(r.id),
+    state: r.state,
+    heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
+    lastHeartbeatAt: r.last_heartbeat_at,
+    intentRevision: r.intent_revision,
+    retained:
+      r.final_sequence === null
+        ? null
+        : {
+            sequence: toSeq(r.final_sequence),
+            manifestHash: String(r.final_manifest_hash),
+            attemptId: String(r.final_attempt_id),
+            epochId: String(r.f_epoch),
+            baseCommit: String(r.f_base),
+          },
+    latest:
+      r.sequence === null
+        ? null
+        : {
+            sequence: toSeq(r.sequence),
+            manifestHash: String(r.manifest_hash),
+            epochId: String(r.epoch_id),
+            baseCommit: String(r.base_commit),
+            specRevision: Number(r.spec_revision),
+            intentRevision: Number(r.s_intent),
+          },
+  }));
+}
+
+/**
+ * Required, available and excluded contributions, computed now (PLAN §7.10).
+ *
+ * Required: every participant, in any activity state (M4 has no incorporation, transfer or
+ * withdrawal). A finished participant contributes its retained final snapshot whatever its
+ * presence; an active one its latest admitted snapshot, when its companion is not absent and the
+ * snapshot matches the room's epoch, baseline, spec revision and its own effective intent revision.
+ * Everything else is excluded with its reason. Presence and an ended native session never remove
+ * a required contribution. Ordered by participant id.
+ */
+export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSelection> {
+  const setup: BoundaryProblem[] = [];
+  let pins: RoomPins | null = null;
+  if (room.epoch_id === null || room.base_commit === null) {
+    setup.push(setupProblem("the room pins no epoch, baseline or check profile (HD-B)"));
+  } else if (room.spec_revision === null) {
+    setup.push(setupProblem("the room pins no approved specification revision"));
+  } else {
+    const profile = await pinnedProfile(db, room);
+    if ("code" in profile) setup.push(profile);
+    else {
+      pins = {
+        epochId: room.epoch_id,
+        baseCommit: room.base_commit,
+        specRevision: room.spec_revision,
+        checkProfileDigest: profile.digest,
+        runnerImageDigest: profile.profile.runnerImageDigest,
+      };
+    }
+  }
+  const facts = await participantFacts(db, room);
+  const included: Contribution[] = [];
+  const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
+  const exclude = (sessionId: string, reason: ExclusionReason) =>
+    void excluded.push({ sessionId, reason });
+  for (const p of facts) {
+    if (p.retained !== null) {
+      if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
+        included.push({ ...p.retained, sessionId: p.sessionId, retained: true });
+      } else exclude(p.sessionId, "retained_epoch_mismatch");
+      continue;
+    }
+    const s = p.latest;
+    if (p.state === "paused") exclude(p.sessionId, "paused");
+    else if (p.state !== "active" || s === null) exclude(p.sessionId, "no_snapshot");
+    else if (presenceOf(p.heartbeatAgeMs) === "absent") exclude(p.sessionId, "companion_absent");
+    else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
+      exclude(p.sessionId, "epoch_mismatch");
+    } else if (s.specRevision !== room.spec_revision) exclude(p.sessionId, "stale_spec_revision");
+    else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
+    else {
+      included.push({
+        sessionId: p.sessionId,
+        sequence: s.sequence,
+        manifestHash: s.manifestHash,
+        retained: false,
+      });
+    }
+  }
+  const required = facts.map((p) => p.sessionId);
+  const digest = canonicalHash({
+    pins,
+    required,
+    included: included.map(({ sessionId, sequence, manifestHash }) => ({
+      sessionId,
+      sequence,
+      manifestHash,
+    })),
+    excluded,
+  } as never);
+  return { pins, setup, required, included, excluded, digest, facts };
+}
+
+/** Declared scopes of the job's participants, for the analysis projection. */
+async function scopesFor(db: Queryable, job: RunnerJob): Promise<unknown[]> {
+  const res = await db.query<{
+    participant_id: string;
+    revision: number;
+    spec_revision: number;
+    task_ids: string[];
+    requirement_ids: string[];
+    contract_ids: string[];
+    planned_paths: string[];
+  }>(
+    `SELECT participant_id, revision, spec_revision, task_ids, requirement_ids, contract_ids,
+            planned_paths
+       FROM collab_intents WHERE 'pt.' || participant_id::text = ANY($1)`,
+    [job.participants.map((p) => p.sessionId)],
+  );
+  return res.rows.map((r) => ({
+    sessionId: wireId.participant(r.participant_id),
+    taskIds: r.task_ids,
+    requirementIds: r.requirement_ids,
+    contractIds: r.contract_ids,
+    plannedPaths: r.planned_paths,
+    expectedSpecRevision: r.spec_revision,
+    expectedIntentRevision: r.revision,
+  }));
+}
+
+/** The DemoRuntime selection source for one room. */
+export class RoomSelectionSource implements SelectionSource {
+  constructor(
+    private readonly pool: Pool,
+    private readonly room: RoomRow,
+  ) {}
+
+  async select(db: Queryable): Promise<DemoResult<{ readonly selection: SourceSelection }>> {
+    const room = await freshRoom(db, this.room.id);
+    const chosen = await selectRoom(db, room);
+    if (chosen.pins === null) return { ok: false, problems: chosen.setup };
+    if (chosen.included.length === 0) {
+      return {
+        ok: false,
+        problems: [
+          {
+            code: "AWAITING_PARTICIPANTS",
+            detail: `no required contribution is available: ${chosen.excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
+          },
+        ],
+      };
+    }
+    const rows = await db.query<{
+      session_id: string;
+      sequence: string;
+      manifest_hash: string;
+      manifest: Record<string, unknown>;
+      blobs_dir: string;
+    }>(
+      `SELECT session_id, sequence::text, manifest_hash, manifest, blobs_dir
+         FROM session_snapshots
+        WHERE project_id = $1
+          AND (session_id, sequence) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))
+        ORDER BY session_id`,
+      [
+        room.project_id,
+        chosen.included.map((c) => c.sessionId),
+        chosen.included.map((c) => String(c.sequence)),
+      ],
+    );
+    const selected: SelectedSnapshot[] = rows.rows.map((r) => ({
+      sessionId: r.session_id,
+      sequence: toSeq(r.sequence),
+      manifestHash: r.manifest_hash,
+      manifest: r.manifest,
+      blobsDir: r.blobs_dir,
+    }));
+    return {
+      ok: true,
+      selection: { rows: selected, pins: chosen.pins, identity: chosen.digest },
+    };
+  }
+
+  async bind(
+    client: PoolClient,
+    attempt: PersistedAttempt,
+    selection: SourceSelection,
+  ): Promise<readonly BoundaryProblem[]> {
+    // Lock order here: the attempt cursor (allocateWithin), then this room's row. Nothing takes
+    // the room row and then the cursor, so the two orders cannot deadlock.
+    await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
+    const room = await freshRoom(client, this.room.id);
+    const again = await selectRoom(client, room);
+    if (again.digest !== selection.identity) {
+      return [
+        {
+          code: "SELECTION_CHANGED",
+          detail:
+            "the room's contributions moved while this candidate was prepared; it is re-selected",
+        },
+      ];
+    }
+    await client.query(
+      `INSERT INTO collab_candidate_selections
+         (attempt_id, room_id, selection_digest, required, included, excluded)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)`,
+      [
+        attempt.attemptId,
+        room.id,
+        again.digest,
+        JSON.stringify(again.required),
+        JSON.stringify(again.included),
+        JSON.stringify(again.excluded),
+      ],
+    );
+    await appendEvent(client, room.id, {
+      type: "candidate.updated",
+      audience: { kind: "all" },
+      subjectRef: `candidate:${attempt.attemptId}`,
+      revision: toSeq(room.revision),
+      summary: "A verification candidate was prepared for this room",
+      payload: {
+        attemptId: attempt.attemptId,
+        ordinal: attempt.ordinal,
+        candidateDigest: attempt.candidateDigest,
+      },
+    });
+    return [];
+  }
+
+  async identityOf(attemptId: string): Promise<string | null> {
+    const res = await this.pool.query<{ selection_digest: string }>(
+      "SELECT selection_digest FROM collab_candidate_selections WHERE attempt_id = $1",
+      [attemptId],
+    );
+    return res.rows[0]?.selection_digest ?? null;
+  }
+
+  async approvedFor(
+    job: RunnerJob,
+    attemptId: string,
+  ): Promise<
+    DemoResult<{
+      readonly graph: unknown;
+      readonly profile: unknown;
+      readonly scopes: unknown;
+      readonly excludedSessions: readonly string[];
+    }>
+  > {
+    const profile = await this.pool.query<{ profile: CheckProfile; profile_digest: string }>(
+      `SELECT profile, profile_digest FROM collab_check_profiles
+        WHERE pilot_project_id = $1 AND state = 'approved' AND profile_digest = $2
+        ORDER BY created_at LIMIT 1`,
+      [this.room.pilot_project_id, job.checkProfileDigest],
+    );
+    const row = profile.rows[0];
+    if (row === undefined || checkProfileDigest(row.profile) !== job.checkProfileDigest) {
+      return {
+        ok: false,
+        problems: [setupProblem("no approved profile of this project hashes to the job's digest")],
+      };
+    }
+    let graph: unknown;
+    try {
+      // The analysis projection reads an approved graph AT its server-assigned revision.
+      const approved = await readApprovedSpec(
+        this.pool,
+        this.room.pilot_project_id,
+        job.specRevision,
+      );
+      graph = {
+        projectId: approved.graph.projectId,
+        specRevision: approved.revision,
+        nodes: approved.graph.nodes,
+        edges: approved.graph.edges,
+      };
+    } catch (cause) {
+      if (cause instanceof SpecRefusal) {
+        return { ok: false, problems: [setupProblem("the job's approved revision is unreadable")] };
+      }
+      throw cause;
+    }
+    const selection = await this.pool.query<{ excluded: { sessionId: string }[] }>(
+      "SELECT excluded FROM collab_candidate_selections WHERE attempt_id = $1",
+      [attemptId],
+    );
+    const recorded = selection.rows[0];
+    if (recorded === undefined) {
+      return {
+        ok: false,
+        problems: [{ code: "SELECTION_MISSING", detail: `no selection for ${attemptId}` }],
+      };
+    }
+    return {
+      ok: true,
+      graph,
+      profile: row.profile,
+      scopes: await scopesFor(this.pool, job),
+      excludedSessions: recorded.excluded.map((x) => x.sessionId),
+    };
+  }
+}
+
+/**
+ * The candidate status the shared evidence contract assigns: a run whose checks all passed but
+ * that excluded a required contribution is an `incomplete` candidate (evidence.ts refuses
+ * `passed` with exclusions). The runner's own result is stored unchanged; this is only the status
+ * its evidence carries.
+ */
+export function candidateStatus(runnerStatus: string, excluded: readonly unknown[]): string {
+  return excluded.length > 0 && runnerStatus === "passed" ? "incomplete" : runnerStatus;
+}
+
+/** The analysis projection, fed exactly the dispatched snapshots and the recorded exclusions. */
+const roomProjector: ProjectDemoStatus = (input) =>
+  projectDemoStatus({
+    job: input.job,
+    attemptId: input.attemptId,
+    ordinal: input.ordinal,
+    sourcePosition: input.sourcePosition,
+    currentIdentity: input.currentIdentity,
+    approvedGraph: input.approvedGraph as never,
+    profile: input.profile as never,
+    scopes: (input.scopes ?? []) as never,
+    snapshots: (input.snapshots ?? []).map((s) => s.manifest) as never,
+    excludedSessions: input.excludedSessions ?? [],
+    // The raw runner output stays in the stored result; this names the record, not log text.
+    result: {
+      ...input.result,
+      status: candidateStatus(input.result.status, input.excludedSessions ?? []),
+      logs: `runner://${input.result.candidateDigest}/${input.attemptId}`,
+    },
+  } as never) as unknown as Record<string, unknown>;
+
+/* -------------------------------------------------------------------------- */
+/* Operator runner configuration                                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * `COCURRENT_COLLAB_RUNNER_CONFIG`: where the operator's runner finds its baseline repository,
+ * trusted harness and private work area, and the profile it is prepared to run. The profile here
+ * is only compared: a room runs its APPROVED profile content, and a mismatch is setup_required.
+ */
+export interface CollabRunnerConfig {
+  readonly baselineRepository: string;
+  readonly trustedRoot: string;
+  readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
+  readonly privateRoot: string;
+  readonly imageRef: string;
+  readonly profile: CheckProfile;
+}
+
+export function readCollabRunnerConfig(path: string): CollabRunnerConfig {
+  const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  for (const key of ["baselineRepository", "trustedRoot", "privateRoot"]) {
+    const value = raw[key];
+    if (typeof value !== "string" || !isAbsolute(value)) {
+      throw new TypeError(`runner config ${key} must be an absolute path`);
+    }
+  }
+  if (
+    typeof raw["imageRef"] !== "string" ||
+    !/^[^@\s]+@sha256:[a-f0-9]{64}$/.test(raw["imageRef"])
+  ) {
+    throw new TypeError("runner config imageRef must be pinned by digest (name@sha256:…)");
+  }
+  if (!Array.isArray(raw["trustedInventory"]) || raw["trustedInventory"].length === 0) {
+    throw new TypeError("runner config trustedInventory must list the trusted files");
+  }
+  if (!validateCheckProfile(raw["profile"]).ok) {
+    throw new TypeError("runner config profile is not a valid check profile");
+  }
+  return raw as unknown as CollabRunnerConfig;
+}
+
+/** The runner entry point (apps/runner `runDemoCandidate`). */
+export type RoomRunner = (input: {
+  readonly job: RunnerJob;
+  readonly attemptId: string;
+  readonly snapshots: readonly { readonly manifest: unknown; readonly blobsDir: string }[];
+  readonly profile: Record<string, unknown>;
+  readonly baselineRepository: string;
+  readonly privateRoot: string;
+  readonly trustedRoot: string;
+  readonly trustedInventory: readonly { readonly path: string; readonly sha256: string }[];
+  readonly imageRef: string;
+  readonly signal?: AbortSignal;
+}) => Promise<unknown>;
+
+/** True when `commit` names a commit object in `repository`. Read-only. */
+function commitExists(repository: string, commit: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", repository, "cat-file", "-e", `${commit}^{commit}`],
+      {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+        timeout: 10_000,
+      },
+      (error) => resolve(error === null),
+    );
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* The per-room verification service                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface CollabVerificationOptions {
+  readonly pool: Pool;
+  /** For the per-room ownership sessions (ownership.ts). */
+  readonly databaseUrl: string;
+  /** The real runner; absent means every room is setup_required. */
+  readonly runner?: RoomRunner | undefined;
+  readonly runnerConfig?: CollabRunnerConfig | undefined;
+  readonly onEvent?: ((event: string, payload: Record<string, unknown>) => void) | undefined;
+}
+
+interface RoomEntry {
+  readonly runtime: DemoRuntime;
+  readonly scheduler: ServiceScheduler;
+  readonly ownership: ProjectOwnership;
+}
+
+/**
+ * One ServiceScheduler per configured room, each holding that room's ownership lock, plus one
+ * host-wide runner lane (PLAN §7.10). Admission and heartbeats request a cycle; the scheduler's
+ * existing supersede rule cancels an in-flight attempt when newer source for one of its
+ * participants is admitted.
+ */
+export class CollabVerification {
+  private readonly rooms = new Map<string, Promise<RoomEntry | null>>();
+  /** ponytail: one runner job on the host at a time; a pool of lanes if rooms queue up. */
+  private lane: Promise<unknown> = Promise.resolve();
+  private closed = false;
+
+  constructor(private readonly o: CollabVerificationOptions) {}
+
+  runnerReady(): boolean {
+    return this.o.runner !== undefined && this.o.runnerConfig !== undefined;
+  }
+
+  /** New source was admitted for `sessionId` at `sequence`. */
+  admitted(roomId: string, sessionId: string, sequence: number): void {
+    void this.entry(roomId).then((e) => {
+      if (e === null) return;
+      e.scheduler.supersede(sessionId, sequence);
+      e.scheduler.request("snapshot");
+    });
+  }
+
+  /** Something that changes availability happened (heartbeat, finish). */
+  poke(roomId: string, reason: string): void {
+    void this.entry(roomId).then((e) => e?.scheduler.request(reason));
+  }
+
+  /** Resume every configured open room (pending dispatches included). */
+  async start(): Promise<void> {
+    const res = await this.o.pool.query<{ id: string }>(
+      "SELECT id FROM collab_rooms WHERE state = 'open' AND epoch_id IS NOT NULL ORDER BY id",
+    );
+    for (const row of res.rows) this.poke(row.id, "startup");
+  }
+
+  /** The room's runtime, for tests and diagnostics; null when it cannot be verified here. */
+  async runtimeFor(roomId: string): Promise<DemoRuntime | null> {
+    return (await this.entry(roomId))?.runtime ?? null;
+  }
+
+  async settle(roomId: string): Promise<void> {
+    await (await this.entry(roomId))?.scheduler.settle();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    for (const pending of this.rooms.values()) {
+      const e = await pending;
+      await e?.scheduler.shutdown({ abortInFlight: true });
+    }
+  }
+
+  private entry(roomId: string): Promise<RoomEntry | null> {
+    let pending = this.rooms.get(roomId);
+    if (pending === undefined) {
+      pending = this.create(roomId).catch((cause: unknown) => {
+        this.o.onEvent?.("room_unavailable", { roomId, error: (cause as Error).name });
+        this.rooms.delete(roomId);
+        return null;
+      });
+      this.rooms.set(roomId, pending);
+    }
+    return pending;
+  }
+
+  private async create(roomId: string): Promise<RoomEntry | null> {
+    if (this.closed) return null;
+    const room = await freshRoom(this.o.pool, roomId);
+    if (room.epoch_id === null) {
+      this.rooms.delete(roomId);
+      return null;
+    }
+    const acquired = await acquireProjectOwnership(this.o.databaseUrl, room.project_id);
+    if (!acquired.ok) {
+      this.o.onEvent?.("ownership_refused", { roomId: room.project_id });
+      this.rooms.delete(roomId);
+      return null;
+    }
+    const source = new RoomSelectionSource(this.o.pool, room);
+    const holder: { scheduler?: ServiceScheduler } = {};
+    const runner = this.o.runner;
+    const config = this.o.runnerConfig;
+    const runtime = createDemoRuntime({
+      pool: this.o.pool,
+      projectId: room.project_id,
+      epochId: room.epoch_id,
+      baseCommit: String(room.base_commit),
+      specRevision: room.spec_revision ?? 0,
+      bindings: [],
+      // Pins, graph and profile come from the room per job (selection source); these are the
+      // identity kind and policy version every room job carries.
+      approved: {
+        graph: null,
+        approvedRef: null,
+        profile: null,
+        checkProfileDigest: "",
+        runnerImageDigest: "",
+        imageIdentityKind: "registry-manifest",
+        policyVersion: "0.2.0",
+      },
+      selection: source,
+      projectDemoStatus: roomProjector,
+      runDemoCandidate:
+        runner === undefined || config === undefined
+          ? undefined
+          : (input) =>
+              this.run(runner, config, input, holder.scheduler?.currentJobSignal()) as never,
+    });
+    const scheduler = new ServiceScheduler({
+      runtime,
+      pool: this.o.pool,
+      projectId: room.project_id,
+      ownership: acquired.ownership,
+      ...(this.o.onEvent === undefined
+        ? {}
+        : { onEvent: (event, payload) => this.o.onEvent?.(event, { roomId, ...payload }) }),
+    });
+    holder.scheduler = scheduler;
+    return { runtime, scheduler, ownership: acquired.ownership };
+  }
+
+  /**
+   * Run one attempt on the real runner. The operator configuration must be prepared for the
+   * room's APPROVED profile (same digest) and must hold the room's baseline commit; otherwise the
+   * attempt is recorded as setup_required, never run somewhere else and never passed.
+   */
+  private async run(
+    runner: RoomRunner,
+    config: CollabRunnerConfig,
+    input: { job: RunnerJob; attemptId: string; snapshots: readonly unknown[]; profile: unknown },
+    signal: AbortSignal | undefined,
+  ): Promise<DemoRunnerResult> {
+    const setup = (setupReason: string): DemoRunnerResult => ({
+      candidateDigest: candidateDigest(input.job),
+      attemptId: input.attemptId,
+      status: "setup_required",
+      checks: [],
+      setupReason,
+    });
+    if (checkProfileDigest(config.profile) !== input.job.checkProfileDigest) {
+      return setup(
+        "the operator runner profile does not hash to the room's approved profile digest",
+      );
+    }
+    if (!(await commitExists(config.baselineRepository, input.job.baseCommit))) {
+      return setup("the room's baseline commit is not in the operator baseline repository");
+    }
+    const turn = this.lane.then(() =>
+      runner({
+        job: input.job,
+        attemptId: input.attemptId,
+        snapshots: input.snapshots as never,
+        profile: input.profile as Record<string, unknown>,
+        baselineRepository: config.baselineRepository,
+        privateRoot: join(config.privateRoot, input.attemptId),
+        trustedRoot: config.trustedRoot,
+        trustedInventory: config.trustedInventory,
+        imageRef: config.imageRef,
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    );
+    this.lane = turn.catch(() => undefined);
+    return (await turn) as DemoRunnerResult;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Status view                                                                  */
+/* -------------------------------------------------------------------------- */
+
+interface StoredAttempt {
+  readonly attemptId: string;
+  readonly ordinal: number;
+  readonly createdAt: Date;
+  readonly job: RunnerJob;
+  readonly status: string | null;
+  readonly result: Record<string, unknown> | null;
+  readonly projection: Record<string, unknown> | null;
+  readonly selectionDigest: string | null;
+  readonly included: Contribution[];
+  readonly excluded: { sessionId: string; reason: ExclusionReason }[];
+}
+
+async function storedAttempts(db: Queryable, room: RoomRow): Promise<StoredAttempt[]> {
+  const res = await db.query<{
+    attempt_id: string;
+    ordinal: string;
+    created_at: Date;
+    candidate_digest: string;
+    job: RunnerJob;
+    status: string | null;
+    result: Record<string, unknown> | null;
+    projection: Record<string, unknown> | null;
+    selection_digest: string | null;
+    included: Contribution[] | null;
+    excluded: { sessionId: string; reason: ExclusionReason }[] | null;
+  }>(
+    `SELECT a.attempt_id, a.ordinal::text, a.created_at, a.candidate_digest, j.job,
+            r.status, r.result, r.projection, s.selection_digest, s.included, s.excluded
+       FROM attempts a
+       JOIN runner_jobs j ON j.attempt_id = a.attempt_id
+       LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
+       LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
+      WHERE a.project_id = $1
+      ORDER BY a.ordinal`,
+    [room.project_id],
+  );
+  const out: StoredAttempt[] = [];
+  for (const r of res.rows) {
+    // The stored job must still hash to the candidate it was prepared under (dispatch.ts).
+    if (candidateDigest(r.job) !== r.candidate_digest) continue;
+    out.push({
+      attemptId: r.attempt_id,
+      ordinal: toSeq(r.ordinal),
+      createdAt: r.created_at,
+      job: r.job,
+      status: r.status,
+      result: r.result,
+      projection: r.projection,
+      selectionDigest: r.selection_digest,
+      included: r.included ?? [],
+      excluded: r.excluded ?? [],
+    });
+  }
+  return out;
+}
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+
+function checksOf(result: Record<string, unknown> | null): RoomCandidate["checks"] {
+  const checks = (result?.["checks"] ?? []) as Record<string, unknown>[];
+  return checks.map((c) => {
+    const termination = c["termination"];
+    return {
+      checkId: String(c["checkId"]),
+      result: String(c["result"]),
+      exitCode: typeof c["exitCode"] === "number" ? c["exitCode"] : null,
+      termination:
+        typeof termination === "string"
+          ? termination
+          : typeof termination === "object" && termination !== null
+            ? String((termination as { kind?: unknown }).kind)
+            : null,
+    };
+  });
+}
+
+/**
+ * Failure clearance, replayed over the room's own history in ordinal order with the SHARED
+ * matcher (`matchFailureClearances`). Only a result that was current when recorded may clear, and
+ * the matcher itself refuses coverage-limited evidence, a narrower selection and unproven checks.
+ * ponytail: O(attempts) per status read; persist the records when a room's history gets long.
+ */
+function replayClearance(
+  attempts: readonly StoredAttempt[],
+  profile: CheckProfile,
+): RoomVerification["failures"] {
+  const failures: {
+    attemptId: string;
+    ordinal: number;
+    failedCheckIds: string[];
+    cleared: boolean;
+    clearedBy: string | null;
+    reasons: string[];
+    case: Parameters<typeof matchFailureClearances>[0]["cases"][number];
+  }[] = [];
+  const mapped = new Map(profile.commands.map((c) => [c.checkId, [...c.acceptanceIds]]));
+  for (const a of attempts) {
+    // Only a result that was current when recorded may be weighed: one that was already stale or
+    // identity-refused is skipped. Evidence the analysis merely refused as coverage-limited still
+    // goes to the matcher, which refuses it with its own stated reason.
+    const refusedAtRecord = (a.projection?.["nonCurrentReasons"] ?? []) as { code?: unknown }[];
+    if (a.result === null || a.projection === null) continue;
+    if (refusedAtRecord.some((r) => r.code !== "EVIDENCE_REFUSED")) continue;
+    const excludedSessions = a.excluded.map((x) => x.sessionId);
+    const evidence = demoExecutionEvidence({
+      job: a.job,
+      result: {
+        ...a.result,
+        status: candidateStatus(String(a.result["status"]), excludedSessions),
+      },
+      profile,
+      excludedSessions,
+    } as never);
+    const position = {
+      specRevision: a.job.specRevision,
+      sequences: Object.fromEntries(a.job.participants.map((p) => [p.sessionId, p.sequence])),
+    };
+    const open = failures.filter((f) => !f.cleared);
+    if (open.length > 0) {
+      const match = matchFailureClearances({
+        evidence,
+        job: a.job,
+        profile,
+        ordering: { attemptId: a.attemptId, ordinal: a.ordinal, currentOrdinal: a.ordinal },
+        evidencePosition: position,
+        currentPosition: position,
+        cases: open.map((f) => f.case),
+      });
+      if (match.ok) {
+        for (const record of match.records) {
+          const failure = open.find((f) => f.attemptId === record.findingId);
+          if (failure === undefined) continue;
+          if (record.cleared) {
+            failure.cleared = true;
+            failure.clearedBy = a.attemptId;
+            failure.reasons = [];
+          } else failure.reasons = [...new Set(record.reasons.map((r) => r.code))];
+        }
+      }
+    }
+    const failed = checksOf(a.result).filter((c) => c.result === "failed");
+    if (failed.length > 0) {
+      const failedCheckIds = failed.map((c) => c.checkId);
+      failures.push({
+        attemptId: a.attemptId,
+        ordinal: a.ordinal,
+        failedCheckIds,
+        cleared: false,
+        clearedBy: null,
+        reasons: [],
+        case: {
+          identity: { findingId: a.attemptId, version: 1 },
+          persistedVersion: 1,
+          failure: {
+            candidateDigest: a.job === null ? "" : candidateDigest(a.job),
+            attemptId: a.attemptId,
+            failedCheckIds,
+            uncoveredAcceptanceIds: [
+              ...new Set(failedCheckIds.flatMap((id) => mapped.get(id) ?? [])),
+            ],
+            excludedSessions,
+          },
+          selection: {
+            candidateDigest: candidateDigest(a.job),
+            attemptId: a.attemptId,
+            includedSessionIds: a.included.map((c) => c.sessionId),
+            excludedSessionIds: excludedSessions,
+          },
+        },
+      });
+    }
+  }
+  return failures.map(({ case: _case, ...f }) => f);
+}
+
+export interface RoomVerificationView {
+  readonly verification: RoomVerification;
+  readonly candidate: Candidate | null;
+  readonly findings: Finding[];
+  readonly coverage: string[];
+  readonly participants: DataStatus["participants"];
+  readonly presence: ReadonlyMap<string, { presence: Presence; lastHeartbeatAt: string | null }>;
+  readonly retained: ReadonlyMap<
+    string,
+    { sequence: number; manifestHash: string; candidateId: string }
+  >;
+}
+
+/**
+ * The room's verification read now, in the caller's snapshot (roomStatus). A candidate is
+ * `current` only while it is the room's current attempt AND a fresh selection equals the one it
+ * was prepared from; `stale` when its inputs moved; older attempts are `historical`. complete_*
+ * only for a current candidate that excluded nothing required.
+ */
+export async function roomVerificationView(
+  db: Queryable,
+  room: RoomRow,
+  runnerReady: boolean,
+): Promise<RoomVerificationView> {
+  const fresh = await selectRoom(db, room);
+  const presence = new Map(
+    fresh.facts.map((p) => [
+      p.sessionId,
+      {
+        presence: presenceOf(p.heartbeatAgeMs),
+        lastHeartbeatAt: p.lastHeartbeatAt === null ? null : p.lastHeartbeatAt.toISOString(),
+      },
+    ]),
+  );
+  const retained = new Map(
+    fresh.facts.flatMap((p) =>
+      p.retained === null
+        ? []
+        : [
+            [
+              p.sessionId,
+              {
+                sequence: p.retained.sequence,
+                manifestHash: p.retained.manifestHash,
+                candidateId: p.retained.attemptId,
+              },
+            ] as const,
+          ],
+    ),
+  );
+  const cursor = await db.query<{ current_attempt_id: string | null }>(
+    "SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1",
+    [room.project_id],
+  );
+  const currentId = cursor.rows[0]?.current_attempt_id ?? null;
+  const attempts = await storedAttempts(db, room);
+  const current = attempts.find((a) => a.attemptId === currentId) ?? null;
+  const profile = fresh.pins === null ? null : await pinnedProfile(db, room);
+  const approvedProfile = profile !== null && !("code" in profile) ? profile.profile : null;
+
+  const reasons: BoundaryProblem[] = [...fresh.setup];
+  if (!runnerReady) {
+    reasons.push(
+      setupProblem("no runner is configured on this server (COCURRENT_COLLAB_RUNNER_CONFIG)"),
+    );
+  }
+
+  let candidate: RoomCandidate | null = null;
+  if (current !== null) {
+    const currency =
+      current.selectionDigest !== null && current.selectionDigest === fresh.digest
+        ? "current"
+        : "stale";
+    const projection = current.projection;
+    const authoritative = currency === "current" && projection?.["current"] === true;
+    const covered = authoritative ? strings(projection?.["coveredAcceptanceIds"]) : [];
+    const mappedIds = [
+      ...new Set(approvedProfile?.commands.flatMap((c) => [...c.acceptanceIds]) ?? []),
+    ].toSorted();
+    candidate = {
+      attemptId: current.attemptId,
+      ordinal: current.ordinal,
+      candidateDigest: candidateDigest(current.job),
+      currency,
+      status: (current.status ?? "pending") as RoomCandidate["status"],
+      specRevision: current.job.specRevision,
+      epochId: current.job.epochId,
+      baseCommit: current.job.baseCommit,
+      checkProfileDigest: current.job.checkProfileDigest,
+      runnerImageDigest: current.job.runnerImageDigest,
+      included: current.included.map(({ sessionId, sequence, manifestHash, retained: kept }) => ({
+        sessionId,
+        sequence,
+        manifestHash,
+        retained: kept,
+      })),
+      excluded: current.excluded,
+      coverageLimited: current.excluded.length > 0,
+      checks: checksOf(current.result),
+      coveredAcceptanceIds: covered,
+      observedPassedAcceptanceIds: strings(projection?.["observedPassedAcceptanceIds"]),
+      uncoveredAcceptanceIds: mappedIds.filter((id) => !covered.includes(id)),
+      setupReason:
+        typeof current.result?.["setupReason"] === "string"
+          ? (current.result["setupReason"] as string)
+          : null,
+    };
+  }
+
+  const state: RoomVerification["state"] =
+    fresh.pins === null || !runnerReady
+      ? "setup_required"
+      : candidate === null
+        ? fresh.included.length === 0
+          ? "awaiting_participants"
+          : "pending"
+        : candidate.currency === "stale"
+          ? "stale"
+          : candidate.status === "pending"
+            ? "pending"
+            : candidate.status === "setup_required"
+              ? "setup_required"
+              : candidate.coverageLimited
+                ? "incomplete"
+                : candidate.status === "passed"
+                  ? "complete_passed"
+                  : candidate.status === "failed"
+                    ? "complete_failed"
+                    : "incomplete";
+  if (candidate?.setupReason) reasons.push(setupProblem(candidate.setupReason));
+  for (const x of candidate?.currency === "current" ? candidate.excluded : fresh.excluded) {
+    reasons.push({ code: "EXCLUDED", detail: `${x.sessionId}: ${x.reason}` });
+  }
+
+  const verification: RoomVerification = {
+    state,
+    reasons,
+    required: [...fresh.required],
+    candidate,
+    failures: approvedProfile === null ? [] : replayClearance(attempts, approvedProfile),
+    history: attempts
+      .filter((a) => a.attemptId !== currentId)
+      .toReversed()
+      .slice(0, 10)
+      .map((a) => ({
+        attemptId: a.attemptId,
+        ordinal: a.ordinal,
+        status: a.status ?? "pending",
+        currency: "historical" as const,
+      })),
+  };
+
+  const includedNow = new Map(
+    (candidate?.currency === "current" ? candidate.included : []).map((c) => [c.sessionId, c]),
+  );
+  const excludedNow = new Map(fresh.excluded.map((x) => [x.sessionId, x.reason]));
+  const participants = fresh.facts.map((p) => {
+    const included = includedNow.get(p.sessionId);
+    const latest = p.retained?.sequence ?? p.latest?.sequence ?? null;
+    return {
+      sessionId: p.sessionId,
+      fresh: included !== undefined && included.sequence === latest,
+      included: included !== undefined,
+      reason:
+        included !== undefined
+          ? included.retained
+            ? "included (retained final snapshot)"
+            : "included"
+          : (excludedNow.get(p.sessionId) ?? "not in the current candidate"),
+      snapshotSequence: latest,
+    };
+  });
+
+  const findings: Finding[] =
+    candidate?.currency === "current" && Array.isArray(current?.projection?.["findings"])
+      ? (current.projection["findings"] as Finding[])
+      : [];
+  const wireCandidate: Candidate | null =
+    candidate === null
+      ? null
+      : {
+          id: candidate.attemptId,
+          epochId: candidate.epochId,
+          specRevision: candidate.specRevision,
+          snapshotHashes: candidate.included.map((c) => c.manifestHash),
+          checkProfileDigest: candidate.checkProfileDigest,
+          policyVersion: "0.2.0",
+          status:
+            candidate.status === "pending"
+              ? "queued"
+              : (candidateStatus(candidate.status, candidate.excluded) as Candidate["status"]),
+          coverage: candidate.coveredAcceptanceIds,
+          excludedSessions: candidate.excluded.map((x) => x.sessionId),
+          createdAt: (current?.createdAt ?? new Date()).toISOString(),
+          runnerImageDigest: candidate.runnerImageDigest,
+        };
+  return {
+    verification,
+    candidate: wireCandidate,
+    findings,
+    coverage: candidate?.coveredAcceptanceIds ?? [],
+    participants,
+    presence,
+    retained,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* finish                                                                       */
+/* -------------------------------------------------------------------------- */
+
+/** The device's most recent participant that has not left, in any room of its project. */
+async function latestParticipant(
+  db: Queryable,
+  actor: DeviceActor,
+): Promise<{ participant: ParticipantRow; roomId: string } | null> {
+  const res = await db.query<ParticipantRow>(
+    `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state
+       FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
+      WHERE p.device_id = $1 AND r.pilot_project_id = $2 AND p.state <> 'left'
+      ORDER BY p.joined_at DESC, p.id DESC LIMIT 1`,
+    [actor.deviceId, actor.projectId],
+  );
+  const row = res.rows[0];
+  return row === undefined ? null : { participant: row, roomId: row.room_id };
+}
+
+const notCurrent = (detail: string) =>
+  new CollabRefusal("CONFLICT", "the candidate is not the room's current complete candidate", [
+    detail,
+  ]);
+
+/**
+ * finish (PLAN §7.10): only against the room's CURRENT, complete, passing candidate that includes
+ * the caller's latest admitted snapshot; that exact snapshot becomes the retained contribution.
+ * Ledgered under the room lock; the selection is recomputed inside that lock so no admission can
+ * slip between the check and the pin. Claims are untouched (release and handoff are later scope).
+ */
+export async function finishParticipant(
+  pool: Pool,
+  actor: DeviceActor,
+  input: OperationInput,
+): Promise<OperationOutcome<DataFinish> & { readonly roomId: string }> {
+  const found = await latestParticipant(pool, actor);
+  if (found === null) {
+    throw new CollabRefusal("NOT_FOUND", "no such participant in a room of this project");
+  }
+  return withRoomLock(pool, found.roomId, async (db) => {
+    const { replayed, response } = await runLedgered(
+      db,
+      {
+        actorDeviceId: actor.deviceId,
+        operation: "finish",
+        requestId: input.requestId,
+        roomId: found.roomId,
+      },
+      input,
+      () => performFinish(db, actor, found.roomId, input),
+    );
+    const room = await freshRoom(db, found.roomId);
+    if (!replayed) return { data: response, revision: toSeq(room.revision), roomId: room.id };
+    const now = await latestParticipant(db, actor);
+    return {
+      data: {
+        ...response,
+        replayed: true,
+        current: {
+          binding: now === null ? null : await bindingOf(db, now.participant, room),
+          eventCursor: toSeq(room.last_event_seq),
+        },
+      },
+      revision: toSeq(room.revision),
+      roomId: room.id,
+    };
+  });
+}
+
+async function performFinish(
+  db: PoolClient,
+  actor: DeviceActor,
+  roomId: string,
+  input: OperationInput,
+): Promise<DataFinish> {
+  const room = await freshRoom(db, roomId);
+  const mine = await db.query<ParticipantRow>(
+    `SELECT id, room_id, device_id, member_id, state FROM collab_participants
+      WHERE room_id = $1 AND device_id = $2 AND state = 'active' FOR UPDATE`,
+    [roomId, actor.deviceId],
+  );
+  const participant = mine.rows[0];
+  if (
+    participant === undefined ||
+    (input.projectId !== null && input.projectId !== room.project_id) ||
+    (input.sessionId !== null && input.sessionId !== wireId.participant(participant.id))
+  ) {
+    throw new CollabRefusal("NOT_FOUND", "no such active participant in this room");
+  }
+  const candidateId = String(input.args["candidateId"]);
+  const cursor = await db.query<{ current_attempt_id: string | null }>(
+    "SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1",
+    [room.project_id],
+  );
+  if (cursor.rows[0]?.current_attempt_id !== candidateId) {
+    throw notCurrent(`NOT_CURRENT: ${candidateId} is not the room's current candidate`);
+  }
+  const attempt = await db.query<{
+    status: string | null;
+    selection_digest: string | null;
+    excluded: unknown[] | null;
+  }>(
+    `SELECT r.status, s.selection_digest, s.excluded
+       FROM attempts a
+       LEFT JOIN attempt_results r ON r.attempt_id = a.attempt_id
+       LEFT JOIN collab_candidate_selections s ON s.attempt_id = a.attempt_id
+      WHERE a.attempt_id = $1 AND a.project_id = $2`,
+    [candidateId, room.project_id],
+  );
+  const row = attempt.rows[0];
+  const fresh = await selectRoom(db, room);
+  if (row?.selection_digest !== fresh.digest) {
+    throw notCurrent("NOT_CURRENT: the room's contributions changed since this candidate");
+  }
+  if ((row.excluded ?? []).length > 0) {
+    throw new CollabRefusal("CONFLICT", "the current candidate is incomplete", [
+      `INCOMPLETE: ${fresh.excluded.map((x) => `${x.sessionId} ${x.reason}`).join(", ")}`,
+    ]);
+  }
+  if (row.status !== "passed") {
+    throw new CollabRefusal("CONFLICT", "the current candidate has not passed", [
+      `NOT_PASSED: ${row.status ?? "pending"}`,
+    ]);
+  }
+  const self = fresh.included.find((c) => c.sessionId === wireId.participant(participant.id));
+  const facts = fresh.facts.find((p) => p.participantId === participant.id);
+  if (self === undefined || facts?.latest?.sequence !== self.sequence) {
+    throw notCurrent("NOT_CURRENT: the candidate does not include your latest admitted snapshot");
+  }
+
+  await db.query(
+    `INSERT INTO collab_contributions
+       (participant_id, room_id, project_id, session_id, final_sequence, final_manifest_hash,
+        final_attempt_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      participant.id,
+      roomId,
+      room.project_id,
+      self.sessionId,
+      String(self.sequence),
+      self.manifestHash,
+      candidateId,
+    ],
+  );
+  await db.query(
+    "UPDATE collab_participants SET state = 'finished', ended_at = now() WHERE id = $1",
+    [participant.id],
+  );
+  await db.query("UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1", [roomId]);
+  const after = await freshRoom(db, roomId);
+  const subjectRef = `participant:${self.sessionId}`;
+  for (const [type, summary] of [
+    ["participant.finished", "A participant finished"],
+    ["contribution.retained", "A finished participant's final snapshot is retained in the room"],
+  ] as const) {
+    await appendEvent(db, roomId, {
+      type,
+      audience: { kind: "all" },
+      subjectRef,
+      revision: toSeq(after.revision),
+      summary,
+      payload: { participantId: self.sessionId, sequence: self.sequence, candidateId },
+    });
+  }
+  const finished = await freshRoom(db, roomId);
+  return {
+    binding: await bindingOf(db, { ...participant, state: "finished" }, finished),
+    eventCursor: toSeq(finished.last_event_seq),
+    retained: { sequence: self.sequence, manifestHash: self.manifestHash, candidateId },
+    replayed: false,
+    current: null,
+  };
+}

@@ -1271,12 +1271,13 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
   });
 
   describe("surface bounds", () => {
-    test("only M3 operations are served; there is no approval operation", async () => {
+    test("only M3 operations and M4's finish are served; there is no approval operation", async () => {
       await joinAs("d1", room.R1);
       const approve = await op("d1", "spec.approve", { proposalId: "sp.x", expectedRevision: 0 });
       expect(approve.status).toBe(501);
       expect(approve.body.error?.code).toBe("CAPABILITY_MISSING");
-      for (const later of ["pause", "handoff", "finish", "project.leave", "spec.propose"]) {
+      // finish is served since M4 (verification.ts); pause, handoff and leave are later scope.
+      for (const later of ["pause", "handoff", "project.leave", "spec.propose"]) {
         const res = await app.inject({
           method: "POST",
           url: `/pilot/v1/operations/${later}`,
