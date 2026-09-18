@@ -29,6 +29,9 @@ The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.
 sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
 when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
 refused, never cut. There is no approval tool.
+`send()` bounds the COMPLETE encoded frame (UTF-8 bytes after escaping, envelope included) and refuses
+an oversized reply under the caller's own request id; never write a refusal with `id: null` for a
+request that parsed.
 
 # Last updated
 2026-09-18

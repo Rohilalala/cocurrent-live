@@ -46,17 +46,32 @@ function log(message: string): void {
   process.stderr.write(`[cocurrent-pilot] ${message}\n`);
 }
 
-function send(message: unknown): void {
+/**
+ * Write one JSON-RPC frame. The bound is on the COMPLETE encoded frame (UTF-8 bytes after JSON
+ * escaping, envelope included), and an oversized reply is refused under the SAME request id, so the
+ * caller's outstanding request always gets its own answer. Nothing is truncated into a success.
+ */
+function send(message: {
+  readonly jsonrpc: "2.0";
+  readonly id: unknown;
+  readonly result?: unknown;
+  readonly error?: unknown;
+}): void {
   let line = `${JSON.stringify(message)}\n`;
-  if (Buffer.byteLength(line, "utf8") > MAX_REPLY_BYTES) {
-    line = `${JSON.stringify({
-      jsonrpc: "2.0",
-      id: null,
-      result: {
-        content: [{ type: "text", text: "COCURRENT REFUSED (OVERSIZED_REPLY)" }],
-        isError: true,
-      },
-    })}\n`;
+  const bytes = Buffer.byteLength(line, "utf8");
+  if (bytes > MAX_REPLY_BYTES) {
+    const text = `COCURRENT REFUSED (OVERSIZED_REPLY): the reply is ${String(bytes)} bytes, over this connector's ${String(MAX_REPLY_BYTES)}-byte limit; nothing was truncated.`;
+    const isToolResult =
+      typeof message.result === "object" && message.result !== null && "content" in message.result;
+    line = `${JSON.stringify(
+      isToolResult
+        ? {
+            jsonrpc: "2.0",
+            id: message.id ?? null,
+            result: { content: [{ type: "text", text }], isError: true },
+          }
+        : { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32603, message: text } },
+    )}\n`;
   }
   process.stdout.write(line);
 }
