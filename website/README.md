@@ -2,7 +2,7 @@
 
 A short editorial product website for Cocurrent, shaped around bold typography, a continuous interactive opening environment, and focused visual interactions. It explains shared context and live verification without presenting a fictional dashboard or public product surface.
 
-The cursor-reactive ambient field spans both the hero and the dark context-fragment playground. A separate alignment installation and cinematic scroll-video chapter lead into the first off-white chapter for pilot agents, followed by the private-preview brand close. The draggable fragments support pointer, touch, and arrow-key movement within their field. The alignment control is a native range input.
+The cursor-reactive ambient field spans both the hero and the dark context-fragment playground. A scroll-driven co-current installation demonstrates two independent particle ribbons moving toward the same direction, followed by the cinematic scroll-video chapter and the first off-white chapter for pilot agents. The draggable fragments support pointer, touch, and arrow-key movement within their field.
 
 ## Run
 
@@ -34,7 +34,9 @@ npm run preview -- --host 127.0.0.1
 git diff --check
 ```
 
-Review the production preview at 1440×900, 820×900, 390×844, and 320×700. Exercise ambient pause/resume across the full opening, cursor displacement, pointer and keyboard fragment movement, Reset positions, the alignment range, section navigation, and Back to top. Confirm there is no horizontal overflow and that fragments return to bounded defaults after a responsive resize.
+Review the production preview at 1440×900, 820×900, 390×844, and 320×700. Exercise ambient pause/resume across the full opening, cursor displacement, pointer and keyboard fragment movement, Reset positions, section navigation, and Back to top. Confirm there is no horizontal overflow and that fragments return to bounded defaults after a responsive resize.
+
+For `CoCurrentFlow`, inspect scroll states at 0%, 25%, 50%, 75%, and 100%, then reverse the scroll. Particles must travel left to right, the two ribbons must become synchronized while retaining a clear channel, and neutral pointer state must be deterministic. Pointer displacement stays secondary and bounded. Reduced motion renders a compact, static pair of synchronized ribbons without pinning.
 
 Check the missing-video fallback first. With a valid local fixture, confirm that the section pins only while the video is available, reaches a near-final safe frame, releases into Agents, follows reverse scrolling, and never initiates playback. Check source changes, invalid metadata, rapid scroll while a seek is pending, document visibility, and responsive resizing.
 

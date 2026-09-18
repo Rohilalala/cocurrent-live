@@ -14,6 +14,15 @@ Bricolage Grotesque is self-hosted at `public/fonts/BricolageGrotesque-Variable.
 
 The structured folded particle field is original geometry. Other adaptations include ref-based pointer handling, local displacement and wave response, proximity brightness, depth parallax, bounded pixel density, frame throttling, explicit pause/reduced-motion controls, and visibility suspension. Video is handled separately by Cocurrent's scroll-driven component. The MIT notice below applies to the reused source.
 
+## Active co-current flow
+
+`src/ui/CoCurrentFlow.jsx` adapts the same Magic UI Particles circle-rendering and pointer-easing primitives cited above. Its deterministic dual-current geometry, scroll-position advection, synchronized wave model, tangent trails, protected channel, finite settling loop, and responsive static mode are original Cocurrent work. The MIT notice below applies to the reused primitives.
+
+The following 21st.dev Bundui pages were inspected as visual references only. Their locked source was not accessed or copied, and no license claim is made for them:
+
+- Fluid Particles Background: https://21st.dev/@bundui/components/fluid-particles-background
+- Floating Paths: https://21st.dev/@bundui/components/floating-paths
+
 ## Historical components (unused by the current page)
 
 `src/ui/AnimatedBeam.jsx` and `src/ui/AnimatedList.jsx` adapt Magic UI components by Dillion Verma, discovered through their 21st.dev listings:

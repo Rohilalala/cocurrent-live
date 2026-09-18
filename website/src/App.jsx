@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AmbientField } from './ui/AmbientField';
+import { CoCurrentFlow } from './ui/CoCurrentFlow';
 import { ScrollVideo } from './ui/ScrollVideo';
 
 const FRAGMENTS = [
@@ -7,12 +8,6 @@ const FRAGMENTS = [
   { id: 'decision', label: 'DECISION / 042', detail: 'LEAD APPROVED', left: 55, top: 8, scatterX: 50, scatterY: -22, tone: 'orange' },
   { id: 'constraint', label: 'CONSTRAINT', detail: 'AUTH SESSION / V4', left: 67, top: 48, scatterX: 70, scatterY: 38, tone: 'line' },
   { id: 'change', label: 'SAVED CHANGE', detail: 'SOURCE 91CD', left: 24, top: 59, scatterX: -58, scatterY: 46, tone: 'paper' },
-];
-
-const ALIGN_WORDS = [
-  { text: 'ONE', x: -72, y: 78, rotate: -11 },
-  { text: 'SHARED', x: 30, y: -68, rotate: 7 },
-  { text: 'CONTEXT', x: 84, y: 64, rotate: -6 },
 ];
 
 const localAsset = (value) => typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : undefined;
@@ -27,17 +22,6 @@ function useReducedMotion() {
     return () => query.removeEventListener('change', update);
   }, []);
   return reduced;
-}
-
-function useScatterScale() {
-  const getScale = () => window.innerWidth <= 900 ? 0.4 : 1;
-  const [scale, setScale] = useState(getScale);
-  useEffect(() => {
-    const update = () => setScale(getScale());
-    window.addEventListener('resize', update);
-    return () => window.removeEventListener('resize', update);
-  }, []);
-  return scale;
 }
 
 function Brand() {
@@ -155,33 +139,10 @@ function FragmentPlayground({ reducedMotion }) {
   );
 }
 
-function AlignmentInstallation({ value, setValue, scale }) {
-  const scatter = (100 - value) / 100 * scale;
-  return (
-    <div className="alignment-installation">
-      <div className="alignment-stage" aria-label={`Context alignment ${value} percent`}>
-        <div className="alignment-stage__frame" aria-hidden="true"><span>SEPARATE</span><span>SHARED</span></div>
-        <div className="alignment-phrase" aria-hidden="true">
-          {ALIGN_WORDS.map((word) => (
-            <span key={word.text} style={{ transform: `translate3d(${word.x * scatter}px, ${word.y * scatter}px, 0) rotate(${word.rotate * scatter}deg)`, opacity: 0.54 + value * 0.0046 }}>{word.text}</span>
-          ))}
-        </div>
-      </div>
-      <div className="alignment-control">
-        <label htmlFor="alignment">ALIGNMENT <output>{String(value).padStart(3, '0')}</output></label>
-        <input id="alignment" type="range" min="0" max="100" value={value} onChange={(event) => setValue(Number(event.target.value))} />
-        <div><span>SEPARATE</span><span>ONE CONTEXT</span></div>
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
   const reducedMotion = useReducedMotion();
-  const scatterScale = useScatterScale();
   const [paused, setPaused] = useState(false);
   const [documentVisible, setDocumentVisible] = useState(!document.hidden);
-  const [alignment, setAlignment] = useState(28);
   const scrollVideoSrc = localAsset(import.meta.env.VITE_SCROLL_VIDEO_URL) ?? '/cocurrent-hero.mp4';
   const motionPaused = paused || !documentVisible;
 
@@ -223,11 +184,7 @@ export default function App() {
           </section>
         </div>
 
-        <section className="installation" id="playground" aria-labelledby="installation-title">
-          <div className="chapter-index chapter-index--dark"><span>02 / COORDINATION</span><i /><small>MOVE THE CONTROL TO ALIGN</small></div>
-          <div className="installation__intro"><h2 id="installation-title">Separate work.<br />Shared direction.</h2><p>Approved context before work.<br />Live verification while you build.</p></div>
-          <AlignmentInstallation value={alignment} setValue={setAlignment} scale={scatterScale} />
-        </section>
+        <CoCurrentFlow reducedMotion={reducedMotion} />
 
         <ScrollVideo src={scrollVideoSrc} reducedMotion={reducedMotion} />
 
