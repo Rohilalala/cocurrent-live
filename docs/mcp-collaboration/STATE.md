@@ -16,6 +16,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M3 code | `cb5e902` (contracts), `8ef41c9` (server), `f1bc7f6` (bridge) | `git log` (see "M3" below) |
 | M3 corrections | `09e8a55` (contracts), `e297e0a` (server), `8ea0930` (bridge) | `git log` (see "M3 corrections" below) |
 | M4 code | `290ddff` (D3), `c9c5e22` (contracts), `dbf6b51` (analysis), `81cc4bd` (server), `df0f700` (companion), `c9ab59b` (real-process proof) | `git log` (see "M4" below) |
+| M4 correction | `462448e` (contracts), `e87437c` (server + companion), `f24cd1b` (real-process proof) | `git log` (see "M4 correction" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -619,6 +620,78 @@ Setup:
 - The shared evidence contract refuses `passed` with excluded participants. A coverage-limited all-pass run is `incomplete` evidence, while the runner's own result stays stored as reported. The analysis marks such evidence `EVIDENCE_REFUSED`, so `projection.current` is not a usable "was current" gate for clearance: only stale or identity refusals skip a result.
 - Apple Git still refuses (Xcode licence). The companion, the runner and the tests need the bundled Git on PATH.
 
+## M4 correction (2026-09-18) — stale effective intent after a spec advance
+
+Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead approved spec 2, a participant's intent was still resolved against spec 1, yet a manifest labelled with the room's new revision and the unchanged intent revision got through. It was admitted, selected, passed in Docker (`complete_passed`) and finished, while the same status reported `context_stale` and a blocking finding. The correction is scoped to this bypass: no pause, handoff or claim-release work, no HD-A to HD-D or U1-U3 decision, and no change to retained (finished) contributions.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `462448e` | Contract first: `RoomCandidate.excluded.reason` gains `stale_context` (additive); types regenerated |
+| `e87437c` | Admission guard (`STALE_CONTEXT`), selection guard (`stale_context`), `intentSpecRevision` on `snapshots/latest`, and the companion declaring that revision; the new route test and the real M2 1 → 2 fixture helper |
+| `f24cd1b` | The E2E stale-context scenario with real companions and Docker |
+
+**What changed:**
+- **Admission** (`collab/transport.ts`) refuses 409 `STALE_CONTEXT` when `collab_intents.spec_revision` is not the room's revision. This runs after the identity-first sequence decision, so an exact retry of an already admitted snapshot still replays with no writes, and before any row or event is written.
+- **Selection** (`collab/verification.ts`) independently excludes such a participant as `stale_context`, whatever a stored manifest claims. The participant stays in `required` and in `status.participants` with that reason. Retained snapshots of finished participants are not re-checked against an intent.
+- **Companion:** `snapshots/latest` reports `intentSpecRevision`, and a capture declares that revision, not the room's. Reading new pins is therefore not a refresh; only `context` then `change` against the new revision re-resolves. The companion never edits an intent.
+
+**Red at `e4f03bb`** (product source unchanged, tests only; logs in the session scratchpad `m4c/`, not committed):
+- **Route test** (`vitest run --project integration test/collab-stale-context.integration.ts`, `m4c/red-route-3.log`): 3 failed, 1 passed. The precondition passed (binding `context_stale`, spec 2, intent 1; `collab_intents` spec 1, revision 1; room spec 2, advanced by the real `proposeSpec`/`approveSpecProposal`, no SQL). Product reds:
+  - **admission:** the spec 2 / intent 1 upload answered `[200, undefined]` instead of `[409, STALE_CONTEXT]`
+  - **selection:** a labelled legacy row (spec 2 / intent 1) was included
+  - **recovery:** failed only on the new `intentSpecRevision` field; the re-resolving `change` itself was admitted
+- **Harness false starts, not product reds** (`m4c/red-route.log`, `m4c/red-route-2.log`): my `context` call omitted the required `knownBundleHash`, then read `data.context` instead of `data.bundle`.
+- **E2E stale scenario** (`--testNamePattern "stale context"`, `m4c/red-e2e.log`): failed waiting for a refusal. The real companion's save after the advance was accepted. The database shows both participants' sequence 3 admitted at spec 2 with intent 1 resolved against spec 1; the consumer's came from its unchanged-file sweep, because the relabelled pins counted as a change. Candidate ordinal 3 then included both, passed and excluded nothing (`m4c/red-e2e-rows.txt`).
+- **Contract** (`test/collab-contract.test.ts` against the old schema): 1 failed (`stale_context` unknown); green after `462448e`.
+
+**Green:**
+- **Route test:** 4/4 (`m4c/green-route.log`):
+  - **Admission:** `STALE_CONTEXT` for spec 2 / intent 1, and `STALE_SPEC_REVISION` for spec 1 / intent 1, with snapshot and event counts unchanged. The exact retry of the accepted spec-1 sequence 1 answers `replayed: true`.
+  - **Selection:** the legacy row gives required [participant], included ∅, excluded [`stale_context`]; `status.participants` shows the reason.
+  - **Recovery:** `context` (bundle spec 2), then `change` against spec 2, is admitted as intent revision 2. `latest` shows `intentSpecRevision` 2, the binding is `active`, sequence 8 (spec 2 / intent 2) is admitted and selected, and the old retry still only replays.
+- **E2E stale scenario** (final run `m4c/e2e-final.log`, evidence `m4c/evidence-final.json`), in the second fixture project, so approving its revision 2 advances no other scenario's room:
+  1. Spec-1 candidate `att.88cba071…`, exit 0.
+  2. After the real approval, the producer's save is refused `STALE_SPEC_REVISION` 0.6 s later.
+  3. The 30 s sweep, with no further edit, is refused the same way 29.1 s after the save (arrival times recorded in the harness).
+  4. No snapshot is admitted.
+  5. A pin-copying direct upload (spec 2 / intent 1) gets 409 `STALE_CONTEXT`.
+  6. Status is not `complete_passed`, and both participants stay required.
+  7. `cocurrent_finish` on the spec-1 candidate is refused `NOT_CURRENT`.
+  8. Both participants re-resolve through the bridge (`cocurrent_context`, then `cocurrent_change` with expectedSpecRevision 2).
+  9. New snapshots → `att.b02d812e…` at spec 2, exit 0, `complete_passed`.
+  10. Finish retains producer sequence 5.
+  11. The exact retry of producer sequence 1 answers `replayed: true` with no new `snapshot.accepted`, and is not the included sequence.
+
+**Mutation controls** (copy aside, mutate at a unique anchor, run the intended tests from a bash script with explicit arguments, restore, verify with `cmp`; `m4c/mutations-final.log`, run on the final test files; a first identical run preceded the sweep-timing tightening):
+
+| Mutation | Result |
+|---|---|
+| Admission guard removed (`transport.ts`) | Route: only the admission test failed (`[200, undefined]` vs `[409, STALE_CONTEXT]`). Precondition, selection and recovery passed, so the selection guard still held. E2E stale scenario failed at the direct pin-copying upload |
+| Selection guard removed (`verification.ts`) | Route: only the legacy-row selection test failed (the row was included). The admission test passed |
+| Companion declares the room's revision again (`companion.mjs`) | E2E stale scenario failed: the save was refused `STALE_CONTEXT` instead of `STALE_SPEC_REVISION`. The server still refused it; the control shows the companion no longer relabels |
+
+**Gates** (tree = `f24cd1b`; Node 24.20.0, `corepack pnpm` 10.11.0, the bundled Git on PATH):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | |
+| contracts / context / analysis / adapters / server unit | 0 each | 374 / 117 / 167 / 173 / 171 (the contract addition is a new assertion inside an existing test) |
+| `corepack pnpm test:integration` in `apps/server` | 0 | 253 in 15 files (249 + 4 stale context) |
+| `corepack pnpm test:e2e` in `apps/server` (Docker 29.5.2) | 0 | 6/6, 141.6 s: the five M4 scenarios unchanged (A09-A12 + A19, A13, A56, A60, profile/baseline binding) plus stale context |
+| `apps/companion` / `apps/runner` `corepack pnpm test` | 0 / 0 | 44 / 266 |
+| `prettier --check` on every touched TS file | 0 | clean |
+| `corepack pnpm format:check` | 1 | the identical 108-file set (compared file by file with the M4 record) |
+| `git diff --check` (tracked and new files) | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Limitations:**
+- The legacy-row case is proven at selection with a labelled SQL insert; no migration rewrites rows admitted before the fix. The selection guard makes them non-current.
+- A participant who re-resolves keeps its old spec-1 snapshots in history; they are excluded by the intent-revision check until a new capture lands.
+- `define`/`change` answers still report `verificationState: setup_required` (unchanged since M3).
+- Native clients, human approval surfaces, a real pause and a second Docker platform remain outside this correction.
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
@@ -662,8 +735,8 @@ Setup:
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
-## Next step: independent review of M4, then M5
+## Next step: independent re-review of the M4 correction, then M5
 
-Stopped for independent review of `290ddff`, `c9c5e22`, `dbf6b51`, `81cc4bd`, `df0f700`, `c9ab59b` and this evidence commit. M5 has not started.
+Stopped for independent re-review of `462448e`, `e87437c`, `f24cd1b` and this evidence commit (M4 itself: `290ddff` to `e4f03bb`). M5 has not started.
 
-M5 (serialized per-session delivery and live updates) may proceed only for work that does not depend on HD-A to HD-D. Rooms, pins and the join policy remain labelled fixtures until HD-B. Native-client runs stay unauthorized and NOT_RUN.
+M5 (serialized per-session delivery and live updates) may proceed only after that sign-off and only for work that does not depend on HD-A to HD-D. Rooms, pins and the join policy remain labelled fixtures until HD-B. Native-client runs stay unauthorized and NOT_RUN.
