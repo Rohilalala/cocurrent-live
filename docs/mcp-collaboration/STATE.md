@@ -17,6 +17,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M3 corrections | `09e8a55` (contracts), `e297e0a` (server), `8ea0930` (bridge) | `git log` (see "M3 corrections" below) |
 | M4 code | `290ddff` (D3), `c9c5e22` (contracts), `dbf6b51` (analysis), `81cc4bd` (server), `df0f700` (companion), `c9ab59b` (real-process proof) | `git log` (see "M4" below) |
 | M4 correction | `462448e` (contracts), `e87437c` (server + companion), `f24cd1b` (real-process proof) | `git log` (see "M4 correction" below) |
+| M5 code | `daadb0d`, `9ed18a1` (contracts), `1e7659b` (server), `5981fb9` (connector), `621cea6` (resync correction), `317f1b6` (real-process proof), `d7f43c8` (M4 E2E assertion), then the evidence commit | `git log` (see "M5" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -697,7 +698,6 @@ Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead ap
 | Gate | Reason |
 |---|---|
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
-| D4 fix | Belongs to M5; reproduced only. (D3 fixed in M4 at `290ddff`; D5 in M3.) |
 | A20 at operation level | Needs the M6 messages. (A16 passes at operation level since the M3 corrections, `e297e0a`; its module half since M1.) |
 | A01; A02 (a)'s human-surface status code; A02 (b) through `spec.propose` | HD-A, HD-B, HD-D; `spec.*` is not exposed on the M3 route. A02's domain half passes (M2, corrected at `f9c89f8`); over real stdio (M3) `tools/list` has no approval tool and `approved: true` injected into define is INVALID_INPUT. |
 | Approval of updates that reverse a retirement, change a kind under one ID, or re-point a source ID | Stopped as undecided policy (U1-U3 below). |
@@ -705,9 +705,10 @@ Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead ap
 | A03's production join policy | HD-B. (A07's presence passes since M4.) |
 | A56 (b) through a real `pause` operation | M7 (pause, resume and leave paths). The selection's `paused` exclusion is proven with labelled fixture state. |
 | Production room verification | No production entry point constructs `CollabVerification`: no room can be configured before HD-B. `readCollabRunnerConfig` and the operator-config checks are exercised by the M4 proof. |
-| A21-A55 (except A56's M4 half), A58, A59, A62 | Their milestones (M5-M8) have not started. |
+| A29-A48, A53-A55 | Their milestones (M6-M8) have not started. |
+| A28's "message resolved" fact; A51/A52's real messages; A25's native row (A41); A26's native trust behaviour (A44) | M6 message workflows; native Claude/Codex runs are M8 and unauthorized. M5 proves the mechanism with real contests and a labelled `message.posted` fixture event. |
 | Companion proof harness (`apps/companion` `test:proof`) | Not affected by M4 (no change under `proof/`); not rerun. |
-| Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
+| Codex skill/hook trust behaviour in a real Codex; `PreToolUse` delivery on Claude Code 2.1.274 | M8 native runs (unauthorized). M5 ran the generated Codex commands with the documented payloads and read trust only from an isolated home. |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
 | Docker runner verification beyond the fixture | M4 ran real candidates in Docker (linux/arm64, the pinned Node image). A second platform (linux/amd64) and a non-demo profile were not run. |
 
@@ -747,8 +748,86 @@ Prompt `11-M4-SIGNOFF-AND-M5.md` at signed-off `15c95a2`. Only serialized per-na
 | 4. Client | `packages/adapters/src/session-store.ts` (new), `pilot-hooks.ts`, `pilot-cli.ts`, `pilot-mcp-server.ts`, `collab-client.ts` | §7.4 lease.sqlite + state.sqlite per binding and native session; output algorithm with pending-intent recovery, refetch, labelled reset, blocking stdout, best-effort fenced report; hooks SessionStart/UserPromptSubmit/PreToolUse on it; bridge `context` with `sessionKey` through it, without it a labelled point-in-time answer; Claude + Codex project-scoped install output only |
 | 5. Proof | `apps/server/test/collab-delivery.integration.ts`, `packages/adapters/test/support/delivery-child.mjs` | Real server, real PostgreSQL, real child processes on the M0 gate harness and the real hook binary: A21-A28, A49-A52, A58, A59, A62 at the mechanism boundary; D4 red first; mutation controls (no output intent, lease released before stdout, `headSequence` as incremental cursor) |
 
-## Next step: independent re-review of the M4 correction, then M5
 
-Stopped for independent re-review of `462448e`, `e87437c`, `f24cd1b` and this evidence commit (M4 itself: `290ddff` to `e4f03bb`). M5 has not started.
+## M5 (2026-09-18) — serialized per-native-session delivery and live updates
 
-M5 (serialized per-session delivery and live updates) may proceed only after that sign-off and only for work that does not depend on HD-A to HD-D. Rooms, pins and the join policy remain labelled fixtures until HD-B. Native-client runs stay unauthorized and NOT_RUN.
+Prompt `11-M4-SIGNOFF-AND-M5.md`, from the signed-off `15c95a2`. Scope: M5 only. No M6 message/plan workflows, no M7 handoff/pause/release, no HD-A to HD-D or U1-U3 decision, no native model session, no install into this user's clients, nothing pushed. Leads, rooms, joins and the join policy stay labelled fixtures (`apps/server/test/support/m4-fixture.ts`), and `message.posted` exists only as a labelled fixture event. What was built, and every clarification of §7.4, is in PLAN §7.4 "Clarifications as built in M5" and §10 M5 "As built".
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `daadb0d`, `9ed18a1` | Contracts first: `SessionDelivery`, `DeliveryPage`, `SessionOutputReport`, `AckRecord`, `DeliveryFacts` in `Data_status.delivery`, `Input_context.args.sessionKey`, `message.posted`; types regenerated. Contract red against the old schemas: 3 of 9 failed (`m5/contract-red.log`); 378 green after |
+| `1e7659b` | Server: migration 0012, `collab/delivery.ts`, relevance filter in `readEventPage`, `deliveryTaskAndRoom`, room-revision bumps at candidate bind and result recording, `status.delivery` |
+| `5981fb9` | Connector: `session-store.ts`, hooks on it (SessionStart, UserPromptSubmit, new PreToolUse), bridge `context` with `sessionKey`, `install` PreToolUse + `--client codex` |
+| `621cea6` | Correction found while writing A52: a resync jumped to the head and skipped a retained addressed notice; now answered from the retained floor with the full-state page. Adds the `lease-released` checkpoint |
+| `317f1b6` | The real-process proof (`apps/server/test/collab-delivery.integration.ts`, `packages/adapters/test/support/delivery-child.mjs`) |
+| `d7f43c8` | The M4 E2E "no delivery facts" assertion rewritten for the M5 tables |
+| (evidence) | This evidence; PLAN, ACCEPTANCE and directory guides |
+
+**D4, red before the fix.** `apps/server/test/collab-delivery.integration.ts` "D4" was run against the hook binary built before the M5 connector change, with the hooks as they were at `9ed18a1`. A's context read was answered by the server and then held in a loopback relay. B ran and printed V_newer, then A was released. The revisions printed in completion order were `[4, 3]`, not `[4, 4]` (`m5/d4-red.log`). Green on the new connector (`m5/d4-green.log`), and green in every run since.
+
+**The real-process proof.** 18 tests, all passing (`m5/suite-green.log`, verbose; about 25 s). It uses a real server, a disposable PostgreSQL, a loopback relay that logs every request, and a private Git baseline with linked worktrees. Three kinds of process deliver to a session, all through the same state directory and lease:
+- the BUILT hook binary, fed the documented stdin;
+- a gated child running the built `deliverToSession` (M0 gate harness);
+- the real companion and the built bridge.
+
+Observations are gates reached, OS lock probes (`BEGIN IMMEDIATE` with `busy_timeout = 0` on `lease.sqlite`), `state.sqlite` rows and server rows. Sleep-only assertions are not used; the one 5.1 s wait is the PreToolUse poll interval itself.
+
+| Test | Evidence |
+|---|---|
+| D4 | See above |
+| A21 (1) | While A paused before stdout: A held the lease, B had fetched V4 and had neither acquired the lease (`lease-acquired` not reached after 400 ms) nor written anything, and the pending intent was V3. In completion order: A:V3 fence 2, then B:V4 fence 3. State and server end at V4, fence 3 |
+| A21 (2) | A was paused after completion and after the lease was released, before its report. B then emitted V6 at fence n+1. A resumed: one more `session-outputs` request is observed, A wrote nothing further, and the server row stays V6 at B's fence |
+| A58 / A22 (a) | Stored V2. B prefetched V3 and was held before the lease. A committed its V4 intent, wrote V4 and was killed at `stdout-written`; the OS released the lock. B promoted A's intent, saw V3 as older, refetched (at least 1 refetch) and emitted V4 in full, labelled a repeat, at fence A+1. B never wrote V3. State: no pending intent, `uncertain: false`. The server holds exactly one completion for it, B's |
+| A58 variant / A22 (b) | A was killed after its intent, before stdout, so nothing of A reached stdout. B re-emitted V4 in full as a repeat, never a receipt |
+| A58 second crash | A was killed after stdout; B recovered it and was killed after stdout too. `committed.uncertain` stayed `true` with B's intent pending. C then emitted a full repeat and cleared the flag |
+| A50 | A held the lease and was SIGSTOPped. PreToolUse exited 0 after ≥ 2 s with empty stdout and "update deferred". UserPromptSubmit exited 2 after ≥ 7 s with "Cocurrent context delivery is still in progress in another process; resend the prompt". The bridge's `cocurrent_context` with the session key answered `DELIVERY_BUSY` after ≥ 5 s, as one frame under its own id. Session state was unchanged and the lease still held. C waited; after SIGKILL of A, C completed in under 3 s, exit 0 |
+| A23 | Six children were held after prefetching the same V5 and released together. Result: one full output and five receipts, fences first+1 … first+6 with the full one first. The server row carries the highest fence |
+| A59 | Two delivery reads at different `afterSeq`, with P2's and P3's events in between: same `bundleHash` and V, different `afterSeq` and `pageDigest`. The hook wrote a receipt in the same generation, and the cursor moved to the new head |
+| A49 | Labelled SQL regressed `context_revision` while a real admitted change moved the room: V is incomparable. Two `/collab/context` reads were observed for the hook (prefetch and refetch under the lease). Output: RESET, gen 2, reason "the server's context regressed (incomparable) …", cursor at the head. `collab_session_resets` has the row, and `status.delivery` shows `lastReset` gen 2. The next publish was delivered as full in gen 2. A late gen-1 report with a huge vector and fence was answered `accepted: false, recorded: stale` |
+| A24 | **Binding change:** a device delivered pilot-only, then joined a room; its state was discarded and it got full at fence 1, gen 1. **Re-pair:** a new device credential for the same workspace gives a new state directory and full at fence 1. **Role change** through the real admin `PATCH` (at an unchanged contextRevision): memberGeneration +1 and a new bundle. A reply prefetched before the change was refetched and written as a receipt at the new vector, never the stale one |
+| A51 / A28 | S1, S2 and S3 were started; S3 ended. P1's real companion pulled a real `claim.contested` E and reported a receipt ≥ E; the companion was then SIGKILLed and `transport.sqlite` (+ WAL/SHM) deleted. The receipt row stays ≥ E while both session cursors are < E. S1's output carried E; its server read used `afterSeq` = S1's own cursor, and only S1 moved. S2 then got E itself. S1's next output did not repeat E. S3 was untouched. An ack from S2 moved no cursor and no server row. `status.delivery` labels the transport, sessions and acks separately |
+| A62 | 45 real contests (rejected changes) arrived while S1 and S2 were idle. S1's three outputs carried exactly contests 1–20, 21–40 and 41–45, with `hasMore` true, true, false; the cursors were the 20th, then the 40th, then the head; one `bundleHash`. S2's single output carried contests 1–20, cursor at the 20th |
+| A52 | **Rule:** before pruning, a brand-new session's full state carried the first 20 addressed notices (not subsumed in M5) and stopped at the 20th. **Resync:** after pruning above a session's cursor, it got full state plus the one retained notice, cursor at the head. **New session:** S4 got the same, with nothing pruned replayed |
+| A25 | PreToolUse writes nothing when nothing is new and never makes a first delivery. After a contest between P2 and P3 and a LABELLED FIXTURE `message.posted` to P1, the checkpoint's `additionalContext` carried exactly the message: its reference, "(addressed to you)" and the data-not-instructions label. The unrelated events were absent. A new session's full state also carries it |
+| A26 | `install --client codex` into a temp workspace, with an isolated `HOME`. **Untrusted:** the output says the hooks will not load and names the labelled tool fallback. **Trusted:** the output says so. `~/.codex` is byte-identical before and after each run, and the MCP table appears once (idempotent). The generated hook commands were run with the documented Codex payload (`session_id`, `turn_id`, …): SessionStart then UserPromptSubmit, one fence order; PreToolUse wrote nothing. The bridge without a key gave a labelled point-in-time answer and state was unchanged. With the key it was session delivery at the next fence; a second key was refused `SESSION_KEY_MISMATCH`. Exactly one frame per request id |
+| Bytes | A note with multi-byte text (incl. an astral character) arrived intact. stdout is exactly one JSON document, decoded once from raw bytes |
+| Isolation | No device credential, prompt text or tool input appeared in any hook or child output, in session files, or in session-output rows. `*.sqlite` files are 0600 and session directories 0700, all outside every workspace |
+
+A27 (presence is observation only) is M4's A56 real-process scenario, rerun in the E2E gate below. M5 adds that presence and ages are excluded from the stable context, so they never change `bundleHash`.
+
+**Mutation controls** (`m5/mutations.sh`). Each run copies `session-store.ts` aside and mutates it at a unique anchor. It then rebuilds, runs the intended tests, restores the file (verified with `cmp`) and rebuilds; see `m5/mutations.log`.
+
+| Mutation | Result |
+|---|---|
+| No output intent (`void commitIntent;`: state is committed only after stdout) | All 3 A58 tests failed on their own assertions. Main: no pending intent after A's stdout (`expected null to match object { fence: 2 … }`). Variant: B emitted its prefetched V3 (contextRevision 4) although V4 (5) had been intended, since no intent recorded it. Second crash: `uncertain` was not durable |
+| Lease released before stdout (`COMMIT; BEGIN` right after the intent) | A21 (1) failed on the completion-ordered vectors: `[3, 2]` instead of `[2, 3]`, i.e. B wrote V4 and then A wrote V3 |
+| `headSequence` as the incremental cursor | A62 failed: S1's pages were not 20/20/5 |
+
+**Harness errors, counted separately** (`m5/harness-errors.txt`): 1. A62's expected list was sorted as text (`ORDER BY seq` resolved to the `seq::text` alias). The received pages were already correct; the query was fixed to order by `e.seq`.
+
+**Gates** on tree `317f1b6` (Node 24.20.0, `corepack pnpm` 10.11.0, the bundled Git on PATH, Docker 29.5.2; `m5/gates/`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | |
+| contracts / context / analysis / adapters / server unit | 0 each | 378 / 117 / 167 / 173 / 171 |
+| `corepack pnpm test:integration` in `apps/server` | 0 | 271 in 16 files (253 + 18 M5) |
+| `apps/companion` / `apps/runner` `corepack pnpm test` | 0 / 0 | |
+| `corepack pnpm test:e2e` in `apps/server` (Docker) | 1, then 0 | At `317f1b6`: 5/6. The failure was A09-A12 + A19, whose M4 assertion "no delivery facts" checked that the M5 tables did not exist (`to_regclass` null). It was rewritten to require zero session outputs and zero acks after the companions ran; the premise changed, the intent did not. Rerun: 6/6, 142.3 s (`m5/e2e-rerun.log`): the five M4 scenarios plus stale context |
+| `corepack pnpm format:check` | 1 | the identical 108-file set (compared file by file with the M4 correction's record) |
+| `git diff --check HEAD~6` | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Limitations and NOT_RUN:**
+- Connector output is at-least-once and non-regressing. It is not exactly-once delivery and never proof that a client injected the text or a model read it. No native Claude Code or Codex session was run (M8; unauthorized). The Codex trust result is read from `config.toml`, never observed in Codex.
+- Messages, plan steps and message resolution are M6. `message.posted` is a labelled fixture event. A28's fourth fact (a resolved message) is NOT_RUN, and so are A51/A52's real messages; real contests stand in as the addressed events.
+- Open messages and contests are not in the M5 stable state. A new session's full state therefore carries the retained addressed notices as a page instead of subsuming them; M6 moves them into the state.
+- `collab_session_outputs` keeps the latest accepted report per session, not a history. `collab_session_resets` is the reset history.
+- The bridge's session key comes from the hook header the model sees; Claude Code does not give its session id to MCP servers on the versions checked. One bridge process serves one native session.
+- Production still configures no room (HD-B): delivery serves pilot-only sessions everywhere, and room state only for fixture rooms.
+
+## Next step: independent review of M5, then M6
+
+Stopped for independent review of `daadb0d` through this evidence commit. M6 has not started. It may proceed only after sign-off and only for work that does not depend on HD-A to HD-D. Native-client runs stay unauthorized and NOT_RUN.

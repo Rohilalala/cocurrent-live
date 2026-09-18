@@ -1,5 +1,5 @@
 # Purpose
-Durable primitives for shared work sessions ("rooms"): the room lock, the ordered event log with its page algorithm, the request ledger, (M2) the approved-specification and check-profile stores with the designated-lead approval transaction (`spec.ts`), (M3) participants, intents and claims (`participants.ts`, `intents.ts`, pure `scope.ts`) served at `POST /pilot/v1/operations/:op` (`operations.ts`), and (M4) the companion transport routes (`transport.ts`) and room verification plus `finish` (`verification.ts`). No approval operation is served; the approval surface waits on HD-D.
+Durable primitives for shared work sessions ("rooms"): the room lock, the ordered event log with its page algorithm, the request ledger, (M2) the approved-specification and check-profile stores with the designated-lead approval transaction (`spec.ts`), (M3) participants, intents and claims (`participants.ts`, `intents.ts`, pure `scope.ts`) served at `POST /pilot/v1/operations/:op` (`operations.ts`), and (M4) the companion transport routes (`transport.ts`) and room verification plus `finish` (`verification.ts`), and (M5) per-native-session delivery (`delivery.ts`: the delivery read, fenced session-output reports with resets, acknowledgements). No approval operation is served; the approval surface waits on HD-D.
 
 # Run / test
 From the repository root, with a disposable database:
@@ -7,6 +7,8 @@ From the repository root, with a disposable database:
 M3: `… --project integration test/collab-operations.integration.ts test/collab-mcp.integration.ts` (the stdio test spawns `packages/adapters/dist/pilot-mcp-server.js`: run `corepack pnpm build` first; a missing build fails, it never skips).
 Offline (no database): `corepack pnpm --filter @cocurrent/server exec vitest run --project unit test/collab-authority.test.ts test/collab-scope.test.ts`
 M4 routes: `… --project integration test/collab-transport.integration.ts`. M4 real processes (Docker running, `corepack pnpm build` first, a working `git` on PATH): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server test:e2e` (test/collab-m4.e2e.ts; about 3 minutes, one scenario waits out the real 90 s absence window).
+
+M5 real processes (`corepack pnpm build` first, a working `git` on PATH; about 30 s; spawns hook binaries, gated delivery children, a companion and a bridge): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project integration test/collab-delivery.integration.ts`.
 
 # Debug
 Design and invariants: docs/mcp-collaboration/PLAN.md §7.1 (lock order), §7.2 (ledger), §7.3 (admission), §7.5 (events and pages), §7.11 (approval authority), §8.2 (operations). Scenarios A61, A02, A03-A08, A14-A16 and A57 in ACCEPTANCE.md. A failed operation logs only the error name and SQLSTATE (`"sqlstate":"22003"`), never a payload.
@@ -42,6 +44,10 @@ Design and invariants: docs/mcp-collaboration/PLAN.md §7.1 (lock order), §7.2 
 - Production (`pilot-serve-cli.ts`) wires no room verification: no room can be configured before HD-B, and `test/collab-authority.test.ts` forbids a `collab:` block in production entry points.
 - A replayed answer is history. `project.join`, `define` and `change` return the stored answer with `replayed: true` and a `current` block read in the same transaction; never return a stored binding, intent revision or cursor as if it were current (M3 correction, `collab-join-replay.integration.ts`).
 - An intent summary is at most 2,000 characters, counted in code points like PostgreSQL `length()` and the schema's `maxLength` (not JS `.length`). It is checked before admission, so an over-long request is INVALID_INPUT and is never recorded, even as a rejection; the 0010 check stays as the backstop.
+
+- M5 `readDelivery` is ONE `inSnapshot`: the STABLE context (pilot bundle, approved task bundle, room state) and the event page. Anything placed in the stable room state may change only through a write that advances the vector (member generation, context revision, spec revision, room revision); binding a candidate (`bind`) and recording its result (`recording`) bump the room revision for exactly this reason. Presence, ages and other members' task roles stay out. `bundleHash` never covers the page, so a different `afterSeq` is never a different context.
+- Full-state reads (`state=full`) and every resync page only what the stable state does not subsume: events addressed to the reader and `FULL_STATE_ALL_TYPES` (`message.posted`). When M6 puts open messages or contests into the stable state, remove them there, not in the connector. A resync is answered in the same snapshot from the retained floor, never with an empty jump to the head.
+- `recordSessionOutput` keys outputs by (device, session key) and accepts a report only when newer by (gen, V, fence); a higher gen is a reset and gets a `collab_session_resets` row. Acknowledgements (`collab_acks`) never touch an output row or cursor; the transport receipt is never read for delivery.
 
 # Last updated
 2026-09-18

@@ -36,6 +36,26 @@ M4: `finish` joins the served tools (`cocurrent_finish`). `cocurrent-pilot compa
 companion in `apps/companion/src/companion.mjs`, imported by a path relative to `dist/`, so it works
 from this repository layout only; it keeps state in `<pilot home>/state/<binding digest>/` and writes
 only JSON lines to stderr (never stdout, never the credential).
+M5: `session-store.ts` is the ONLY path that writes Cocurrent context to a native session: the
+SessionStart, UserPromptSubmit and PreToolUse hooks and the bridge's `cocurrent_context` given a
+`sessionKey` (PLAN §7.4). Its private files are `<pilot home>/state/<binding digest>/sessions/
+<session key digest>/{lease,state}.sqlite` (0700/0600, never in a worktree). Never write session
+output outside `deliverToSession`'s `write` callback, never end the lease before every stdout byte is
+written, never use a prefetched reply before a pending intent is promoted to the uncertain
+high-water mark, and never advance a cursor to `headSequence` (only to the page's `nextCursor`).
+Elapsed time never permits a takeover: a busy lease is the event's fallback (PreToolUse "update
+deferred" exit 0, SessionStart exit 0, UserPromptSubmit exit 2, bridge DELIVERY_BUSY).
+The bridge writes every frame with the synchronous `writeAll(1, …)`: a session frame is written
+inside its lease, so no earlier frame may still sit in an asynchronous stdout buffer. One bridge
+process serves one native session and refuses a second `sessionKey`. Without a key, `context` is a
+labelled point-in-time answer that takes no lease.
+`install` hook timeouts (SessionStart 15 s, UserPromptSubmit 20 s, PreToolUse 10 s) cover the
+prefetch, the lease wait and a refetch, so a client never kills a hook inside its own bounds.
+`install --client codex` writes only `<workspace>/.codex/hooks.json` and the
+`[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`, and only READS
+`$CODEX_HOME/config.toml` (default `~/.codex`) to report trust.
+Delivery facts stay separate: the companion's transport receipt, this store's session output, and an
+agent's acknowledgement never stand in for one another.
 
 # Last updated
 2026-09-18
