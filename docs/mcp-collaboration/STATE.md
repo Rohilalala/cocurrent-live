@@ -11,6 +11,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | Base | `a31d8bbc865fdb57d34341c8b99eb11c62fa08b2` (= fetched `origin/main`, no fetch since) | `git rev-parse` |
 | Plan revisions | R0 `5cb4544`, R1 `fd68213`, R2 `dc0d4db` | `git log` |
 | M0-M1 code | `9457051`, `4f25243`, `38cd22d`; ledger correction `13480d2` | `git log` (see "M0-M1 run" and "M1 ledger correction" below) |
+| M2 code | `6fc0e0e` (domain logic only; no route, surface or lead writer) | `git log` (see "M2" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -203,6 +204,77 @@ Two harness mistakes were found and corrected before the red run was accepted: c
 
 Context, analysis, web, companion and runner were not re-run: no file they build or test changed in this correction.
 
+## M2 (2026-09-18) — approved spec and check-profile stores, approval transaction
+
+Authorized as M2 domain logic only. Not a product-spec approval and not a decision on HD-A to HD-D: the designated lead is a **labelled SQL fixture in tests**, no production code writes `collab_project_leads`, and no route or surface reaches the approval functions.
+
+**Built (`6fc0e0e`).**
+- `apps/server/migrations/0009_collab_spec.sql` (append-only): `collab_project_leads` (read path; the per-project approval lock row), `collab_spec_proposals` (immutable content, `pending/approved/rejected`), `collab_spec_revisions` (append-only, `proposal_id` unique, composite FK to the proposal in the same project), `collab_check_profiles`, and `collab_rooms.spec_revision` with a composite FK to `(pilot_project_id, revision)` so a room cannot reference another project's revision. Triggers refuse UPDATE/DELETE of revisions and any content change or delete of proposals and profiles.
+- `apps/server/src/collab/spec.ts`: `proposeSpec`, `reviewSpecProposal`, `approveSpecProposal`, `readApprovedSpec`, `proposeCheckProfile`, `approveCheckProfile`. Reuses `validateRequirementsGraph`, `graphContentHash`, `canonicalHash`, `checkProfileDigest` (`@cocurrent/contracts`) and `validateProposal` (`@cocurrent/context`, now a server dependency). `proposalDigest = canonicalHash({baseRevision, graphHash, sourceManifestHash})`, because `graphContentHash` excludes `baseRevision`.
+- `validateCheckProfile` in `packages/contracts/src/validate.ts` (strict Ajv against `specs/check-profile.schema.json`).
+- Authority: a `SpecPrincipal` produced by the server's own authentication (`user` or `device`) plus the stored lead row and the lead's current membership. Inputs must have exactly the operation's fields; `approved`, `role`, `leadUserId` are `INVALID_INPUT`. A device principal never approves.
+- Approval: one transaction on one client. Lock order: lead row `FOR UPDATE` → lead membership `FOR SHARE` → proposal row `FOR UPDATE` → the project's open rooms `FOR UPDATE` in ascending id; each room gets `spec_revision = N+1`, `revision + 1`, then `spec.approved` and `context.stale` through `appendEvent` on the same client. `withRoomLock` is not used (it commits on its own). Exact retry by the lead → `replayed: true`, nothing written; any other retry → `PROPOSAL_NOT_PENDING`.
+
+**Red before the fix.** Tests were written first. `vitest run --project integration test/collab-spec.integration.ts` before `spec.ts` existed: `Error: Cannot find module '../src/collab/spec.js'`, no test could pass (session scratchpad log `m2/red-absent.log`, not committed). `packages/contracts/test/check-profile.test.ts` before `validateCheckProfile`: `validateCheckProfile is not a function` (console only). Behavioural red is the mutation table below.
+
+**Green.** `COCURRENT_TEST_DATABASE_URL=<disposable> corepack pnpm exec vitest run --project integration test/collab-spec.integration.ts` (from `apps/server`): `Tests 19 passed (19)`; three further consecutive runs 19/19 each.
+
+| Test (`collab-spec.integration.ts`) | Covers |
+|---|---|
+| member proposal stored pending with recomputed digests; cross-project graph `INVALID_INPUT`, non-member `NOT_FOUND`, extra field `INVALID_INPUT` | proposal validation |
+| review readable by lead and submitter only; `stale` after another approval | review reads |
+| non-lead PM, non-lead Product Admin, the lead's own device → `FORBIDDEN`, nothing written | A02 (a), (d), (e) |
+| `approved`/`role`/`leadUserId` in approval input → `INVALID_INPUT` | A02 (b), domain |
+| project with no lead → `NO_DESIGNATED_LEAD`; lead no longer a member → `FORBIDDEN` | missing designated lead |
+| wrong expected revision → `REVISION_CONFLICT`; wrong digest → `DIGEST_MISMATCH`; competing proposal after an approval → `REVISION_CONFLICT` | A02 (c), (f); stale revision |
+| update proposal (base 1) → `NOT_APPROVABLE` with `UNIMPLEMENTED_UPDATE_VALIDATION` | limitation, pinned |
+| cross-project proposal and profile → `NOT_FOUND`; other project's room untouched; DB refuses a room pinned to another project's revision (`23503`) | cross-project references |
+| exact retry replays; different retry `PROPOSAL_NOT_PENDING`; six concurrent approvals of one proposal → one approval, one `spec.approved` | single use |
+| six concurrent competing proposals → one fulfilled, five `REVISION_CONFLICT` | concurrent approvals |
+| held room lock: approval A observed waiting in `pg_stat_activity` on `FROM collab_rooms`, approval B observed waiting on `collab_project_leads`; after release A wins, B `REVISION_CONFLICT` | shared project lock |
+| every open room advances (`spec_revision 1`, `revision 1`, events `spec.approved`, `context.stale`); closed room untouched; `pilot_projects.context_revision` unchanged, no `pilot_knowledge_revisions` row | atomic advance; separation from pilot knowledge |
+| second room (lock order) set to `revision = 9223372036854775807` so its update overflows after the first room was advanced and given events → no revision, proposal pending, every room and event rolled back | failure injection |
+| UPDATE/DELETE of revisions and UPDATE of proposal content rejected; content changed with triggers disabled → `INTEGRITY_FAILURE` on read and on approval | immutability, recomputed digests |
+| profile: invalid `INVALID_INPUT`; PM and device `FORBIDDEN`; wrong digest `DIGEST_MISMATCH`; lead approves, retry replays; content change rejected | check profiles |
+
+`test/collab-authority.test.ts` (offline): no file under `apps/server/src` inserts, updates or deletes `collab_project_leads`, and nothing outside `src/collab` imports `collab/spec`. Proven live: a planted `src/zz-plant.ts` with both made it fail 2/2; removed afterwards.
+
+**Mutation controls** (each applied to a copy-restored `spec.ts`, verified with `cmp` after restore; logs in the session scratchpad `m2/`, not committed).
+
+| Mutation | Result |
+|---|---|
+| lead identity check removed from `authorizeLead` | 2 failed: the PM's approval resolved as revision 1; the PM approved a profile |
+| device refusal removed from `approveSpecProposal` | 1 failed: the lead's device approved |
+| `COMMIT; BEGIN` inserted after the revision insert, before the room loop | 2 failed: failure injection (`expected 1 to be +0` revisions), held-lock test (B never waited on the lead row) |
+| `FOR UPDATE` removed from the lead-row read | 2 failed: competing approvals leaked raw `duplicate key value violates unique constraint` instead of `REVISION_CONFLICT`; held-lock test |
+
+Harness correction before the atomicity result was accepted: the first run also failed two unrelated tests with `deadlock detected` in `beforeEach`, because the held-lock test released its holder client with the transaction still open when an assertion failed. The test now rolls back the holder and awaits pending approvals in `finally`; the rerun gave the table above, and the unmutated file stayed 19/19.
+
+**Gates** (from the repository root; the working tree matched `6fc0e0e` for every built or tested file; Node 24.20.0, `corepack pnpm` 10.11.0).
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint proven live: a planted unused variable → exit 1 |
+| contracts / server unit / adapters / context (`corepack pnpm test` in each) | 0 each | 366 (+2) / 150 (+2) / 169 / 106 |
+| `corepack pnpm test:integration` in `apps/server` (disposable DB) | 0 | 196 in 10 files (177 + 19) |
+| `prettier --check` on every touched TS/JSON file | 0 | clean |
+| `corepack pnpm format:check` | 1 | the same 108 pre-existing files; none touched here |
+| `git diff --check` and `git diff --cached --check`; trailing-whitespace scan of new files | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+| `node` import of `apps/server/dist/collab/spec.js` | 0 | loads with `@cocurrent/context` outside vitest |
+
+Analysis, web, companion and runner were not re-run: nothing they build or test changed. The Docker image was not rebuilt; its `pnpm --filter "@cocurrent/server..."` build already includes the new `@cocurrent/context` dependency, and no runtime entry point imports `spec.ts`.
+
+**Limitations and deviations (deliberate).**
+- Only revision 0 → 1 is approvable: `validateProposal` refuses update validation (`UNIMPLEMENTED_UPDATE_VALIDATION`, CTX-02) and approval honours it.
+- No route, MCP tool or surface (HD-D). Five domain refusal codes are not yet protocol error codes: `NO_DESIGNATED_LEAD`, `DIGEST_MISMATCH`, `PROPOSAL_NOT_PENDING`, `NOT_APPROVABLE`, `INTEGRITY_FAILURE`. Mapping them is part of the route.
+- `spec.propose` has no request-id ledger: a retry stores a second pending proposal (harmless; approval binds one id). The ledger needs the M3 operation route.
+- No reject path, although the schema allows `rejected`.
+- Review reads are limited to the lead and the submitter, a conservative default; other members get `NOT_FOUND`. Widening that belongs with the review surface (HD-D).
+- `readApprovedSpec` does not authorize; its caller must.
+- Rooms gained only `spec_revision`. `epoch_id`, `base_commit`, `profile_id`, `room.configured` and the "baseline commit resolves in the operator baseline repository" test wait on HD-B. Refusing snapshots on an old spec revision is M4.
+- Differs from the previous "Next step" text: test file `collab-spec.integration.ts` (not `collab-approval…`); one transaction instead of `withRoomLock` per room (per the M2 brief); §6 columns `appointed_by`, `approval_surface`, `request_id`, `image_identity`, `retired`/`superseded` omitted (PLAN M2 "As built").
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
@@ -210,7 +282,8 @@ Context, analysis, web, companion and runner were not re-run: no file they build
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
 | D3, D4, D5 fixes | Belong to M4, M5 and M3 respectively; reproduced only. |
 | A16, A20 at operation level | Need the M3 operations route and the M6 messages (A16's module half, including the cross-room correction, passes). |
-| Every scenario from A01-A15, A19, A21-A60, A62 | Their milestones (M2-M8) have not started. |
+| A01; A02's surface rows (a)'s status code, (b) through the bridge, `tools/list` | HD-A, HD-B, HD-D; M3 bridge. A02's domain half passes (M2). |
+| Every scenario from A03-A15, A19, A21-A60, A62 | Their milestones (M3-M8) have not started. |
 | Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
 | Docker runner verification | Docker now runs, but no candidate was executed; that is M4. |
@@ -231,11 +304,8 @@ Context, analysis, web, companion and runner were not re-run: no file they build
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
-## Next step: M2 (approved spec and check profile store)
+## Next step: independent review of M2, then M3
 
-Stopped for independent review of the ledger correction (`13480d2`). After that review, M2 may proceed only for work that does not depend on HD-A, HD-B or HD-D.
+Stopped for independent review of `6fc0e0e` and this evidence commit. M3 has not started.
 
-1. Write the failing integration test first: `apps/server/test/collab-approval.integration.ts`, seeding a **labelled fixture** row for the designated lead, and asserting that the approval transaction refuses a PM who is not the lead, a Product Admin who is not the lead, a device credential, a stale expected revision and a mismatched proposal digest; that approval is single-use; and that approving revision N+1 advances every open room of that project and appends `spec.approved` and `context.stale` events through `appendEvent`.
-2. Then add migration `0009` (`collab_project_leads` read path, `collab_spec_proposals`, `collab_spec_revisions`, `collab_check_profiles`, and the `collab_rooms` columns `epoch_id`, `base_commit`, `spec_revision`, `profile_id`), and `apps/server/src/collab/spec.ts` reusing `packages/context` `validateProposal` and `@cocurrent/contracts` `graphContentHash` / `checkProfileDigest`, with the approval run under `withRoomLock` for each affected room in ascending id.
-3. Do **not** add a lead-appointment path (HD-A), an approval route or dashboard surface (HD-D), or room creation/close/join routes (HD-B).
-4. Gate: the new test red then green, a mutation of the lead check going red, the full gate table above unchanged otherwise; update this file and commit.
+After review, M3 may proceed only for work that does not depend on HD-A to HD-D (PLAN §10 M3): participants, intents, claims and the MCP start path against fixture rooms, the operation route with the request ledger, and the protocol mapping of M2's refusal codes if an approval operation is exposed there. No lead-appointment path, approval surface, room create/close/join policy or forced release.

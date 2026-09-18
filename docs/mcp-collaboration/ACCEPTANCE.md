@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`) and the module-level halves of A16 (with the cross-room correction) and A20** (see STATE.md). R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, and the M2 domain half of A02 at `6fc0e0e`** (see STATE.md). A01 and A02's surface rows stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
 
 ## Shared setup
 
@@ -27,12 +27,14 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** spec revision 1 exists with the approved `graphHash` and `approved_by_user = L`; the profile digest recomputes from stored content; `R` pins epoch, baseline, spec revision 1 and the profile; events `spec.approved`, `room.configured` exist in `R`'s log.
 - **Evidence:** SQL rows (ids, digests, revisions, approving user, approval surface), event page, request/response status codes.
 - **NOT_RUN when:** the real human act: HD-A (lead appointment), HD-D (approval surface) or HD-B (room creation) undecided. The domain half (fixture lead, fixture room) runs in M2/M4. Also NOT_RUN if the baseline commit is absent from the operator baseline repository.
+- **M2 (`6fc0e0e`):** revision 1 with the approved `graphHash` and `approved_by_user`, and the profile digest recomputed from stored content, are exercised with a fixture lead. The room pin (epoch, baseline, profile) and `room.configured` are not built (HD-B), so A01 stays NOT_RUN.
 
 ### A02 — Approval cannot come from anyone but the designated lead
 - **Inputs:** the approval with (a) a device credential; (b) `approved: true` injected into `spec.propose`/`define` bodies; (c) a stale expected revision; (d) PM `M` who is not the lead; (e) the Product Admin who is not the lead; (f) a mismatched proposal digest.
 - **Expected:** (a) refused as not a human surface (`UNAUTHENTICATED` on a browser surface, or the HD-D equivalent); (b) `INVALID_INPUT` unknown property; (c) `REVISION_CONFLICT`; (d) and (e) `FORBIDDEN`; (f) `REVISION_CONFLICT`/digest mismatch. No revision advance in any case; `tools/list` of the bridge contains no approve tool.
 - **Evidence:** error codes; revision unchanged in SQL; `tools/list` output.
 - **NOT_RUN when:** surface-specific rows before HD-D; the domain checks (c)-(f) run in M2 against the approval transaction.
+- **M2 domain half (`6fc0e0e`, fixture lead):** (c) `REVISION_CONFLICT`, (d) and (e) `FORBIDDEN`, (f) `DIGEST_MISMATCH`, each with no revision written; (a) a device principal is refused `FORBIDDEN` by the transaction itself; (b) `approved`/`role`/`leadUserId` in approval or proposal input are `INVALID_INPUT`. Still NOT_RUN: (a)'s surface status code and (b) through the MCP bridge (HD-D, M3), and `tools/list` (M3).
 
 ### A03 — P1 joins over real stdio MCP; reconnect keeps identity
 - **Inputs:** spawn the built bridge; `initialize`, `tools/list`, `cocurrent_project_join {projectId: R}`; kill the bridge; respawn; join again; start a second native session in the same worktree.
