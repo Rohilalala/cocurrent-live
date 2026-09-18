@@ -293,6 +293,46 @@ async function verifyBlobs(
 }
 
 /**
+ * Snapshot sequence decision, identity FIRST (D3; docs/SNAPSHOTS.md idempotent ack).
+ *
+ * An admitted (session, sequence) with the same manifest is a retry of its stored outcome, and
+ * with a different manifest a conflict. Only an unseen position is ordered: below the latest
+ * admitted it is stale, and anything above it is admitted, gaps included (N then N+2). One
+ * statement, so the two facts come from one snapshot.
+ */
+export async function decideSequence(
+  db: { query: Pool["query"] },
+  projectId: string,
+  sessionId: string,
+  sequence: number,
+  hash: string,
+): Promise<"new" | "replay" | BoundaryProblem> {
+  const res = await db.query<{ same: string | null; latest: string | null }>(
+    `SELECT (SELECT manifest_hash FROM session_snapshots
+              WHERE project_id = $1 AND session_id = $2 AND sequence = $3) AS same,
+            (SELECT MAX(sequence)::text FROM session_snapshots
+              WHERE project_id = $1 AND session_id = $2) AS latest`,
+    [projectId, sessionId, String(sequence)],
+  );
+  const { same = null, latest = null } = res.rows[0] ?? {};
+  if (same !== null) {
+    return same === hash
+      ? "replay"
+      : problem(
+          "SEQUENCE_CONFLICT",
+          `sequence ${String(sequence)} was already admitted with a different manifest`,
+        );
+  }
+  if (latest !== null && sequence < Number(latest)) {
+    return problem(
+      "SEQUENCE_STALE",
+      `sequence ${String(sequence)} is below the admitted ${latest} and was never admitted`,
+    );
+  }
+  return "new";
+}
+
+/**
  * Composes the pieces into a runnable demo.
  *
  * Everything that touches identity goes through the shared helpers:
@@ -343,12 +383,18 @@ export class DemoRuntime {
    * Admit one full captured snapshot.
    *
    * Validates the manifest against the shared schema, re-derives its hash,
-   * and checks project/epoch/baseline/spec/session identity plus monotonic
-   * sequence. A capture that fails any of these is refused, not stored.
+   * and checks project/epoch/baseline/spec/session identity plus the sequence
+   * decision (`decideSequence`). A capture that fails any of these is refused,
+   * not stored; an exact retry of an admitted one replays its outcome.
    */
-  async ingestSnapshot(
-    input: DemoSnapshotInput,
-  ): Promise<DemoResult<{ readonly sequence: number; readonly manifestHash: string }>> {
+  async ingestSnapshot(input: DemoSnapshotInput): Promise<
+    DemoResult<{
+      readonly sequence: number;
+      readonly manifestHash: string;
+      /** True when this exact (session, sequence, manifest) was already admitted (D3). */
+      readonly replayed: boolean;
+    }>
+  > {
     const { manifest, blobsDir } = input;
     const problems: BoundaryProblem[] = [];
 
@@ -400,6 +446,25 @@ export class DemoRuntime {
     if (!SESSION_ID.test(m.sessionId)) {
       problems.push(problem("BAD_SESSION_ID", "sessionId must match the identifier pattern"));
     }
+    if (!Number.isSafeInteger(m.sequence) || m.sequence <= 0) {
+      problems.push(problem("BAD_SEQUENCE", "sequence must be a positive safe integer"));
+    }
+    // D3: identity BEFORE ordering and before the pins. An admitted (session, sequence) with
+    // this manifest is a retry of a stored outcome, whatever has moved since.
+    if (problems.length === 0) {
+      const decided = await decideSequence(
+        this.options.pool,
+        this.options.projectId,
+        m.sessionId,
+        m.sequence,
+        derived,
+      );
+      if (decided === "replay") {
+        return { ok: true, sequence: m.sequence, manifestHash: derived, replayed: true };
+      }
+      if (decided !== "new") return { ok: false, problems: [decided] };
+    }
+
     if (m.epochId !== this.options.epochId) {
       problems.push(
         problem("EPOCH_MISMATCH", `snapshot epoch ${m.epochId} is not ${this.options.epochId}`),
@@ -441,25 +506,6 @@ export class DemoRuntime {
     const blobProblems = await verifyBlobs(manifest as never, blobsDir);
     if (blobProblems.length > 0) return { ok: false, problems: blobProblems };
 
-    const latest = await this.latestSequence(m.sessionId);
-    if (!Number.isSafeInteger(m.sequence) || m.sequence <= 0) {
-      return {
-        ok: false,
-        problems: [problem("BAD_SEQUENCE", "sequence must be a positive safe integer")],
-      };
-    }
-    if (m.sequence <= latest) {
-      return {
-        ok: false,
-        problems: [
-          problem(
-            "SEQUENCE_NOT_MONOTONIC",
-            `sequence ${String(m.sequence)} is not ahead of the admitted ${String(latest)}`,
-          ),
-        ],
-      };
-    }
-
     try {
       await this.options.pool.query(
         `INSERT INTO session_snapshots
@@ -481,10 +527,23 @@ export class DemoRuntime {
       );
     } catch (err) {
       if (typeof err === "object" && err !== null && (err as { code?: string }).code === "23505") {
+        // A concurrent admission of the same position won: answer as its retry would.
+        const raced = await decideSequence(
+          this.options.pool,
+          this.options.projectId,
+          m.sessionId,
+          m.sequence,
+          derived,
+        );
+        if (raced === "replay") {
+          return { ok: true, sequence: m.sequence, manifestHash: derived, replayed: true };
+        }
         return {
           ok: false,
           problems: [
-            problem("SNAPSHOT_ALREADY_ADMITTED", "this session already admitted this manifest"),
+            raced === "new"
+              ? problem("SNAPSHOT_ALREADY_ADMITTED", "this session already admitted this manifest")
+              : raced,
           ],
         };
       }
@@ -497,16 +556,7 @@ export class DemoRuntime {
       sequence: m.sequence,
       manifestHash: derived,
     });
-    return { ok: true, sequence: m.sequence, manifestHash: derived };
-  }
-
-  private async latestSequence(sessionId: string): Promise<number> {
-    const res = await this.options.pool.query<{ seq: string | null }>(
-      `SELECT MAX(sequence)::text AS seq FROM session_snapshots WHERE project_id = $1 AND session_id = $2`,
-      [this.options.projectId, sessionId],
-    );
-    const raw = res.rows[0]?.seq ?? null;
-    return raw === null ? 0 : Number(raw);
+    return { ok: true, sequence: m.sequence, manifestHash: derived, replayed: false };
   }
 
   /** The latest admitted snapshot for each bound session, or null when incomplete. */

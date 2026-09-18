@@ -172,7 +172,7 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
       });
       expect(backwards.ok).toBe(false);
       if (!backwards.ok) {
-        expect(backwards.problems.map((p) => p.code)).toContain("SEQUENCE_NOT_MONOTONIC");
+        expect(backwards.problems.map((p) => p.code)).toContain("SEQUENCE_STALE");
       }
 
       // Re-capturing IDENTICAL content at a higher sequence is admitted, and
@@ -217,6 +217,54 @@ describe.runIf(DATABASE_URL !== "")("demo runtime end to end", () => {
       await runtime.ingestSnapshot({ manifest: manifestFor("session.api", 1, "v1"), blobsDir });
       expect(await runtime.nextSequence("session.api")).toBe(2);
       expect(await runtime.nextSequence("session.ui")).toBe(1);
+    });
+
+    /**
+     * D3 (PLAN §2.3): the (session, sequence) identity is looked up BEFORE ordering, so a
+     * retry after a lost acknowledgement gets its prior outcome instead of a refusal.
+     */
+    it("D3: exact retry replays, same sequence with another manifest conflicts, gaps are fine, lower unseen is stale", async () => {
+      const runtime = makeRuntime();
+      const emitted: unknown[] = [];
+      runtime.events.on("snapshot", (e) => emitted.push(e));
+      const first = manifestFor("session.api", 1, "v1");
+      const admitted = await runtime.ingestSnapshot({ manifest: first, blobsDir });
+      expect(admitted).toMatchObject({ ok: true, sequence: 1 });
+      if (!admitted.ok) return;
+
+      const retry = await runtime.ingestSnapshot({ manifest: structuredClone(first), blobsDir });
+      expect(retry).toEqual({
+        ok: true,
+        sequence: 1,
+        manifestHash: admitted.manifestHash,
+        replayed: true,
+      });
+
+      const changed = await runtime.ingestSnapshot({
+        manifest: manifestFor("session.api", 1, "v2"),
+        blobsDir,
+      });
+      expect(changed.ok ? [] : changed.problems.map((p) => p.code)).toEqual(["SEQUENCE_CONFLICT"]);
+
+      const gap = await runtime.ingestSnapshot({
+        manifest: manifestFor("session.api", 3, "v3"),
+        blobsDir,
+      });
+      expect(gap).toMatchObject({ ok: true, sequence: 3, replayed: false });
+
+      const lower = await runtime.ingestSnapshot({
+        manifest: manifestFor("session.api", 2, "v2"),
+        blobsDir,
+      });
+      expect(lower.ok ? [] : lower.problems.map((p) => p.code)).toEqual(["SEQUENCE_STALE"]);
+
+      const rows = await pool.query<{ sequence: string }>(
+        "SELECT sequence::text FROM session_snapshots WHERE session_id = $1 ORDER BY sequence",
+        ["session.api"],
+      );
+      expect(rows.rows.map((r) => r.sequence)).toEqual(["1", "3"]);
+      // One admission event per admitted snapshot; the replay emitted nothing.
+      expect(emitted).toHaveLength(2);
     });
   });
 
