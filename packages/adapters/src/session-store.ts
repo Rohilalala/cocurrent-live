@@ -1,0 +1,471 @@
+/**
+ * Serialized per-native-session output (docs/mcp-collaboration/PLAN.md §7.4; ACCEPTANCE A21-A23,
+ * A49, A50, A58, A59). Fixes D4.
+ *
+ * Two private files per (binding, native session), outside any worktree or Git directory:
+ *   lease.sqlite  holds only the OUTPUT LEASE: an open `BEGIN IMMEDIATE` transaction whose SQLite
+ *                 write lock is held for the whole critical section and released by the operating
+ *                 system however the holder exits. Elapsed time never permits a takeover.
+ *   state.sqlite  the committed output C and at most one pending output INTENT P, each
+ *                 (gen, V, bundleHash, fence, cursor, kind, uncertain), plus the binding identity.
+ *
+ * Critical section, under the lease: recover a pending intent (its output may already have
+ * happened, so it is promoted to C with `uncertain`), compare the prefetched delivery and refetch
+ * when it is older, incomparable or at a stale cursor, record the intent durably, write ALL stdout
+ * bytes, record completion. The fenced server report is best effort and comes after the lease.
+ *
+ * The guarantee is at-least-once, non-regressing CONNECTOR output within one recovery generation.
+ * It is not exactly-once delivery and never proof that the client injected the text or that a
+ * model read it.
+ */
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { DeliveryVector, SessionDelivery, SessionOutputReport } from "@cocurrent/contracts";
+
+export type OutputKind = "full" | "receipt" | "reset";
+
+export interface OutputRecord {
+  readonly gen: number;
+  readonly vector: DeliveryVector;
+  readonly bundleHash: string;
+  readonly fence: number;
+  readonly cursor: number;
+  readonly kind: OutputKind;
+  readonly uncertain: boolean;
+  readonly reason: string | null;
+}
+
+/** Gate names of the M0 process harness. Production passes no checkpoint. */
+export type CheckpointName =
+  | "prefetched"
+  | "lease-acquired"
+  | "intent-committed"
+  | "stdout-written"
+  | "completion-committed"
+  | "after-report";
+
+export type Checkpoint = (name: CheckpointName) => Promise<void> | void;
+
+/** Event-specific lease wait bounds (PLAN §7.4 step 12). */
+export const LEASE_WAIT_MS = Object.freeze({
+  PreToolUse: 2_000,
+  SessionStart: 5_000,
+  UserPromptSubmit: 7_000,
+  context: 5_000,
+});
+
+export function vectorOrder(
+  a: DeliveryVector,
+  b: DeliveryVector,
+): "newer" | "equal" | "older" | "incomparable" {
+  const keys = ["memberGeneration", "contextRevision", "specRevision", "roomRevision"] as const;
+  const ahead = keys.some((k) => a[k] > b[k]);
+  const behind = keys.some((k) => a[k] < b[k]);
+  if (ahead && behind) return "incomparable";
+  if (ahead) return "newer";
+  if (behind) return "older";
+  return "equal";
+}
+
+/** Equal V with a different bundle hash is incomparable: some write did not advance V. */
+function compare(
+  delivery: SessionDelivery,
+  high: OutputRecord,
+): "newer" | "equal" | "older" | "incomparable" {
+  const order = vectorOrder(delivery.vector, high.vector);
+  if (order === "equal" && delivery.bundleHash !== high.bundleHash) return "incomparable";
+  return order;
+}
+
+/**
+ * Every output advances ONLY to its page's nextCursor: never past an event it did not render or
+ * that its stable state does not subsume. A full-state page holds only unsubsumed events, so its
+ * nextCursor is the head when there are none. A resync (events below the retained floor, or a log
+ * behind the cursor) has no page: the stable state is all there is.
+ */
+function cursorOf(delivery: SessionDelivery): number {
+  return delivery.page.resync ? delivery.page.headSequence : delivery.page.nextCursor;
+}
+
+/** The binding identity a session's state belongs to; any difference discards that state. */
+export function identityOf(origin: string, delivery: SessionDelivery): string {
+  return JSON.stringify({ origin, ...delivery.binding });
+}
+
+/** `<pilot home>/state/<binding digest>/sessions/<session key digest>/`. */
+const digest = (parts: string[]): string =>
+  createHash("sha256").update(parts.join("\0"), "utf8").digest("hex").slice(0, 32);
+
+export function sessionStateDir(
+  home: string,
+  binding: { origin: string; projectId: string; deviceId: string; workspaceRoot: string },
+  sessionKey: string,
+): string {
+  return path.join(
+    home,
+    "state",
+    digest([binding.origin, binding.projectId, binding.deviceId, binding.workspaceRoot]),
+    "sessions",
+    digest([sessionKey]),
+  );
+}
+
+const STATE_SCHEMA = `
+  PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = FULL;
+  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS output (
+    slot TEXT PRIMARY KEY CHECK (slot IN ('committed', 'pending')),
+    record TEXT NOT NULL
+  );
+`;
+
+function openState(dir: string): DatabaseSync {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, "state.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec(STATE_SCHEMA);
+  fs.chmodSync(file, 0o600);
+  return db;
+}
+
+function readSlot(db: DatabaseSync, slot: "committed" | "pending"): OutputRecord | null {
+  const row = db.prepare("SELECT record FROM output WHERE slot = ?").get(slot) as
+    { record: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.record) as OutputRecord);
+}
+
+function readIdentity(db: DatabaseSync): string | null {
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'identity'").get() as
+    { value: string } | undefined;
+  return row?.value ?? null;
+}
+
+/** State read WITHOUT the lease, for the prefetch cursor and for tests. May be stale by design. */
+export function readSessionOutput(dir: string): {
+  identity: string | null;
+  committed: OutputRecord | null;
+  pending: OutputRecord | null;
+} {
+  if (!fs.existsSync(path.join(dir, "state.sqlite"))) {
+    return { identity: null, committed: null, pending: null };
+  }
+  const db = openState(dir);
+  try {
+    return {
+      identity: readIdentity(db),
+      committed: readSlot(db, "committed"),
+      pending: readSlot(db, "pending"),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** Write every byte to a file descriptor, blocking until done (a pipe may accept partial writes). */
+export function writeAll(fd: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  let offset = 0;
+  while (offset < bytes.length) {
+    try {
+      offset += fs.writeSync(fd, bytes, offset, bytes.length - offset);
+    } catch (cause) {
+      if ((cause as { code?: string }).code !== "EAGAIN") throw cause;
+    }
+  }
+}
+
+export interface RenderInput {
+  readonly delivery: SessionDelivery;
+  readonly record: OutputRecord;
+  /** Render the stable context in full (full, reset, repeat) or only the receipt header. */
+  readonly full: boolean;
+  /** The previous output's fate is unknown: this is a labelled repeat. */
+  readonly repeat: boolean;
+}
+
+export interface DeliverOptions {
+  readonly stateDir: string;
+  readonly origin: string;
+  readonly waitMs: number;
+  /**
+   * Server delivery read (§7.4 step 1), bounded by its own timeout. A `fullState` read pages only
+   * the events the stable state does not subsume, so its cursor may reach the head.
+   */
+  readonly fetch: (
+    afterSeq: number,
+    page?: { readonly limit?: number; readonly fullState?: boolean },
+  ) => Promise<SessionDelivery>;
+  /** Render one output; must throw rather than truncate mandatory context. */
+  readonly render: (input: RenderInput) => string;
+  /** Characters the rendered output may use. */
+  readonly budget: number;
+  /** Write ALL bytes (blocking). */
+  readonly write: (text: string) => void;
+  /** Best-effort fenced report after the lease. */
+  readonly report?: (report: SessionOutputReport) => Promise<void>;
+  readonly sessionKey: string;
+  /**
+   * `checkpoint` mode (PreToolUse): never the first delivery of a session, and nothing is written
+   * when nothing is new (an unchanged vector and no pending events).
+   */
+  readonly onlyWhenNew?: boolean;
+  /**
+   * SessionStart: the conversation cannot be assumed to hold earlier outputs (new, resumed,
+   * cleared or compacted), so the output is full state even at an unchanged vector.
+   */
+  readonly fullState?: boolean;
+  /** Runs after completion, still inside the lease, so local bookkeeping is serialized too. */
+  readonly onCompleted?: (record: OutputRecord, delivery: SessionDelivery) => Promise<void>;
+  readonly checkpoint?: Checkpoint;
+}
+
+export type DeliverOutcome =
+  | { readonly status: "written"; readonly record: OutputRecord; readonly refetched: number }
+  | { readonly status: "busy" }
+  | { readonly status: "nothing-new" };
+
+/** Lease acquisition: false when the lock was not obtained within the wait bound. */
+function acquireLease(dir: string, waitMs: number): DatabaseSync | null {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, "lease.sqlite");
+  const lease = new DatabaseSync(file);
+  fs.chmodSync(file, 0o600);
+  lease.exec(`PRAGMA busy_timeout = ${String(Math.max(0, Math.floor(waitMs)))}`);
+  try {
+    lease.exec("BEGIN IMMEDIATE");
+    return lease;
+  } catch (cause) {
+    lease.close();
+    if (/locked|busy/i.test((cause as Error).message)) return null;
+    throw cause;
+  }
+}
+
+function releaseLease(lease: DatabaseSync): void {
+  try {
+    lease.exec("ROLLBACK");
+  } finally {
+    lease.close();
+  }
+}
+
+/**
+ * Deliver one output to one native session (PLAN §7.4 steps 1-11). Returns `busy` when the lease
+ * was not obtained within `waitMs`; the caller applies the event's fallback (step 12).
+ */
+export async function deliverToSession(options: DeliverOptions): Promise<DeliverOutcome> {
+  const { stateDir, origin, checkpoint } = options;
+  const at = async (name: CheckpointName) => {
+    if (checkpoint !== undefined) await checkpoint(name);
+  };
+
+  // 1. Prefetch at the cursor read without the lease. It may be stale; step 5 corrects it. A
+  //    session with no recorded output, or SessionStart, reads full state.
+  const unlocked = readSessionOutput(stateDir);
+  let fullRead = unlocked.committed === null || options.fullState === true;
+  let delivery = await options.fetch(unlocked.committed?.cursor ?? 0, { fullState: fullRead });
+  await at("prefetched");
+
+  // 2. The lease. Busy past the bound is a fallback, never a takeover.
+  const lease = acquireLease(stateDir, options.waitMs);
+  if (lease === null) return { status: "busy" };
+  let refetched = 0;
+  let written: OutputRecord | null = null;
+  const state = openState(stateDir);
+  try {
+    await at("lease-acquired");
+
+    // 3. State of another binding is not this session's history.
+    const identity = identityOf(origin, delivery);
+    if (readIdentity(state) !== identity) {
+      state.exec("BEGIN IMMEDIATE");
+      state.prepare("DELETE FROM output").run();
+      state
+        .prepare(
+          "INSERT INTO meta (key, value) VALUES ('identity', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        )
+        .run(identity);
+      state.exec("COMMIT");
+    }
+
+    // 4. A pending intent is an output that may already have happened: promote it, durably.
+    const pending = readSlot(state, "pending");
+    if (pending !== null) {
+      state.exec("BEGIN IMMEDIATE");
+      state
+        .prepare(
+          "INSERT INTO output (slot, record) VALUES ('committed', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
+        )
+        .run(JSON.stringify({ ...pending, uncertain: true }));
+      state.prepare("DELETE FROM output WHERE slot = 'pending'").run();
+      state.exec("COMMIT");
+    }
+    const high = readSlot(state, "committed");
+
+    // 5. Compare; refetch under the lease when the prefetch is older, incomparable, at a stale
+    //    cursor or of the wrong page kind (a full-state page skips subsumed notices). Only a
+    //    genuine regression after the refetch is a reset.
+    let order = high === null ? "newer" : compare(delivery, high);
+    let reset: string | null = null;
+    if (
+      high !== null &&
+      (order === "older" ||
+        order === "incomparable" ||
+        delivery.page.afterSeq !== high.cursor ||
+        fullRead !== (options.fullState === true))
+    ) {
+      fullRead = options.fullState === true;
+      delivery = await options.fetch(high.cursor, { fullState: fullRead });
+      refetched += 1;
+      if (identityOf(origin, delivery) !== identity) {
+        throw new Error("the binding changed while the output lease was held; retry");
+      }
+      order = compare(delivery, high);
+      if (order === "older" || order === "incomparable") {
+        reset = `the server's context regressed (${order}) against this session's recorded output`;
+      }
+    }
+
+    // 6. Choose the output. A session whose recorded state was discarded under the lease (another
+    //    binding) needs a full-state read from the start, not the page the prefetch took.
+    if (high === null && (!fullRead || delivery.page.afterSeq !== 0)) {
+      fullRead = true;
+      delivery = await options.fetch(0, { fullState: true });
+      refetched += 1;
+      if (identityOf(origin, delivery) !== identity) {
+        throw new Error("the binding changed while the output lease was held; retry");
+      }
+    }
+    const fullState =
+      reset !== null || high === null || delivery.page.resync || options.fullState === true;
+    let kind: OutputKind;
+    if (reset !== null) kind = "reset";
+    else if (fullState) kind = "full";
+    else if (order === "newer") kind = "full";
+    else kind = high.uncertain ? "full" : "receipt";
+    if (options.onlyWhenNew === true) {
+      if (high === null) return { status: "nothing-new" };
+      if (kind === "receipt" && delivery.page.items.length === 0) return { status: "nothing-new" };
+    }
+    let repeat = kind === "full" && order === "equal" && high !== null && high.uncertain;
+    let cursor = cursorOf(delivery);
+
+    // Output bounds: mandatory context is never cut; an event page that does not fit is re-read
+    // with a smaller limit, which only ever moves the cursor less far.
+    const record = (): OutputRecord => ({
+      gen: reset !== null ? (high?.gen ?? 0) + 1 : (high?.gen ?? 1),
+      vector: delivery.vector,
+      bundleHash: delivery.bundleHash,
+      fence: (high?.fence ?? 0) + 1,
+      cursor,
+      kind,
+      uncertain: false,
+      reason: reset,
+    });
+    const renderNow = () =>
+      options.render({
+        delivery,
+        record: record(),
+        full: kind !== "receipt",
+        repeat,
+      });
+    let text = renderNow();
+    while (text.length > options.budget && delivery.page.items.length > 1) {
+      const before = delivery.bundleHash;
+      delivery = await options.fetch(delivery.page.afterSeq, {
+        limit: Math.floor(delivery.page.items.length / 2),
+        fullState: fullRead,
+      });
+      refetched += 1;
+      if (identityOf(origin, delivery) !== identity || delivery.page.resync) {
+        throw new Error("the binding or event log changed while the output was bounded; retry");
+      }
+      if (delivery.bundleHash !== before && high !== null) {
+        // The stable context moved between the two reads: decide again against the high-water
+        // mark. Nothing has been written yet, so anything but a plain advance is retried.
+        const moved = compare(delivery, high);
+        if (reset !== null || moved === "older" || moved === "incomparable") {
+          throw new Error("the context changed while the output was being bounded; retry");
+        }
+        if (moved === "newer") {
+          kind = "full";
+          repeat = false;
+        }
+      }
+      cursor = cursorOf(delivery);
+      text = renderNow();
+    }
+    if (text.length > options.budget) {
+      throw Object.assign(new Error("the rendered context exceeds the client budget"), {
+        code: "CONTEXT_TOO_LARGE",
+      });
+    }
+    const intent = record();
+
+    const commitIntent = () => {
+      state.exec("BEGIN IMMEDIATE");
+      state
+        .prepare(
+          "INSERT INTO output (slot, record) VALUES ('pending', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
+        )
+        .run(JSON.stringify(intent));
+      state.exec("COMMIT");
+    };
+    const complete = () => {
+      state.exec("BEGIN IMMEDIATE");
+      const done: OutputRecord = {
+        ...intent,
+        uncertain: intent.kind === "receipt" ? (high?.uncertain ?? false) : false,
+      };
+      state
+        .prepare(
+          "INSERT INTO output (slot, record) VALUES ('committed', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
+        )
+        .run(JSON.stringify(done));
+      state.prepare("DELETE FROM output WHERE slot = 'pending'").run();
+      state.exec("COMMIT");
+      written = done;
+    };
+
+    // 7. INTENT, durable before any byte reaches stdout.
+    commitIntent();
+    await at("intent-committed");
+    // 8. Every byte.
+    options.write(text);
+    await at("stdout-written");
+    // 9. COMPLETION.
+    complete();
+    await at("completion-committed");
+    if (options.onCompleted !== undefined && written !== null) {
+      await options.onCompleted(written, delivery).catch(() => undefined);
+    }
+  } finally {
+    // 10. The lease ends here (an abandoned holder's lock is released by the operating system).
+    state.close();
+    releaseLease(lease);
+  }
+
+  // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
+  const done = written as OutputRecord | null;
+  if (done === null) return { status: "nothing-new" };
+  if (options.report !== undefined) {
+    await options
+      .report({
+        sessionKey: options.sessionKey,
+        gen: done.gen,
+        vector: done.vector,
+        bundleHash: done.bundleHash,
+        fence: done.fence,
+        cursor: done.cursor,
+        kind: done.kind,
+        reason: done.reason,
+      })
+      .catch(() => undefined);
+  }
+  await at("after-report");
+  return { status: "written", record: done, refetched };
+}

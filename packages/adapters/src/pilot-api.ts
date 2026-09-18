@@ -11,14 +11,18 @@
  */
 
 import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
-import type {
-  PilotCurrentContext,
-  PilotDevicePairingCreated,
-  PilotDevicePairingStatus,
-  PilotFile,
-  PilotNote,
-  PilotSessionEvent,
-  PilotSessionEventAccepted,
+import {
+  validateDef,
+  type AckRecord,
+  type PilotCurrentContext,
+  type PilotDevicePairingCreated,
+  type PilotDevicePairingStatus,
+  type PilotFile,
+  type PilotNote,
+  type PilotSessionEvent,
+  type PilotSessionEventAccepted,
+  type SessionDelivery,
+  type SessionOutputReport,
 } from "@cocurrent/contracts";
 
 /** Default deadline for a single request. Short: a hook blocks a prompt. */
@@ -352,4 +356,49 @@ export async function publishNote(
     `/pilot/v1/projects/${encodeURIComponent(projectId)}/notes`,
     { body, audience },
   );
+}
+
+/* ------------------------------------------------------ M5 session delivery */
+
+/**
+ * One delivery read (PLAN §7.4 step 1): the stable context and its vector, and the relevant events
+ * after `afterSeq`, from one server snapshot. The answer is checked against the shared contract
+ * before anything reads it.
+ */
+export async function fetchDelivery(
+  options: PilotHttpOptions,
+  afterSeq: number,
+  page: { readonly limit?: number; readonly fullState?: boolean } = {},
+): Promise<SessionDelivery> {
+  const query = [
+    `afterSeq=${String(afterSeq)}`,
+    ...(page.limit === undefined ? [] : [`limit=${String(page.limit)}`]),
+    ...(page.fullState === true ? ["state=full"] : []),
+  ].join("&");
+  const delivery = await pilotRequest<SessionDelivery>(
+    options,
+    "GET",
+    `/pilot/v1/collab/context?${query}`,
+  );
+  const checked = validateDef("SessionDelivery", delivery);
+  if (!checked.ok) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the delivery did not match the contract");
+  }
+  return delivery;
+}
+
+/** Report one completed session output (best effort; the server fences stale reports). */
+export async function reportSessionOutput(
+  options: PilotHttpOptions,
+  report: SessionOutputReport,
+): Promise<{ accepted: boolean; recorded: string }> {
+  return pilotRequest(options, "POST", "/pilot/v1/collab/session-outputs", report);
+}
+
+/** Store an agent's acknowledgement. It moves no delivery cursor. */
+export async function postAck(
+  options: PilotHttpOptions,
+  ack: AckRecord,
+): Promise<{ ackId: string }> {
+  return pilotRequest(options, "POST", "/pilot/v1/collab/acks", ack);
 }

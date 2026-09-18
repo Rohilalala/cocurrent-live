@@ -12,6 +12,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
@@ -54,19 +55,30 @@ import {
 import {
   createDevicePairing,
   fetchCurrentContext,
+  fetchDelivery,
   readDevicePairing,
   reportSessionEvent,
+  reportSessionOutput,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
+  PILOT_MAX_INJECTED_CHARACTERS,
   blockingMessage,
   hookOutput,
   readHookIdentity,
+  renderDelivery,
   renderFullInjection,
   renderReceiptInjection,
   type PilotHookInput,
 } from "./pilot-hooks.js";
 import { callOperation } from "./collab-client.js";
+import {
+  LEASE_WAIT_MS,
+  deliverToSession,
+  sessionStateDir,
+  writeAll,
+  type DeliverOutcome,
+} from "./session-store.js";
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
@@ -389,51 +401,114 @@ async function reportQuietly(
   }
 }
 
+/* ------------------------------------------------------------------ hooks (M5) */
+
+type HookEvent = "SessionStart" | "UserPromptSubmit" | "PreToolUse";
+
 /**
- * SessionStart — deliver the full bundle for a new or resumed session.
- *
- * A resumed session gets the full bundle too. Cached context from a previous process must never
- * be assumed to have survived, and a session that resumed after a role change must not continue
- * on the old bundle.
+ * Keep the `changes` baseline (the pilot items fingerprints of the last delivered pilot bundle).
+ * Runs INSIDE the output lease, after completion, so two hooks of one session can no longer lose
+ * each other's update (D4). The pilot bundle is re-read only when the delivered pilot section
+ * changed, and recorded only when it is exactly the delivered one.
+ */
+async function refreshChangesBaseline(
+  sessionId: string,
+  sessionKey: string,
+  binding: PilotBinding,
+  http: PilotHttpOptions,
+  pilotHash: string,
+): Promise<{ prepared: string | null; started: boolean }> {
+  const identity = identityOf(binding);
+  const stored = readSessionState(sessionId);
+  const state = stored !== null && stateIdentityMatches(stored, identity) ? stored : null;
+  let current = state?.current ?? null;
+  let previous = state?.previous ?? null;
+  let prepared: string | null = null;
+  if (current?.bundleHash !== pilotHash) {
+    const fresh = await fetchCurrentContext({ ...http, timeoutMs: 2_000 }, null);
+    if (fresh.receipt.bundleHash === pilotHash) {
+      previous = current;
+      current = snapshotOf(fresh);
+      prepared = pilotHash;
+    }
+  }
+  writeSessionState(sessionId, {
+    sessionKey,
+    identity,
+    lastBundleHash: current?.bundleHash ?? null,
+    startedReported: true,
+    current,
+    previous,
+  });
+  return { prepared, started: !(state?.startedReported ?? false) };
+}
+
+/**
+ * One hook's delivery through the serialized per-session output (PLAN §7.4). The prompt text,
+ * tool input and transcript path on stdin are never read or sent.
+ */
+async function deliverForHook(
+  event: HookEvent,
+  sessionId: string,
+  binding: PilotBinding,
+  http: PilotHttpOptions,
+): Promise<DeliverOutcome> {
+  const sessionKey = sessionKeyFor(sessionId);
+  let bookkeeping: { prepared: string | null; started: boolean } = {
+    prepared: null,
+    started: false,
+  };
+  const outcome = await deliverToSession({
+    stateDir: sessionStateDir(pilotHome(), binding, sessionKey),
+    origin: binding.origin,
+    waitMs: LEASE_WAIT_MS[event],
+    fetch: (afterSeq, page) => fetchDelivery({ ...http, timeoutMs: 5_000 }, afterSeq, page),
+    render: (input) => renderDelivery({ ...input, sessionKey }),
+    budget: PILOT_MAX_INJECTED_CHARACTERS,
+    write: (text) => writeAll(1, hookOutput(event, text)),
+    report: async (report) => {
+      await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
+    },
+    sessionKey,
+    onlyWhenNew: event === "PreToolUse",
+    fullState: event === "SessionStart",
+    onCompleted: async (_record, delivery) => {
+      bookkeeping = await refreshChangesBaseline(
+        sessionId,
+        sessionKey,
+        binding,
+        http,
+        delivery.stable.sections.pilot.bundleHash,
+      );
+    },
+  });
+  // Pilot activity reports: best effort, after the lease, never a claim the model read anything.
+  if (outcome.status === "written") {
+    if (bookkeeping.started || event === "SessionStart") {
+      await reportQuietly(http, "session.started", sessionKey);
+    }
+    if (bookkeeping.prepared !== null) {
+      await reportQuietly(http, "context.prepared", sessionKey, bookkeeping.prepared);
+    } else {
+      await reportQuietly(http, "session.active", sessionKey);
+    }
+  }
+  return outcome;
+}
+
+/**
+ * SessionStart — full state for a new, resumed, cleared or compacted session: the conversation
+ * cannot be assumed to hold any earlier Cocurrent output. It cannot block a prompt, so every
+ * failure (including a busy lease past 5 s) exits 0; the next prompt delivers.
  */
 async function commandHookSessionStart(): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
-  if (binding === null) return EXIT_OK; /* unbound workspace: stay completely out of the way */
-
-  let http: PilotHttpOptions;
+  if (binding === null || sessionId === "") return EXIT_OK;
   try {
-    ({ http } = loadBound(cwd));
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_OK; /* SessionStart cannot block a prompt; the next prompt will */
-    }
-    throw cause;
-  }
-
-  try {
-    const context = await fetchCurrentContext(http, null);
-    const text = renderFullInjection(
-      context,
-      sessionId === "" ? undefined : sessionKeyFor(sessionId),
-    );
-    process.stdout.write(hookOutput("SessionStart", text));
-    if (sessionId !== "") {
-      const key = sessionKeyFor(sessionId);
-      /* A fresh or resumed session starts with no baseline: its first retrieval is not a delta. */
-      writeSessionState(sessionId, {
-        sessionKey: key,
-        identity: identityOf(binding),
-        lastBundleHash: context.receipt.bundleHash,
-        startedReported: true,
-        current: snapshotOf(context),
-        previous: null,
-      });
-      await reportQuietly(http, "session.started", key);
-      await reportQuietly(http, "context.prepared", key, context.receipt.bundleHash);
-    }
+    const { http } = loadBound(cwd);
+    await deliverForHook("SessionStart", sessionId, binding, http);
     return EXIT_OK;
   } catch (cause) {
     if (cause instanceof PilotRefusal) {
@@ -445,79 +520,25 @@ async function commandHookSessionStart(): Promise<number> {
 }
 
 /**
- * UserPromptSubmit — refresh before each newly submitted prompt.
- *
- * The submitted prompt text and the transcript path are present on stdin and are never read.
- * Nothing derived from them is sent anywhere.
- *
- * A bound workspace that cannot obtain its required context BLOCKS the prompt, because answering
- * without mandatory approved context is exactly the failure this product exists to prevent. An
- * unbound workspace never blocks.
+ * UserPromptSubmit — refresh before each newly submitted prompt. A bound workspace that cannot
+ * obtain its required context BLOCKS the prompt (exit 2), including when another process still
+ * holds this session's output lease past 7 s: required context is unconfirmed, so the user
+ * resends. An unbound workspace never blocks.
  */
 async function commandHookUserPromptSubmit(): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
   if (binding === null) return EXIT_OK;
-
-  let http: PilotHttpOptions;
   try {
-    ({ http } = loadBound(cwd));
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_BLOCK_PROMPT;
+    const { http } = loadBound(cwd);
+    if (sessionId === "") {
+      throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
     }
-    throw cause;
-  }
-
-  /*
-   * Delivery state is per Claude session. A second fresh session in the same workspace has no
-   * known hash of its own and therefore receives a full initial bundle, even though another
-   * session already holds the identical one.
-   */
-  /*
-   * Cached state from a different server, project or device is discarded rather than reused: a
-   * session id survives a re-pairing, and comparing across bindings would report a fabricated
-   * delta. Discarding it simply yields a full delivery, which is the correct answer anyway.
-   */
-  const identity = identityOf(binding);
-  const stored = sessionId === "" ? null : readSessionState(sessionId);
-  const state =
-    stored === null
-      ? null
-      : stateIdentityMatches(stored, identity)
-        ? stored
-        : { ...stored, identity, lastBundleHash: null, current: null, previous: null };
-  const known = state === null ? null : state.lastBundleHash;
-
-  try {
-    const context = await fetchCurrentContext(http, known);
-    const receipt = context.receipt;
-    const changed = context.unchanged === false;
-    const publishedKey = state?.sessionKey;
-    const text = changed
-      ? renderFullInjection(context, publishedKey)
-      : renderReceiptInjection(context, publishedKey);
-    process.stdout.write(hookOutput("UserPromptSubmit", text));
-
-    if (sessionId !== "" && state !== null) {
-      const key = state.sessionKey;
-      if (!state.startedReported) await reportQuietly(http, "session.started", key);
-      /*
-       * Capture the outgoing bundle as `previous` BEFORE the refresh replaces it, so an explicit
-       * `changes` call in the same turn still has the baseline this refresh moved away from.
-       */
-      writeSessionState(sessionId, {
-        sessionKey: key,
-        identity,
-        lastBundleHash: receipt.bundleHash,
-        startedReported: true,
-        current: changed ? snapshotOf(context) : state.current,
-        previous: changed ? state.current : state.previous,
-      });
-      if (changed) await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
-      else await reportQuietly(http, "session.active", key);
+    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http);
+    if (outcome.status === "busy") {
+      err("Cocurrent context delivery is still in progress in another process; resend the prompt");
+      return EXIT_BLOCK_PROMPT;
     }
     return EXIT_OK;
   } catch (cause) {
@@ -525,8 +546,52 @@ async function commandHookUserPromptSubmit(): Promise<number> {
       err(blockingMessage(cause, binding.origin));
       return EXIT_BLOCK_PROMPT;
     }
+    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
+      err(
+        blockingMessage(
+          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
+          binding.origin,
+        ),
+      );
+      return EXIT_BLOCK_PROMPT;
+    }
     throw cause;
   }
+}
+
+/** A PreToolUse checkpoint polls the server at most once per interval per session. */
+const CHECKPOINT_INTERVAL_MS = 5_000;
+
+/**
+ * PreToolUse — the supported checkpoint DURING active work (ported from `8be48cf`). It never
+ * blocks a tool: every path exits 0, a busy lease (2 s) or an offline server only writes a note to
+ * stderr. It never invents a first delivery and writes nothing when nothing is new. The tool input
+ * on stdin is never read.
+ */
+async function commandHookPreToolUse(): Promise<number> {
+  const input = await readHookStdin();
+  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null || sessionId === "") return EXIT_OK;
+  const stamp = path.join(
+    sessionStateDir(pilotHome(), binding, sessionKeyFor(sessionId)),
+    "checkpoint.stamp",
+  );
+  try {
+    if (Date.now() - fs.statSync(stamp).mtimeMs < CHECKPOINT_INTERVAL_MS) return EXIT_OK;
+  } catch {
+    /* no stamp yet */
+  }
+  try {
+    const { http } = loadBound(cwd);
+    fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(stamp, "", { mode: 0o600 });
+    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http);
+    if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
+  } catch (cause) {
+    err(`cocurrent: update deferred (${(cause as { code?: string }).code ?? "error"})`);
+  }
+  return EXIT_OK;
 }
 
 /**
@@ -582,6 +647,110 @@ function backup(file: string): void {
 const HOOK_MARKER = "pilot-cli.js";
 
 /**
+ * The delivery hooks and their client timeouts (seconds). A timeout covers the prefetch (5 s), the
+ * event's output-lease wait (PLAN §7.4 step 12: 5/7/2 s) and a refetch under the lease (5 s), so
+ * the client does not kill a hook that is still inside its own bounds.
+ */
+const HOOKS: readonly (readonly [string, string, number])[] = [
+  ["SessionStart", "session-start", 15],
+  ["UserPromptSubmit", "user-prompt-submit", 20],
+  ["PreToolUse", "pre-tool-use", 10],
+];
+
+/** Replace this installer's entry for one event, keeping every unrelated hook. */
+function replaceHook(
+  hooks: Record<string, unknown>,
+  event: string,
+  command: string,
+  timeout: number,
+): void {
+  const existing = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
+  const kept = existing.filter((entry) => !JSON.stringify(entry).includes(HOOK_MARKER));
+  kept.push({ hooks: [{ type: "command", command, timeout }] });
+  hooks[event] = kept;
+}
+
+/**
+ * Whether Codex records this project as trusted, read (never written) from
+ * `$CODEX_HOME/config.toml` (default `~/.codex`). Project `.codex/` hooks and MCP servers load only
+ * in a trusted project.
+ */
+function codexTrusts(workspace: string): boolean {
+  const home = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  const header = `[projects.${JSON.stringify(workspace)}]`;
+  const start = text.indexOf(header);
+  if (start === -1) return false;
+  const body = text.slice(start + header.length).split(/\n\s*\[/)[0] ?? "";
+  return /^\s*trust_level\s*=\s*"trusted"\s*$/m.test(body);
+}
+
+/**
+ * Codex install: PROJECT files only (`<workspace>/.codex/hooks.json` and the
+ * `[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`). Nothing is written
+ * under `~/.codex`; trusting the project is the user's own step in Codex.
+ */
+function installCodex(workspace: string, runner: string, selfPath: string): number {
+  const codexDir = path.join(workspace, ".codex");
+  fs.mkdirSync(codexDir, { recursive: true });
+  const hooksFile = path.join(codexDir, "hooks.json");
+  backup(hooksFile);
+  const config = readJsonFile(hooksFile);
+  const hooks = (config.hooks ?? {}) as Record<string, unknown>;
+  for (const [event, sub, timeout] of HOOKS)
+    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+  config.hooks = hooks;
+  fs.writeFileSync(hooksFile, `${JSON.stringify(config, null, 2)}\n`);
+
+  const tomlFile = path.join(codexDir, "config.toml");
+  backup(tomlFile);
+  const table = "[mcp_servers.cocurrent-pilot]";
+  const existing = fs.existsSync(tomlFile) ? fs.readFileSync(tomlFile, "utf8") : "";
+  // Drop only our own table (up to the next table header); every other line is kept as written.
+  const kept: string[] = [];
+  let ours = false;
+  for (const line of existing.split("\n")) {
+    if (/^\s*\[/.test(line)) ours = line.trim() === table;
+    if (!ours) kept.push(line);
+  }
+  const server = [
+    table,
+    `command = ${JSON.stringify(process.execPath)}`,
+    `args = [${JSON.stringify(path.join(path.dirname(selfPath), "pilot-mcp-server.js"))}]`,
+    `env = { COCURRENT_PILOT_WORKSPACE = ${JSON.stringify(workspace)} }`,
+  ].join("\n");
+  const before = kept.join("\n").trimEnd();
+  fs.writeFileSync(tomlFile, `${before === "" ? "" : `${before}\n\n`}${server}\n`);
+
+  const trusted = codexTrusts(workspace);
+  out("Installed the Cocurrent connector for Codex into this project only.");
+  out(`  hooks:  ${hooksFile}  (SessionStart, UserPromptSubmit, PreToolUse)`);
+  out(`  mcp:    ${tomlFile}  [mcp_servers.cocurrent-pilot]`);
+  out("Nothing was written under ~/.codex.");
+  out("");
+  if (trusted) {
+    out("Codex records this project as trusted: the project hooks and MCP server load, and each");
+    out("session's context is delivered through its hooks (session delivery, per native session).");
+    out("Review them in Codex with /hooks.");
+  } else {
+    out("Codex does not record this project as trusted, so it will NOT load these project hooks");
+    out("or this MCP server. Trust the project when Codex asks at start-up (your decision; this");
+    out("installer never edits ~/.codex), then review the hooks with /hooks.");
+    out(
+      "Fallback without trust: call the `cocurrent_context` tool explicitly (register the server",
+    );
+    out("yourself with `codex mcp add`, which is global). Without a sessionKey its answer is a");
+    out("point-in-time response, not recorded as session delivery.");
+  }
+  return EXIT_OK;
+}
+
+/**
  * Install the connector into ONE workspace.
  *
  * Deliberately project-scoped rather than global: hooks live in that workspace's
@@ -603,6 +772,12 @@ function commandInstall(argv: readonly string[]): number {
 
   const selfPath = process.argv[1] ?? "";
   const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(selfPath)}`;
+  const client = flag(argv, "client") ?? "claude";
+  if (client === "codex") return installCodex(workspace, runner, selfPath);
+  if (client !== "claude") {
+    err("--client must be claude or codex");
+    return EXIT_ERROR;
+  }
 
   /* hooks -------------------------------------------------------------- */
   const claudeDir = path.join(workspace, ".claude");
@@ -612,17 +787,9 @@ function commandInstall(argv: readonly string[]): number {
   const settings = readJsonFile(settingsFile);
   const hooks = (settings.hooks ?? {}) as Record<string, unknown>;
 
-  const install = (event: string, sub: string, timeout: number): void => {
-    const existing = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
-    const kept = existing.filter((entry) => !JSON.stringify(entry).includes(HOOK_MARKER));
-    kept.push({
-      hooks: [{ type: "command", command: `${runner} hook ${sub}`, timeout }],
-    });
-    hooks[event] = kept;
-  };
-  install("SessionStart", "session-start", 10);
-  install("UserPromptSubmit", "user-prompt-submit", 10);
-  install("SessionEnd", "session-end", 5);
+  for (const [event, sub, timeout] of HOOKS)
+    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+  replaceHook(hooks, "SessionEnd", `${runner} hook session-end`, 5);
   settings.hooks = hooks;
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
 
@@ -1024,6 +1191,8 @@ async function main(): Promise<number> {
           return commandHookSessionStart();
         case "user-prompt-submit":
           return commandHookUserPromptSubmit();
+        case "pre-tool-use":
+          return commandHookPreToolUse();
         case "session-end":
           return commandHookSessionEnd();
         default:
@@ -1598,7 +1767,9 @@ const HELP_TEXT = `cocurrent-pilot — Cocurrent commands for this bound workspa
 
 Setup (once)
   pair --project <id> [--origin <url>]   Pair this device; a member approves in the browser
-  install                                Register hooks, the /co-current skill and the MCP server
+  install [--client claude|codex]        Register hooks, the /co-current skill and the MCP server
+                                         in this project only (codex: .codex/hooks.json and
+                                         .codex/config.toml; nothing under ~/.codex)
   logout                                 Forget this workspace's binding and delete its credential
 
 Read
