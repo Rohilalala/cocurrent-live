@@ -23,7 +23,12 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { candidateDigest, checkProfileDigest, type RunnerJob } from "@cocurrent/contracts";
+import {
+  candidateDigest,
+  checkProfileDigest,
+  signManifest,
+  type RunnerJob,
+} from "@cocurrent/contracts";
 import { runDemoCandidate } from "../../runner/src/demo-runner.ts";
 // @ts-expect-error -- plain ESM helper without declarations (the preservation observer).
 import { observeParticipantState } from "../../companion/proof/lib/preserve.mjs";
@@ -39,6 +44,7 @@ import {
 import {
   DEMO_PROFILE,
   ROOT,
+  approveSpecRevision2,
   call,
   fixtureRoom,
   intentFor,
@@ -403,7 +409,8 @@ describe.skipIf(DATABASE_URL === "")(
           const line = pending.slice(0, newline);
           pending = pending.slice(newline + 1);
           try {
-            events.push(JSON.parse(line) as Record<string, any>);
+            // Arrival time in this test process, so timing claims can be checked.
+            events.push({ ...(JSON.parse(line) as Record<string, any>), at: Date.now() });
           } catch {
             events.push({ companion: "unparsed", line: line.slice(0, 200) });
           }
@@ -470,15 +477,20 @@ describe.skipIf(DATABASE_URL === "")(
     }
 
     /** One scenario: its own repository, room, two members, bridges, joins and intents. */
-    async function scenario(tag: string, at: { origin: string } = relay) {
+    async function scenario(
+      tag: string,
+      at: { origin: string } = relay,
+      project = fx.project,
+      profileId = fx.profileId,
+    ) {
       const repo = buildRepo(tag, operator);
-      const room = await fixtureRoom(pool, fx.project, {
+      const room = await fixtureRoom(pool, project, {
         epochId: `epoch.${tag}`,
         baseCommit: repo.base,
-        profileId: fx.profileId,
+        profileId,
       });
       const make = async (role: string, worktree: string): Promise<Participant> => {
-        const device = await member(pool, fx.project, role, `${tag}-${role}`);
+        const device = await member(pool, project, role, `${tag}-${role}`);
         bind(device, worktree, at.origin);
         const bridge = startBridge(envFor(worktree));
         cleanup.push(() => bridge.stop());
@@ -1155,6 +1167,193 @@ describe.skipIf(DATABASE_URL === "")(
         evidence.push({ scenario: `binding ${tag}`, candidate: s.verification.candidate });
         await p.companion!.stop();
       }
+    });
+
+    test("stale context: after a spec advance a stale intent cannot be relabelled current; re-resolution restores it", async () => {
+      // The second fixture project: approving its revision 2 advances no other scenario's room.
+      const { repo, room, producer, consumer } = await scenario(
+        "stale",
+        relay,
+        fx.otherProject,
+        fx.otherProfileId,
+      );
+      write(repo.api, "src/producer.ts", PRODUCER_OK);
+      write(repo.ui, "src/consumer.ts", `${CONSUMER_OK}// consumer at spec 1\n`);
+      startCompanion(producer, room.ws);
+      startCompanion(consumer, room.ws);
+      const before = await until(
+        consumer,
+        (s) => s.verification?.state === "complete_passed",
+        "spec-1 pass",
+      );
+      const spec1 = before.verification.candidate;
+      expect(spec1.specRevision).toBe(1);
+      const spec1Producer = spec1.included.find(
+        (x: { sessionId: string }) => x.sessionId === producer.sessionId,
+      );
+
+      // The lead approves revision 2 through the real M2 transaction. Nobody re-resolves.
+      expect(await approveSpecRevision2(pool, fx.lead, fx.otherProject)).toBe(2);
+      const stale = await status(producer);
+      expect(stale.binding).toMatchObject({
+        state: "context_stale",
+        specRevision: 2,
+        intentRevision: 1,
+      });
+      const intents = await pool.query<{ spec_revision: number }>(
+        "SELECT spec_revision FROM collab_intents WHERE participant_id = ANY($1::uuid[])",
+        [[producer.sessionId.slice(3), consumer.sessionId.slice(3)]],
+      );
+      expect(intents.rows.map((r) => r.spec_revision)).toEqual([1, 1]);
+      const admittedBefore = await eventCount(room.id, "snapshot.accepted");
+
+      // A save through the real companion is refused; so is its periodic sweep with no new edit.
+      const saved = `${PRODUCER_OK}// saved after spec 2\n`;
+      const savedAt = Date.now();
+      write(repo.api, "src/producer.ts", saved);
+      const firstRefusal = await companionEvent(
+        producer.companion!,
+        (e) => e.companion === "snapshot_refused",
+        "the save after the advance is refused",
+      );
+      expect(firstRefusal.reason).toBe("STALE_SPEC_REVISION");
+      // The periodic sweep (every 30 s) re-captures with no further edit; a refusal that arrives at
+      // least 29 s after the only save can only come from it.
+      const sweep = await companionEvent(
+        producer.companion!,
+        (e) => e.companion === "snapshot_refused" && e.at - savedAt >= 29_000,
+        "the reconciliation sweep is refused",
+        75_000,
+      );
+      expect(sweep.reason).toBe("STALE_SPEC_REVISION");
+      expect(sweep.sequence).toBeGreaterThan(firstRefusal.sequence);
+      expect(
+        producer.companion!.events.filter(
+          (e) => e.companion === "snapshot_accepted" && e.sequence >= firstRefusal.sequence,
+        ),
+      ).toEqual([]);
+
+      // A client that copies the room's current pins onto its upload is refused by the server.
+      const bytes = Buffer.from(saved);
+      const put = await call(
+        relay.origin,
+        producer.device,
+        "PUT",
+        `/rooms/${room.ws}/blobs/${sha(bytes)}`,
+        bytes,
+      );
+      expect(put.status).toBe(200);
+      const relabelled = signManifest({
+        protocolVersion: "0.2.0",
+        projectId: room.ws,
+        sessionId: producer.sessionId,
+        epochId: "epoch.stale",
+        baseCommit: repo.base,
+        sequence: 10_000,
+        specRevision: 2,
+        intentRevision: 1,
+        files: [
+          {
+            path: "src/producer.ts",
+            operation: "upsert",
+            sha256: sha(bytes),
+            size: bytes.length,
+            mode: "100644",
+          },
+        ],
+      } as never);
+      const direct = await call(
+        relay.origin,
+        producer.device,
+        "POST",
+        `/rooms/${room.ws}/snapshots`,
+        relabelled,
+      );
+      expect([direct.status, direct.json.error?.details?.[0]]).toEqual([409, "STALE_CONTEXT"]);
+      expect(await eventCount(room.id, "snapshot.accepted")).toBe(admittedBefore);
+
+      // No current complete pass and no finish for the stale state; both stay required.
+      const view = await status(consumer);
+      expect(view.verification.state).not.toBe("complete_passed");
+      expect(view.verification.required.toSorted()).toEqual(
+        [producer.sessionId, consumer.sessionId].toSorted(),
+      );
+      const refusedFinish = await producer.bridge.tool("cocurrent_finish", {
+        candidateId: spec1.attemptId,
+      });
+      expect(refusedFinish.isError).toBe(true);
+
+      // Deliberate re-resolution: read the approved context, then change the intent against spec 2.
+      for (const [p, task, paths] of [
+        [producer, "task.api", ["src/producer.ts", "docs/**"]],
+        [consumer, "task.ui", ["src/consumer.ts"]],
+      ] as const) {
+        const context = dataOf(
+          (await p.bridge.tool("cocurrent_context", { knownBundleHash: null })).text,
+        );
+        expect(context.bundle.specRevision).toBe(2);
+        const changed = dataOf(
+          (
+            await p.bridge.tool("cocurrent_change", {
+              intent: { ...intentFor(task, [...paths], 1), expectedSpecRevision: 2 },
+            })
+          ).text,
+        );
+        expect(changed).toMatchObject({ requestOutcome: "admitted", intentRevision: 2 });
+      }
+      write(repo.api, "src/producer.ts", `${PRODUCER_OK}// re-resolved at spec 2\n`);
+      write(repo.ui, "src/consumer.ts", `${CONSUMER_OK}// re-resolved at spec 2\n`);
+      const recovered = await until(
+        consumer,
+        (s) =>
+          s.verification?.state === "complete_passed" &&
+          s.verification.candidate.specRevision === 2,
+        "spec-2 pass after re-resolution",
+      );
+      const c = recovered.verification.candidate;
+      expect(c.excluded).toEqual([]);
+      expect(c.checks).toEqual([
+        { checkId: "check.email", result: "passed", exitCode: 0, termination: null },
+      ]);
+      const finished = dataOf(
+        (await producer.bridge.tool("cocurrent_finish", { candidateId: c.attemptId })).text,
+      );
+      expect(finished.retained.candidateId).toBe(c.attemptId);
+
+      // An exact retry of the accepted spec-1 snapshot replays its historical acknowledgement only.
+      const old = (
+        await pool.query<{ manifest: Record<string, unknown> }>(
+          "SELECT manifest FROM session_snapshots WHERE project_id = $1 AND session_id = $2 AND sequence = $3",
+          [room.ws, producer.sessionId, spec1Producer.sequence],
+        )
+      ).rows[0]!.manifest;
+      const acceptedNow = await eventCount(room.id, "snapshot.accepted");
+      const replay = await call(
+        relay.origin,
+        producer.device,
+        "POST",
+        `/rooms/${room.ws}/snapshots`,
+        old,
+      );
+      expect(replay.json.data).toMatchObject({ replayed: true, sequence: spec1Producer.sequence });
+      expect(await eventCount(room.id, "snapshot.accepted")).toBe(acceptedNow);
+      const after = await status(consumer);
+      expect(
+        after.verification.candidate.included.find(
+          (x: { sessionId: string }) => x.sessionId === producer.sessionId,
+        ).sequence,
+      ).not.toBe(spec1Producer.sequence);
+      evidence.push({
+        scenario: "stale context",
+        spec1,
+        firstRefusal: { ...firstRefusal, afterSaveMs: firstRefusal.at - savedAt },
+        sweep: { ...sweep, afterSaveMs: sweep.at - savedAt },
+        direct: direct.json.error,
+        refusedFinish: refusedFinish.text.slice(0, 300),
+        recovered: c,
+        finished: finished.retained,
+        replay: replay.json.data,
+      });
     });
   },
 );
