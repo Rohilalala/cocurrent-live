@@ -88,6 +88,8 @@ interface ParticipantFacts {
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
   readonly intentRevision: number | null;
+  /** The approved revision the effective intent was resolved against. */
+  readonly intentSpecRevision: number | null;
   readonly retained: {
     readonly sequence: number;
     readonly manifestHash: string;
@@ -157,6 +159,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     last_heartbeat_at: Date | null;
     age_ms: string | null;
     intent_revision: number | null;
+    intent_spec_revision: number | null;
     final_sequence: string | null;
     final_manifest_hash: string | null;
     final_attempt_id: string | null;
@@ -171,7 +174,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
   }>(
     `SELECT p.id, p.state, p.last_heartbeat_at,
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
-            i.revision AS intent_revision,
+            i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
             f.epoch_id AS f_epoch, f.base_commit AS f_base,
             s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
@@ -198,6 +201,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
     intentRevision: r.intent_revision,
+    intentSpecRevision: r.intent_spec_revision,
     retained:
       r.final_sequence === null
         ? null
@@ -271,6 +275,9 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
       exclude(p.sessionId, "epoch_mismatch");
     } else if (s.specRevision !== room.spec_revision) exclude(p.sessionId, "stale_spec_revision");
+    // Independently of what any stored manifest claims: an intent resolved against an older
+    // revision is stale context until the participant re-resolves it.
+    else if (p.intentSpecRevision !== room.spec_revision) exclude(p.sessionId, "stale_context");
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
     else {
       included.push({

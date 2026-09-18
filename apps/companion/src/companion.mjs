@@ -24,6 +24,13 @@ export class CompanionRefusal extends Error {
 
 const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+/**
+ * The spec revision a capture declares: the one the participant's EFFECTIVE INTENT was resolved
+ * against, never the room's latest. Reading new pins is not a refresh; after an approval the
+ * server keeps refusing until the participant re-resolves through context and change.
+ */
+const declaredRevision = (latest) => latest.intentSpecRevision ?? latest.specRevision;
+
 /** Same saved source at the same pins as `previous`, so there is nothing new to send. */
 function unchangedFrom(previous, manifest) {
   return previous !== null
@@ -79,7 +86,7 @@ export async function runCompanion({
     sessionId: pins.sessionId,
     epochId: pins.epochId,
     baseCommit: pins.baseCommit,
-    specRevision: pins.specRevision,
+    specRevision: declaredRevision(pins),
     intentRevision: pins.intentRevision,
     worktree,
   };
@@ -153,7 +160,7 @@ export async function runCompanion({
     // The server owns the floor and the pins; they are re-read for every reservation.
     nextSequence: async () => {
       const latest = await readPins();
-      binding.specRevision = latest.specRevision;
+      binding.specRevision = declaredRevision(latest);
       binding.intentRevision = latest.intentRevision;
       return store.reserve(latest.sequence ?? 0);
     },

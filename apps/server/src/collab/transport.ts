@@ -233,8 +233,8 @@ export async function admitSnapshot(
         `the room is at spec revision ${String(room.spec_revision)}`,
       );
     }
-    const intent = await db.query<{ revision: number }>(
-      "SELECT revision FROM collab_intents WHERE participant_id = $1",
+    const intent = await db.query<{ revision: number; spec_revision: number }>(
+      "SELECT revision, spec_revision FROM collab_intents WHERE participant_id = $1",
       [participant.id],
     );
     const effective = intent.rows[0]?.revision;
@@ -243,6 +243,17 @@ export async function admitSnapshot(
         "CONFLICT",
         "NO_EFFECTIVE_INTENT",
         "declare an admitted intent before capturing",
+      );
+    }
+    // The effective intent must itself be resolved against the room's revision. A manifest's
+    // current spec number never upgrades an intent declared against an older one: after an
+    // approval the participant is context_stale until it re-resolves (context, then change).
+    const resolvedAgainst = intent.rows[0]?.spec_revision;
+    if (resolvedAgainst !== room.spec_revision) {
+      throw refuse(
+        "CONFLICT",
+        "STALE_CONTEXT",
+        `your effective intent was resolved against spec revision ${String(resolvedAgainst)}; the room is at ${String(room.spec_revision)}. Read the context and re-declare with change before capturing`,
       );
     }
     if (m.intentRevision !== effective) {
@@ -373,8 +384,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
             [room.project_id, sessionId],
           );
-          const intent = await db.query<{ revision: number }>(
-            "SELECT revision FROM collab_intents WHERE participant_id = $1",
+          const intent = await db.query<{ revision: number; spec_revision: number }>(
+            "SELECT revision, spec_revision FROM collab_intents WHERE participant_id = $1",
             [participant.id],
           );
           const row = latest.rows[0];
@@ -388,6 +399,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             baseCommit: room.base_commit,
             specRevision: room.spec_revision ?? 0,
             intentRevision: intent.rows[0]?.revision ?? 0,
+            // The revision the effective intent was resolved against: what a capture declares.
+            intentSpecRevision: intent.rows[0]?.spec_revision ?? null,
           };
         });
         return reply.code(200).send({ ok: true, data });

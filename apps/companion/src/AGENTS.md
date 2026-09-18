@@ -27,8 +27,11 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   leaves a gap, which the server admits.
 - Only the server's answer settles a reservation. A network failure leaves it prepared, and it is
   re-sent on the next tick; nothing is reported as accepted without the server saying so.
-- The room pins and the spec and intent revisions come from `snapshots/latest`, re-read before each
-  sequence is reserved, never from local configuration.
+- The room pins and the intent revision come from `snapshots/latest`, re-read before each sequence
+  is reserved, never from local configuration. A capture declares `intentSpecRevision`, the revision
+  the participant's effective intent was resolved against, NEVER the room's latest: polling pins is
+  not a refresh. After an approval the server refuses (STALE_SPEC_REVISION) until the participant
+  re-resolves through `context` and `change`; the companion never edits the intent.
 - The transport receipt is sent only AFTER the page is committed to the inbox. It means "this
   machine holds these events", never that a session saw them (M5 owns session output).
 - Presence is a heartbeat the server received; nothing here claims an agent is running.

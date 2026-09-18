@@ -74,6 +74,59 @@ async function device(pool: Pool, project: string, userId: string, name: string)
   return { id, userId, secret };
 }
 
+/** The source manifest of demo/account-demo.md that the account graph cites. */
+function accountSourceManifest() {
+  const source = readFileSync(join(ROOT, "demo/account-demo.md"));
+  return {
+    entries: [
+      {
+        id: "src-account",
+        path: "demo/account-demo.md",
+        sha256: createHash("sha256").update(source).digest("hex"),
+        anchors: [...source.toString("utf8").matchAll(/^\[([A-Z-]+)\]$/gm)].map(
+          (m) => m[1] as string,
+        ),
+      },
+    ],
+  };
+}
+
+/**
+ * An ordinary update of the account graph (one task description reworded), proposed on base
+ * revision 1 and approved by the designated fixture lead through the REAL M2 transaction, which
+ * advances every open room of the project to revision 2. No SQL shortcut.
+ */
+export async function approveSpecRevision2(
+  pool: Pool,
+  lead: string,
+  project: string,
+): Promise<number> {
+  const graph = structuredClone(DEMO_GRAPH) as Record<string, any>;
+  graph.projectId = specProjectId(project);
+  graph.baseRevision = 1;
+  const task = (graph.nodes as Record<string, unknown>[]).find((n) => n.id === "task.api");
+  if (task === undefined) throw new Error("the account graph has no task.api");
+  task.description = "Implement updateEmail in src/producer.ts against ctr.email (revision 2).";
+  const proposal = await proposeSpec(
+    pool,
+    { kind: "user", userId: lead },
+    { pilotProjectId: project, graph, sourceManifest: accountSourceManifest() },
+  );
+  if (!proposal.approvable)
+    throw new Error(`update not approvable: ${proposal.diagnostics.join("; ")}`);
+  const approved = await approveSpecProposal(
+    pool,
+    { kind: "user", userId: lead },
+    {
+      pilotProjectId: project,
+      proposalId: proposal.proposalId,
+      expectedProposalDigest: proposal.proposalDigest,
+      expectedRevision: 1,
+    },
+  );
+  return approved.revision;
+}
+
 /** A fresh schema with two projects; project A has an approved spec and profile (M2 path). */
 export async function seedM4(pool: Pool): Promise<M4Fixture> {
   await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
@@ -128,19 +181,7 @@ export async function seedM4(pool: Pool): Promise<M4Fixture> {
   }
 
   // The account specification, approved by the fixture lead through the M2 transaction.
-  const source = readFileSync(join(ROOT, "demo/account-demo.md"));
-  const sourceManifest = {
-    entries: [
-      {
-        id: "src-account",
-        path: "demo/account-demo.md",
-        sha256: createHash("sha256").update(source).digest("hex"),
-        anchors: [...source.toString("utf8").matchAll(/^\[([A-Z-]+)\]$/gm)].map(
-          (m) => m[1] as string,
-        ),
-      },
-    ],
-  };
+  const sourceManifest = accountSourceManifest();
   const approvedProfiles: string[] = [];
   let digest = "";
   for (const projectId of [project, otherProject]) {
