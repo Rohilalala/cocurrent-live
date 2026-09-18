@@ -1,0 +1,31 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * M2 authority boundary, checked offline. Who appoints a designated lead is HD-A and the human
+ * approval surface is HD-D; until those are decided, no production code may write a lead row and
+ * nothing outside src/collab may reach the approval functions. Tests insert leads with labelled
+ * SQL fixtures only. When HD-A or HD-D is decided, change this test deliberately.
+ */
+
+const SRC = join(import.meta.dirname, "../src");
+const files = (readdirSync(SRC, { recursive: true }) as string[])
+  .filter((f) => f.endsWith(".ts"))
+  .map((f) => ({ path: relative(SRC, join(SRC, f)), text: readFileSync(join(SRC, f), "utf8") }));
+
+describe("designated-lead authority has no production writer or surface (HD-A, HD-D)", () => {
+  it("no source file inserts, updates or deletes a lead row", () => {
+    const writers = files.filter((f) =>
+      /\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+collab_project_leads\b/i.test(f.text),
+    );
+    expect(writers.map((f) => f.path)).toEqual([]);
+  });
+
+  it("nothing outside src/collab imports the approval module", () => {
+    const importers = files.filter(
+      (f) => !f.path.startsWith("collab/") && /collab\/spec(\.js)?["']/.test(f.text),
+    );
+    expect(importers.map((f) => f.path)).toEqual([]);
+  });
+});
