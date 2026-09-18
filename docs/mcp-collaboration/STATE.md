@@ -12,6 +12,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | Plan revisions | R0 `5cb4544`, R1 `fd68213`, R2 `dc0d4db` | `git log` |
 | M0-M1 code | `9457051`, `4f25243`, `38cd22d`; ledger correction `13480d2` | `git log` (see "M0-M1 run" and "M1 ledger correction" below) |
 | M2 code | `6fc0e0e` (domain logic only; no route, surface or lead writer) | `git log` (see "M2" below) |
+| M2 corrections | `a3869c9` (context update validation), `f9c89f8` (server) | `git log` (see "M2 corrections" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -266,7 +267,7 @@ Harness correction before the atomicity result was accepted: the first run also 
 Analysis, web, companion and runner were not re-run: nothing they build or test changed. The Docker image was not rebuilt; its `pnpm --filter "@cocurrent/server..."` build already includes the new `@cocurrent/context` dependency, and no runtime entry point imports `spec.ts`.
 
 **Limitations and deviations (deliberate).**
-- Only revision 0 → 1 is approvable: `validateProposal` refuses update validation (`UNIMPLEMENTED_UPDATE_VALIDATION`, CTX-02) and approval honours it.
+- ~~Only revision 0 → 1 is approvable~~ — superseded by the M2 corrections below (`a3869c9`, `f9c89f8`).
 - No route, MCP tool or surface (HD-D). Five domain refusal codes are not yet protocol error codes: `NO_DESIGNATED_LEAD`, `DIGEST_MISMATCH`, `PROPOSAL_NOT_PENDING`, `NOT_APPROVABLE`, `INTEGRITY_FAILURE`. Mapping them is part of the route.
 - `spec.propose` has no request-id ledger: a retry stores a second pending proposal (harmless; approval binds one id). The ledger needs the M3 operation route.
 - No reject path, although the schema allows `rejected`.
@@ -275,6 +276,83 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 - Rooms gained only `spec_revision`. `epoch_id`, `base_commit`, `profile_id`, `room.configured` and the "baseline commit resolves in the operator baseline repository" test wait on HD-B. Refusing snapshots on an old spec revision is M4.
 - Differs from the previous "Next step" text: test file `collab-spec.integration.ts` (not `collab-approval…`); one transaction instead of `withRoomLock` per room (per the M2 brief); §6 columns `appointed_by`, `approval_surface`, `request_id`, `image_identity`, `retired`/`superseded` omitted (PLAN M2 "As built").
 
+## M2 corrections (2026-09-18) — independent review findings, fixed with runtime evidence
+
+Authorized as bounded M2 corrections, including update validation in `packages/context` (historical owner Aayush; ownership superseded for this scope only). No M3 work, route, approval surface, lead appointment or room policy. HD-A to HD-D remain open.
+
+**Findings and fixes.**
+
+| # | Finding (review of `f63c8f4`) | Fix |
+|---|---|---|
+| 1 | Genuine updates could never be approved: `validateProposal` refused every non-null `previous` | `a3869c9`: update validation in `packages/context/src/validate.ts` (below); `f9c89f8`: server validates against the base graph **and** its revision number |
+| 2 | Review returned hashes and codes, not something a lead can review | `f9c89f8`: `reviewSpecProposal` returns the stored graph, source manifest and hash, base revision, `diffGraphs`/`computeImpact` summary, questions, assumptions, diagnostics, the digest approval binds, and `wire` in the shared `spec.review` shape; `approvable` only for pending, non-stale, valid |
+| 3 | The approval replay path returned before `verifyStored` | `f9c89f8`: every path re-hashes the stored proposal first; a replay re-reads its revision through `readApprovedSpec` and requires the same digests; the result carries the recorded `revision` and `currentRevision` separately |
+| 4 | Found while writing the tests: a graph with one ID naming two different records made `proposeSpec` throw a raw `GraphContentError` | Refused as `INVALID_INPUT` before storage (`diffGraphs` identity check, then `GraphContentError` mapped) |
+| 5 | Found while writing the tests: my M2 failure-injection test asserted only `rejects.toBeDefined()`, which an early refusal would also satisfy | Both injection tests now require the overflow itself (`22003`) |
+
+**Update rules implemented** (`validateProposal(proposal, previous, manifest, previousRevision)`; sources: docs/GRAPH-IMPORT.md steps 5-6, prompts/PM-CONVERT.md "Stable identity and updates"; table in packages/context/README.md "Update validation"): `PREVIOUS_REVISION_REQUIRED` (no previous revision number, or a nonzero base validated as initial), `INVALID_PREVIOUS`, `BASE_REVISION_MISMATCH`, `PROJECT_MISMATCH`, `UPDATE_NOT_COMPARABLE` (ambiguous identity; no throw), `UNRETIRED_REMOVAL`, `UNKNOWN_RETIREMENT`, `RETIRED_ID_REFERENCED`. Every existing check still runs on the update; carried records' source hashes/anchors are re-verified against the new manifest. `UNIMPLEMENTED_UPDATE_VALIDATION` no longer exists; nothing treats the previous graph as null.
+
+**Stopped as undecided** (refused with the options in the message; only proposals that make these changes stop — see Decisions): `RETIREMENT_REVERSAL_UNDECIDED`, `ID_KIND_CHANGE_UNDECIDED`, `SOURCE_RETARGET_UNDECIDED`. No check claims to prove that a kept ID keeps its meaning or that a regeneration did not re-ID wholesale; `UNRETIRED_REMOVAL` makes a re-ID visible as explicit retirements plus additions for the lead.
+
+**Red before the fix** (logs in the session scratchpad `m2c/`, not committed).
+- Context (`corepack pnpm exec vitest run` in `packages/context`, tests first, including the five old assertions rewritten to the new behaviour): `Tests 16 failed | 101 passed (117)`; every failure received `UNIMPLEMENTED_UPDATE_VALIDATION`.
+- Server (`vitest run --project integration test/collab-spec.integration.ts` in `apps/server`) against the old context build: `13 failed | 16 passed (29)`. After rebuilding only the context package: `12 failed | 17 passed` — server gaps: no revision number passed (`PREVIOUS_REVISION_REQUIRED`), no read model (`r.graph` undefined), corrupted approved content replayed (`promise resolved … instead of rejecting`), a rejected proposal reported `approvable: true`, and the raw `GraphContentError`.
+- One expectation was wrong and corrected during green: a retired ID left live also still has its incoming edge, so `RETIRED_ID_REFERENCED` accompanies `LIVE_RETIRED_ID`. Lint then required hoisting the test helper `wireOk`.
+
+**Green.** Context `Tests 117 passed (117)` (+11). Server `collab-spec.integration.ts` `Tests 29 passed (29)` (+10), and 29/29 on three further consecutive runs.
+
+| New or changed server test | Covers |
+|---|---|
+| valid update: revision 1 → 2, every open room `spec_revision 2`, `revision 2`, events `spec.approved`/`context.stale` at revisions 1,1,2,2; closed room untouched; revision 1 re-read with its original `graphHash`, UPDATE/DELETE of it refused | review item 1 (atomic advance, old revision readable and immutable) |
+| unretired removal, unknown retirement, retired ID referenced, source hash mismatch, kind change: stored, `approvable: false`, approval `NOT_APPROVABLE` with that code, revision stays 1 | invalid retirement/identity/source cases |
+| six competing updates at revision 1 → one revision 2, five `REVISION_CONFLICT` | competing proposals from revision 1 |
+| overflow injected in the second room after revision 1 → `22003`; revision 2, proposal state, all rooms and all 6 events unchanged | injected rollback from revision 1 |
+| review of an initial proposal: graph equals the submitted graph and re-hashes to `graphHash`; manifest re-hashes to its hash; `canonicalHash({baseRevision, graphHash, sourceManifestHash})` equals `proposalDigest`; questions, assumptions; diff against empty revision 0; `wire` passes `validateOperationResult("spec.review", …)` | review item 2 |
+| review of an update: base `{1, graphHash}`, diff `{added [], changed [ctr.email, req.email], retired [con.lead], affected [task.api, task.ui]}`, removed edge listed; an invalid update's diagnostics in the shared shape | review item 2 |
+| stale proposal: after another approval, `stale`, `approvable: false`, same base and diff | stale bases |
+| rejected (state set in SQL) and approved proposals → `approvable: false` | non-pending |
+| corruption (triggers disabled, `jsonb_set`) in an approved proposal, and in its approved revision → exact and different retries `INTEGRITY_FAILURE`, no revision or event written | review item 3 |
+| intact exact retry → `replayed`, `currentRevision`, no events; replay after revision 2 → `{revision: 1, currentRevision: 2, replayed: true}` exactly | replay semantics |
+| duplicate ID with different content → `INVALID_INPUT`, nothing stored; tampered proposal review → `INTEGRITY_FAILURE` | finding 4; review integrity |
+
+**Mutation controls** (copy-restore, `cmp` after each; logs `m2c/mut-*.log`, `m2c/cmut-*.log`).
+
+| Mutation | Result |
+|---|---|
+| server: `verifyStored` only on pending proposals (replay unverified) | 1 failed: corrupted approved proposal replayed |
+| server: replay reads the revision row raw instead of `readApprovedSpec` | 1 failed: corrupted revision replayed |
+| server: previous graph treated as null | 7 failed (every update test) |
+| server: review `approvable` ignores state | 1 failed |
+| server: lead identity check removed (re-run) | 2 failed |
+| server: `COMMIT; BEGIN` before the room loop (re-run) | 3 failed, including the revision-1 injection test |
+| context: `UNRETIRED_REMOVAL` disabled | 2 failed |
+| context: base-revision identity disabled | 2 failed |
+| context: `RETIRED_ID_REFERENCED` disabled | 2 failed |
+| context: `UNKNOWN_RETIREMENT` disabled | 1 failed |
+| context: retirement-reversal block disabled | 1 failed |
+| context: nonzero base without previous accepted as initial | 1 failed |
+
+**Gates at `f9c89f8`** (repository root unless noted; Node 24.20.0, `corepack pnpm` 10.11.0; last re-run after the final comment edit, before commit).
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint proven live: planted unused variable → exit 1 |
+| contracts / context / server unit / adapters (`corepack pnpm test` in each) | 0 each | 366 / 117 (+11) / 150 / 169 |
+| `corepack pnpm test:integration` in `apps/server` (disposable DB) | 0 | 206 in 10 files (196 + 10) |
+| `prettier --check` on touched server files | 0 | clean |
+| `corepack pnpm format:check` | 1 | the identical 108-file set as before; the touched `packages/context` files were already in it (the whole package predates the repo formatter config), and edits match their existing style |
+| `git diff --check` (and `--cached` per commit) | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+| `node` import of `apps/server/dist/collab/spec.js` and `@cocurrent/context` | 0 | loads |
+
+Analysis, web, companion and runner were not re-run: nothing they build or test changed.
+
+**Limitations.**
+- Wire proposal ids are `sp.<uuid>` (PLAN §5 rule for registry ids); the future route needs the inverse mapping. No route, surface or MCP tool uses the read model yet.
+- `diff.changedIds` = modified nodes plus endpoints of changed edges, minus added and newly retired IDs. An initial proposal is diffed against an empty revision 0, so its impact is conservative (every task).
+- Review computes `computeImpact` (one selection pass per task per graph) on every read; not measured at the pilot's maximum graph size.
+- The five domain refusal codes listed under M2 and the new update codes are still not protocol error codes; update diagnostics travel inside `Diagnostic` rows, which the protocol already allows.
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
@@ -282,7 +360,9 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
 | D3, D4, D5 fixes | Belong to M4, M5 and M3 respectively; reproduced only. |
 | A16, A20 at operation level | Need the M3 operations route and the M6 messages (A16's module half, including the cross-room correction, passes). |
-| A01; A02's surface rows (a)'s status code, (b) through the bridge, `tools/list` | HD-A, HD-B, HD-D; M3 bridge. A02's domain half passes (M2). |
+| A01; A02's surface rows (a)'s status code, (b) through the bridge, `tools/list` | HD-A, HD-B, HD-D; M3 bridge. A02's domain half passes (M2, corrected at `f9c89f8`). |
+| Approval of updates that reverse a retirement, change a kind under one ID, or re-point a source ID | Stopped as undecided policy (U1-U3 below). |
+| Any human reading `reviewSpecProposal` through a real surface | HD-D; no route exists. |
 | Every scenario from A03-A15, A19, A21-A60, A62 | Their milestones (M3-M8) have not started. |
 | Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
@@ -301,11 +381,19 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 | HD-C | May anyone other than the contributor force-release an absent participant's claims, withdraw its required contribution, or end its participation, and who? | Forced-release half of A39; any removal or third-party withdrawal path | Everything else |
 | HD-D | Approval surface: browser session (pilot precedent) or native interactive confirmation (COMMANDS.md, NOT_TESTED)? R04 requires proven native human confirmation and DECISIONS.md forbids a silent web fallback. | The approval route; A01/A02 surface rows | Approval transaction logic |
 
+**Open specification-update policies** (raised by the M2 corrections; each blocks only proposals that make that change, via its `*_UNDECIDED` code):
+
+| ID | Question | Options |
+|---|---|---|
+| U1 | May a retired ID leave `retiredIds` (reinstated or forgotten)? | (a) retirement is permanent and an ID is never reused; (b) reinstatement with the original meaning after lead review; (c) reinstated meaning needs a new ID |
+| U2 | May an ID keep its identity while its node kind changes? | (a) no: retire it and declare the new record under a new ID; (b) yes, after lead review, impact keeping both kinds |
+| U3 | May a source ID be re-pointed at another path? | (a) no: a moved document gets a new source ID and its citations change visibly; (b) yes, as a move after lead review |
+
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
-## Next step: independent review of M2, then M3
+## Next step: independent review of the M2 corrections, then M3
 
-Stopped for independent review of `6fc0e0e` and this evidence commit. M3 has not started.
+Stopped for independent review of `a3869c9`, `f9c89f8` and this evidence commit. M3 has not started.
 
-After review, M3 may proceed only for work that does not depend on HD-A to HD-D (PLAN §10 M3): participants, intents, claims and the MCP start path against fixture rooms, the operation route with the request ledger, and the protocol mapping of M2's refusal codes if an approval operation is exposed there. No lead-appointment path, approval surface, room create/close/join policy or forced release.
+After review, M3 may proceed only for work that does not depend on HD-A to HD-D (PLAN §10 M3): participants, intents, claims and the MCP start path against fixture rooms, the operation route with the request ledger, and the protocol mapping of M2's refusal codes and `sp.<uuid>` ids if a spec operation is exposed there. No lead-appointment path, approval surface, room create/close/join policy or forced release. U1-U3 need a decision only when a proposal that makes one of those changes has to be approved.
