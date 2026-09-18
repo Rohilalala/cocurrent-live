@@ -87,7 +87,8 @@
         },
         "summary": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 2000
         },
         "expectedSpecRevision": {
           "type": "integer",
@@ -2585,11 +2586,48 @@
             {
               "$ref": "#/$defs/Binding"
             }
-          ]
+          ],
+          "description": "The binding this join produced when it was first performed. On a replay this is historical; read `current`."
         },
         "eventCursor": {
           "type": "integer",
           "minimum": 0
+        },
+        "replayed": {
+          "type": "boolean",
+          "description": "True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now."
+        },
+        "current": {
+          "description": "Null on a first answer. On a replay: the device's binding and event cursor read now.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "binding": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/Binding"
+                    }
+                  ]
+                },
+                "eventCursor": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "binding",
+                "eventCursor"
+              ]
+            }
+          ]
         }
       },
       "required": [
@@ -4289,7 +4327,8 @@
           }
         },
         "replayed": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now."
         },
         "current": {
           "anyOf": [
@@ -4299,7 +4338,8 @@
             {
               "$ref": "#/$defs/CurrentIntent"
             }
-          ]
+          ],
+          "description": "Null on a first answer. On a replay: the effective intent read now."
         }
       },
       "required": [
@@ -4453,7 +4493,8 @@
           }
         },
         "replayed": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now."
         },
         "current": {
           "anyOf": [
@@ -4463,7 +4504,8 @@
             {
               "$ref": "#/$defs/CurrentIntent"
             }
-          ]
+          ],
+          "description": "Null on a first answer. On a replay: the effective intent read now."
         }
       },
       "required": [
@@ -5658,7 +5700,8 @@
         },
         "summary": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 2000
         },
         "specRevision": {
           "type": "integer",

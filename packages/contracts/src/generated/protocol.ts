@@ -1075,8 +1075,22 @@ export interface Binding {
  * via the `definition` "Data_project_join".
  */
 export interface DataProjectJoin {
+  /**
+   * The binding this join produced when it was first performed. On a replay this is historical; read `current`.
+   */
   binding: null | Binding;
   eventCursor: number;
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
+  replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the device's binding and event cursor read now.
+   */
+  current?: null | {
+    binding: null | Binding;
+    eventCursor: number;
+  };
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1324,7 +1338,13 @@ export interface DataDefine {
     code: string;
     detail: string;
   }[];
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
   replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the effective intent read now.
+   */
   current?: null | CurrentIntent;
 }
 /**
@@ -1417,7 +1437,13 @@ export interface DataChange {
     code: string;
     detail: string;
   }[];
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
   replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the effective intent read now.
+   */
   current?: null | CurrentIntent;
 }
 /**
