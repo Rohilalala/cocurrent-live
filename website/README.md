@@ -2,7 +2,7 @@
 
 A short editorial product website for Cocurrent, shaped around bold typography, a continuous interactive opening environment, and focused visual interactions. It explains shared context and live verification without presenting a fictional dashboard or public product surface.
 
-The cursor-reactive ambient field spans both the hero and the dark context-fragment playground. A scroll-driven co-current installation demonstrates two independent particle ribbons moving toward the same direction, followed by the cinematic scroll-video chapter and the first off-white chapter for pilot agents. The draggable fragments support pointer, touch, and arrow-key movement within their field.
+The cursor-reactive ambient field spans both the hero and the dark context-fragment playground. A continuously moving co-current installation demonstrates two independent particle ribbons synchronizing as the visitor scrolls, followed by the cinematic scroll-video chapter and the first off-white chapter for pilot agents. The draggable fragments support pointer, touch, and arrow-key movement within their field.
 
 ## Run
 
@@ -30,16 +30,17 @@ Remote and protocol-relative URLs are ignored. When the asset is absent or inval
 ```bash
 npm run lint
 npm run build
+node --test scripts/animation-scheduler.test.mjs
 npm run preview -- --host 127.0.0.1
 git diff --check
 ```
 
 Review the production preview at 1440×900, 820×900, 390×844, and 320×700. Exercise ambient pause/resume across the full opening, cursor displacement, pointer and keyboard fragment movement, Reset positions, section navigation, and Back to top. Confirm there is no horizontal overflow and that fragments return to bounded defaults after a responsive resize.
 
-For `CoCurrentFlow`, inspect scroll states at 0%, 25%, 50%, 75%, and 100%, then reverse the scroll. Particles must travel left to right, the two ribbons must become synchronized while retaining a clear channel, and neutral pointer state must be deterministic. Pointer displacement stays secondary and bounded. Reduced motion renders a compact, static pair of synchronized ribbons without pinning.
+For `CoCurrentFlow`, first leave the page idle and confirm that both fields keep moving left to right. Inspect synchronization at 0%, 25%, 50%, 75%, and 100%, then reverse the scroll: position changes synchronization only, while absolute scroll velocity briefly accelerates the same forward flow and smoothly returns to idle speed. The ribbons must stay separate with a clear channel. Pointer displacement remains secondary and bounded. Pause and document visibility stop scheduled work without a resume jump; reduced motion renders a compact, static pair of synchronized ribbons without pinning.
 
-Check the missing-video fallback first. With a valid local fixture, confirm that the section pins only while the video is available, reaches a near-final safe frame, releases into Agents, follows reverse scrolling, and never initiates playback. Check source changes, invalid metadata, rapid scroll while a seek is pending, document visibility, and responsive resizing.
+Check the missing-video fallback first and confirm that its existing orbit, translation, rotation, and scale respond clearly in both scroll directions. With a valid local fixture, confirm that the section pins only while the video is available, reaches a near-final safe frame, releases into Agents, follows reverse scrolling, and never initiates playback. Check source changes, invalid metadata, rapid scroll while a seek is pending, document visibility, and responsive resizing.
 
-Runtime reduced-motion changes render a stable ambient field and an immediately assembled fragment composition. The ambient canvas stops outside the viewport and while the document is hidden; the scroll video uses no continuous animation loop.
+Runtime reduced-motion changes render stable ambient and co-current fields plus an immediately assembled fragment composition. AmbientField and CoCurrentFlow share one animation scheduler and unsubscribe while paused, outside their viewports, or while the document is hidden; the scroll video uses no continuous animation loop.
 
 `AnimatedBeam`, `AnimatedList`, the former Three.js components, and the old film scripts remain in the repository as unused historical material. They are not part of the active page or its acceptance checks. Third-party provenance is recorded in `THIRD_PARTY_NOTICES.md`.

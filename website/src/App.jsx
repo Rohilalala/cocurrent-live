@@ -184,7 +184,7 @@ export default function App() {
           </section>
         </div>
 
-        <CoCurrentFlow reducedMotion={reducedMotion} />
+        <CoCurrentFlow reducedMotion={reducedMotion} paused={motionPaused} />
 
         <ScrollVideo src={scrollVideoSrc} reducedMotion={reducedMotion} />
 

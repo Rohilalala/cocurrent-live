@@ -16,7 +16,7 @@ The structured folded particle field is original geometry. Other adaptations inc
 
 ## Active co-current flow
 
-`src/ui/CoCurrentFlow.jsx` adapts the same Magic UI Particles circle-rendering and pointer-easing primitives cited above. Its deterministic dual-current geometry, scroll-position advection, synchronized wave model, tangent trails, protected channel, finite settling loop, and responsive static mode are original Cocurrent work. The MIT notice below applies to the reused primitives.
+`src/ui/CoCurrentFlow.jsx` adapts the same Magic UI Particles circle-rendering and pointer-easing primitives cited above. Its deterministic dual-current geometry, continuous time-based advection, scroll-velocity damping, scroll-position synchronization, sampled wave fields, tangent trails, protected channel, shared-scheduler lifecycle, and responsive static mode are original Cocurrent work. The MIT notice below applies to the reused primitives.
 
 The following 21st.dev Bundui pages were inspected as visual references only. Their locked source was not accessed or copied, and no license claim is made for them:
 

@@ -42,8 +42,9 @@ export function ScrollVideo({ src = '/cocurrent-hero.mp4', reducedMotion = false
       const rect = wrapper.getBoundingClientRect();
       const viewport = window.innerHeight;
       const fallbackProgress = reducedMotion ? 0.5 : clamp((viewport - rect.top) / Math.max(1, rect.height + viewport));
-      wrapper.style.setProperty('--cinema-drift', `${reducedMotion ? 0 : (fallbackProgress - 0.5) * 70}px`);
-      wrapper.style.setProperty('--cinema-turn', `${reducedMotion ? 0 : (fallbackProgress - 0.5) * 8}deg`);
+      wrapper.style.setProperty('--cinema-drift', `${reducedMotion ? 0 : (fallbackProgress - 0.5) * 220}px`);
+      wrapper.style.setProperty('--cinema-turn', `${reducedMotion ? 0 : (fallbackProgress - 0.5) * 24}deg`);
+      wrapper.style.setProperty('--cinema-scale', reducedMotion ? '1' : String(0.92 + fallbackProgress * 0.16));
       if (!scrubEnabled || !durationRef.current) return;
       const travel = Math.max(1, rect.height - viewport);
       const progress = clamp(-rect.top / travel);
@@ -53,7 +54,7 @@ export function ScrollVideo({ src = '/cocurrent-hero.mp4', reducedMotion = false
     };
 
     const schedule = () => {
-      if (!frameRef.current) frameRef.current = window.requestAnimationFrame(update);
+      if (visibleRef.current && !frameRef.current) frameRef.current = window.requestAnimationFrame(update);
     };
     const onSeeked = () => {
       seekingRef.current = false;
