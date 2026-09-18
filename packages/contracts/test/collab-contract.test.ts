@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { validateOperationInput, validateOperationResult } from "../src/index.js";
+import { validateDef, validateOperationInput, validateOperationResult } from "../src/index.js";
 
 /**
  * M3 corrections to the shared collaboration contract (08-M3-INDEPENDENT-REVIEW findings 1 and 3).
@@ -97,5 +97,122 @@ describe("project.join says when an answer is a replay and carries current state
         ).ok,
       ).toBe(false);
     }
+  });
+});
+
+/** M4 additions: room verification, presence, contribution, finish and the event-page cursors. */
+const hex = (c: string) => c.repeat(64);
+
+describe("M4 room verification contract", () => {
+  const candidate = {
+    attemptId: "att.0123456789abcdef0123456789abcdef",
+    ordinal: 3,
+    candidateDigest: hex("a"),
+    currency: "current",
+    status: "passed",
+    specRevision: 1,
+    epochId: "epoch.one",
+    baseCommit: "b".repeat(40),
+    checkProfileDigest: hex("c"),
+    runnerImageDigest: `sha256:${hex("d")}`,
+    included: [{ sessionId: "pt.one", sequence: 2, manifestHash: hex("e"), retained: false }],
+    excluded: [{ sessionId: "pt.two", reason: "companion_absent" }],
+    coverageLimited: true,
+    checks: [{ checkId: "check.email", result: "passed", exitCode: 0, termination: null }],
+    coveredAcceptanceIds: [],
+    observedPassedAcceptanceIds: ["ac.email"],
+    uncoveredAcceptanceIds: ["ac.email"],
+    setupReason: null,
+  };
+  const verification = {
+    state: "incomplete",
+    reasons: [],
+    required: ["pt.one", "pt.two"],
+    candidate,
+    failures: [
+      {
+        attemptId: "att.00000000000000000000000000000001",
+        ordinal: 1,
+        failedCheckIds: ["check.email"],
+        cleared: false,
+        clearedBy: null,
+        reasons: ["EVIDENCE_LIMITED"],
+      },
+    ],
+    history: [],
+  };
+
+  it("accepts a coverage-limited candidate and refuses unknown states, currencies and reasons", () => {
+    expect(validateDef("RoomVerification", verification)).toEqual({ ok: true });
+    for (const broken of [
+      { ...verification, state: "passed" },
+      { ...verification, candidate: { ...candidate, currency: "green" } },
+      {
+        ...verification,
+        candidate: { ...candidate, excluded: [{ sessionId: "pt.two", reason: "gone" }] },
+      },
+      { ...verification, candidate: { ...candidate, approved: true } },
+    ]) {
+      expect(validateDef("RoomVerification", broken).ok).toBe(false);
+    }
+  });
+
+  it("carries finish's retained contribution with a labelled replay", () => {
+    const binding = {
+      projectId: "ws.room",
+      sessionId: "pt.one",
+      deviceId: "dev.one",
+      worktreeId: null,
+      leadMemberId: null,
+      epochId: "epoch.one",
+      state: "agent_done",
+      specRevision: 1,
+      intentRevision: 1,
+      setupState: "ready",
+      configurationRevision: 1,
+    };
+    const data = {
+      binding,
+      eventCursor: 9,
+      retained: { sequence: 4, manifestHash: hex("f"), candidateId: candidate.attemptId },
+      replayed: true,
+      current: { binding, eventCursor: 12 },
+    };
+    expect(
+      validateOperationResult("finish", {
+        operation: "finish",
+        requestId: "rq.finish",
+        ok: true,
+        revision: 5,
+        data,
+        error: null,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDef("Data_finish", { ...data, retained: { ...data.retained, sequence: 0 } }).ok,
+    ).toBe(false);
+  });
+
+  it("accepts collaboration event types and the page cursors", () => {
+    const event = {
+      protocolVersion: "0.2.0",
+      projectId: "ws.room",
+      sequence: 4,
+      type: "contribution.retained",
+      subjectId: "pt.one",
+      revision: 2,
+      createdAt: "2026-09-18T00:00:00.000Z",
+      summary: "A contribution was retained",
+    };
+    const page = {
+      items: [event],
+      nextCursor: 4,
+      resetRequired: false,
+      afterSeq: 3,
+      headSequence: 6,
+      hasMore: true,
+    };
+    expect(validateDef("EventPage", page)).toEqual({ ok: true });
+    expect(validateDef("Event", { ...event, type: "agent.running" }).ok).toBe(false);
   });
 });

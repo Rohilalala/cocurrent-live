@@ -21,3 +21,47 @@ describe("validateCheckProfile", () => {
     expect(validateCheckProfile("profile").ok).toBe(false);
   });
 });
+
+const HARNESS = JSON.parse(
+  readFileSync(new URL("../../../demo/check-profile.json", import.meta.url), "utf8"),
+) as Record<string, any>;
+
+/** A deep copy of the trusted-harness profile with one change applied. */
+function harnessWith(change: (p: Record<string, any>) => void): Record<string, any> {
+  const copy = structuredClone(HARNESS);
+  change(copy);
+  return copy;
+}
+
+describe("validateCheckProfile: the closed trusted-harness container variant (M4)", () => {
+  it("accepts the reviewed demo profile at its reviewed digest", () => {
+    expect(validateCheckProfile(HARNESS)).toEqual({ ok: true });
+    expect(checkProfileDigest(HARNESS as unknown as CheckProfile)).toBe(
+      "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+    );
+  });
+
+  it("refuses a participant-selected command, image, weaker isolation or mixed variants", () => {
+    const refused = [
+      harnessWith((p) => (p.commands[0].executable = "/bin/sh")),
+      harnessWith((p) => (p.commands[0].argv = ["-e", "process.exit(0)"])),
+      harnessWith((p) => (p.commands[0].argv[0] = "/candidate/run.mjs")),
+      harnessWith((p) => (p.commands[0].argv[0] = "/checks/../candidate/x.mjs")),
+      harnessWith((p) => p.commands.push(structuredClone(p.commands[0]))),
+      harnessWith((p) => (p.runnerImageDigest = "node:24")),
+      harnessWith((p) => (p.limits.network = "host")),
+      harnessWith((p) => (p.limits.user = "0:0")),
+      harnessWith((p) => (p.limits.readOnlyRootfs = "false")),
+      harnessWith((p) => (p.limits.capDrop = "NONE")),
+      harnessWith((p) => (p.limits.memoryBytes = 4 * 1024 * 1024 * 1024)),
+      harnessWith((p) => (p.limits.privileged = "true")),
+      harnessWith((p) => delete p.limits.noNewPrivileges),
+      // A pnpm command with container limits, and a harness command with pnpm limits.
+      harnessWith((p) => (p.commands = structuredClone(EXAMPLE.commands))),
+      harnessWith((p) => (p.limits = structuredClone(EXAMPLE.limits))),
+    ];
+    for (const [index, profile] of refused.entries()) {
+      expect(validateCheckProfile(profile).ok, `case ${String(index)}`).toBe(false);
+    }
+  });
+});

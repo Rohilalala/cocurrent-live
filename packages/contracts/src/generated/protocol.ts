@@ -599,7 +599,14 @@ export interface Event {
     | "finding.updated"
     | "candidate.updated"
     | "session.offline"
-    | "project.configured";
+    | "project.configured"
+    | "participant.joined"
+    | "participant.finished"
+    | "intent.rejected"
+    | "claim.granted"
+    | "claim.contested"
+    | "claim.released"
+    | "contribution.retained";
   subjectId: string;
   revision: number;
   createdAt: string;
@@ -1502,6 +1509,7 @@ export interface DataStatus {
   coverage: string[];
   eventCursor: number;
   room?: RoomState;
+  verification?: RoomVerification;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1530,7 +1538,117 @@ export interface RoomState {
       basedOnRevision: number;
       createdAt: string;
     };
+    companion?: {
+      /**
+       * From companion heartbeats received by the server only; never proof that an agent or a companion is running.
+       */
+      presence: "observed" | "stale" | "absent";
+      lastHeartbeatAt: null | string;
+    };
+    contribution?: {
+      state: "required";
+      retained: null | {
+        sequence: number;
+        manifestHash: string;
+        candidateId: string;
+      };
+    };
   }[];
+}
+/**
+ * Room verification read now (M4). complete_* only when nothing required is excluded from the current, non-stale candidate.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "RoomVerification".
+ */
+export interface RoomVerification {
+  state:
+    | "complete_passed"
+    | "complete_failed"
+    | "incomplete"
+    | "stale"
+    | "pending"
+    | "awaiting_participants"
+    | "setup_required";
+  reasons: {
+    code: string;
+    detail: string;
+  }[];
+  /**
+   * Every participant whose contribution the room requires, in any activity state.
+   */
+  required: string[];
+  candidate: null | RoomCandidate;
+  failures: {
+    attemptId: string;
+    ordinal: number;
+    failedCheckIds: string[];
+    cleared: boolean;
+    clearedBy: null | string;
+    reasons: string[];
+  }[];
+  history: {
+    attemptId: string;
+    ordinal: number;
+    status: string;
+    currency: "historical";
+  }[];
+}
+/**
+ * One verification attempt of a room: its exact identity, the contributions it assembled and excluded, and the runner's actual check rows.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "RoomCandidate".
+ */
+export interface RoomCandidate {
+  attemptId: string;
+  ordinal: number;
+  candidateDigest: string;
+  /**
+   * current: the room's current attempt over the source and availability it was selected from. stale: still the current attempt, but its inputs have moved. historical: superseded by a newer attempt.
+   */
+  currency: "current" | "stale" | "historical";
+  /**
+   * The runner's own outcome for this exact candidate, or pending before one is recorded.
+   */
+  status:
+    "pending" | "passed" | "failed" | "conflict" | "setup_required" | "incomplete" | "cancelled";
+  specRevision: number;
+  epochId: string;
+  baseCommit: string;
+  checkProfileDigest: string;
+  runnerImageDigest: string;
+  included: {
+    sessionId: string;
+    sequence: number;
+    manifestHash: string;
+    retained: boolean;
+  }[];
+  excluded: {
+    sessionId: string;
+    reason:
+      | "paused"
+      | "companion_absent"
+      | "no_snapshot"
+      | "stale_spec_revision"
+      | "stale_intent_revision"
+      | "epoch_mismatch"
+      | "retained_epoch_mismatch";
+  }[];
+  /**
+   * True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure.
+   */
+  coverageLimited: boolean;
+  checks: {
+    checkId: string;
+    result: string;
+    exitCode: null | number;
+    termination: null | string;
+  }[];
+  coveredAcceptanceIds: string[];
+  observedPassedAcceptanceIds: string[];
+  uncoveredAcceptanceIds: string[];
+  setupReason: null | string;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1555,6 +1673,25 @@ export interface DataHandoff {
 export interface DataFinish {
   binding: Binding;
   eventCursor: number;
+  /**
+   * The admitted snapshot pinned as this participant's retained contribution.
+   */
+  retained?: {
+    sequence: number;
+    manifestHash: string;
+    candidateId: string;
+  };
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
+  replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the caller's binding and event cursor read now.
+   */
+  current?: null | {
+    binding: null | Binding;
+    eventCursor: number;
+  };
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1615,4 +1752,16 @@ export interface EventPage {
   items: Event[];
   nextCursor: number;
   resetRequired: boolean;
+  /**
+   * The cursor this page was read after.
+   */
+  afterSeq?: number;
+  /**
+   * The room head in the same snapshot. Display only; never a consumer's cursor after an incremental page.
+   */
+  headSequence?: number;
+  /**
+   * True when events between nextCursor and headSequence remain to be read.
+   */
+  hasMore?: boolean;
 }

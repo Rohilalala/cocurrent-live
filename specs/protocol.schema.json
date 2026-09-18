@@ -348,7 +348,14 @@
             "finding.updated",
             "candidate.updated",
             "session.offline",
-            "project.configured"
+            "project.configured",
+            "participant.joined",
+            "participant.finished",
+            "intent.rejected",
+            "claim.granted",
+            "claim.contested",
+            "claim.released",
+            "contribution.retained"
           ]
         },
         "subjectId": {
@@ -4916,6 +4923,9 @@
         },
         "room": {
           "$ref": "#/$defs/RoomState"
+        },
+        "verification": {
+          "$ref": "#/$defs/RoomVerification"
         }
       },
       "required": [
@@ -5197,6 +5207,66 @@
         "eventCursor": {
           "type": "integer",
           "minimum": 0
+        },
+        "retained": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "manifestHash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "candidateId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          },
+          "required": [
+            "sequence",
+            "manifestHash",
+            "candidateId"
+          ],
+          "description": "The admitted snapshot pinned as this participant's retained contribution."
+        },
+        "replayed": {
+          "type": "boolean",
+          "description": "True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now."
+        },
+        "current": {
+          "description": "Null on a first answer. On a replay: the caller's binding and event cursor read now.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "binding": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/Binding"
+                    }
+                  ]
+                },
+                "eventCursor": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "binding",
+                "eventCursor"
+              ]
+            }
+          ]
         }
       },
       "required": [
@@ -5621,6 +5691,20 @@
         },
         "resetRequired": {
           "type": "boolean"
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The cursor this page was read after."
+        },
+        "headSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The room head in the same snapshot. Display only; never a consumer's cursor after an incremental page."
+        },
+        "hasMore": {
+          "type": "boolean",
+          "description": "True when events between nextCursor and headSequence remain to be read."
         }
       },
       "required": [
@@ -5994,6 +6078,78 @@
                     ]
                   }
                 ]
+              },
+              "companion": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "presence": {
+                    "enum": [
+                      "observed",
+                      "stale",
+                      "absent"
+                    ],
+                    "description": "From companion heartbeats received by the server only; never proof that an agent or a companion is running."
+                  },
+                  "lastHeartbeatAt": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "presence",
+                  "lastHeartbeatAt"
+                ]
+              },
+              "contribution": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "state": {
+                    "const": "required"
+                  },
+                  "retained": {
+                    "anyOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "sequence": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "manifestHash": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "candidateId": {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                          }
+                        },
+                        "required": [
+                          "sequence",
+                          "manifestHash",
+                          "candidateId"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "retained"
+                ]
               }
             },
             "required": [
@@ -6043,6 +6199,371 @@
         "contextRevision",
         "specRevision",
         "roomRevision"
+      ]
+    },
+    "RoomCandidate": {
+      "type": "object",
+      "description": "One verification attempt of a room: its exact identity, the contributions it assembled and excluded, and the runner's actual check rows.",
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "ordinal": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "candidateDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "currency": {
+          "enum": [
+            "current",
+            "stale",
+            "historical"
+          ],
+          "description": "current: the room's current attempt over the source and availability it was selected from. stale: still the current attempt, but its inputs have moved. historical: superseded by a newer attempt."
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "passed",
+            "failed",
+            "conflict",
+            "setup_required",
+            "incomplete",
+            "cancelled"
+          ],
+          "description": "The runner's own outcome for this exact candidate, or pending before one is recorded."
+        },
+        "specRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "epochId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "baseCommit": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40,64}$"
+        },
+        "checkProfileDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "runnerImageDigest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "included": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "manifestHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "retained": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sessionId",
+              "sequence",
+              "manifestHash",
+              "retained"
+            ]
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "reason": {
+                "enum": [
+                  "paused",
+                  "companion_absent",
+                  "no_snapshot",
+                  "stale_spec_revision",
+                  "stale_intent_revision",
+                  "epoch_mismatch",
+                  "retained_epoch_mismatch"
+                ]
+              }
+            },
+            "required": [
+              "sessionId",
+              "reason"
+            ]
+          }
+        },
+        "coverageLimited": {
+          "type": "boolean",
+          "description": "True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure."
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "checkId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "result": {
+                "type": "string",
+                "minLength": 1
+              },
+              "exitCode": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ]
+              },
+              "termination": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                ]
+              }
+            },
+            "required": [
+              "checkId",
+              "result",
+              "exitCode",
+              "termination"
+            ]
+          }
+        },
+        "coveredAcceptanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "observedPassedAcceptanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "uncoveredAcceptanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        },
+        "setupReason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      },
+      "required": [
+        "attemptId",
+        "ordinal",
+        "candidateDigest",
+        "currency",
+        "status",
+        "specRevision",
+        "epochId",
+        "baseCommit",
+        "checkProfileDigest",
+        "runnerImageDigest",
+        "included",
+        "excluded",
+        "coverageLimited",
+        "checks",
+        "coveredAcceptanceIds",
+        "observedPassedAcceptanceIds",
+        "uncoveredAcceptanceIds",
+        "setupReason"
+      ]
+    },
+    "RoomVerification": {
+      "type": "object",
+      "description": "Room verification read now (M4). complete_* only when nothing required is excluded from the current, non-stale candidate.",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "complete_passed",
+            "complete_failed",
+            "incomplete",
+            "stale",
+            "pending",
+            "awaiting_participants",
+            "setup_required"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "detail"
+            ]
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "description": "Every participant whose contribution the room requires, in any activity state."
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/RoomCandidate"
+            }
+          ]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "attemptId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "ordinal": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "failedCheckIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                }
+              },
+              "cleared": {
+                "type": "boolean"
+              },
+              "clearedBy": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                  }
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                }
+              }
+            },
+            "required": [
+              "attemptId",
+              "ordinal",
+              "failedCheckIds",
+              "cleared",
+              "clearedBy",
+              "reasons"
+            ]
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "attemptId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "ordinal": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1
+              },
+              "currency": {
+                "const": "historical"
+              }
+            },
+            "required": [
+              "attemptId",
+              "ordinal",
+              "status",
+              "currency"
+            ]
+          }
+        }
+      },
+      "required": [
+        "state",
+        "reasons",
+        "required",
+        "candidate",
+        "failures",
+        "history"
       ]
     }
   }

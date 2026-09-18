@@ -21,51 +21,119 @@
     "commands": {
       "type": "array",
       "items": {
-        "type": "object",
-        "properties": {
-          "checkId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/pnpmCommand"
           },
-          "executable": {
-            "const": "pnpm"
-          },
-          "argv": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 1,
-            "items": {
-              "enum": [
-                "typecheck",
-                "test:contracts",
-                "test:integration"
-              ]
-            }
-          },
-          "cwd": {
-            "const": ".",
-            "description": "Relative to trusted immutable acceptance harness root, never participant source root."
-          },
-          "acceptanceIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
-            }
+          {
+            "$ref": "#/$defs/harnessCommand"
           }
-        },
-        "required": [
-          "checkId",
-          "executable",
-          "argv",
-          "cwd",
-          "acceptanceIds"
-        ],
-        "additionalProperties": false
+        ]
       },
       "minItems": 1
     },
     "limits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/pnpmLimits"
+        },
+        {
+          "$ref": "#/$defs/containerLimits"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "profileId",
+    "runnerImageDigest",
+    "fixtureDigest",
+    "commands",
+    "limits"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "pnpm scripts in the trusted harness root.",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pnpmCommand"
+          }
+        },
+        "limits": {
+          "$ref": "#/$defs/pnpmLimits"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "description": "One trusted harness file in a constrained container, pinned to an image digest.",
+      "properties": {
+        "runnerImageDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 1,
+          "items": {
+            "$ref": "#/$defs/harnessCommand"
+          }
+        },
+        "limits": {
+          "$ref": "#/$defs/containerLimits"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "pnpmCommand": {
+      "type": "object",
+      "properties": {
+        "checkId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "executable": {
+          "const": "pnpm"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "enum": [
+              "typecheck",
+              "test:contracts",
+              "test:integration"
+            ]
+          }
+        },
+        "cwd": {
+          "const": ".",
+          "description": "Relative to trusted immutable acceptance harness root, never participant source root."
+        },
+        "acceptanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        }
+      },
+      "required": [
+        "checkId",
+        "executable",
+        "argv",
+        "cwd",
+        "acceptanceIds"
+      ],
+      "additionalProperties": false
+    },
+    "pnpmLimits": {
       "type": "object",
       "properties": {
         "timeoutSeconds": {
@@ -106,15 +174,134 @@
         "network"
       ],
       "additionalProperties": false
+    },
+    "harnessCommand": {
+      "type": "object",
+      "description": "The closed trusted-harness command: the pinned Node binary runs one trusted harness file under /checks against the read-only candidate mount. Nothing here is chosen by a participant.",
+      "properties": {
+        "checkId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "executable": {
+          "const": "/usr/local/bin/node"
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            {
+              "type": "string",
+              "pattern": "^/checks/(?!.*\\.\\.)[A-Za-z0-9._/-]+\\.mjs$"
+            },
+            {
+              "const": "--candidate"
+            },
+            {
+              "const": "/candidate"
+            }
+          ],
+          "items": false
+        },
+        "cwd": {
+          "const": ".",
+          "description": "Relative to trusted immutable acceptance harness root, never participant source root."
+        },
+        "acceptanceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        }
+      },
+      "required": [
+        "checkId",
+        "executable",
+        "argv",
+        "cwd",
+        "acceptanceIds"
+      ],
+      "additionalProperties": false
+    },
+    "containerLimits": {
+      "type": "object",
+      "description": "Container limits for the trusted-harness variant, mirroring the runner's closed demo gate (apps/runner/src/demo-runner.ts).",
+      "properties": {
+        "platform": {
+          "enum": [
+            "linux/arm64",
+            "linux/amd64"
+          ]
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "maxOutputBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "memoryBytes": {
+          "type": "integer",
+          "minimum": 6291456,
+          "maximum": 268435456
+        },
+        "cpus": {
+          "const": 1
+        },
+        "pids": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "tmpfsBytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 16777216
+        },
+        "network": {
+          "const": "none"
+        },
+        "user": {
+          "const": "1000:1000"
+        },
+        "readOnlyRootfs": {
+          "const": "true"
+        },
+        "candidateMount": {
+          "const": "read-only"
+        },
+        "trustedMount": {
+          "const": "read-only"
+        },
+        "capDrop": {
+          "const": "ALL"
+        },
+        "noNewPrivileges": {
+          "const": "true"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "timeoutMs",
+        "maxOutputBytes",
+        "memoryBytes",
+        "cpus",
+        "pids",
+        "tmpfsBytes",
+        "network",
+        "user",
+        "readOnlyRootfs",
+        "candidateMount",
+        "trustedMount",
+        "capDrop",
+        "noNewPrivileges"
+      ]
     }
-  },
-  "required": [
-    "schemaVersion",
-    "profileId",
-    "runnerImageDigest",
-    "fixtureDigest",
-    "commands",
-    "limits"
-  ],
-  "additionalProperties": false
+  }
 }
