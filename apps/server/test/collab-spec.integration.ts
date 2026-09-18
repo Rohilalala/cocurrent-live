@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { Pool, PoolClient } from "pg";
+import { canonicalHash, graphContentHash, validateOperationResult } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { migrate } from "../src/migrate.js";
 import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
@@ -71,6 +72,36 @@ function graphFor(pilotProjectId: string, variant = "", baseRevision = 0): Recor
 
 const user = (userId: string): SpecPrincipal => ({ kind: "user", userId });
 
+/** A review's `wire` object inside a `spec.review` success envelope, checked against the shared schema. */
+const wireOk = (data: unknown, revision: number) =>
+  validateOperationResult("spec.review", {
+    operation: "spec.review",
+    requestId: "req.review",
+    ok: true,
+    revision,
+    data,
+    error: null,
+  });
+
+/** The parts of a graph the update fixtures edit. */
+type Graph = {
+  nodes: { id: string; kind: string }[];
+  edges: { from: string; type: string; to: string }[];
+  sources: { id: string; path: string; sha256: string }[];
+  retiredIds: string[];
+  openQuestions: unknown[];
+  assumptions: unknown[];
+};
+const edit = (graph: Record<string, unknown>): Graph => graph as unknown as Graph;
+
+/** Retire con.lead correctly: node and its only incoming edge removed, ID listed. */
+function retireLead(graph: Record<string, unknown>): void {
+  const g = edit(graph);
+  g.nodes = g.nodes.filter((node) => node.id !== "con.lead");
+  g.edges = g.edges.filter((edge) => edge.to !== "con.lead");
+  g.retiredIds = [...g.retiredIds, "con.lead"];
+}
+
 describe.skipIf(DATABASE_URL === "")("approved specification and check profiles (M2)", () => {
   let pool: Pool;
   // Pilot projects: X has a fixture lead, Y has its own, Z has none.
@@ -122,6 +153,14 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         [id],
       )
     ).rows[0];
+  const roomEventRevisions = async (id: string): Promise<[string, string][]> =>
+    (
+      await pool.query<{ type: string; revision: string }>(
+        "SELECT type, revision FROM collab_events WHERE room_id = $1 ORDER BY seq",
+        [id],
+      )
+    ).rows.map((r) => [r.type, r.revision]);
+  const events = (): Promise<number> => count("SELECT count(*) AS n FROM collab_events");
   const roomEvents = async (id: string): Promise<string[]> =>
     (
       await pool.query<{ type: string }>(
@@ -148,6 +187,22 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
       expectedProposalDigest: proposal.proposalDigest,
       expectedRevision,
     });
+
+  /** An update authored against approved revision 1 of X. */
+  const proposeUpdate = (
+    mutate: (graph: Record<string, unknown>) => void = () => undefined,
+    variant = "update",
+  ) => {
+    const graph = graphFor(X, variant, 1);
+    mutate(graph);
+    return proposeSpec(pool, user(ids.submitter), {
+      pilotProjectId: X,
+      graph,
+      sourceManifest: preparedManifest(),
+    });
+  };
+  const review = (proposalId: string, principal = user(ids.lead), project = X) =>
+    reviewSpecProposal(pool, principal, { pilotProjectId: project, proposalId });
 
   /** True once a backend is seen WAITING on a lock while running a statement containing `text`. */
   const observeWait = async (text: string, timeoutMs = 5_000): Promise<boolean> => {
@@ -264,6 +319,18 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
           approved: true,
         } as never),
       ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      // One ID naming two different records has no reviewable diff, so it is not stored.
+      const ambiguous = graphFor(X);
+      const twin = structuredClone(edit(ambiguous).nodes[0]) as { title: string };
+      twin.title = "a different record under the same ID";
+      edit(ambiguous).nodes.push(twin as never);
+      await expect(
+        proposeSpec(pool, user(ids.submitter), {
+          pilotProjectId: X,
+          graph: ambiguous,
+          sourceManifest: preparedManifest(),
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
       expect(await count("SELECT count(*) AS n FROM collab_spec_proposals")).toBe(0);
     });
 
@@ -377,19 +444,42 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
       expect(await proposalState(q.proposalId)).toBe("pending");
     });
 
-    test("an update against an approved revision is not approvable until update validation exists", async () => {
-      const first = await propose(X);
-      await approve(X, first);
-      const update = await proposeSpec(pool, user(ids.submitter), {
-        pilotProjectId: X,
-        graph: graphFor(X, "update", 1),
-        sourceManifest: preparedManifest(),
-      });
-      const refusal = approve(X, update, 1);
-      await expect(refusal).rejects.toMatchObject({ code: "NOT_APPROVABLE" });
-      await expect(refusal).rejects.toMatchObject({
-        details: expect.arrayContaining(["UNIMPLEMENTED_UPDATE_VALIDATION"]) as unknown,
-      });
+    test("updates that break retirement, identity or provenance rules are stored but never approved", async () => {
+      await approve(X, await propose(X));
+      const cases: [string, (graph: Record<string, unknown>) => void][] = [
+        [
+          "UNRETIRED_REMOVAL",
+          (graph) => {
+            retireLead(graph);
+            edit(graph).retiredIds = [];
+          },
+        ],
+        ["UNKNOWN_RETIREMENT", (graph) => void (edit(graph).retiredIds = ["con.ghost"])],
+        [
+          "RETIRED_ID_REFERENCED",
+          (graph) => {
+            edit(graph).nodes = edit(graph).nodes.filter((node) => node.id !== "con.lead");
+            edit(graph).retiredIds = ["con.lead"];
+          },
+        ],
+        ["SOURCE_HASH_MISMATCH", (graph) => void (edit(graph).sources[0]!.sha256 = "f".repeat(64))],
+        [
+          "ID_KIND_CHANGE_UNDECIDED",
+          (graph) =>
+            void (edit(graph).nodes.find((node) => node.id === "con.lead")!.kind = "decision"),
+        ],
+      ];
+      for (const [code, mutate] of cases) {
+        const update = await proposeUpdate(mutate, code.toLowerCase());
+        expect(update.approvable, code).toBe(false);
+        expect(update.diagnostics, code).toContain(code);
+        const refusal = approve(X, update, 1);
+        await expect(refusal, code).rejects.toMatchObject({ code: "NOT_APPROVABLE" });
+        await expect(refusal, code).rejects.toMatchObject({
+          details: expect.arrayContaining([code]) as unknown,
+        });
+        expect(await proposalState(update.proposalId), code).toBe("pending");
+      }
       expect(await revisions(X)).toBe(1);
     });
 
@@ -423,13 +513,63 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
 
   describe("single use and concurrency", () => {
     test("an exact retry replays and creates no second approval; a different retry is refused", async () => {
+      await fixtureRoom(X);
       const p = await propose(X);
       const first = await approve(X, p);
+      const before = await events();
       const again = await approve(X, p);
-      expect(again).toMatchObject({ revision: first.revision, replayed: true });
+      expect(again).toMatchObject({
+        revision: first.revision,
+        currentRevision: 1,
+        replayed: true,
+        roomsAdvanced: [],
+      });
       await expect(approve(X, p, 1)).rejects.toMatchObject({ code: "PROPOSAL_NOT_PENDING" });
       expect(await revisions(X)).toBe(1);
+      expect(await events()).toBe(before);
     });
+
+    test("a replay after a later approval returns the recorded revision, never the current one", async () => {
+      await fixtureRoom(X);
+      const p = await propose(X);
+      await approve(X, p);
+      await approve(X, await proposeUpdate(), 1);
+      const before = await events();
+      const replay = await approve(X, p);
+      expect(replay).toEqual({
+        revision: 1,
+        currentRevision: 2,
+        graphHash: p.graphHash,
+        proposalDigest: p.proposalDigest,
+        roomsAdvanced: [],
+        replayed: true,
+      });
+      expect(await revisions(X)).toBe(2);
+      expect(await events()).toBe(before);
+    });
+
+    for (const table of ["collab_spec_proposals", "collab_spec_revisions"] as const) {
+      test(`a retry re-verifies stored content: corruption in ${table} is refused`, async () => {
+        await fixtureRoom(X);
+        const p = await propose(X);
+        await approve(X, p);
+        const before = await events();
+        const where = table === "collab_spec_proposals" ? "id = $1" : "proposal_id = $1";
+        await pool.query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+        try {
+          await pool.query(
+            `UPDATE ${table} SET graph = jsonb_set(graph, '{nodes,0,title}', '"tampered"') WHERE ${where}`,
+            [p.proposalId],
+          );
+        } finally {
+          await pool.query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+        }
+        await expect(approve(X, p)).rejects.toMatchObject({ code: "INTEGRITY_FAILURE" });
+        await expect(approve(X, p, 1)).rejects.toMatchObject({ code: "INTEGRITY_FAILURE" });
+        expect(await revisions(X)).toBe(1);
+        expect(await events()).toBe(before);
+      });
+    }
 
     test("six concurrent approvals of one proposal perform once", async () => {
       const p = await propose(X);
@@ -530,7 +670,8 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         rooms[1],
       ]);
       const p = await propose(X);
-      await expect(approve(X, p)).rejects.toBeDefined();
+      // The injected overflow itself (22003), not an earlier refusal that touched no room.
+      await expect(approve(X, p)).rejects.toMatchObject({ code: "22003" });
       expect(await revisions(X)).toBe(0);
       expect(await proposalState(p.proposalId)).toBe("pending");
       expect(await roomRow(rooms[0] as string)).toMatchObject({
@@ -543,6 +684,257 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         revision: "0",
       });
       expect(await count("SELECT count(*) AS n FROM collab_events")).toBe(0);
+    });
+  });
+
+  describe("approved-spec updates (revision 1 -> 2)", () => {
+    test("a valid update advances revision 1 to 2 and every open room atomically; revision 1 stays intact", async () => {
+      const open = (await Promise.all([fixtureRoom(X), fixtureRoom(X), fixtureRoom(X)])).toSorted();
+      const closed = await fixtureRoom(X, "closed");
+      const first = await propose(X);
+      await approve(X, first);
+      const update = await proposeUpdate(retireLead);
+      expect(update).toMatchObject({ baseRevision: 1, approvable: true, diagnostics: [] });
+
+      const result = await approve(X, update, 1);
+      expect(result).toMatchObject({
+        revision: 2,
+        currentRevision: 2,
+        replayed: false,
+        roomsAdvanced: open,
+      });
+      for (const room of open) {
+        expect(await roomRow(room)).toMatchObject({
+          spec_revision: 2,
+          revision: "2",
+          last_event_seq: "4",
+        });
+        expect(await roomEventRevisions(room)).toEqual([
+          ["spec.approved", "1"],
+          ["context.stale", "1"],
+          ["spec.approved", "2"],
+          ["context.stale", "2"],
+        ]);
+      }
+      expect(await roomRow(closed)).toMatchObject({
+        spec_revision: null,
+        revision: "0",
+        last_event_seq: "0",
+      });
+
+      // Revision 1 is still exactly what was approved as revision 1, and cannot change.
+      const one = await readApprovedSpec(pool, X, 1);
+      expect(one.graphHash).toBe(first.graphHash);
+      expect(one.graph.nodes.map((node) => node.id)).toContain("con.lead");
+      const two = await readApprovedSpec(pool, X, 2);
+      expect(two.graphHash).toBe(update.graphHash);
+      expect(two.graph.retiredIds).toEqual(["con.lead"]);
+      await expect(
+        pool.query(
+          "UPDATE collab_spec_revisions SET graph = '{}'::jsonb WHERE pilot_project_id = $1 AND revision = 1",
+          [X],
+        ),
+      ).rejects.toBeDefined();
+      await expect(
+        pool.query(
+          "DELETE FROM collab_spec_revisions WHERE pilot_project_id = $1 AND revision = 1",
+          [X],
+        ),
+      ).rejects.toBeDefined();
+      expect((await readApprovedSpec(pool, X, 1)).graphHash).toBe(first.graphHash);
+    });
+
+    test("six competing updates at revision 1: exactly one advances to revision 2", async () => {
+      await approve(X, await propose(X));
+      const updates = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => proposeUpdate(undefined, `u${String(i)}`)),
+      );
+      const outcomes = await Promise.allSettled(updates.map((u) => approve(X, u, 1)));
+      const won = outcomes.filter((o) => o.status === "fulfilled");
+      const lost = outcomes.filter((o): o is PromiseRejectedResult => o.status === "rejected");
+      expect(won).toHaveLength(1);
+      expect(won[0]?.value.revision).toBe(2);
+      expect(lost).toHaveLength(5);
+      for (const o of lost) expect(o.reason).toMatchObject({ code: "REVISION_CONFLICT" });
+      expect(await revisions(X)).toBe(2);
+    });
+
+    test("a failure after one room advanced from revision 1 rolls back revision 2, every room and every event", async () => {
+      const rooms = (
+        await Promise.all([fixtureRoom(X), fixtureRoom(X), fixtureRoom(X)])
+      ).toSorted();
+      await approve(X, await propose(X));
+      const before = await Promise.all(rooms.map((room) => roomRow(room)));
+      const eventsBefore = await events();
+      expect(eventsBefore).toBe(6);
+      await pool.query("UPDATE collab_rooms SET revision = 9223372036854775807 WHERE id = $1", [
+        rooms[1],
+      ]);
+      const update = await proposeUpdate(retireLead);
+      expect(update.approvable).toBe(true);
+      await expect(approve(X, update, 1)).rejects.toMatchObject({ code: "22003" });
+      expect(await revisions(X)).toBe(1);
+      expect(await proposalState(update.proposalId)).toBe("pending");
+      expect(await roomRow(rooms[0] as string)).toEqual(before[0]);
+      expect(await roomRow(rooms[2] as string)).toEqual(before[2]);
+      expect(await events()).toBe(eventsBefore);
+    });
+  });
+
+  describe("review read model", () => {
+    test("review returns the stored graph, its sources, the digest approval consumes and a diff against the empty base", async () => {
+      const graph = graphFor(X);
+      edit(graph).openQuestions = [
+        {
+          id: "q.normalize",
+          question: "Must the address be normalized before storage?",
+          blocking: false,
+          affectedIds: ["req.email"],
+        },
+      ];
+      edit(graph).assumptions = [
+        {
+          id: "as.case",
+          text: "Addresses compare case-insensitively.",
+          affectedIds: ["req.email"],
+          requiresLeadReview: true,
+        },
+      ];
+      const p = await proposeSpec(pool, user(ids.submitter), {
+        pilotProjectId: X,
+        graph,
+        sourceManifest: preparedManifest(),
+      });
+      const r = await review(p.proposalId);
+
+      // The content, re-derivable from itself: nothing here is a bare hash.
+      expect(r.graph).toEqual(graph);
+      expect(graphContentHash(r.graph)).toBe(r.graphHash);
+      expect(r.graphHash).toBe(p.graphHash);
+      expect(r.source.manifest).toEqual(preparedManifest());
+      expect(canonicalHash(r.source.manifest)).toBe(r.source.manifestHash);
+      expect(
+        canonicalHash({
+          baseRevision: 0,
+          graphHash: r.graphHash,
+          sourceManifestHash: r.source.manifestHash,
+        }),
+      ).toBe(r.proposalDigest);
+      expect(r.proposalDigest).toBe(p.proposalDigest);
+      expect(r).toMatchObject({
+        state: "pending",
+        baseRevision: 0,
+        currentRevision: 0,
+        stale: false,
+        approvable: true,
+        base: { revision: 0, graphHash: null },
+        diagnostics: [],
+      });
+      expect(r.openQuestions).toEqual(edit(graph).openQuestions);
+      expect(r.assumptions).toEqual(edit(graph).assumptions);
+      expect(r.diff).toEqual({
+        addedIds: [
+          "ac.email",
+          "check.email",
+          "cmp.api",
+          "cmp.ui",
+          "con.lead",
+          "ctr.email",
+          "req.email",
+          "task.api",
+          "task.ui",
+        ],
+        changedIds: [],
+        retiredIds: [],
+        affectedTaskIds: ["task.api", "task.ui"],
+      });
+      expect(r.wire).toMatchObject({
+        proposalId: `sp.${p.proposalId}`,
+        proposalHash: p.proposalDigest,
+        baseRevision: 0,
+        diff: r.diff,
+        diagnostics: [],
+      });
+      expect(wireOk(r.wire, r.currentRevision)).toEqual({ ok: true });
+    });
+
+    test("an update's review diffs against its own base revision and shows retirement and impact", async () => {
+      const first = await propose(X);
+      await approve(X, first);
+      const update = await proposeUpdate(retireLead);
+      const r = await review(update.proposalId, user(ids.submitter));
+      expect(r.base).toEqual({ revision: 1, graphHash: first.graphHash });
+      expect(r.diff).toEqual({
+        addedIds: [],
+        changedIds: ["ctr.email", "req.email"],
+        retiredIds: ["con.lead"],
+        affectedTaskIds: ["task.api", "task.ui"],
+      });
+      expect(r.graphDiff.removedEdges).toEqual([
+        { from: "ctr.email", type: "governed_by", to: "con.lead" },
+      ]);
+      expect(r).toMatchObject({
+        baseRevision: 1,
+        currentRevision: 1,
+        stale: false,
+        approvable: true,
+        diagnostics: [],
+      });
+      expect(wireOk(r.wire, r.currentRevision)).toEqual({ ok: true });
+
+      // An invalid update's review carries its diagnostics in the shared shape.
+      const bad = await proposeUpdate(
+        (graph) => void (edit(graph).retiredIds = ["con.ghost"]),
+        "bad",
+      );
+      const rb = await review(bad.proposalId);
+      expect(rb.approvable).toBe(false);
+      expect(rb.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_RETIREMENT"]);
+      expect(rb.wire.diagnostics).toEqual([
+        expect.objectContaining({
+          code: "UNKNOWN_RETIREMENT",
+          blocking: true,
+          affectedIds: ["con.ghost"],
+        }),
+      ]);
+      expect(wireOk(rb.wire, rb.currentRevision)).toEqual({ ok: true });
+    });
+
+    test("a stale proposal still diffs against its own base and cannot claim approvability", async () => {
+      await approve(X, await propose(X));
+      const a = await proposeUpdate(undefined, "a");
+      const b = await proposeUpdate(retireLead, "b");
+      const before = await review(b.proposalId);
+      expect(before).toMatchObject({ stale: false, approvable: true });
+      await approve(X, a, 1);
+      const after = await review(b.proposalId);
+      expect(after).toMatchObject({
+        state: "pending",
+        baseRevision: 1,
+        currentRevision: 2,
+        stale: true,
+        approvable: false,
+      });
+      expect(after.base).toEqual(before.base);
+      expect(after.diff).toEqual(before.diff);
+    });
+
+    test("a rejected or approved proposal never claims it can be approved", async () => {
+      const rejected = await propose(X, "rejected");
+      await pool.query("UPDATE collab_spec_proposals SET state = 'rejected' WHERE id = $1", [
+        rejected.proposalId,
+      ]);
+      expect(await review(rejected.proposalId)).toMatchObject({
+        state: "rejected",
+        stale: false,
+        approvable: false,
+      });
+      const approved = await propose(X, "approved");
+      await approve(X, approved);
+      expect(await review(approved.proposalId)).toMatchObject({
+        state: "approved",
+        approvable: false,
+      });
     });
   });
 
@@ -588,6 +980,9 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         [q.proposalId],
       );
       await pool.query("ALTER TABLE collab_spec_proposals ENABLE TRIGGER USER");
+      await expect(review(q.proposalId, user(ids.submitter), Z)).rejects.toMatchObject({
+        code: "INTEGRITY_FAILURE",
+      });
       await pool.query(
         "INSERT INTO collab_project_leads (pilot_project_id, lead_user_id) VALUES ($1, $2)",
         [Z, ids.lead],

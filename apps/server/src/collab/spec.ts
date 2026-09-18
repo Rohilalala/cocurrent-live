@@ -4,12 +4,25 @@ import {
   canonicalHash,
   checkProfileDigest,
   describeIssues,
+  GraphContentError,
   graphContentHash,
   validateCheckProfile,
   validateRequirementsGraph,
   type CheckProfile,
+  type DataSpecReview,
 } from "@cocurrent/contracts";
-import { validateProposal, type RequirementsGraph, type SourceManifest } from "@cocurrent/context";
+import {
+  computeImpact,
+  diffGraphs,
+  ImpactInputError,
+  validateProposal,
+  type Diagnostic,
+  type GraphDiff,
+  type ImpactResult,
+  type RequirementsGraph,
+  type SourceManifest,
+  type ValidationResult,
+} from "@cocurrent/context";
 import { appendEvent } from "./events.js";
 
 /**
@@ -226,11 +239,63 @@ export async function readApprovedSpec(
   };
 }
 
-/** The approved graph a proposal based on `baseRevision` is validated against, or null. */
-async function previousGraph(db: Queryable, pilotProjectId: string, baseRevision: number) {
-  return baseRevision === 0
-    ? null
-    : (await readApprovedSpec(db, pilotProjectId, baseRevision)).graph;
+/** The approved revision a proposal was authored against; revision 0 has no graph. */
+interface Base {
+  readonly revision: number;
+  readonly graph: RequirementsGraph | null;
+  readonly graphHash: string | null;
+}
+
+async function baseOf(db: Queryable, pilotProjectId: string, baseRevision: number): Promise<Base> {
+  if (baseRevision === 0) return { revision: 0, graph: null, graphHash: null };
+  const approved = await readApprovedSpec(db, pilotProjectId, baseRevision);
+  return { revision: approved.revision, graph: approved.graph, graphHash: approved.graphHash };
+}
+
+/** Full validation, including update identity against the base and its revision number. */
+function validateAgainst(graph: unknown, base: Base, manifest: SourceManifest): ValidationResult {
+  return validateProposal(graph, base.graph, manifest, base.graph === null ? null : base.revision);
+}
+
+/** Revision 0 holds nothing: an initial proposal's diff adds every record. */
+function emptyGraph(projectId: string): RequirementsGraph {
+  return {
+    schemaVersion: "0.2.0",
+    projectId,
+    baseRevision: 0,
+    sources: [],
+    nodes: [],
+    edges: [],
+    retiredIds: [],
+    openQuestions: [],
+    assumptions: [],
+  };
+}
+
+/**
+ * The review diff: `diffGraphs` and `computeImpact` against the proposal's own base, summarized
+ * in the shared `Diff` shape. `changedIds` also carries the endpoints of changed edges, so an
+ * edge-only change stays visible; added and newly retired IDs are listed only where they belong.
+ */
+function diffAgainst(
+  base: Base,
+  graph: RequirementsGraph,
+): { diff: DataSpecReview["diff"]; graphDiff: GraphDiff; impact: ImpactResult } {
+  const previous = base.graph ?? emptyGraph(graph.projectId);
+  const graphDiff = diffGraphs(previous, graph);
+  const impact = computeImpact(previous, graph);
+  const retiredIds = graph.retiredIds.filter((id) => !previous.retiredIds.includes(id)).toSorted();
+  const listed = new Set([...graphDiff.addedNodeIds, ...retiredIds]);
+  return {
+    diff: {
+      addedIds: graphDiff.addedNodeIds,
+      changedIds: impact.changedIds.filter((id) => !listed.has(id)),
+      retiredIds,
+      affectedTaskIds: impact.affectedTaskIds,
+    },
+    graphDiff,
+    impact,
+  };
 }
 
 const diagnosticCodes = (diagnostics: readonly { code: string }[]): string[] =>
@@ -277,15 +342,24 @@ export async function proposeSpec(
       `baseRevision ${String(graph.baseRevision)} is ahead of approved revision ${String(current)}`,
     );
   }
-
-  const graphHash = graphContentHash(graph);
+  const base = await baseOf(pool, pilotProjectId, graph.baseRevision);
+  // A proposal whose identity is ambiguous has no reviewable diff or content hash; refuse it
+  // instead of storing something no lead can review.
+  let graphHash: string;
+  try {
+    diffGraphs(base.graph ?? emptyGraph(graph.projectId), graph);
+    graphHash = graphContentHash(graph);
+  } catch (cause) {
+    if (cause instanceof ImpactInputError || cause instanceof GraphContentError) {
+      throw new SpecRefusal("INVALID_INPUT", "the graph has no unambiguous identity", [
+        cause.message,
+      ]);
+    }
+    throw cause;
+  }
   const sourceManifestHash = canonicalHash(sourceManifest);
   const proposalDigest = proposalDigestOf(graphHash, sourceManifestHash, graph.baseRevision);
-  const validation = validateProposal(
-    graph,
-    await previousGraph(pool, pilotProjectId, graph.baseRevision),
-    sourceManifest,
-  );
+  const validation = validateAgainst(graph, base, sourceManifest);
 
   const proposalId = randomUUID();
   await pool.query(
@@ -317,26 +391,43 @@ export async function proposeSpec(
   };
 }
 
+export interface SpecReview {
+  readonly proposalId: string;
+  readonly state: string;
+  readonly baseRevision: number;
+  readonly currentRevision: number;
+  readonly stale: boolean;
+  /** Pending, based on the current revision and valid: the only case approval can succeed. */
+  readonly approvable: boolean;
+  /** The digest `approveSpecProposal` binds as `expectedProposalDigest`. */
+  readonly proposalDigest: string;
+  readonly graphHash: string;
+  /** The immutable stored graph, re-hashed before it is returned. */
+  readonly graph: RequirementsGraph;
+  /** The prepared source facts the proposal was validated against. */
+  readonly source: { readonly manifest: SourceManifest; readonly manifestHash: string };
+  /** The approved revision this proposal was authored against (0: none). */
+  readonly base: { readonly revision: number; readonly graphHash: string | null };
+  readonly diff: DataSpecReview["diff"];
+  readonly graphDiff: GraphDiff;
+  readonly impact: ImpactResult;
+  readonly openQuestions: RequirementsGraph["openQuestions"];
+  readonly assumptions: RequirementsGraph["assumptions"];
+  readonly diagnostics: readonly Diagnostic[];
+  /** The same review in the shared `spec.review` data shape (specs/protocol.schema.json). */
+  readonly wire: DataSpecReview;
+}
+
 /**
- * Review read: the proposal as stored, re-hashed, with validation recomputed against its own base
- * revision. Readable by the designated lead and the submitter; anyone else gets NOT_FOUND. One
- * snapshot, so `stale` and `currentRevision` describe the same moment.
+ * Review read: the proposal as stored, re-hashed, with validation, diff and impact recomputed
+ * against its own base revision. Readable by the designated lead and the submitter; anyone else
+ * gets NOT_FOUND. One snapshot, so `stale`, `currentRevision` and the base describe one moment.
  */
 export async function reviewSpecProposal(
   pool: Pool,
   principal: SpecPrincipal,
   input: unknown,
-): Promise<{
-  proposalId: string;
-  state: string;
-  baseRevision: number;
-  graphHash: string;
-  proposalDigest: string;
-  currentRevision: number;
-  stale: boolean;
-  approvable: boolean;
-  diagnostics: string[];
-}> {
+): Promise<SpecReview> {
   const record = exactInput(input, ["pilotProjectId", "proposalId"]);
   const pilotProjectId = uuidOf(record, "pilotProjectId");
   const proposalId = uuidOf(record, "proposalId");
@@ -361,23 +452,56 @@ export async function reviewSpecProposal(
         principal.userId === lead.rows[0]?.lead_user_id);
     if (row === undefined || !mayRead) throw new SpecRefusal("NOT_FOUND", "no such proposal");
     verifyStored(row, "the proposal");
+    const graph = row.graph as RequirementsGraph;
+    const manifest = row.source_manifest as SourceManifest;
     const current = await currentRevision(client, pilotProjectId);
-    const validation = validateProposal(
-      row.graph,
-      await previousGraph(client, pilotProjectId, row.base_revision),
-      row.source_manifest as SourceManifest,
-    );
+    const base = await baseOf(client, pilotProjectId, row.base_revision);
+    const validation = validateAgainst(graph, base, manifest);
+    let compared: ReturnType<typeof diffAgainst>;
+    try {
+      compared = diffAgainst(base, graph);
+    } catch (cause) {
+      if (!(cause instanceof ImpactInputError)) throw cause;
+      throw new SpecRefusal(
+        "INTEGRITY_FAILURE",
+        "the stored proposal cannot be compared with its base",
+      );
+    }
     await client.query("COMMIT");
+    const stale = row.base_revision !== current;
     return {
       proposalId,
       state: row.state,
       baseRevision: row.base_revision,
-      graphHash: row.graph_hash,
-      proposalDigest: row.proposal_digest,
       currentRevision: current,
-      stale: row.base_revision !== current,
-      approvable: validation.approvable && row.base_revision === current,
-      diagnostics: diagnosticCodes(validation.diagnostics),
+      stale,
+      approvable: row.state === "pending" && !stale && validation.approvable,
+      proposalDigest: row.proposal_digest,
+      graphHash: row.graph_hash,
+      graph,
+      source: { manifest, manifestHash: row.source_manifest_hash },
+      base: { revision: base.revision, graphHash: base.graphHash },
+      diff: compared.diff,
+      graphDiff: compared.graphDiff,
+      impact: compared.impact,
+      openQuestions: graph.openQuestions,
+      assumptions: graph.assumptions,
+      diagnostics: validation.diagnostics,
+      wire: {
+        // Registry identifiers must start with a letter; a bare UUID may not (PLAN §5).
+        proposalId: `sp.${proposalId}`,
+        proposalHash: row.proposal_digest,
+        baseRevision: row.base_revision,
+        diff: compared.diff,
+        graph: graph as DataSpecReview["graph"],
+        diagnostics: validation.diagnostics.map((d) => ({
+          code: d.code,
+          path: d.path,
+          message: d.message,
+          blocking: d.severity === "error",
+          affectedIds: d.ids,
+        })),
+      },
     };
   } catch (cause) {
     await client.query("ROLLBACK").catch(() => undefined);
@@ -453,14 +577,17 @@ async function inApproval<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): 
  * transaction on ONE client. Lock order: designated-lead row, proposal row, then the project's
  * open room rows by id. Any failure rolls back the revision, the proposal state, every room and
  * every event together. An exact retry by the same lead returns the recorded approval
- * (`replayed: true`) and writes nothing.
+ * (`replayed: true`) and writes nothing, after re-hashing both the proposal and the approved
+ * revision it became; `revision` is that recorded revision, `currentRevision` the project's now.
  */
 export async function approveSpecProposal(
   pool: Pool,
   principal: SpecPrincipal,
   input: unknown,
 ): Promise<{
+  /** The revision THIS proposal became; on a replay, possibly older than `currentRevision`. */
   revision: number;
+  currentRevision: number;
   graphHash: string;
   proposalDigest: string;
   roomsAdvanced: string[];
@@ -490,23 +617,38 @@ export async function approveSpecProposal(
     const proposal = found.rows[0];
     if (proposal === undefined)
       throw new SpecRefusal("NOT_FOUND", "no such proposal in this project");
+    // Every path, a replay included, answers only for content that still matches its digests.
+    verifyStored(proposal, "the proposal");
 
     if (proposal.state === "approved") {
-      const prior = await db.query<{ revision: number; approved_by_user: string }>(
-        "SELECT revision, approved_by_user FROM collab_spec_revisions WHERE proposal_id = $1",
+      const prior = await db.query<{ revision: number }>(
+        "SELECT revision FROM collab_spec_revisions WHERE proposal_id = $1",
         [proposalId],
       );
       const recorded = prior.rows[0];
+      if (recorded === undefined) {
+        throw new SpecRefusal("INTEGRITY_FAILURE", "an approved proposal has no approved revision");
+      }
+      const approved = await readApprovedSpec(db, pilotProjectId, recorded.revision);
       if (
-        recorded !== undefined &&
+        approved.proposalDigest !== proposal.proposal_digest ||
+        approved.graphHash !== proposal.graph_hash
+      ) {
+        throw new SpecRefusal(
+          "INTEGRITY_FAILURE",
+          "the approved revision does not hold this proposal's content",
+        );
+      }
+      if (
         expectedDigest === proposal.proposal_digest &&
-        expectedRevision === recorded.revision - 1 &&
-        recorded.approved_by_user === principal.userId
+        expectedRevision === approved.revision - 1 &&
+        approved.approvedByUser === principal.userId
       ) {
         return {
-          revision: recorded.revision,
-          graphHash: proposal.graph_hash,
-          proposalDigest: proposal.proposal_digest,
+          revision: approved.revision,
+          currentRevision: await currentRevision(db, pilotProjectId),
+          graphHash: approved.graphHash,
+          proposalDigest: approved.proposalDigest,
           roomsAdvanced: [],
           replayed: true,
         };
@@ -515,7 +657,6 @@ export async function approveSpecProposal(
     if (proposal.state !== "pending") {
       throw new SpecRefusal("PROPOSAL_NOT_PENDING", `this proposal is ${proposal.state}`);
     }
-    verifyStored(proposal, "the proposal");
     if (expectedDigest !== proposal.proposal_digest) {
       throw new SpecRefusal("DIGEST_MISMATCH", "the proposal is not the one that was reviewed");
     }
@@ -527,9 +668,9 @@ export async function approveSpecProposal(
         `proposal based on ${String(proposal.base_revision)}`,
       ]);
     }
-    const validation = validateProposal(
+    const validation = validateAgainst(
       proposal.graph,
-      await previousGraph(db, pilotProjectId, current),
+      await baseOf(db, pilotProjectId, current),
       proposal.source_manifest as SourceManifest,
     );
     if (!validation.approvable) {
@@ -582,6 +723,7 @@ export async function approveSpecProposal(
     }
     return {
       revision,
+      currentRevision: revision,
       graphHash: proposal.graph_hash,
       proposalDigest: proposal.proposal_digest,
       roomsAdvanced: rooms.rows.map((r) => r.id),
