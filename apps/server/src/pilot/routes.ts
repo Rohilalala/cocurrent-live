@@ -520,6 +520,9 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         updates.push(`authority = $${String(values.length)}`);
       }
       if (updates.length === 0) throw invalid("nothing to change");
+      // Orders context deliveries across role or authority changes at an unchanged
+      // contextRevision (docs/mcp-collaboration/PLAN.md §2.3 D2).
+      updates.push("generation = generation + 1");
 
       const updated = await pool.query(
         `UPDATE pilot_memberships SET ${updates.join(", ")} WHERE id = $1 AND project_id = $2`,
