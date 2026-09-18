@@ -1,80 +1,46 @@
-# Concurrent — website
+# Cocurrent website
 
-Marketing site for **Concurrent**, a multiplayer workspace where people and AI agents work in parallel while a shared context keeps everyone aligned.
+A short editorial product website for Cocurrent, shaped around bold typography, a continuous interactive opening environment, and focused visual interactions. It explains shared context and live verification without presenting a fictional dashboard or public product surface.
 
-Built with Vite + React 19. No UI framework; hand-written CSS with the fixed Concurrent palette
-(Deep Black `#0B0D0C`, Surface Black `#141716`, Elevated `#1C1F1D`, Orange `#FF633F`, Cream `#F2EFE8`).
+The cursor-reactive ambient field spans both the hero and the dark context-fragment playground. A continuously moving co-current installation demonstrates two independent particle ribbons synchronizing as the visitor scrolls, followed by the cinematic scroll-video chapter and the first off-white chapter for pilot agents. The draggable fragments support pointer, touch, and arrow-key movement within their field.
 
 ## Run
 
 ```bash
 npm install
-npm run dev       # http://localhost:5173  (hot reload)
-npm run build     # production build into dist/
-npm run preview   # serve the build on http://localhost:4173
+npm run dev
 ```
 
-## Pages (one scrolling site, five full-screen pages, no visible numbering)
+The standalone cinematic chapter looks for this conventional local asset by default:
 
-| Section id | Story | Notes |
-|------------|-------|-------|
-| `#home` | Independent work. One shared direction. | Clean cinematic hero over the supplied black-and-white hallway (`page1.jpeg` → `public/img/hallway.jpg`), which is the imageSrc of React Bits **GridDistortion** covering the whole viewport |
-| `#connection` | Multiple agents. One shared context. | Background `2nd page.jpg`; heading decrypts **with the page's scroll progress** (`ScrollDecryptedText`, a scroll controller around the DecryptedText look); Shared Context anchor, Claude / Codex / OpenCode and human nodes, dashed paths that highlight on click, clickable context pills, readout |
-| `#workspace` | Where the work happens. | Background `page3.jpg`; the actual product — participants, tasks with checkboxes and progress, shared context, activity notifications, Live; everything clickable |
-| `#advantages` | Your company stops. The work doesn't. | Background `page4.jpg`; React Bits **WarpText** hero (Cream dark / Deep Black light); three explanatory sections, no CTA strip |
-| `#contact` | Let's build together. | Background `page5.jpg`; large statement whose last word rolls vertically (`RollingWord`: together · aligned · connected · in sync · parallel · collectively), invitation copy in React Bits **ScrambledText**, contact CTA, footer |
-
-Global: floating glass navigation (Home · Login / Sign Up · Contact Us · mode switch), the sliding
-sun/moon **mode switch** (light = daylight, dark = nighttime), the **Login / Sign Up** modal that opens
-over the current page, and quiet page dots on the right edge.
-
-## Structure
-
-```
-src/
-  App.jsx                 theme state, nav, modal, page order, page dots
-  index.css               tokens, light/dark, components, responsive rules
-  components/
-    ui.jsx                Logo, ModeSwitch, Button, Dot, Pill, Human, Agent, Advantage, Checkbox, TaskRow, Progress, Notification, Field
-    Workspace.jsx         the interactive workspace (compact on Home, full on Workspace)
-    Nav.jsx               floating navigation
-    AuthModal.jsx         Login / Sign Up variants
-    Icons.jsx             stroked icon set
-    GridDistortion/       https://reactbits.dev/r/GridDistortion-JS-CSS.json (dep: three)
-    WarpText/             https://reactbits.dev/r/WarpText-JS-CSS.json (dep: ogl)
-    DecryptedText/        https://reactbits.dev/r/DecryptedText-JS-CSS.json (dep: motion)
-    ScrambledText/        https://reactbits.dev/r/ScrambledText-JS-CSS.json (dep: gsap) — one integration tweak: SplitText type 'words,chars' so lines wrap at word boundaries
-    ScrollDecryptedText.jsx  scroll-progress controller for the Page 2 heading (rAF + refs, no per-frame React state)
-    RollingWord.jsx       vertical word roller for the Page 5 statement (CSS transform transition, pauses when hidden)
-  pages/                  Home, Connection, WorkspacePage, Advantages, Contact
-public/img/               processed page backgrounds (hallway, connection, workspace, advantages, contact)
-figma-scripts/            complete Figma build as Plugin API scripts (see its README)
-scripts/shoot.mjs         QA screenshots: every page × theme × viewport (needs a running server)
+```bash
+public/cocurrent-hero.mp4
 ```
 
-## Preview hooks (for screenshots and QA)
+To use another local file, provide a root-relative path at build time:
 
-- `?theme=light` or `?theme=dark` forces a theme (otherwise saved preference, then OS preference).
-- `?only=home|connection|workspace|advantages|contact` renders a single page.
-- `?auth=login` or `?auth=signup` opens the modal on load.
+```bash
+VITE_SCROLL_VIDEO_URL=/media/context-film.mp4 npm run build
+```
 
-## Performance
+Remote and protocol-relative URLs are ignored. When the asset is absent or invalid, the section renders a short abstract cinematic fallback with the same copy and pacing. No media is downloaded. `ScrollVideo` never autoplays or calls `play()`; after valid finite metadata loads, scroll position drives bounded `currentTime` seeks forward and backward. Reduced-motion visitors receive a static frame or the static abstract fallback without pinning.
 
-- The React Bits effects (GridDistortion, DecryptedText, WarpText, ScrambledText) are always on.
-  Animation state lives in refs and rAF loops (no per-frame React state); loops idle when the tab is
-  hidden and WarpText pauses itself off-screen.
-- **Reduced effects** (`?lite=1` / `?lite=0`, remembered in localStorage, footer toggle "Effects",
-  on by default for `prefers-reduced-motion`) only drops backdrop blur, ambient float/spin motion and
-  the decorative glow. It never removes the effects above.
-- `node scripts/verify.mjs` checks at runtime that GridDistortion has a live WebGL canvas, the Page 2
-  heading reveals with scroll and reverses, WarpText and ScrambledText are mounted, and the QA rules
-  (no workspace on Home, no timezone words, no numbered labels, exactly five pages) hold.
-- Backdrop blur is limited to six top-level surfaces (nav, hero card, workspace, advantage cards,
-  readout, modal); nested cards, pills and notifications use opaque-ish fills instead.
+## Verify
 
-## Logo
+```bash
+npm run lint
+npm run build
+node --test scripts/animation-scheduler.test.mjs
+npm run preview -- --host 127.0.0.1
+git diff --check
+```
 
-The supplied lockup (`public/brand/concurrent-logo-source.jpeg`) is redrawn as a vector in
-`src/components/ui.jsx` and `public/brand/concurrent-logo-mark.svg` so it renders crisply on light and
-dark backgrounds: outer cream C, inner orange C, cream centre dot, bold sentence-case wordmark.
-Note: the source image reads "Cocurrent"; the site uses the brand name "Concurrent".
+Review the production preview at 1440×900, 820×900, 390×844, and 320×700. Exercise ambient pause/resume across the full opening, cursor displacement, pointer and keyboard fragment movement, Reset positions, section navigation, and Back to top. Confirm there is no horizontal overflow and that fragments return to bounded defaults after a responsive resize.
+
+For `CoCurrentFlow`, first leave the page idle and confirm that both fields keep moving left to right. Inspect synchronization at 0%, 25%, 50%, 75%, and 100%, then reverse the scroll: position changes synchronization only, while absolute scroll velocity briefly accelerates the same forward flow and smoothly returns to idle speed. The ribbons must stay separate with a clear channel. Pointer displacement remains secondary and bounded. Pause and document visibility stop scheduled work without a resume jump; reduced motion renders a compact, static pair of synchronized ribbons without pinning.
+
+Check the missing-video fallback first and confirm that its existing orbit, translation, rotation, and scale respond clearly in both scroll directions. With a valid local fixture, confirm that the section pins only while the video is available, reaches a near-final safe frame, releases into Agents, follows reverse scrolling, and never initiates playback. Check source changes, invalid metadata, rapid scroll while a seek is pending, document visibility, and responsive resizing.
+
+Runtime reduced-motion changes render stable ambient and co-current fields plus an immediately assembled fragment composition. AmbientField and CoCurrentFlow share one animation scheduler and unsubscribe while paused, outside their viewports, or while the document is hidden; the scroll video uses no continuous animation loop.
+
+`AnimatedBeam`, `AnimatedList`, the former Three.js components, and the old film scripts remain in the repository as unused historical material. They are not part of the active page or its acceptance checks. Third-party provenance is recorded in `THIRD_PARTY_NOTICES.md`.

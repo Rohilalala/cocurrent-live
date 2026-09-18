@@ -1,75 +1,210 @@
-import { useCallback, useEffect, useState } from 'react';
-import Nav from './components/Nav';
-import AuthModal from './components/AuthModal';
-import Home from './pages/Home';
-import Connection from './pages/Connection';
-import WorkspacePage from './pages/WorkspacePage';
-import Advantages from './pages/Advantages';
-import Contact from './pages/Contact';
-import usePerformance from './hooks/usePerformance';
+import { useEffect, useRef, useState } from 'react';
+import { AmbientField } from './ui/AmbientField';
+import { CoCurrentFlow } from './ui/CoCurrentFlow';
+import { ScrollVideo } from './ui/ScrollVideo';
 
-/* Internal page ids (never shown as numbers to the user). */
-const PAGES = [
-  { id: 'home', label: 'Home' },
-  { id: 'connection', label: 'Connection' },
-  { id: 'workspace', label: 'Workspace' },
-  { id: 'advantages', label: 'Advantages' },
-  { id: 'contact', label: 'Contact' },
+const FRAGMENTS = [
+  { id: 'intent', label: 'INTENT', detail: 'WHAT WE ARE BUILDING', left: 8, top: 14, scatterX: -44, scatterY: 30, tone: 'dark' },
+  { id: 'decision', label: 'DECISION / 042', detail: 'LEAD APPROVED', left: 55, top: 8, scatterX: 50, scatterY: -22, tone: 'orange' },
+  { id: 'constraint', label: 'CONSTRAINT', detail: 'AUTH SESSION / V4', left: 67, top: 48, scatterX: 70, scatterY: 38, tone: 'line' },
+  { id: 'change', label: 'SAVED CHANGE', detail: 'SOURCE 91CD', left: 24, top: 59, scatterX: -58, scatterY: 46, tone: 'paper' },
 ];
 
-const readTheme = () => {
-  const q = new URLSearchParams(window.location.search).get('theme');
-  if (q === 'light' || q === 'dark') return q;
-  try {
-    const saved = localStorage.getItem('concurrent-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch { /* storage unavailable */ }
-  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-};
+const localAsset = (value) => typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') ? value : undefined;
+const createFragmentPositions = () => Object.fromEntries(FRAGMENTS.map(({ id }) => [id, { x: 0, y: 0 }]));
 
-export default function App() {
-  const [theme, setTheme] = useState(readTheme);
-  const [auth, setAuth] = useState(() => { const a = new URLSearchParams(window.location.search).get('auth'); return a === 'login' || a === 'signup' ? a : null; });
-  const [active, setActive] = useState('home');
-  const { lite, setLite } = usePerformance();
+function useReducedMotion() {
+  const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const update = () => setReduced(query.matches);
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+  return reduced;
+}
+
+function Brand() {
+  return <span className="brand"><img src="/brand/concurrent-logo-mark.svg" alt="" /><b>COCURRENT</b></span>;
+}
+
+function FragmentPlayground({ reducedMotion }) {
+  const fieldRef = useRef(null);
+  const dragRef = useRef(null);
+  const [assembled, setAssembled] = useState(reducedMotion);
+  const [positions, setPositions] = useState(createFragmentPositions);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem('concurrent-theme', theme); } catch { /* ignore */ }
-  }, [theme]);
+    if (reducedMotion) return undefined;
+    const node = fieldRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setAssembled(true);
+        observer.disconnect();
+      }
+    }, { threshold: 0.32 });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [reducedMotion]);
 
   useEffect(() => {
-    const obs = new IntersectionObserver(entries => {
-      entries.forEach(e => e.isIntersecting && setActive(e.target.id));
-    }, { threshold: 0.5 });
-    PAGES.forEach(p => { const el = document.getElementById(p.id); if (el) obs.observe(el); });
-    return () => obs.disconnect();
+    const node = fieldRef.current;
+    if (!node) return undefined;
+    let width = node.clientWidth;
+    let height = node.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = node.clientWidth;
+      const nextHeight = node.clientHeight;
+      if (nextWidth !== width || nextHeight !== height) {
+        width = nextWidth;
+        height = nextHeight;
+        dragRef.current = null;
+        setPositions(createFragmentPositions());
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
   }, []);
 
-  const toggleTheme = useCallback(() => setTheme(t => (t === 'dark' ? 'light' : 'dark')), []);
-  const closeAuth = useCallback(() => setAuth(null), []);
-  const goTo = useCallback(id => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' }), []);
+  const moveByKey = (id, event) => {
+    const directions = { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] };
+    if (!directions[event.key]) return;
+    event.preventDefault();
+    const bounds = fieldRef.current?.getBoundingClientRect();
+    const element = event.currentTarget.getBoundingClientRect();
+    if (!bounds) return;
+    const [deltaX, deltaY] = directions[event.key];
+    setPositions((current) => {
+      const position = current[id];
+      const x = Math.min(position.x + bounds.right - element.right, Math.max(position.x + bounds.left - element.left, position.x + deltaX));
+      const y = Math.min(position.y + bounds.bottom - element.bottom, Math.max(position.y + bounds.top - element.top, position.y + deltaY));
+      return { ...current, [id]: { x, y } };
+    });
+  };
 
-  // Preview hook: ?only=<page id> renders a single page (used by scripts/shoot.mjs).
-  const only = new URLSearchParams(window.location.search).get('only');
-  const show = id => !only || only === id;
+  const startDrag = (id, event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const bounds = fieldRef.current?.getBoundingClientRect();
+    const element = event.currentTarget.getBoundingClientRect();
+    if (!bounds) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const current = positions[id];
+    dragRef.current = {
+      id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, current,
+      minX: current.x + bounds.left - element.left,
+      maxX: current.x + bounds.right - element.right,
+      minY: current.y + bounds.top - element.top,
+      maxY: current.y + bounds.bottom - element.bottom,
+    };
+  };
+
+  const drag = (event) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const x = Math.min(active.maxX, Math.max(active.minX, active.current.x + event.clientX - active.startX));
+    const y = Math.min(active.maxY, Math.max(active.minY, active.current.y + event.clientY - active.startY));
+    setPositions((current) => ({ ...current, [active.id]: { x, y } }));
+  };
+
+  const stopDrag = (event) => {
+    if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
+  };
+
+  const reset = () => setPositions(createFragmentPositions());
 
   return (
-    <>
-      <Nav theme={theme} onToggleTheme={toggleTheme} active={active} goTo={goTo} />
-      <nav className="dots" aria-label="Pages">
-        {PAGES.map(p => (
-          <button key={p.id} type="button" className={`dots__dot ${active === p.id ? 'is-active' : ''}`} title={p.label} aria-label={p.label} aria-current={active === p.id ? 'page' : undefined} onClick={() => goTo(p.id)} />
-        ))}
-      </nav>
-      <main>
-        {show('home') && <Home goTo={goTo} />}
-        {show('connection') && <Connection />}
-        {show('workspace') && <WorkspacePage />}
-        {show('advantages') && <Advantages theme={theme} />}
-        {show('contact') && <Contact lite={lite} setLite={setLite} />}
+    <div className={`fragment-field${assembled || reducedMotion ? ' is-assembled' : ''}`} ref={fieldRef}>
+      <div className="fragment-field__axis" aria-hidden="true"><span>LOCAL</span><i /><span>SHARED</span></div>
+      {FRAGMENTS.map((fragment, index) => (
+        <div className={`fragment-slot fragment-slot--${fragment.id}`} key={fragment.id} style={{ left: `${fragment.left}%`, top: `${fragment.top}%`, '--scatter-x': `${fragment.scatterX}px`, '--scatter-y': `${fragment.scatterY}px`, '--delay': `${index * 80}ms` }}>
+          <button
+            className={`fragment fragment--${fragment.tone}`}
+            type="button"
+            aria-label={`Move ${fragment.label}. Use arrow keys or drag.`}
+            style={{ transform: `translate3d(${positions[fragment.id].x}px, ${positions[fragment.id].y}px, 0)` }}
+            onKeyDown={(event) => moveByKey(fragment.id, event)}
+            onPointerDown={(event) => startDrag(fragment.id, event)}
+            onPointerMove={drag}
+            onPointerUp={stopDrag}
+            onPointerCancel={stopDrag}
+          >
+            <span>0{index + 1}</span><strong>{fragment.label}</strong><small>{fragment.detail}</small>
+          </button>
+        </div>
+      ))}
+      <button className="fragment-reset" type="button" onClick={reset}>RESET POSITIONS ↺</button>
+      <p className="fragment-hint">DRAG THE FRAGMENTS · ARROW KEYS ALSO WORK</p>
+    </div>
+  );
+}
+
+export default function App() {
+  const reducedMotion = useReducedMotion();
+  const [paused, setPaused] = useState(false);
+  const [documentVisible, setDocumentVisible] = useState(!document.hidden);
+  const scrollVideoSrc = localAsset(import.meta.env.VITE_SCROLL_VIDEO_URL) ?? '/cocurrent-hero.mp4';
+  const motionPaused = paused || !documentVisible;
+
+  useEffect(() => {
+    const update = () => setDocumentVisible(!document.hidden);
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+
+  return (
+    <div className="site" id="top">
+      <a className="skip-link" href="#main">Skip to content</a>
+      <header className="site-header">
+        <a href="#top" aria-label="Cocurrent home"><Brand /></a>
+        <nav aria-label="Primary navigation"><a href="#concept">CONCEPT</a><a href="#playground">PLAYGROUND</a><a href="#agents">AGENTS</a></nav>
+        <span className="preview-label"><i />PRIVATE PREVIEW</span>
+        <button className="motion-control" type="button" aria-pressed={paused} onClick={() => setPaused((current) => !current)} disabled={reducedMotion}>{paused ? 'PLAY AMBIENT' : 'PAUSE AMBIENT'}</button>
+      </header>
+
+      <main id="main">
+        <div className="opening-environment">
+          <AmbientField variant="hero" paused={motionPaused} reducedMotion={reducedMotion} interactionSelector=".opening-environment" />
+          <section className="hero" aria-labelledby="hero-title">
+            <div className="hero__grain" aria-hidden="true" />
+            <div className="hero__annotation hero__annotation--left"><span>CONTEXT LAYER</span><b>BUILD / 01</b></div>
+            <div className="hero__annotation hero__annotation--right"><span>MULTI-AGENT</span><b>MCP / CONTEXT</b></div>
+            <div className="hero__content">
+              <p className="eyebrow">COCURRENT / SHARED DIRECTION</p>
+              <h1 id="hero-title">Many agents.<br />One shared context.</h1>
+              <p className="hero__summary">Shared context and live verification for coding agents.</p>
+              <a className="explore-link" href="#concept">EXPLORE THE IDEA <span>↓</span></a>
+            </div>
+          </section>
+
+          <section className="paper-chapter" id="concept" aria-labelledby="context-title">
+            <div className="chapter-index chapter-index--dark"><span>01 / CONTEXT</span><i /><small>INFORMATION TRAVELS WITH THE WORK</small></div>
+            <div className="paper-copy"><h2 id="context-title">Work travels.<br />Context should, too.</h2><div><p>Every coding session starts with a different view.</p><p>Decisions, constraints, and changes should move together.</p></div></div>
+            <FragmentPlayground reducedMotion={reducedMotion} />
+          </section>
+        </div>
+
+        <CoCurrentFlow reducedMotion={reducedMotion} paused={motionPaused} />
+
+        <ScrollVideo src={scrollVideoSrc} reducedMotion={reducedMotion} />
+
+        <section className="agents" id="agents" aria-labelledby="agents-title">
+          <div className="chapter-index"><span>04 / AGENTS</span><i /><small>PILOT SURFACES</small></div>
+          <div className="agents__intro"><h2 id="agents-title">More sessions.<br />The same direction.</h2><p>Context stays useful where the work already happens.</p></div>
+          <div className="agent-names" aria-label="Pilot coding agents">
+            <div><span>01</span><strong>Claude Code</strong><small>PILOT CLIENT</small></div>
+            <div><span>02</span><strong>Codex</strong><small>PILOT CLIENT</small></div>
+            <div><span>↳</span><strong>MCP context</strong><small>DELIVERY LAYER</small></div>
+          </div>
+        </section>
       </main>
-      {auth && <AuthModal mode={auth} onClose={closeAuth} onSwitch={setAuth} />}
-    </>
+
+      <footer className="private-close">
+        <div className="private-close__brand"><Brand /><span>PRIVATE / FOR NOW</span></div>
+        <p>Cocurrent is being prepared for multi-agent teams.</p>
+        <a href="#top">BACK TO TOP ↑</a>
+        <small>SHARED CONTEXT · LIVE VERIFICATION</small>
+      </footer>
+    </div>
   );
 }
