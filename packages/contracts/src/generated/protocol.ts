@@ -1632,6 +1632,7 @@ export interface RoomCandidate {
       | "no_snapshot"
       | "stale_spec_revision"
       | "stale_intent_revision"
+      | "stale_context"
       | "epoch_mismatch"
       | "retained_epoch_mismatch";
   }[];

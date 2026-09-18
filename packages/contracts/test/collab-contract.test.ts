@@ -144,6 +144,13 @@ describe("M4 room verification contract", () => {
 
   it("accepts a coverage-limited candidate and refuses unknown states, currencies and reasons", () => {
     expect(validateDef("RoomVerification", verification)).toEqual({ ok: true });
+    // M4 correction: an effective intent resolved against an older spec is its own exclusion.
+    expect(
+      validateDef("RoomVerification", {
+        ...verification,
+        candidate: { ...candidate, excluded: [{ sessionId: "pt.two", reason: "stale_context" }] },
+      }),
+    ).toEqual({ ok: true });
     for (const broken of [
       { ...verification, state: "passed" },
       { ...verification, candidate: { ...candidate, currency: "green" } },
