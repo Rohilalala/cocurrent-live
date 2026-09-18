@@ -15,6 +15,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M2 corrections | `a3869c9` (context update validation), `f9c89f8` (server) | `git log` (see "M2 corrections" below) |
 | M3 code | `cb5e902` (contracts), `8ef41c9` (server), `f1bc7f6` (bridge) | `git log` (see "M3" below) |
 | M3 corrections | `09e8a55` (contracts), `e297e0a` (server), `8ea0930` (bridge) | `git log` (see "M3 corrections" below) |
+| M4 code | `290ddff` (D3), `c9c5e22` (contracts), `dbf6b51` (analysis), `81cc4bd` (server), `df0f700` (companion), `c9ab59b` (real-process proof) | `git log` (see "M4" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -521,21 +522,121 @@ Review `08-M3-INDEPENDENT-REVIEW.md` at `ce73602`. Scoped to the three reproduce
 
 A57 passes with its concurrent schedule. The replay half of A03 is covered at the operation boundary and over real stdio. All of these are fixture-mechanism passes. The human, companion and native parts are unchanged and stay NOT_RUN.
 
+## M4 (2026-09-18) — companion transport and room verification, real processes and Docker
+
+Prompt `09-M3-SIGNOFF-AND-M4.md`, started from the signed-off `af7e173`. Scope: M4's unblocked mechanism only. HD-A to HD-D and U1-U3 remain open. Production new joins stay closed (`JOIN_POLICY_UNDECIDED`), and no production path creates, configures or closes a room. Leads, rooms, room pins and the join policy exist only as labelled test fixtures (`apps/server/test/support/m4-fixture.ts`). The specification and the check profile were approved through the M2 domain functions (`approveSpecProposal`, `approveCheckProfile`) by that fixture lead. No approval route, operator bypass flag or approved boolean was added. What was built, and every deliberate difference from PLAN §6/§8.3, is in PLAN §10 M4 "As built".
+
+**Commits** (tree otherwise identical; gates below ran on `c9ab59b`):
+
+| Commit | Scope |
+|---|---|
+| `290ddff` | D3: `decideSequence` (identity first), used by `DemoRuntime.ingestSnapshot` |
+| `c9c5e22` | Contracts: trusted-harness profile variant; protocol additions; types regenerated |
+| `dbf6b51` | Analysis: `excludedSessions` into the evidence; `demoExecutionEvidence` exported |
+| `81cc4bd` | Server: migration 0011, `collab/transport.ts`, `collab/verification.ts`, `SelectionSource` in `DemoRuntime`, `prepareDispatch` `within`, `finish`, status view |
+| `df0f700` | Companion (`apps/companion/src`), `cocurrent-pilot companion`, `cocurrent_finish` |
+| `c9ab59b` | The real-process proof (`test/collab-m4.e2e.ts`, vitest project `e2e`) |
+
+**Red before the fix** (logs in the session scratchpad `m4/`, not committed):
+- D3, at `af7e173` with only the new test: `vitest run --project integration test/demo-runtime.integration.ts --testNamePattern D3` → 1 failed. The exact retry of sequence 1 answered `SEQUENCE_NOT_MONOTONIC "sequence 1 is not ahead of the admitted 1"` instead of the stored outcome. Green after `290ddff`: 14/14 there, 41/41 with `demo-repairs`.
+- Contracts: the five new contract tests run against the `af7e173` schemas → 4 failed (the demo profile refused; `RoomVerification`, `Data_finish.retained` and the collaboration event types unknown). With the change: 10/10.
+
+**Route-level tests** (`test/collab-transport.integration.ts`, real routes, disposable PostgreSQL, no runner): 6 tests.
+- **Pins:** a room refuses a profile of another project and a proposed (unapproved) profile; pins cannot be changed once set.
+- **Blobs:** digest-verified and written to the server's own room store; reused when identical; `BLOB_DIGEST_MISMATCH` for lying bytes. Another room's participant and another project's device both get 404, and nothing lands in another room's store.
+- **A19 at the route:**
+  - the exact retry answers `replayed: true`, with no second `snapshot.accepted`
+  - the same sequence with another manifest → `SEQUENCE_CONFLICT`
+  - 1 → 3 is admitted
+  - an unseen lower 2 → `SEQUENCE_STALE`
+  - stored rows are exactly [1, 3]
+- **Refused with nothing written** (no row, no event):
+  - `STALE_SPEC_REVISION`, `STALE_INTENT_REVISION` (including after a real `change`), `STALE_EPOCH`, `BASELINE_MISMATCH`
+  - `BLOB_MISSING`, `MANIFEST_HASH_MISMATCH`
+  - `PROJECT_MISMATCH` (a manifest for another room), `SESSION_MISMATCH` (another participant's session)
+  - 404 for a room the device is not in and for another project's room
+  - `ROOM_NOT_CONFIGURED` for an unpinned room
+- **Presence, events, receipts:** a heartbeat → `observed`, and the meaning text says it does not show that an agent is running; a spoofed session gets 404. Events page with `afterSeq`/`nextCursor`/`headSequence`/`hasMore`, gap-free to the head. Receipts are monotone (a lower value keeps the stored one), and a value beyond the head is refused.
+- **Selection:** every participant is required. Exclusions: `stale_intent_revision`; `companion_absent` (heartbeat aged by labelled SQL); `paused` (labelled SQL state, because no pause operation exists before M7); `no_snapshot`. An unpinned room gives `SETUP_REQUIRED`.
+
+**Real processes and Docker** (`COCURRENT_TEST_DATABASE_URL=… PATH=<bundled git>:$PATH corepack pnpm --filter @cocurrent/server test:e2e`): **exit 0, 5/5, 108.9 s** (log `m4/e2e-final.log`, evidence `m4/evidence-final.json`).
+
+Setup:
+- Each scenario uses a fresh participants' clone of a separate operator baseline repository, with two linked worktrees in the OS temp directory.
+- Two `node packages/adapters/dist/pilot-cli.js companion --room <ws>` processes, each bound through its own pairing file and device.
+- The built stdio bridge, one per participant, for join, define, status and finish.
+- `runDemoCandidate` (apps/runner, unchanged) with `docker create --pull never`, network none, user 1000:1000, read-only rootfs, cap-drop ALL, no-new-privileges and limits. Image `node@sha256:e9b5516b…` (linux/arm64).
+- The operator config is read through `readCollabRunnerConfig`.
+- The baseline's producer lacks `email`; the consumer requires it.
+
+| Scenario | Evidence |
+|---|---|
+| A09 | **Uploaded:** the producer's saved overlay relative to the pinned baseline is exactly `docs/api-notes.md` upsert (uncommitted), `docs/obsolete.md` delete, `src/producer.ts` upsert (a participant commit). `.env.local` is absent. The secret nonce appears in no manifest and no blob of the server store, and no manifest names the repository path. Every `blobs_dir` is the server's `<data dir>/collab/<room>/blobs`.<br>**Preservation (`observeParticipantState`):** HEAD, refs, the worktree-private index digest and every file are identical before and after capture, upload and verification, for both worktrees, and again around the fix. No `git status` ran on a participant.<br>**Output:** companion stdout empty; bridge stdout only JSON-RPC frames |
+| A10, A11 | Candidate `att.a5cd29f1…`, ordinal 1, digest `59d2af47…`. Selection required = included = both participants, in participant-id order; excluded ∅. Spec 1, `epoch.main`, the baseline commit, profile `b46b196a…`, image `sha256:e9b5516b…`. The stored job recomputes to the digest. Check `check.email` failed, exit 1; the runner log reads `CONTRACT_FIELD_MISSING:email`. Room `complete_failed`; `ac.email` uncovered; failure recorded |
+| A12 | The producer saves the compatible producer → `att.61fe563f…`, ordinal 2, digest `85a2787c…`, exit 0. `complete_passed`, `ac.email` covered, nothing uncovered. The shared matcher clears the ordinal-1 failure (`clearedBy` = ordinal 2), and ordinal 1 is `historical` |
+| A19 | A loopback relay forwards the snapshot POST. The server commits sequence 4 (`2196cac5…`; `snapshot.accepted` 3 → 4), then the relay drops the answer and SIGKILLs the companion. `transport.sqlite` holds sequence 4 as `prepared`. The restarted companion resends it byte for byte: `replayed: true`, and the event count stays 4. The next edit gets a new, higher sequence with a different hash; no number is reused |
+| A07, A20 companion half | Status (bridge) shows both participants with `companion.presence: observed`, their effective claims and intent revision 1. The consumer's companion paged events and posted a receipt; `collab_transport_receipts.through_seq > 0`. `collab_session_outputs` and `collab_acks` do not exist, so there are no delivery or acknowledgement facts |
+| A13 | Held attempt `att.d7f167ca…`: the runner FINISHED it (passed, exit 0) and the test held the result. Status: `pending` (held, current). The consumer's second save was admitted; the scheduler logged `superseded` for the held attempt, and status turned `stale`. After release, its passed result was stored and it is `historical`. `att.ff2836d4…` (ordinal 3) ran and reached `complete_passed`. Seven bridge samples: pending, pending, pending, stale, stale, pending (new), complete_passed (new). None showed the held success as current green |
+| A56 | Prior failure `att.8f8a6268…`. The consumer's companion stopped; the server observed it absent 90.6 s later (last heartbeat 14:55:48Z). The producer's compatible save → `att.830a55b7…`: required = both, included = producer only, excluded = consumer `companion_absent`. Check passed, exit 0; `coverageLimited`; covered ∅; `observedPassed` [`ac.email`]; room `incomplete`. The prior failure stays uncleared with `NOT_AN_AUTHORITATIVE_OUTCOME`, `COVERAGE_LIMITED`, `COVERAGE_NOT_AUTHORITATIVE`, `PARTICIPANTS_DROPPED`. `cocurrent_finish` is refused `INCOMPLETE`. The companion restarts and a complete candidate passes and clears the failure |
+| A60 | The producer (compatible) finishes against `att.a79b1885…`: retained sequence 1 `b6669053…`, binding `agent_done`, a `collab_contributions` row. Its companion stops and its worktree stays untouched (preservation compared). The consumer saves; `att.df803be2…` includes the producer's retained snapshot (`retained: true`) and the consumer's sequence 3. Exit 0, `complete_passed`, excluded ∅. From the finished device, a blob PUT → 409 `PARTICIPANT_FINISHED`, the exact retry of its retained snapshot replays, and a new manifest is refused |
+| Binding | The operator profile differs (timeoutMs 9000): the attempt is recorded `setup_required`, "the operator runner profile does not hash to the room's approved profile digest", and the runner is never invoked. The operator baseline repository lacks the room's commit: `setup_required`, "the room's baseline commit is not in the operator baseline repository", runner not invoked |
+
+**Mutation controls** (copy aside, mutate `collab/verification.ts` at a unique anchor, run the intended tests with explicit arguments from a bash script, restore, verify with `cmp`; logs `m4/mut-*.log`). Every intended test executed and failed on its own assertion:
+
+| Mutation | Result |
+|---|---|
+| Stale candidate accepted (currency ignores the selection digest) | A13 failed: the held attempt never turned stale (`state: pending`, `currency: current` after the newer save was admitted). The afterAll hook then timed out on the still-held runner, as expected |
+| Omitted required contribution (an absent companion's participant silently skipped) | Route selection test failed (`expected [] to deeply equal [[…]]`). A56 failed: a producer-only candidate was reported `complete_passed` and cleared the earlier failure |
+| Retained contribution dropped | A60 failed: the later candidate assembled without the producer; the consumer check failed, exit 1 (`complete_failed`). This proves the retained source is what makes it pass |
+| Profile binding skipped (no operator digest check) | Binding test failed: the mismatching operator config ran the candidate and reported `complete_passed` |
+
+**Gates** (tree = `c9ab59b`; Node 24.20.0, `corepack pnpm` 10.11.0, the bundled Git on PATH):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | Lint was live: it caught three helper-scope warnings during M4, all fixed |
+| contracts / context / analysis / adapters / server unit (`corepack pnpm test` in each) | 0 each | 374 (+5) / 117 / 167 / 173 / 171 |
+| `corepack pnpm test:integration` in `apps/server` (disposable DB) | 0 | 249 in 14 files (242 + D3 + 6 routes) |
+| `corepack pnpm test:e2e` in `apps/server` (Docker 29.5.2, linux/aarch64) | 0 | 5/5, 108.9 s |
+| `apps/companion` `corepack pnpm test` (watcher, demo, src) | 0 | 44 |
+| `apps/runner` `corepack pnpm test` | 0 | 266 |
+| `prettier --check` on every touched TS/JSON file | 0 | clean except `packages/analysis/src/{index,projection}.ts`, which were already in the unformatted set at HEAD and were not reformatted. The new `apps/companion/src/*.mjs` follow that package's existing single-quote style; `format:check` does not cover `.mjs` |
+| `corepack pnpm format:check` | 1 | the identical 108-file set |
+| `git diff --check` (tracked and new files) | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Acceptance after M4** (fixture mechanism, one machine, two worktrees):
+- Passing: A09-A13, A19, A56 ((a), (d) and the companion-returns transition), A60, A07's presence, and A20's companion half.
+- Stays NOT_RUN or partial:
+  - A01's real human act (HD-A, HD-B, HD-D)
+  - A03's production join policy (HD-B)
+  - A56 (b) through a real `pause` operation (M7; the selection's `paused` reason is proven with fixture state)
+  - A56 (c) as literally written (finish, then stop the companion) is covered by A60's retained assembly, not repeated in the A56 test
+  - native-client parts (M5, M8)
+
+**Hazards met this run** (recorded so they are not rediscovered):
+- Fixture repositories built from identical content in the same second produce the same commit id. An "operator baseline lacks the commit" case therefore passed vacuously until the unrelated baseline got distinct content; the proof now uses one operator baseline and clones from it.
+- The shared evidence contract refuses `passed` with excluded participants. A coverage-limited all-pass run is `incomplete` evidence, while the runner's own result stays stored as reported. The analysis marks such evidence `EVIDENCE_REFUSED`, so `projection.current` is not a usable "was current" gate for clearance: only stale or identity refusals skip a result.
+- Apple Git still refuses (Xcode licence). The companion, the runner and the tests need the bundled Git on PATH.
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
 |---|---|
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
-| D3, D4, D5 fixes | Belong to M4, M5 and M3 respectively; reproduced only. |
+| D4 fix | Belongs to M5; reproduced only. (D3 fixed in M4 at `290ddff`; D5 in M3.) |
 | A20 at operation level | Needs the M6 messages. (A16 passes at operation level since the M3 corrections, `e297e0a`; its module half since M1.) |
 | A01; A02 (a)'s human-surface status code; A02 (b) through `spec.propose` | HD-A, HD-B, HD-D; `spec.*` is not exposed on the M3 route. A02's domain half passes (M2, corrected at `f9c89f8`); over real stdio (M3) `tools/list` has no approval tool and `approved: true` injected into define is INVALID_INPUT. |
 | Approval of updates that reverse a retirement, change a kind under one ID, or re-point a source ID | Stopped as undecided policy (U1-U3 below). |
 | Any human reading `reviewSpecProposal` through a real surface | HD-D; `spec.review` is not exposed on the M3 route. |
-| A03's production join policy; A07's presence | HD-B; M4 companion. |
-| A09-A13, A19, A21-A56, A58-A60, A62 | Their milestones (M4-M8) have not started. |
+| A03's production join policy | HD-B. (A07's presence passes since M4.) |
+| A56 (b) through a real `pause` operation | M7 (pause, resume and leave paths). The selection's `paused` exclusion is proven with labelled fixture state. |
+| Production room verification | No production entry point constructs `CollabVerification`: no room can be configured before HD-B. `readCollabRunnerConfig` and the operator-config checks are exercised by the M4 proof. |
+| A21-A55 (except A56's M4 half), A58, A59, A62 | Their milestones (M5-M8) have not started. |
+| Companion proof harness (`apps/companion` `test:proof`) | Not affected by M4 (no change under `proof/`); not rerun. |
 | Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
-| Docker runner verification | Docker now runs, but no candidate was executed; that is M4. |
+| Docker runner verification beyond the fixture | M4 ran real candidates in Docker (linux/arm64, the pinned Node image). A second platform (linux/amd64) and a non-demo profile were not run. |
 
 ## Decisions
 
@@ -561,8 +662,8 @@ A57 passes with its concurrent schedule. The replay half of A03 is covered at th
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
-## Next step: independent review of the M3 corrections, then M4
+## Next step: independent review of M4, then M5
 
-Stopped for independent review of `09e8a55`, `e297e0a`, `8ea0930` and this evidence commit. M4 has not started.
+Stopped for independent review of `290ddff`, `c9c5e22`, `dbf6b51`, `81cc4bd`, `df0f700`, `c9ab59b` and this evidence commit. M5 has not started.
 
-After review, M4 (companion transport and room verification, PLAN §10) may proceed only for work that does not depend on HD-A to HD-D: companion processes, blobs and snapshots, the events route (with the registry `Event.type` additions), contributions and candidate selection against fixture rooms, with Docker. Room pins (epoch, baseline, profile) and the production join policy still wait on HD-B.
+M5 (serialized per-session delivery and live updates) may proceed only for work that does not depend on HD-A to HD-D. Rooms, pins and the join policy remain labelled fixtures until HD-B. Native-client runs stay unauthorized and NOT_RUN.

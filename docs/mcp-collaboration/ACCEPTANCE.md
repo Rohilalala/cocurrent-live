@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`, and the M3 fixture-mechanism evidence for A03-A06, A08, A14, A15, part of A07 at `f1bc7f6`, with A16 at operation level (every case, including expiry and the bypass backstop), A57's concurrent schedule and the labelled join replay at `e297e0a`/`8ea0930`** (see STATE.md "M3" and "M3 corrections"). A01, A02's surface rows, A03's production join policy (HD-B), A07's presence, and every native-client, companion and human-surface part stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`, and the M3 fixture-mechanism evidence for A03-A06, A08, A14, A15, part of A07 at `f1bc7f6`, with A16 at operation level (every case, including expiry and the bypass backstop), A57's concurrent schedule and the labelled join replay at `e297e0a`/`8ea0930`, and the M4 real-process evidence (two companion processes, real routes, the real Docker runner, status through the built bridge) for A09-A13, A19, A56 ((a), (d) and the companion-returns transition), A60, A07's presence and A20's companion half at `c9ab59b`** (see STATE.md "M3", "M3 corrections" and "M4"). A01, A02's surface rows, A03's production join policy (HD-B), A56 (b) through a real `pause` operation (M7), and every native-client and human-surface part stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
 
 ## Shared setup
 
@@ -27,7 +27,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** spec revision 1 exists with the approved `graphHash` and `approved_by_user = L`; the profile digest recomputes from stored content; `R` pins epoch, baseline, spec revision 1 and the profile; events `spec.approved`, `room.configured` exist in `R`'s log.
 - **Evidence:** SQL rows (ids, digests, revisions, approving user, approval surface), event page, request/response status codes.
 - **NOT_RUN when:** the real human act: HD-A (lead appointment), HD-D (approval surface) or HD-B (room creation) undecided. The domain half (fixture lead, fixture room) runs in M2/M4. Also NOT_RUN if the baseline commit is absent from the operator baseline repository.
-- **M2 (`6fc0e0e`):** revision 1 with the approved `graphHash` and `approved_by_user`, and the profile digest recomputed from stored content, are exercised with a fixture lead. The room pin (epoch, baseline, profile) and `room.configured` are not built (HD-B), so A01 stays NOT_RUN.
+- **M2 (`6fc0e0e`):** revision 1 with the approved `graphHash` and `approved_by_user`, and the profile digest recomputed from stored content, are exercised with a fixture lead. The room pin (epoch, baseline, profile) and `room.configured` are not built (HD-B), so A01 stays NOT_RUN. **M4 (`81cc4bd`):** the pin's storage and validation exist: a room may pin only an APPROVED profile of its own project, the pins are set once, and the operator runner must hash to the pinned profile and hold the baseline commit, or the attempt is `setup_required`. The pin itself is still written by a labelled fixture, no `room.configured` event exists, and A01 stays NOT_RUN.
 
 ### A02 — Approval cannot come from anyone but the designated lead
 - **Inputs:** the approval with (a) a device credential; (b) `approved: true` injected into `spec.propose`/`define` bodies; (c) a stale expected revision; (d) PM `M` who is not the lead; (e) the Product Admin who is not the lead; (f) a mismatched proposal digest.
@@ -65,6 +65,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** both participants listed with task, effective claims, effective intent revision, `companion: observed`, native activity recency labelled as observed events only.
 - **Evidence:** status payloads.
 - **NOT_RUN when:** A06 not run.
+- **M4 (`c9ab59b`, real companions):** status through the bridge shows both participants with effective claims, intent revision 1 and `companion.presence: observed` from server-received heartbeats; the labels say a heartbeat is not proof an agent runs. Native activity recency is unchanged (not re-run here).
 
 ### A08 — A rejected expansion leaves effective ownership untouched
 - **Inputs:** after A06, `P2` `change` requesting `src/consumer/**` plus `src/producer/**` (exclusive), `expectedIntentRevision = 1`.
@@ -77,30 +78,35 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** full overlays relative to the baseline admitted for both participants; blobs verified by digest; the server never opens a participant path; each worktree's `HEAD`, worktree-private index bytes and file contents are identical before and after.
 - **Evidence:** snapshot rows (session, sequence, manifestHash), blob digests, preservation comparison output (`apps/companion/proof/lib/preserve.mjs` shape), server file-access check.
 - **NOT_RUN when:** Chokidar not installed in the worktree.
+- **M4 (`c9ab59b`):** passes with two real companion processes. Overlay = a committed change, an uncommitted file and a deletion, relative to the pinned baseline; `.env.local` never uploaded; server blob store only; HEAD, refs, index digest and files identical before and after (`observeParticipantState`).
 
 ### A10 — Genuine combined verification through MCP
 - **Inputs:** after A09, `status` from either participant.
 - **Expected:** a candidate whose selection record lists expected = included = {P1, P2}, excluded = ∅; identity covers both latest snapshots in participant-id order, spec revision 1, the approved profile digest and image identity; actual check rows with actual exit codes; authoritative coverage and uncovered criteria listed; produced by the real runner in a container.
 - **Evidence:** status payload; `attempts`, `runner_jobs`, `attempt_results`, `collab_candidate_selections` rows; runner container id and exit; the candidate digest recomputed from the stored job.
 - **NOT_RUN when:** Docker daemon unavailable or runner image absent.
+- **M4 (`c9ab59b`):** passes. Selection required = included = both, excluded ∅; identity binds both latest snapshots, spec 1, profile `b46b196a…` and image `sha256:e9b5516b…`; the stored job recomputes to the candidate digest; the real runner ran it in a container.
 
 ### A11 — Failing contract
 - **Inputs:** `P1`'s producer is `producer-missing-email`; `P2`'s consumer requires email.
 - **Expected:** candidate `failed`, room verdict `complete_failed`; a finding naming the contract, the failing check, the candidate and both participant sequences; no statement that a requirement is violated beyond the mapped check.
 - **Evidence:** status payload, finding row, runner log excerpt (bounded).
 - **NOT_RUN when:** A10 not run.
+- **M4 (`c9ab59b`):** passes. Exit 1, `CONTRACT_FIELD_MISSING:email`, `complete_failed`, the failure recorded against the exact candidate.
 
 ### A12 — Fixed contract clears only through a newer complete candidate
 - **Inputs:** `P1` saves `producer-compatible`.
 - **Expected:** a new complete candidate `passed`; the A11 failure cleared by the shared clearance matcher with the newer attempt ordinal; the A11 candidate shown as historical.
 - **Evidence:** both attempts with ordinals, clearance record, status before/after.
 - **NOT_RUN when:** A11 not run.
+- **M4 (`c9ab59b`):** passes. The newer complete candidate passes (exit 0); the shared matcher clears the earlier failure with the newer ordinal; the old attempt is `historical`.
 
 ### A13 — Edit during verification leaves the old result historical
 - **Inputs:** while candidate N is executing, `P2` saves a consumer change.
 - **Expected:** a new snapshot admitted; N's result stored but marked historical/stale and never returned as current; the scheduler supersedes or cancels N; candidate N+1 runs; at no point does `status` show N's verdict as current.
 - **Evidence:** status samples during the run (server timestamps), attempt rows, supersede log line.
 - **NOT_RUN when:** A10 not run.
+- **M4 (`c9ab59b`):** passes. A finished-but-held result was superseded by a save, stored as `passed` yet `historical`; bridge samples never showed it as current green; a mutation that ignores the selection digest fails this test.
 
 ---
 
@@ -141,6 +147,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** prior outcome with no second event; accepted; stale refusal; conflict; restart recovers the persisted reservation and does not reuse a number for different content.
 - **Evidence:** responses, snapshot rows, event counts, `transport.sqlite` rows before/after the kill.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M4 (`c9ab59b`):** passes at the route (retry, conflict, gap, stale) and with a real process: a companion killed after the server committed (answer lost by a relay) resends from `transport.sqlite` and gets `replayed: true`, no second event, no reused number.
 
 ### A20 — Events: order, audience, replay, resync
 - **Inputs:** six concurrent writers in one room; a direct message to `P2`; `P1`'s companion pages from cursor 0; retention forced below `P1`'s cursor.
@@ -153,12 +160,14 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** `P2`'s contribution stays required throughout. (a)/(b): the selection record shows required = {P1, P2}, included = {P1}, excluded = {P2: companion_absent | paused}; the runner's check rows show exit 0; the candidate is coverage-limited (`covered = []`, passes reported as `observedPassedAcceptanceIds`); room verdict `incomplete`; `finish` for `P1` refused with `INCOMPLETE`. (c): `P2`'s retained final snapshot is included regardless of presence (`included = {P1 latest, P2 final}`); a candidate **without** it would be `incomplete`, and a `P1`-only candidate is never reported complete. (d): the prior failure is **not** cleared.
 - **Evidence:** selection rows, status payloads, check rows, clearance decision, presence timestamps.
 - **NOT_RUN when:** Docker unavailable.
+- **M4 (`c9ab59b`):** (a) and (d) pass with a real 90 s absence: included = {P1}, excluded = {P2 companion_absent}, exit 0, coverage-limited, `incomplete`, the prior failure not cleared, `finish` refused `INCOMPLETE`; when the companion returns a complete candidate clears it. (b) through a real `pause` is NOT_RUN (M7; the `paused` exclusion is proven with fixture state); (c) is covered by A60.
 
 ### A60 — A finished participant's completed producer changes stay in assembly
 - **Inputs:** baseline has the account contract without `email`. `P2` (producer) adds `email` to the producer and contract implementation, its companion uploads, a complete candidate passes, and `P2` finishes; then `P2`'s companion is stopped and its worktree is left untouched. `P1` (consumer) then changes the consumer to read `email` and saves. Mutation control: selection that drops retained (finished) contributions.
 - **Expected:** the next candidate includes `P1`'s latest snapshot and `P2`'s retained final snapshot; the consumer check passes because `P2`'s producer change is present; room verdict `complete_passed`; a snapshot submitted from `P2`'s device after finishing is refused `PARTICIPANT_FINISHED`. Mutation control — the candidate assembles without `P2`'s change, the consumer check fails, and the test fails, proving the dependency is real.
 - **Evidence:** contribution row (`final_sequence`, `final_manifest_hash`), selection rows, check rows with exit codes, the refused post-finish snapshot, the failing mutation run.
 - **NOT_RUN when:** Docker unavailable.
+- **M4 (`c9ab59b`):** passes. The finished producer's retained snapshot is assembled with the consumer's later save (`retained: true`, exit 0, `complete_passed`); post-finish uploads are refused `PARTICIPANT_FINISHED`; the mutation that drops retained contributions makes the consumer check fail (exit 1).
 
 ### A57 — A rejected change is atomic, replayable and distinct from ownership
 - **Inputs:** `P2` owns `src/consumer/**`; `P2` sends one `change` that drops `src/consumer/**` and adds `src/producer/**` (owned by `P1`); then retries the identical request id; then `P3` concurrently requests `src/consumer/**`.
