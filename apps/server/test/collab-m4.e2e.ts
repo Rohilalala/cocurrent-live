@@ -784,10 +784,13 @@ describe.skipIf(DATABASE_URL === "")(
         [consumer.sessionId.slice(3)],
       );
       expect(Number(receipts.rows[0]?.through_seq)).toBeGreaterThan(0);
-      const delivery = await pool.query<{ outputs: string | null; acks: string | null }>(
-        "SELECT to_regclass('collab_session_outputs')::text AS outputs, to_regclass('collab_acks')::text AS acks",
+      // A transport receipt is not delivery: the companions wrote no session output and no ack
+      // (the M5 tables exist; only a native session's hook or bridge call writes them).
+      const delivery = await pool.query<{ outputs: string; acks: string }>(
+        `SELECT (SELECT count(*) FROM collab_session_outputs)::text AS outputs,
+                (SELECT count(*) FROM collab_acks)::text AS acks`,
       );
-      expect(delivery.rows[0]).toEqual({ outputs: null, acks: null });
+      expect(delivery.rows[0]).toEqual({ outputs: "0", acks: "0" });
 
       // The server stores only its own copies; no participant path or secret reached it.
       const dirs = await pool.query<{ blobs_dir: string }>(
