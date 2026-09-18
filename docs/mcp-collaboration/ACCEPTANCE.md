@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, and the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`** (see STATE.md). A01 and A02's surface rows stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`, and the M3 fixture-mechanism evidence for A03-A06, A08, A14, A15, A57, part of A07 and the operation-level half of A16 at `f1bc7f6`** (see STATE.md "M3"). A01, A02's surface rows, A03's production join policy (HD-B), A07's presence, and every native-client, companion and human-surface part stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
 
 ## Shared setup
 

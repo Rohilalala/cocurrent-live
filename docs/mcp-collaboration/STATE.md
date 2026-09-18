@@ -13,6 +13,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M0-M1 code | `9457051`, `4f25243`, `38cd22d`; ledger correction `13480d2` | `git log` (see "M0-M1 run" and "M1 ledger correction" below) |
 | M2 code | `6fc0e0e` (domain logic only; no route, surface or lead writer) | `git log` (see "M2" below) |
 | M2 corrections | `a3869c9` (context update validation), `f9c89f8` (server) | `git log` (see "M2 corrections" below) |
+| M3 code | `cb5e902` (contracts), `8ef41c9` (server), `f1bc7f6` (bridge) | `git log` (see "M3" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -353,6 +354,103 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 - Review computes `computeImpact` (one selection pass per task per graph) on every read; not measured at the pilot's maximum graph size.
 - The five domain refusal codes listed under M2 and the new update codes are still not protocol error codes; update diagnostics travel inside `Diagnostic` rows, which the protocol already allows.
 
+## M3 (2026-09-18) — participants, intents, claims and the MCP start path
+
+Authorized as sole implementer of M3's unblocked scope (shared contracts, generated types, append-only migration, focused adapter changes; historical ownership superseded for M3 only). Not product-spec approval and no decision on HD-A to HD-D or U1-U3. M4 has not started.
+
+**Built.**
+- Contracts `cb5e902` (additive): error codes `CONFLICT` and `REQUEST_ID_REUSED` (409); `Intent.consumesContractIds` and `Intent.interfaces`; `Finding.code`; `Binding.worktreeId`/`leadMemberId` nullable (no companion before M4, no lead under HD-A); `Data_define`/`Data_change` gain `requestOutcome`, `effective`, `verificationState`, `reasons`, `replayed`, `current`; `Data_status.room`; `Data_context` gains the delivery vector, `canStart`, `verificationState`, `reasons`, `unchanged`, `delivery`; `Data_project_inspect.rooms`. Generated types regenerated.
+- Server `8ef41c9`: migration `0010_collab_participants.sql` (participants with one active room per device and one participant per member per room; effective intents; intent requests with outcomes; claims tied to their owner's room); `collab/scope.ts` (pure: 56b2ead's symbol-key and shape rules, `@cocurrent/analysis` path patterns, the §7.3 table); `collab/participants.ts` (identity, binding, join, inspect); `collab/intents.ts` (define/change admission, context, status, tasks); `collab/operations.ts` (`POST /pilot/v1/operations/:op`, registry envelopes, 64 KiB bodies, Input and Result validation, refusal mapping, SQLSTATE-only failure logs).
+- Bridge `f1bc7f6`: `collab-client.ts` (schema-validated calls; null selectors; bounded retries reusing the request id, only when no answer arrived) and eight registry tools in `pilot-mcp-server.ts`; the five pilot tools are unchanged; no approval tool.
+
+**Fixtures (labelled, test-only).** The designated lead (HD-A), the rooms (HD-B) and the join policy (HD-B) exist only in `collab-operations.integration.ts` and `collab-mcp.integration.ts`. Devices are inserted with SQL, but every request authenticates through `requireDevice`. Production registers `JOIN_POLICY_UNDECIDED`: every new join answers CAPABILITY_MISSING with HD-B named (tested with a production-configured app), and `collab-authority.test.ts` fails if a production entry point passes a policy or any source answers "allow".
+
+**Red before the implementation** (tests first; logs in the session scratchpad `m3/`, not committed):
+- `collab-scope.test.ts`: `Cannot find module '../src/collab/scope.js'`.
+- `collab-operations.integration.ts`: `Cannot find module '../src/collab/participants.js'`.
+- `collab-mcp.integration.ts` against the old bridge: 3 failed, e.g. `expected [ 'cocurrent_pilot_identity', …(4) ] to include 'cocurrent_project_inspect'`.
+- `collab-client.test.ts` and the three new guard tests were written after the code; each is proven live by the mutations below.
+
+Test corrections made while going green (the implementation was right, the test was wrong): A14's second half first put the incompatible pair together again in the second room, where they rightly conflict. It now shows the declaration refused in R1 admitted in R2. The stale-revision test counted the join's own ledger row, so it now counts `define` rows only. The stdio harness's `stop()` waited forever on a child killed by a signal (`exitCode` null, `signalCode` set). A rejoin-keeps-ownership assertion was added after the first green run.
+
+**Green.** Commands from `apps/server` with `COCURRENT_TEST_DATABASE_URL=<disposable>` unless noted:
+
+| Test file | Result | Covers |
+|---|---|---|
+| `vitest run --project unit test/collab-scope.test.ts` | 18 passed | §7.3 table rows; segment-aware paths; stable order; parsing limits (bare symbol, >120-char key, >1000-char shape, unsupported pattern, traversal, contract both changed and consumed, >64 entries) |
+| `vitest run --project unit test/collab-authority.test.ts` | 5 passed (+3) | no production join policy; no "allow"; served operations are exactly the eight |
+| `vitest run --project integration test/collab-operations.integration.ts` | 24 passed | below |
+| `vitest run --project integration test/collab-mcp.integration.ts` | 3 passed | below |
+| `corepack pnpm exec vitest run test/collab-client.test.ts` (in `packages/adapters`) | 4 passed | same-id retry only without an answer, bounded attempts, Result validation, invalid input and authority fields refused before sending |
+
+Operation-level evidence (`collab-operations.integration.ts`; every answer, including refusals, validated against `Result_<op>`):
+- A03/A04: join returns `pt.`/`dev.`/`mem.` ids, `worktreeId: null`, `setupState: setup_required`; a rejoin with a new request id and an exact replay return the same participant, keep its claims byte for byte and record one `participant.joined`; six concurrent joins by one device into two rooms leave one participant, the three into the other room get CONFLICT naming the winner; a device active in R1 is CONFLICT `active in ws.…` with no row in R2.
+- Identity: a room in another project and an unknown room give the identical NOT_FOUND message; revoked and unknown credentials are UNAUTHENTICATED; a `sessionId` or `projectId` selector naming another participant or room is NOT_FOUND; a device that never joined is NOT_FOUND; inspect lists only the device's own project's rooms.
+- A05: two participants' `context` bundles carry `specRevision 1`, their own task (not the other's) and its acceptance record; bundle hashes differ; `vector.contextRevision` equals `pilot_projects.context_revision`, separate from `specRevision`; `delivery: "response_only"`; `verificationState: setup_required` with `canStart: true`; `unchanged` follows `knownBundleHash`. Context without an effective intent is AMBIGUOUS_INTENT, never guessed from a role.
+- A06: both admitted with a `ls.` lease and four live claims; P2 gets `contract_dependency` naming P1's `cl.` claim and `pt.` id; two admitted request rows; two `claim.granted` events.
+- A08/A57: P2's expansion (drop consumer, add P1's producer path) is `requestOutcome: rejected` with SCOPE_CONFLICT naming P1. The intent row and claim rows are compared equal before and after; `intentRevision`, lease and `effective.scope` are unchanged, with `effective.canStart: true`. One rejected request row. Status shows it separately as "requested, not owned". Only P1 receives `claim.contested`, only P2 `intent.rejected`, and no `claim.released` is emitted. The exact retry replays the rejection with `current` read fresh. P3 is refused against P2's still-live claim; this ran after the rejection, not concurrently, and the room lock serializes it either way (A14 proves the wait). Narrowing with the same `expectedIntentRevision` is admitted at revision 2 and clears the requested row. A rejected first define leaves no intent row, no claims and `leaseId: null`.
+- A14: an external holder locks P1's participant row; P1's define is observed waiting on `FROM collab_participants` while holding the room, and P3's incompatible define is observed waiting on `FROM collab_rooms`. After release, P1 is admitted and P3 rejected `INCOMPATIBLE_INTERFACE`, with no intent or claims. P3's declaration refused in R1 is admitted in R2.
+- A15: A (rev 1), B (rev 2), exact retry of A → `replayed: true`, stored `intentRevision 1`, `current.intentRevision 2`, `grantStillHeld: false`, B's summary and paths still stored, two request rows.
+- A16 (operation level): changed-body reuse → REQUEST_ID_REUSED with nothing written; six concurrent identical defines → one performed, five replayed, one request row; one key used for joins into two rooms while an external holder keeps the first inside its transaction (device lock) → two backends observed waiting on `pg_advisory_xact_lock`, then the second REQUEST_ID_REUSED with no row in R2; an admission failing on an injected room-revision overflow (bumped last) → 500 INTERNAL with no SQL detail in the answer, the server log showing `"sqlstate":"22003"`, and no intent, claims, request, ledger or event rows; the same key then succeeds.
+- Revisions and ids: stale `expectedSpecRevision` or `expectedIntentRevision` → REVISION_CONFLICT with nothing written; unknown task, wrong-kind contract id → NOT_FOUND naming them; no task → AMBIGUOUS_INTENT; bare symbol or traversal path → INVALID_INPUT; `approved`, `role` and `participantId` injected into args or intent → INVALID_INPUT; a room without an approved spec → SETUP_REQUIRED.
+- Surface: `spec.approve`, `pause`, `handoff`, `finish`, `project.leave`, `spec.propose` → 501 CAPABILITY_MISSING; an unknown operation → 404; a body over 64 KiB → 413 in a schema-valid envelope.
+
+Real-process evidence (`collab-mcp.integration.ts`): the built bridge is spawned as a child process, bound through `bindings.json` and a 0600 credential in a temporary `COCURRENT_PILOT_HOME`, and talks HTTP to a listening server. The test covers:
+- `initialize` and `tools/list`: the eight registry tools plus the five unchanged pilot tools, and no tool matching approve, spec_, leave, pause, handoff or finish.
+- inspect → join; SIGKILL; a restarted bridge's join and a concurrent second bridge on the same workspace return the same `sessionId`, with one participant row.
+- `approved: true` injected into a define → INVALID_INPUT with nothing written.
+- Two participants' define/context: distinct bundle hashes and their own tasks.
+- Every stdout line of every bridge parses as a JSON-RPC 2.0 frame.
+
+No model was involved.
+
+**Mutation controls** (source copied aside, mutated, the relevant suite run, restored and verified with `cmp`; logs `m3/mut-*.log`):
+
+| Mutation | Result |
+|---|---|
+| blocking conflicts ignored | 3 failed: rejected expansion, rejected first define, held incompatible admission |
+| a rejected request releases the caller's path claims | 1 failed: rejected expansion (claim rows differ) |
+| intent revision CAS removed | 1 failed: stale revisions |
+| ledger bypassed in define/change | 4 failed: rejected-expansion replay, A15 replay, changed-body reuse, six duplicates |
+| `COMMIT; BEGIN` before the room revision bump | 2 failed: failure injection (the intent row persisted) and six duplicates |
+| device advisory lock removed from join | 2 failed: concurrent joins (the unique-index backstop surfaced as INTERNAL, not CONFLICT) and the cross-room key wait |
+| session selector not checked | 1 failed: selectors |
+| undecided join policy answers allow | 1 failed: production join path stays closed |
+| client retries with a fresh request id | 2 failed (`collab-client.test.ts`) |
+| client skips Result validation | 1 failed (`collab-client.test.ts`) |
+
+**Gates at `f1bc7f6`** (repository root unless noted; Node 24.20.0, `corepack pnpm` 10.11.0; clean tree).
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint proven live: planted unused variable → exit 1 |
+| contracts / context / server unit / adapters (`corepack pnpm test` in each) | 0 each | 366 / 117 / 171 (+21) / 173 (+4) |
+| `corepack pnpm test:integration` in `apps/server` (disposable DB) | 0 | 233 in 12 files (206 + 27) |
+| M3 integration files, three further consecutive runs | 0 ×3 | 27 / 27 each |
+| `prettier --check` on every touched or new TS/JSON file | 0 | clean (the four pre-existing ones were prettier-clean at `f527931`; specs and generated files are prettier-ignored) |
+| `corepack pnpm format:check` | 1 | the identical 108-file set, none touched |
+| `git diff --check f527931..HEAD` | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+Analysis, web, companion and runner were not re-run: nothing they build or test changed.
+
+**Acceptance mapping.** Fixture-mechanism passes, never the real human act, companion or native client: A03 (mechanism, fixture room), A04, A05 (response-only context; per-session delivery is M5), A06, A08, A14, A15, A57, the status half of A07 (participants, tasks, effective claims, intent revisions), and A16 at operation level for changed-body reuse, concurrent duplicates, cross-room reuse and rollback.
+
+**Still NOT_RUN or limited.**
+- A03's production join policy (HD-B).
+- A07's `companion: observed` and native activity recency (companion and heartbeats are M4).
+- A16 at operation level around an expired entry and for a writer bypassing the ledger (module level passes since M1).
+- Every native Claude Code / Codex session (S1-S5; billable, not authorized).
+- The events route and registry `Event.type` additions (M4); per-session output (M5).
+- `project.leave`, `pause`, `resume`: not served, so a device cannot move rooms yet.
+- `spec.*` over the route: not exposed.
+- Prerequisite tasks are never satisfied (no completion facts exist before `finish`), so a task with `depends_on` cannot start.
+- `verificationState` is always `setup_required` (no room pins a profile; HD-B).
+- `project.inspect` lists every open room of the device's project to any member. That is visibility, not joinability, and HD-B may narrow it.
+- Status shows room participants' usernames to other room participants.
+- A `ContextBundle.projectId` names the spec project (`pp.`), while `Binding.projectId` names the room (`ws.`).
+- The envelope `revision` is the room revision.
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
@@ -363,7 +461,8 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 | A01; A02's surface rows (a)'s status code, (b) through the bridge, `tools/list` | HD-A, HD-B, HD-D; M3 bridge. A02's domain half passes (M2, corrected at `f9c89f8`). |
 | Approval of updates that reverse a retirement, change a kind under one ID, or re-point a source ID | Stopped as undecided policy (U1-U3 below). |
 | Any human reading `reviewSpecProposal` through a real surface | HD-D; no route exists. |
-| Every scenario from A03-A15, A19, A21-A60, A62 | Their milestones (M3-M8) have not started. |
+| A03's production join policy; A07's presence; A16's operation-level expiry and ledger-bypass cases | HD-B; M4 companion; module-level evidence only (see "M3"). |
+| A09-A13, A19, A21-A56, A58-A60, A62 | Their milestones (M4-M8) have not started. |
 | Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
 | Docker runner verification | Docker now runs, but no candidate was executed; that is M4. |
@@ -392,8 +491,8 @@ Analysis, web, companion and runner were not re-run: nothing they build or test 
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
-## Next step: independent review of the M2 corrections, then M3
+## Next step: independent review of M3, then M4
 
-Stopped for independent review of `a3869c9`, `f9c89f8` and this evidence commit. M3 has not started.
+Stopped for independent review of `cb5e902`, `8ef41c9`, `f1bc7f6` and this evidence commit. M4 has not started.
 
-After review, M3 may proceed only for work that does not depend on HD-A to HD-D (PLAN §10 M3): participants, intents, claims and the MCP start path against fixture rooms, the operation route with the request ledger, and the protocol mapping of M2's refusal codes and `sp.<uuid>` ids if a spec operation is exposed there. No lead-appointment path, approval surface, room create/close/join policy or forced release. U1-U3 need a decision only when a proposal that makes one of those changes has to be approved.
+After review, M4 (companion transport and room verification, PLAN §10) may proceed only for work that does not depend on HD-A to HD-D: companion processes, blobs and snapshots, the events route (with the registry `Event.type` additions), contributions and candidate selection against fixture rooms, with Docker. Room pins (epoch, baseline, profile) and the production join policy still wait on HD-B.
