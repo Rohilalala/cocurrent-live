@@ -4932,6 +4932,9 @@
         },
         "verification": {
           "$ref": "#/$defs/RoomVerification"
+        },
+        "delivery": {
+          "$ref": "#/$defs/DeliveryFacts"
         }
       },
       "required": [
@@ -6966,6 +6969,188 @@
         "bundleHash",
         "messageIds"
       ]
+    },
+    "DeliveryFacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "transport": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "throughSeq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "recordedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "meaning": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "throughSeq",
+                "recordedAt",
+                "meaning"
+              ]
+            }
+          ]
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionKey": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              "gen": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "fence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kind": {
+                "enum": [
+                  "full",
+                  "receipt",
+                  "reset"
+                ]
+              },
+              "cursor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "vector": {
+                "$ref": "#/$defs/DeliveryVector"
+              },
+              "recordedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "lastReset": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "gen": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "recordedAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    },
+                    "required": [
+                      "gen",
+                      "reason",
+                      "recordedAt"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionKey",
+              "gen",
+              "fence",
+              "kind",
+              "cursor",
+              "vector",
+              "recordedAt",
+              "lastReset"
+            ]
+          },
+          "description": "Bounded by the server (most recent 20)."
+        },
+        "acks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionKey": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{32}$"
+                  }
+                ]
+              },
+              "throughSeq": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                ]
+              },
+              "recordedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "sessionKey",
+              "throughSeq",
+              "recordedAt"
+            ]
+          },
+          "description": "Bounded by the server (most recent 20)."
+        },
+        "meaning": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "acks": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "sessions",
+            "acks"
+          ]
+        }
+      },
+      "required": [
+        "transport",
+        "sessions",
+        "acks",
+        "meaning"
+      ],
+      "description": "The caller's own delivery facts, each a separate fact: a transport receipt (the machine holds events), session outputs (the connector wrote context to a native session, with resets), acknowledgements (the agent asserted it saw updates). None proves consumption or understanding."
     }
   }
 }

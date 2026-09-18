@@ -1515,6 +1515,7 @@ export interface DataStatus {
   eventCursor: number;
   room?: RoomState;
   verification?: RoomVerification;
+  delivery?: DeliveryFacts;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1655,6 +1656,48 @@ export interface RoomCandidate {
   observedPassedAcceptanceIds: string[];
   uncoveredAcceptanceIds: string[];
   setupReason: null | string;
+}
+/**
+ * The caller's own delivery facts, each a separate fact: a transport receipt (the machine holds events), session outputs (the connector wrote context to a native session, with resets), acknowledgements (the agent asserted it saw updates). None proves consumption or understanding.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "DeliveryFacts".
+ */
+export interface DeliveryFacts {
+  transport: null | {
+    throughSeq: number;
+    recordedAt: string;
+    meaning: string;
+  };
+  /**
+   * Bounded by the server (most recent 20).
+   */
+  sessions: {
+    sessionKey: string;
+    gen: number;
+    fence: number;
+    kind: "full" | "receipt" | "reset";
+    cursor: number;
+    vector: DeliveryVector;
+    recordedAt: string;
+    lastReset: null | {
+      gen: number;
+      reason: string;
+      recordedAt: string;
+    };
+  }[];
+  /**
+   * Bounded by the server (most recent 20).
+   */
+  acks: {
+    sessionKey: null | string;
+    throughSeq: null | number;
+    recordedAt: string;
+  }[];
+  meaning: {
+    sessions: string;
+    acks: string;
+  };
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

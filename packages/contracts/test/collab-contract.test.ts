@@ -341,3 +341,41 @@ describe("M5 session delivery contract", () => {
     ).toEqual({ ok: true });
   });
 });
+
+describe("M5 delivery facts in status stay labelled as what they are", () => {
+  const facts = {
+    transport: {
+      throughSeq: 9,
+      recordedAt: "2026-09-18T00:00:00.000Z",
+      meaning:
+        "the companion on this machine holds events through throughSeq; no session was shown them by this",
+    },
+    sessions: [
+      {
+        sessionKey: "0123456789abcdef0123456789abcdef",
+        gen: 2,
+        fence: 5,
+        kind: "reset",
+        cursor: 9,
+        vector: { memberGeneration: 1, contextRevision: 4, specRevision: 1, roomRevision: 8 },
+        recordedAt: "2026-09-18T00:00:00.000Z",
+        lastReset: { gen: 2, reason: "vector regressed", recordedAt: "2026-09-18T00:00:00.000Z" },
+      },
+    ],
+    acks: [{ sessionKey: null, throughSeq: 9, recordedAt: "2026-09-18T00:00:00.000Z" }],
+    meaning: {
+      sessions:
+        "the connector wrote this context to that native session; not proof the model read it",
+      acks: "the agent asserted it saw these updates; not understanding or compliance",
+    },
+  };
+  it("accepts separate transport, session output and acknowledgement facts", () => {
+    expect(validateDef("DeliveryFacts", facts)).toEqual({ ok: true });
+    expect(
+      validateDef("DeliveryFacts", {
+        ...facts,
+        sessions: [{ ...facts.sessions[0], kind: "consumed" }],
+      }).ok,
+    ).toBe(false);
+  });
+});
