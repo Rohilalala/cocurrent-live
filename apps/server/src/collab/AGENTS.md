@@ -32,5 +32,8 @@ Design and invariants: docs/mcp-collaboration/PLAN.md §7.1 (lock order), §7.2 
 - Registry ids are prefixed text: room `ws.`, participant `pt.`, device `dev.`, member `mem.`, claim `cl.`, lease `ls.`, intent request `ir.`. A ContextBundle's `projectId` is the approved spec's project (`pp.<uuid>`); a Binding's `projectId` is the room (`ws.<uuid>`). The envelope `revision` is the room revision.
 - M3 has no companion, snapshots, candidates or check-profile pin: status reports `candidate: null`, participants "no snapshot admitted", no presence, and `verificationState: setup_required`. Do not fill any of these in before M4 produces them.
 
+- A replayed answer is history. `project.join`, `define` and `change` return the stored answer with `replayed: true` and a `current` block read in the same transaction; never return a stored binding, intent revision or cursor as if it were current (M3 correction, `collab-join-replay.integration.ts`).
+- An intent summary is at most 2,000 characters, counted in code points like PostgreSQL `length()` and the schema's `maxLength` (not JS `.length`). It is checked before admission, so an over-long request is INVALID_INPUT and is never recorded, even as a rejection; the 0010 check stays as the backstop.
+
 # Last updated
 2026-09-18

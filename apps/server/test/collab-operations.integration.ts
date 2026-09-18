@@ -11,6 +11,8 @@ import { createPool } from "../src/pool.js";
 import { migrate } from "../src/migrate.js";
 import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
 import { registerPilot } from "../src/pilot/routes.js";
+import { requireDevice } from "../src/pilot/auth.js";
+import { declareIntent } from "../src/collab/intents.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import { readEventPage } from "../src/collab/events.js";
 import {
@@ -867,6 +869,87 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       }
       expect(await count("SELECT count(*) AS n FROM collab_intent_requests")).toBe(0);
     });
+
+    test("A57 concurrent: P3 races P2's rejected drop-and-add change and loses to P2's intact claims", async () => {
+      await admitBoth();
+      await joinAs("d3", room.R1);
+      const P1 = await participantOf("d1");
+      const P2 = await participantOf("d2");
+      const P3 = await participantOf("d3");
+      const p2ClaimsBefore = await claimRows(P2);
+      const p2IntentBefore = await intentRow(P2);
+      const expansion = {
+        taskIds: ["task.ui"],
+        plannedPaths: ["src/producer/**"], // drops src/consumer/**, adds P1's exclusive path
+        consumesContractIds: ["ctr.email"],
+        expectedIntentRevision: 1,
+        summary: "drop and add",
+      };
+      const holder: PoolClient = await pool.connect();
+      const pending: Promise<unknown>[] = [];
+      let p2: { status: number; body: Envelope } | undefined;
+      let p3: { status: number; body: Envelope } | undefined;
+      try {
+        await holder.query("BEGIN");
+        // Stop P2's change INSIDE its transaction (it holds the room lock), then send P3's.
+        await holder.query("SELECT id FROM collab_participants WHERE id = $1 FOR UPDATE", [P2]);
+        pending.push(change("d2", expansion, "rq.a57").then((r) => (p2 = r)));
+        expect(await observeWait("FROM collab_participants")).toBe(true);
+        pending.push(
+          define("d3", { taskIds: ["task.ui"], plannedPaths: ["src/consumer/**"] }).then(
+            (r) => (p3 = r),
+          ),
+        );
+        expect(await observeWait("FROM collab_rooms")).toBe(true);
+        expect(p2).toBeUndefined();
+        expect(p3).toBeUndefined();
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await Promise.all(pending);
+      }
+      expect(p2?.body.data).toMatchObject({ requestOutcome: "rejected", intentRevision: 1 });
+      expect(p2?.body.data.conflicts[0]).toMatchObject({
+        code: "SCOPE_CONFLICT",
+        severity: "blocking",
+      });
+      expect(p2?.body.data.conflicts[0].affectedIds).toContain(`pt.${P1}`);
+      // P3 lost against P2's claim, which the rejected change never released.
+      expect(p3?.body.data.requestOutcome).toBe("rejected");
+      expect(p3?.body.data.conflicts[0].affectedIds).toContain(`pt.${P2}`);
+      expect(await claimRows(P2)).toEqual(p2ClaimsBefore);
+      expect(await intentRow(P2)).toEqual(p2IntentBefore);
+      expect(await intentRow(P3)).toBeUndefined();
+      expect(await claimRows(P3)).toEqual([]);
+
+      const replay = await change("d2", expansion, "rq.a57");
+      expect(replay.body.data).toMatchObject({
+        requestOutcome: "rejected",
+        replayed: true,
+        current: { intentRevision: 1, leaseId: p2?.body.data.leaseId },
+      });
+      expect(await claimRows(P2)).toEqual(p2ClaimsBefore);
+
+      const p1Events = await eventTypesFor(roomUuid.R1, P1);
+      const p2Events = await eventTypesFor(roomUuid.R1, P2);
+      const p3Events = await eventTypesFor(roomUuid.R1, P3);
+      expect(p1Events.filter((e) => e === "claim.contested")).toHaveLength(1); // P2's request
+      expect(p2Events.filter((e) => e === "claim.contested")).toHaveLength(1); // P3's request
+      expect(p2Events.filter((e) => e === "intent.rejected")).toHaveLength(1);
+      expect(p3Events.filter((e) => e === "intent.rejected")).toHaveLength(1);
+      for (const events of [p1Events, p2Events, p3Events])
+        expect(events).not.toContain("claim.released");
+
+      const status = await op("d2", "status", {});
+      const byId = (id: string) =>
+        status.body.data.room.participants.find(
+          (p: { sessionId: string }) => p.sessionId === `pt.${id}`,
+        );
+      expect(byId(P2).effective.scope.plannedPaths).toEqual(["src/consumer/**"]);
+      expect(byId(P2).requested.scope.plannedPaths).toEqual(["src/producer/**"]);
+      expect(byId(P3).effective).toBeNull();
+      expect(byId(P3).requested.scope.plannedPaths).toEqual(["src/consumer/**"]);
+    });
   });
 
   describe("request ledger through the operation boundary", () => {
@@ -962,6 +1045,228 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       await pool.query("UPDATE collab_rooms SET revision = 1 WHERE id = $1", [roomUuid.R1]);
       const retried = await define("d1", { plannedPaths: ["src/a/**"] }, "rq.rollback");
       expect(retried.body.data).toMatchObject({ requestOutcome: "admitted", replayed: false });
+    });
+
+    test("an expired key reused concurrently from two rooms: one join performs, the other is REQUEST_ID_REUSED before its mutation", async () => {
+      // Fixture: an EXPIRED entry for d1's key, recorded in R2 (d1 has joined nothing).
+      await pool.query(
+        `INSERT INTO collab_request_ledger
+           (actor_device_id, operation, request_id, room_id, body_hash, response, expires_at)
+         VALUES ($1, 'project.join', 'rq.expired', $2, $3, '{}'::jsonb, now() - interval '1 minute')`,
+        [deviceId.d1, roomUuid.R2, "a".repeat(64)],
+      );
+      const holder: PoolClient = await pool.connect();
+      const pending: Promise<unknown>[] = [];
+      let first: { status: number; body: Envelope } | undefined;
+      let second: { status: number; body: Envelope } | undefined;
+      let waiting: Record<string, number> = {};
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT pg_advisory_xact_lock($1, $2)", [
+          DEVICE_LOCK_NAMESPACE,
+          deviceLockKey(deviceId.d1 as string),
+        ]);
+        // The first deletes the expired entry and stops INSIDE its mutation, on the device lock.
+        pending.push(joinAs("d1", room.R1, "rq.expired").then((r) => (first = r)));
+        expect(await observeWait("pg_advisory_xact_lock")).toBe(true);
+        pending.push(joinAs("d1", room.R2, "rq.expired").then((r) => (second = r)));
+        // Observe which locks the two backends wait on: one on the device, one on the ledger key.
+        const deadline = Date.now() + 5_000;
+        while (Date.now() < deadline && Object.keys(waiting).length < 2) {
+          const res = await pool.query<{ ns: number; n: string }>(
+            `SELECT classid::int AS ns, count(*) AS n FROM pg_locks
+              WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2 GROUP BY classid`,
+          );
+          waiting = Object.fromEntries(res.rows.map((r) => [String(r.ns), Number(r.n)]));
+          if (Object.keys(waiting).length < 2)
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(waiting).toEqual({ [String(DEVICE_LOCK_NAMESPACE)]: 1, [String(0x0c0d)]: 1 });
+        expect(first).toBeUndefined();
+        expect(second).toBeUndefined();
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await Promise.all(pending);
+      }
+      expect(first?.status).toBe(200);
+      expect(first?.body.data.binding.projectId).toBe(room.R1);
+      // Typed, and before its mutation: performing would have met d1 active in R1 (CONFLICT).
+      expect(second?.status).toBe(409);
+      expect(second?.body.error?.code).toBe("REQUEST_ID_REUSED");
+      expect(await count("SELECT count(*) AS n FROM collab_participants")).toBe(1);
+      expect(
+        await count("SELECT count(*) AS n FROM collab_participants WHERE room_id = $1", [
+          roomUuid.R2,
+        ]),
+      ).toBe(0);
+      expect(
+        await count("SELECT count(*) AS n FROM collab_events WHERE room_id = $1", [roomUuid.R2]),
+      ).toBe(0);
+      expect(
+        await count(
+          "SELECT count(*) AS n FROM collab_events WHERE room_id = $1 AND type = 'participant.joined'",
+          [roomUuid.R1],
+        ),
+      ).toBe(1);
+      const ledger = await pool.query<{ room_id: string; live: boolean }>(
+        `SELECT room_id, expires_at > now() AS live FROM collab_request_ledger
+          WHERE actor_device_id = $1 AND request_id = 'rq.expired'`,
+        [deviceId.d1],
+      );
+      expect(ledger.rows).toEqual([{ room_id: roomUuid.R1, live: true }]);
+    });
+
+    test("a key committed by a writer that bypasses the ledger: the define rolls back whole and answers REQUEST_ID_REUSED", async () => {
+      await joinAs("d1", room.R1);
+      const P1 = await participantOf("d1");
+      const eventsBefore = await count("SELECT count(*) AS n FROM collab_events");
+      const holder: PoolClient = await pool.connect();
+      const pending: Promise<unknown>[] = [];
+      let result: { status: number; body: Envelope } | undefined;
+      try {
+        await holder.query("BEGIN");
+        // The define passes its ledger lookup (no entry) and stops inside its mutation.
+        await holder.query("SELECT id FROM collab_participants WHERE id = $1 FOR UPDATE", [P1]);
+        pending.push(
+          define("d1", { plannedPaths: ["src/a/**"] }, "rq.bypass").then((r) => (result = r)),
+        );
+        expect(await observeWait("FROM collab_participants")).toBe(true);
+        // The bypass writer commits the same key. It names R2: a row in R1, which the define holds
+        // FOR UPDATE, would make this insert's foreign-key check wait on that lock.
+        await pool.query(
+          `INSERT INTO collab_request_ledger
+             (actor_device_id, operation, request_id, room_id, body_hash, response, expires_at)
+           VALUES ($1, 'define', 'rq.bypass', $2, $3, '{}'::jsonb, now() + interval '1 day')`,
+          [deviceId.d1, roomUuid.R2, "b".repeat(64)],
+        );
+        expect(result).toBeUndefined();
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await Promise.all(pending);
+      }
+      expect(result?.status).toBe(409);
+      expect(result?.body.error?.code).toBe("REQUEST_ID_REUSED");
+      expect(logLines.join("")).not.toContain("collaboration operation failed");
+      expect(await intentRow(P1)).toBeUndefined();
+      expect(await claimRows(P1)).toEqual([]);
+      expect(await count("SELECT count(*) AS n FROM collab_intent_requests")).toBe(0);
+      expect(await count("SELECT count(*) AS n FROM collab_events")).toBe(eventsBefore);
+      const ledger = await pool.query<{ room_id: string; body_hash: string }>(
+        "SELECT room_id, body_hash FROM collab_request_ledger WHERE request_id = 'rq.bypass'",
+      );
+      expect(ledger.rows).toEqual([{ room_id: roomUuid.R2, body_hash: "b".repeat(64) }]);
+    });
+  });
+
+  describe("summary length matches storage (2,000 characters)", () => {
+    const counts = async () => ({
+      requests: await count("SELECT count(*) AS n FROM collab_intent_requests"),
+      ledger: await count(
+        "SELECT count(*) AS n FROM collab_request_ledger WHERE operation IN ('define', 'change')",
+      ),
+      claims: await count("SELECT count(*) AS n FROM collab_claims"),
+      events: await count("SELECT count(*) AS n FROM collab_events"),
+    });
+
+    test("2,000 characters are admitted and 2,001 are INVALID_INPUT with nothing written, counted in code points", async () => {
+      await joinAs("d1", room.R1);
+      const P1 = await participantOf("d1");
+      let before = await counts();
+      const tooLong = await define("d1", { summary: "a".repeat(2001), plannedPaths: ["src/a/**"] });
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body.error?.code).toBe("INVALID_INPUT");
+      expect(await counts()).toEqual(before);
+      expect(await intentRow(P1)).toBeUndefined();
+
+      expect(
+        (await define("d1", { summary: "a".repeat(2000), plannedPaths: ["src/a/**"] })).body.data
+          .requestOutcome,
+      ).toBe("admitted");
+      const admitted = await intentRow(P1);
+
+      // 2,001 astral characters are 4,002 UTF-16 units but 2,001 characters, like PostgreSQL counts.
+      before = await counts();
+      const astralTooLong = await change("d1", {
+        summary: "\u{1F600}".repeat(2001),
+        plannedPaths: ["src/a/**"],
+        expectedIntentRevision: 1,
+      });
+      expect(astralTooLong.status).toBe(400);
+      expect(astralTooLong.body.error?.code).toBe("INVALID_INPUT");
+      expect(await counts()).toEqual(before);
+      expect(await intentRow(P1)).toEqual(admitted);
+
+      const astral = await change("d1", {
+        summary: "\u{1F600}".repeat(2000),
+        plannedPaths: ["src/a/**"],
+        expectedIntentRevision: 1,
+      });
+      expect(astral.body.data.requestOutcome).toBe("admitted");
+      const stored = await pool.query<{ chars: number }>(
+        "SELECT length(summary) AS chars FROM collab_intents WHERE participant_id = $1",
+        [P1],
+      );
+      expect(stored.rows[0]?.chars).toBe(2000);
+    });
+
+    test("a conflicting declaration with an over-long summary is refused, not recorded as a rejection", async () => {
+      await joinAs("d1", room.R1);
+      await joinAs("d2", room.R1);
+      await define("d1", { plannedPaths: ["src/a/**"] });
+      const P2 = await participantOf("d2");
+      const before = await counts();
+      const tooLong = await define("d2", {
+        taskIds: ["task.ui"],
+        plannedPaths: ["src/a/**"],
+        summary: "b".repeat(2001),
+      });
+      expect(tooLong.status).toBe(400);
+      expect(tooLong.body.error?.code).toBe("INVALID_INPUT");
+      expect(await counts()).toEqual(before);
+      const atLimit = await define("d2", {
+        taskIds: ["task.ui"],
+        plannedPaths: ["src/a/**"],
+        summary: "b".repeat(2000),
+      });
+      expect(atLimit.body.data.requestOutcome).toBe("rejected");
+      expect(
+        await count(
+          "SELECT count(*) AS n FROM collab_intent_requests WHERE participant_id = $1 AND outcome = 'rejected'",
+          [P2],
+        ),
+      ).toBe(1);
+    });
+
+    test("the domain boundary refuses it too, and the database check stays the backstop", async () => {
+      await joinAs("d1", room.R1);
+      const actor = await requireDevice(pool, {
+        headers: { authorization: `Bearer ${cred.d1}` },
+      } as never);
+      const before = await counts();
+      await expect(
+        declareIntent(
+          pool,
+          actor,
+          {
+            protocolVersion: "0.2.0",
+            requestId: "rq.domain",
+            projectId: null,
+            sessionId: null,
+            args: { intent: intent({ summary: "c".repeat(2001) }) },
+          },
+          "define",
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      expect(await counts()).toEqual(before);
+      await define("d1", {});
+      await expect(
+        pool.query(
+          "UPDATE collab_intents SET summary = repeat('x', 2001) WHERE participant_id = $1",
+          [await participantOf("d1")],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
     });
   });
 

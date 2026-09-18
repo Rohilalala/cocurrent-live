@@ -62,6 +62,12 @@ import { SpecRefusal, readApprovedSpec } from "./spec.js";
 
 type Queryable = { query: Pool["query"] };
 
+/**
+ * The storage limit on an intent summary (0010: `length(summary) <= 2000`), counted like
+ * PostgreSQL and the shared schema: in characters (code points), not UTF-16 units.
+ */
+export const INTENT_SUMMARY_MAX_CHARS = 2000;
+
 interface IntentRow {
   readonly revision: number;
   readonly lease_id: string;
@@ -325,6 +331,14 @@ export async function declareIntent(
   kind: "define" | "change",
 ): Promise<OperationOutcome<DataDefine>> {
   const intent = input.args.intent as Intent;
+  // Checked before anything else, so a declaration that storage would refuse is never admitted
+  // and never recorded as a rejection either.
+  const summaryChars = [...intent.summary].length;
+  if (summaryChars > INTENT_SUMMARY_MAX_CHARS) {
+    throw new CollabRefusal("INVALID_INPUT", "the intent summary is too long", [
+      `summary has ${String(summaryChars)} characters; the limit is ${String(INTENT_SUMMARY_MAX_CHARS)}`,
+    ]);
+  }
   const declared = parseDeclared(intent);
   const { participant, room } = await resolveParticipant(pool, actor, input);
 

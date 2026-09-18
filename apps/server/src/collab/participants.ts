@@ -234,7 +234,7 @@ export async function joinRoom(
   if (roomId === undefined) throw noSuchRoom();
 
   return withRoomLock(pool, roomId, async (db) => {
-    const { response } = await runLedgered(
+    const { replayed, response } = await runLedgered(
       db,
       {
         actorDeviceId: actor.deviceId,
@@ -246,7 +246,15 @@ export async function joinRoom(
       () => performJoin(db, joinPolicy, actor, roomId, input.sessionId),
     );
     const room = await freshRoom(db, roomId);
-    return { data: response, revision: toSeq(room.revision) };
+    if (!replayed) return { data: response, revision: toSeq(room.revision) };
+    // A stored join answer is history: keep its outcome and participant identity, label it, and
+    // read the device's binding and cursor now. Nothing is written on a replay.
+    const now = await activeParticipant(db, actor);
+    const current = {
+      binding: now === null ? null : await bindingOf(db, now.participant, now.room),
+      eventCursor: toSeq((now?.room ?? room).last_event_seq),
+    };
+    return { data: { ...response, replayed: true, current }, revision: toSeq(room.revision) };
   });
 }
 
@@ -278,6 +286,8 @@ async function performJoin(
     return {
       binding: await bindingOf(db, existing.participant, room),
       eventCursor: toSeq(room.last_event_seq),
+      replayed: false,
+      current: null,
     };
   }
 
@@ -329,6 +339,8 @@ async function performJoin(
   return {
     binding: await bindingOf(db, participant, after),
     eventCursor: toSeq(after.last_event_seq),
+    replayed: false,
+    current: null,
   };
 }
 
