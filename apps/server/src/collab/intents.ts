@@ -48,6 +48,7 @@ import {
   type ScopeConflict,
 } from "./scope.js";
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
+import { deliveryFacts } from "./delivery.js";
 import { roomVerificationView } from "./verification.js";
 
 /**
@@ -791,6 +792,7 @@ export async function roomStatus(
         participants: view.participants,
         coverage: view.coverage,
         verification: view.verification,
+        delivery: await deliveryFacts(db, actor.deviceId, participant.id),
         eventCursor: toSeq(room.last_event_seq),
         room: {
           roomId: room.project_id,
@@ -869,4 +871,64 @@ export async function inspectTasks(
       revision: toSeq(room.revision),
     };
   });
+}
+
+/**
+ * M5 delivery: the approved task context and the room's effective ownership, as STABLE data
+ * (docs/mcp-collaboration/PLAN.md §7.4). Everything returned here changes only through writes that
+ * advance the delivery vector: an admitted define/change, a join or finish bumps the room revision,
+ * an approval moves the spec revision. Rejected requests, presence and ages are deliberately left
+ * out, because they change without any vector component moving.
+ */
+export async function deliveryTaskAndRoom(
+  db: Queryable,
+  participant: ParticipantRow,
+  room: RoomRow,
+): Promise<{
+  task: {
+    bundleHash: string;
+    renderedContext: string;
+    specRevision: number;
+    intentRevision: number;
+  } | null;
+  participants: {
+    sessionId: string;
+    state: string;
+    intentRevision: number;
+    intentSpecRevision: number | null;
+    claims: { kind: string; mode: string; value: string }[];
+  }[];
+}> {
+  const mine = await intentOf(db, participant.id);
+  let task = null;
+  if (mine !== undefined && room.spec_revision !== null) {
+    const pinned = await pinnedSpec(db, room);
+    const built = contextFor(pinned, scopeOfRow(mine), participant.id, mine.revision, 0);
+    task = {
+      bundleHash: built.bundleHash,
+      renderedContext: built.wire.renderedContext,
+      specRevision: pinned.ref.specRevision,
+      intentRevision: mine.revision,
+    };
+  }
+  // No task role or username of others: a role change moves THAT member's generation, never the
+  // reader's vector, so it must not change the reader's stable context.
+  const members = await db.query<{ id: string; state: string }>(
+    `SELECT p.id, p.state FROM collab_participants p
+      WHERE p.room_id = $1 AND p.state <> 'left' ORDER BY p.id`,
+    [room.id],
+  );
+  const participants = [];
+  for (const member of members.rows) {
+    const intent = await intentOf(db, member.id);
+    const claims = await activeClaims(db, member.id);
+    participants.push({
+      sessionId: wireId.participant(member.id),
+      state: member.state,
+      intentRevision: intent?.revision ?? 0,
+      intentSpecRevision: intent?.spec_revision ?? null,
+      claims: claims.map((c) => ({ kind: c.kind, mode: c.mode, value: c.value })),
+    });
+  }
+  return { task, participants };
 }

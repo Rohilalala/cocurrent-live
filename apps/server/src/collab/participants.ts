@@ -92,7 +92,7 @@ const notAParticipant = (): CollabRefusal =>
   new CollabRefusal("NOT_FOUND", "no such participant in a room of this project");
 
 /** The device's active (not finished or left) participant, with its room. */
-async function activeParticipant(
+export async function activeParticipant(
   db: Queryable,
   actor: DeviceActor,
 ): Promise<{ participant: ParticipantRow; room: RoomRow } | null> {

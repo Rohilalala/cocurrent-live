@@ -228,6 +228,11 @@ export interface SelectionSource {
   ): Promise<readonly BoundaryProblem[]>;
   /** The selection identity an attempt was prepared under, or null. */
   identityOf(attemptId: string): Promise<string | null>;
+  /** Inside the result's insert transaction, before the insert (room lock, revision, event). */
+  recording?(
+    client: PoolClient,
+    result: { readonly attemptId: string; readonly status: string },
+  ): Promise<void>;
   /** The approved graph and profile a job pins (re-hashed), and the attempt's exclusions. */
   approvedFor(
     job: RunnerJob,
@@ -1091,20 +1096,36 @@ export class DemoRuntime {
       });
     }
 
-    await this.options.pool.query(
-      `INSERT INTO attempt_results
-         (attempt_id, project_id, candidate_digest, ordinal, status, result, projection)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)`,
-      [
-        result.attemptId,
-        this.options.projectId,
-        result.candidateDigest,
-        String(dispatch.dispatch.attempt.ordinal),
-        result.status,
-        JSON.stringify(result),
-        projection === null ? null : JSON.stringify(projection),
-      ],
-    );
+    // One transaction: a room-mode source records the outcome on its room (M5 delivery vector)
+    // together with the result row, never one without the other.
+    const client = await this.options.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await this.options.selection?.recording?.(client, {
+        attemptId: result.attemptId,
+        status: result.status,
+      });
+      await client.query(
+        `INSERT INTO attempt_results
+           (attempt_id, project_id, candidate_digest, ordinal, status, result, projection)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)`,
+        [
+          result.attemptId,
+          this.options.projectId,
+          result.candidateDigest,
+          String(dispatch.dispatch.attempt.ordinal),
+          result.status,
+          JSON.stringify(result),
+          projection === null ? null : JSON.stringify(projection),
+        ],
+      );
+      await client.query("COMMIT");
+    } catch (cause) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw cause;
+    } finally {
+      client.release();
+    }
 
     // Emit ONLY what was persisted, carrying the RESULT's own identity. The feed
     // never relabels a historical result with another attempt's identity.

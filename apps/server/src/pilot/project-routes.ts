@@ -250,7 +250,7 @@ export async function currentKnowledge(
  * is a handful of small files; add a content cache keyed by sha256 only if a
  * measurement says it matters.
  */
-async function loadContextSources(
+export async function loadContextSources(
   pool: { query: Pool["query"] },
   config: PilotConfig,
   projectId: string,

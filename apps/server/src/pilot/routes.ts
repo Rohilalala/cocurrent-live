@@ -36,6 +36,7 @@ import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js"
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerCollabOperations } from "../collab/operations.js";
 import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
+import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import type { CollabVerification } from "../collab/verification.js";
 
@@ -168,6 +169,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
         verification: deps.collab?.verification,
       });
+      registerCollabDelivery(scope, { pool: deps.pool, config: deps.config });
       registerCollabTransport(scope, {
         pool: deps.pool,
         blobRoot: join(deps.config.dataDir, "collab"),

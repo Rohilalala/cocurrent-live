@@ -414,11 +414,17 @@ export class RoomSelectionSource implements SelectionSource {
         JSON.stringify(again.excluded),
       ],
     );
+    // The current candidate is part of every participant's stable delivery context (M5), so
+    // preparing one advances the room revision in the same transaction.
+    const bumped = await client.query<{ revision: string }>(
+      "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+      [room.id],
+    );
     await appendEvent(client, room.id, {
       type: "candidate.updated",
       audience: { kind: "all" },
       subjectRef: `candidate:${attempt.attemptId}`,
-      revision: toSeq(room.revision),
+      revision: toSeq(bumped.rows[0]?.revision),
       summary: "A verification candidate was prepared for this room",
       payload: {
         attemptId: attempt.attemptId,
@@ -427,6 +433,29 @@ export class RoomSelectionSource implements SelectionSource {
       },
     });
     return [];
+  }
+
+  /**
+   * Inside the result's own transaction: lock the room row, advance its revision and note the
+   * recorded outcome, so a delivered candidate status never changes without a vector advance.
+   */
+  async recording(
+    client: PoolClient,
+    result: { readonly attemptId: string; readonly status: string },
+  ): Promise<void> {
+    await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [this.room.id]);
+    const bumped = await client.query<{ revision: string }>(
+      "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+      [this.room.id],
+    );
+    await appendEvent(client, this.room.id, {
+      type: "candidate.updated",
+      audience: { kind: "all" },
+      subjectRef: `candidate:${result.attemptId}`,
+      revision: toSeq(bumped.rows[0]?.revision),
+      summary: `A verification result was recorded for this room: ${result.status}`.slice(0, 240),
+      payload: { attemptId: result.attemptId, status: result.status },
+    });
   }
 
   async identityOf(attemptId: string): Promise<string | null> {

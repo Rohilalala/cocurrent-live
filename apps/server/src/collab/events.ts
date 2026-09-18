@@ -21,6 +21,8 @@ export interface NewEvent {
 
 export interface RoomEvent {
   readonly seq: number;
+  /** True when the event's audience names the reader explicitly. */
+  readonly addressed: boolean;
   readonly type: string;
   readonly subjectRef: string;
   readonly revision: number;
@@ -83,7 +85,18 @@ export async function appendEvent(db: Queryable, roomId: string, event: NewEvent
  */
 export async function readEventPage(
   db: Queryable,
-  input: { roomId: string; reader: EventReader; after: number; limit: number },
+  input: {
+    roomId: string;
+    reader: EventReader;
+    after: number;
+    limit: number;
+    /**
+     * Session relevance (M5): when given, an `all`-audience event is returned only when its type is
+     * listed. Events addressed to the reader, or to the lead when the reader is the lead, always
+     * are. Applied inside the same statement, so a filtered event never becomes a skipped one.
+     */
+    allTypes?: readonly string[] | null;
+  },
 ): Promise<EventPage> {
   const { roomId, reader, after, limit } = input;
   if (!Number.isSafeInteger(after) || after < 0)
@@ -100,21 +113,24 @@ export async function readEventPage(
     summary: string | null;
     payload: Record<string, unknown> | null;
     created_at: Date | null;
+    addressed: boolean | null;
   }>(
     `WITH room AS (
        SELECT last_event_seq AS head, retained_from_seq AS floor FROM collab_rooms WHERE id = $1
      ), page AS (
-       SELECT e.seq, e.type, e.subject_ref, e.revision, e.summary, e.payload, e.created_at
+       SELECT e.seq, e.type, e.subject_ref, e.revision, e.summary, e.payload, e.created_at,
+              (e.audience = 'participants' AND $3::uuid = ANY (e.audience_participant_ids))
+                AS addressed
          FROM collab_events e, room
         WHERE e.room_id = $1 AND e.seq > $2 AND e.seq <= room.head AND room.floor <= $2 + 1
-          AND (e.audience = 'all'
+          AND ((e.audience = 'all' AND ($6::text[] IS NULL OR e.type = ANY ($6::text[])))
                OR (e.audience = 'participants' AND $3::uuid = ANY (e.audience_participant_ids))
                OR (e.audience = 'lead' AND $4::boolean))
         ORDER BY e.seq
         LIMIT $5
      )
      SELECT room.head, room.floor, page.* FROM room LEFT JOIN page ON true ORDER BY page.seq`,
-    [roomId, after, reader.participantId, reader.isLead, limit],
+    [roomId, after, reader.participantId, reader.isLead, limit, input.allTypes ?? null],
   );
   const first = res.rows[0];
   if (first === undefined) throw new Error("no such room");
@@ -136,6 +152,7 @@ export async function readEventPage(
     .filter((r) => r.seq !== null)
     .map((r) => ({
       seq: toSeq(r.seq),
+      addressed: r.addressed === true,
       type: r.type ?? "",
       subjectRef: r.subject_ref ?? "",
       revision: toSeq(r.revision),
