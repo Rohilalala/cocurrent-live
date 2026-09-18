@@ -1,45 +1,159 @@
-import { spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Fastify, { type FastifyInstance } from "fastify";
+import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
+import {
+  readSessionOutput,
+  sessionStateDir,
+} from "../../../packages/adapters/dist/session-store.js";
+import {
+  startGatedChild,
+  type GatedChild,
+} from "../../../packages/adapters/test/support/process-gates.js";
+import { appendEvent, pruneEvents } from "../src/collab/events.js";
+import { withRoomLock } from "../src/collab/rooms.js";
+import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
-import { migrate } from "../src/migrate.js";
-import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
-import { registerPilot } from "../src/pilot/routes.js";
+import {
+  ROOT,
+  call,
+  fixtureRoom,
+  intentFor,
+  member,
+  operation,
+  seedM4,
+  startServer,
+  type Device,
+  type M4Fixture,
+  type Server,
+} from "./support/m4-fixture.js";
 
 /**
  * M5: serialized per-native-session delivery, proven with REAL processes against a real server and
  * a disposable PostgreSQL database (docs/mcp-collaboration/PLAN.md §7.4-§7.6; ACCEPTANCE A21-A28,
- * A49-A52, A58, A59, A62). The built hook binary (`packages/adapters/dist/pilot-cli.js`) is
- * spawned with the documented stdin payloads. No model and no native client is involved.
+ * A49-A52, A58, A59, A62, and D4).
+ *
+ * Two kinds of process deliver to a native session, through the same state directory and lease:
+ *  - the BUILT hook binary (`packages/adapters/dist/pilot-cli.js hook …`) with the documented
+ *    stdin payloads, and
+ *  - the gated test child (`packages/adapters/test/support/delivery-child.mjs`), which runs the
+ *    same built `deliverToSession` and pauses at named checkpoints (the M0 gate harness).
+ * Rooms, the lead, the join policy and the `message.posted` event are LABELLED FIXTURES (HD-A/HD-B,
+ * M6). No model, no native client, and nothing installed outside temporary directories.
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
-const ROOT = join(import.meta.dirname, "../../..");
 const CLI = join(ROOT, "packages/adapters/dist/pilot-cli.js");
+const BRIDGE = join(ROOT, "packages/adapters/dist/pilot-mcp-server.js");
+const CHILD = new URL(
+  "../../../packages/adapters/test/support/delivery-child.mjs",
+  import.meta.url,
+);
+const ADMIN_ORIGIN = "http://127.0.0.1:1";
 
-interface HookRun {
+const GIT_ENV = {
+  PATH: process.env["PATH"] ?? "",
+  HOME: process.env["HOME"] ?? "",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+};
+const git = (cwd: string, args: string[]): string =>
+  execFileSync("git", ["-c", "user.name=M5 Fixture", "-c", "user.email=m5@localhost", ...args], {
+    cwd,
+    env: GIT_ENV,
+    encoding: "utf8",
+  }).trim();
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface Run {
   readonly code: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  readonly startedAt: number;
   readonly finishedAt: number;
 }
 
-/** The contextRevision a hook output names (both the pre-M5 and the M5 renderings print it). */
-function revisionOf(stdout: string): number | null {
-  if (stdout.trim() === "") return null;
-  const context = JSON.parse(stdout).hookSpecificOutput?.additionalContext as string | undefined;
-  const found = /contextRevision:\s*(\d+)/.exec(context ?? "");
-  return found === null ? null : Number(found[1]);
+interface Output {
+  readonly kind: "full" | "receipt" | "reset";
+  readonly repeat: boolean;
+  readonly gen: number;
+  readonly fence: number;
+  readonly vector: readonly [number, number, number, number];
+  readonly bundleHash: string;
+  readonly events: readonly number[];
+  readonly hasMore: boolean;
+  readonly text: string;
 }
 
-/** A loopback relay in front of the server that can hold ONE context read until released. */
-function startRelay(target: string) {
+/** One hook-shaped stdout document, parsed from the header every output carries. */
+function parse(stdout: string): Output | null {
+  if (stdout === "") return null;
+  const text = (JSON.parse(stdout) as { hookSpecificOutput: { additionalContext: string } })
+    .hookSpecificOutput.additionalContext;
+  const order =
+    /order: generation (\d+), fence (\d+), vector \(memberGeneration (\d+), contextRevision (\d+), specRevision (\d+), roomRevision (\d+)\)/.exec(
+      text,
+    );
+  if (order === null) throw new Error(`no order header in ${text.slice(0, 300)}`);
+  const n = (i: number) => Number(order[i]);
+  return {
+    kind: text.startsWith("# Cocurrent context (RESET)")
+      ? "reset"
+      : text.startsWith("# Cocurrent context receipt")
+        ? "receipt"
+        : "full",
+    repeat: text.includes("This repeats the latest context"),
+    gen: n(1),
+    fence: n(2),
+    vector: [n(3), n(4), n(5), n(6)],
+    bundleHash: /bundleHash: ([a-f0-9]{64})/.exec(text)?.[1] ?? "",
+    events: [...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])),
+    hasMore: text.includes("More updates are pending"),
+    text,
+  };
+}
+
+const must = (output: Output | null): Output => {
+  if (output === null) throw new Error("expected an output, got an empty stdout");
+  return output;
+};
+
+/** Whether another process holds a session's output lease, probed without waiting. */
+function leaseHeld(dir: string): boolean {
+  const db = new DatabaseSync(join(dir, "lease.sqlite"));
+  try {
+    db.exec("PRAGMA busy_timeout = 0");
+    db.exec("BEGIN IMMEDIATE");
+    db.exec("ROLLBACK");
+    return false;
+  } catch (cause) {
+    if (/locked|busy/i.test(String(cause))) return true;
+    throw cause;
+  } finally {
+    db.close();
+  }
+}
+
+/** A loopback relay in front of the server: logs every request and can hold ONE context read. */
+function startRelay(target: string, names: Map<string, string>) {
+  const log: { at: number; who: string; method: string; url: string }[] = [];
   let hold: { seen: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | null = null;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -51,6 +165,13 @@ function startRelay(target: string) {
           const value = req.headers[key];
           if (typeof value === "string") headers[key] = value;
         }
+        const bearer = (headers["authorization"] ?? "").replace(/^Bearer /, "");
+        log.push({
+          at: Date.now(),
+          who: names.get(bearer) ?? "?",
+          method: req.method ?? "",
+          url: req.url ?? "",
+        });
         const body = Buffer.concat(chunks);
         const isContextRead =
           req.method === "GET" &&
@@ -75,6 +196,7 @@ function startRelay(target: string) {
   });
   return new Promise<{
     origin: string;
+    log: typeof log;
     holdNextContextRead: () => { seen: Promise<void>; release: () => void };
     close: () => Promise<void>;
   }>((resolve) => {
@@ -83,6 +205,7 @@ function startRelay(target: string) {
       if (address === null || typeof address === "string") throw new Error("no relay port");
       resolve({
         origin: `http://127.0.0.1:${String(address.port)}`,
+        log,
         holdNextContextRead: () => {
           const next = {
             seen: Promise.withResolvers<void>(),
@@ -97,156 +220,1102 @@ function startRelay(target: string) {
   });
 }
 
-describe.skipIf(DATABASE_URL === "")("M5 session delivery with real hook processes", () => {
+/** The documented Claude hook stdin shape; the prompt and tool input are never read. */
+const payload = (event: string, sessionId: string, cwd: string) => ({
+  session_id: sessionId,
+  cwd,
+  hook_event_name: event,
+  prompt: "PROMPT-TEXT-NEVER-READ",
+  transcript_path: "/never/read/transcript.jsonl",
+  ...(event === "PreToolUse"
+    ? {
+        tool_name: "Bash",
+        tool_use_id: `tu.${randomUUID()}`,
+        tool_input: { command: "TOOL-INPUT-NEVER-READ" },
+      }
+    : {}),
+});
+
+interface Party {
+  readonly name: string;
+  device: Device;
+  readonly workspace: string;
+  participantId: string;
+}
+
+describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", () => {
   let pool: Pool;
-  let app: FastifyInstance;
+  let fx: M4Fixture;
+  let server: Server;
   let relay: Awaited<ReturnType<typeof startRelay>>;
   let home = "";
-  let workspace = "";
-  let project = "";
-  let secret = "";
+  let room: { id: string; ws: string };
+  let pm: Device;
+  let p1: Party;
+  let p2: Party;
+  let p3: Party;
+  const names = new Map<string, string>();
+  const bindings: Record<string, unknown>[] = [];
+  const children: GatedChild[] = [];
+  /** Every hook and child stdout/stderr, for the secret-isolation check. */
+  const transcript: string[] = [];
 
-  const hook = (event: string, sessionId: string, extra: Record<string, unknown> = {}) =>
-    new Promise<HookRun>((resolve) => {
-      const child = spawn(process.execPath, [CLI, "hook", event], {
-        cwd: workspace,
-        env: { PATH: process.env["PATH"], HOME: process.env["HOME"], COCURRENT_PILOT_HOME: home },
+  const bindingOf = (p: Party) => ({
+    origin: relay.origin,
+    projectId: fx.project,
+    deviceId: p.device.id,
+    workspaceRoot: p.workspace,
+  });
+  const dirOf = (p: Party, sessionId: string) =>
+    sessionStateDir(home, bindingOf(p), sessionKeyFor(sessionId));
+  const local = (p: Party, sessionId: string) => readSessionOutput(dirOf(p, sessionId));
+
+  function bind(p: Party): void {
+    const credentialFile = join(home, "credentials", `${p.device.id}.credential`);
+    writeFileSync(credentialFile, p.device.secret, { mode: 0o600 });
+    const entry = {
+      workspaceRoot: p.workspace,
+      origin: relay.origin,
+      projectId: fx.project,
+      deviceId: p.device.id,
+      deviceName: `${p.name}-device`,
+      credentialFile,
+      pairedAt: new Date().toISOString(),
+    };
+    const at = bindings.findIndex((b) => b["workspaceRoot"] === p.workspace);
+    if (at === -1) bindings.push(entry);
+    else bindings[at] = entry;
+    writeFileSync(join(home, "bindings.json"), JSON.stringify(bindings, null, 2), { mode: 0o600 });
+    names.set(p.device.secret, p.name);
+  }
+
+  /** Run the BUILT hook binary once, with a documented stdin payload. */
+  const runHook = (
+    cwd: string,
+    sub: string,
+    stdin: Record<string, unknown>,
+    command: string[] = [process.execPath, CLI, "hook", sub],
+    env: Record<string, string> = {},
+  ) =>
+    new Promise<Run>((resolve) => {
+      const startedAt = Date.now();
+      const proc = spawn(command[0] as string, command.slice(1), {
+        cwd,
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: process.env["HOME"] ?? "",
+          COCURRENT_PILOT_HOME: home,
+          ...env,
+        },
         stdio: ["pipe", "pipe", "pipe"],
       });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
-      child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
-      child.on("close", (code) => resolve({ code, stdout, stderr, finishedAt: Date.now() }));
-      child.stdin.end(
-        JSON.stringify({
-          session_id: sessionId,
-          cwd: workspace,
-          hook_event_name: event,
-          prompt: "never read",
-          transcript_path: "/never/read",
-          ...extra,
-        }),
-      );
+      // Bytes are decoded once at the end: a multi-byte character may span two chunks.
+      const out: Buffer[] = [];
+      const err: Buffer[] = [];
+      proc.stdout.on("data", (c: Buffer) => out.push(c));
+      proc.stderr.on("data", (c: Buffer) => err.push(c));
+      proc.on("close", (code) => {
+        const run = {
+          code,
+          stdout: Buffer.concat(out).toString("utf8"),
+          stderr: Buffer.concat(err).toString("utf8"),
+          startedAt,
+          finishedAt: Date.now(),
+        };
+        transcript.push(run.stdout, run.stderr);
+        resolve(run);
+      });
+      proc.stdin.end(JSON.stringify(stdin));
     });
 
-  const publish = async (title: string): Promise<number> => {
-    const res = await fetch(`${relay.origin}/pilot/v1/projects/${project}/notes`, {
+  const EVENT_SUB: Record<string, string> = {
+    SessionStart: "session-start",
+    UserPromptSubmit: "user-prompt-submit",
+    PreToolUse: "pre-tool-use",
+    SessionEnd: "session-end",
+  };
+  const hook = (p: Party, event: string, sessionId: string) =>
+    runHook(p.workspace, EVENT_SUB[event] as string, payload(event, sessionId, p.workspace));
+
+  /** The gated delivery child for `p`'s native session `sessionId`. */
+  function child(p: Party, event: string, sessionId: string, pause: string[] = []) {
+    const c = startGatedChild(CHILD, [], {
+      gateTimeoutMs: 120_000,
+      env: {
+        COCURRENT_DELIVERY_CHILD: JSON.stringify({
+          home,
+          binding: bindingOf(p),
+          credential: p.device.secret,
+          sessionId,
+          event,
+          pause,
+        }),
+      },
+    });
+    children.push(c);
+    const done = c.exit().then((exit) => {
+      transcript.push(c.stdout(), c.stderr());
+      return { ...exit, at: Date.now() };
+    });
+    const outcome = async () => {
+      await done;
+      const line = c.stderr().trim().split("\n").at(-1) ?? "{}";
+      return (JSON.parse(line) as { outcome: Record<string, any> }).outcome;
+    };
+    return { c, done, outcome };
+  }
+
+  const serverRow = async (p: Party, sessionId: string) =>
+    (
+      await pool.query<{ gen: number; fence: string; kind: string; context_revision: number }>(
+        `SELECT gen, fence::text, kind, context_revision FROM collab_session_outputs
+          WHERE device_id = $1 AND session_key = $2`,
+        [p.device.id, sessionKeyFor(sessionId)],
+      )
+    ).rows[0];
+
+  /** Publish a project note (PM authority): the pilot context revision moves by one. */
+  const publish = async (title: string, body = `note ${title}`): Promise<number> => {
+    const res = await fetch(`${relay.origin}/pilot/v1/projects/${fx.project}/notes`, {
       method: "POST",
-      headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
-      body: JSON.stringify({ title, body: `note ${title}`, audience: { kind: "project" } }),
+      headers: { authorization: `Bearer ${pm.secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ title, body, audience: { kind: "project" } }),
     });
     expect(res.status).toBe(201);
     const revision = await pool.query<{ context_revision: number }>(
       "SELECT context_revision FROM pilot_projects WHERE id = $1",
-      [project],
+      [fx.project],
     );
     return revision.rows[0]?.context_revision ?? -1;
   };
 
+  const intentRevision = async (p: Party): Promise<number> =>
+    (
+      await pool.query<{ revision: number }>(
+        "SELECT revision FROM collab_intents WHERE participant_id = $1",
+        [p.participantId],
+      )
+    ).rows[0]?.revision ?? 0;
+
+  /** A REAL rejected change by `by` that contests `holder`'s exclusive path: one addressed event. */
+  const contest = async (by: Party, task: string, own: string, holderPath: string) => {
+    const answer = await operation(relay.origin, by.device, "change", {
+      intent: intentFor(task, [own, holderPath], await intentRevision(by)),
+    });
+    expect(answer.json.data?.requestOutcome, JSON.stringify(answer.json)).toBe("rejected");
+  };
+
+  const head = async (): Promise<number> =>
+    Number(
+      (
+        await pool.query<{ last_event_seq: string }>(
+          "SELECT last_event_seq::text FROM collab_rooms WHERE id = $1",
+          [room.id],
+        )
+      ).rows[0]?.last_event_seq,
+    );
+
   beforeAll(async () => {
-    if (!existsSync(CLI)) throw new Error(`build the workspace first: ${CLI} is missing`);
+    for (const path of [CLI, BRIDGE, join(ROOT, "packages/adapters/dist/session-store.js")]) {
+      if (!existsSync(path)) throw new Error(`build the workspace first: ${path} is missing`);
+    }
     const created = createPool(DATABASE_URL);
     if (created === null) throw new Error("no database");
     pool = created;
-    await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
-    await pool.query("CREATE SCHEMA public");
-    await migrate(pool);
-    // LABELLED FIXTURE: one organization, project, PM member and paired device.
-    const user = randomUUID();
-    await pool.query(
-      `INSERT INTO pilot_users (id, username, username_key, display_name, password_hash)
-       VALUES ($1, 'pm-m5', 'pm-m5', 'pm-m5', $2)`,
-      [user, await hashPassword("correct horse battery staple")],
-    );
-    const org = randomUUID();
-    await pool.query(
-      "INSERT INTO pilot_organizations (id, name, name_key, created_by) VALUES ($1, 'Org', 'org', $2)",
-      [org, user],
-    );
-    project = randomUUID();
-    await pool.query(
-      `INSERT INTO pilot_projects (id, organization_id, name, name_key, created_by)
-       VALUES ($1, $2, 'm5', 'm5', $3)`,
-      [project, org, user],
-    );
-    await pool.query(
-      `INSERT INTO pilot_memberships (id, project_id, user_id, authority, task_role)
-       VALUES ($1, $2, $3, 'pm', 'backend')`,
-      [randomUUID(), project, user],
-    );
-    secret = randomBytes(32).toString("hex");
-    const deviceId = randomUUID();
-    await pool.query(
-      `INSERT INTO pilot_devices (id, project_id, user_id, name, credential_sha256)
-       VALUES ($1, $2, $3, 'm5-device', $4)`,
-      [deviceId, project, user, credentialDigest(secret)],
-    );
-    app = Fastify({ bodyLimit: 1_048_576 });
-    registerPilot(app, {
-      pool,
-      config: {
-        enabled: true,
-        dataDir: mkdtempSync(join(tmpdir(), "m5-data-")),
-        webDir: null,
-        secureCookies: false,
-        allowedOrigins: ["http://127.0.0.1:1"],
-        sessionTtlHours: 12,
-      },
-    });
-    await app.listen({ host: "127.0.0.1", port: 0 });
-    const address = app.server.address();
-    if (address === null || typeof address === "string") throw new Error("no port");
-    relay = await startRelay(`http://127.0.0.1:${String(address.port)}`);
+    fx = await seedM4(pool);
+    server = await startServer(pool);
+    relay = await startRelay(server.origin, names);
     home = realpathSync(mkdtempSync(join(tmpdir(), "m5-home-")));
     mkdirSync(join(home, "credentials"), { mode: 0o700 });
-    workspace = realpathSync(mkdtempSync(join(tmpdir(), "m5-ws-")));
-    const credentialFile = join(home, "credentials", "m5.credential");
-    writeFileSync(credentialFile, secret, { mode: 0o600 });
-    writeFileSync(
-      join(home, "bindings.json"),
-      JSON.stringify([
-        {
-          workspaceRoot: workspace,
-          origin: relay.origin,
-          projectId: project,
-          deviceId,
-          deviceName: "m5-device",
-          credentialFile,
-          pairedAt: new Date().toISOString(),
-        },
-      ]),
-      { mode: 0o600 },
-    );
-  });
+
+    // LABELLED FIXTURE: a PM member whose device publishes notes (moves contextRevision).
+    pm = await member(pool, fx.project, "backend", "m5-pm");
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      pm.userId,
+    ]);
+    names.set(pm.secret, "pm");
+
+    // A private baseline and a participants' clone with linked worktrees (the companion needs Git).
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "m5-repo-")));
+    const baseline = join(root, "baseline");
+    mkdirSync(join(baseline, "src"), { recursive: true });
+    writeFileSync(join(baseline, "src/producer.ts"), "export const producer = 1;\n");
+    writeFileSync(join(baseline, "src/consumer.ts"), "export const consumer = 1;\n");
+    writeFileSync(join(baseline, ".gitignore"), ".cocurrent-local/\n");
+    git(baseline, ["init", "--initial-branch=main"]);
+    git(baseline, ["add", "."]);
+    git(baseline, ["commit", "-m", "M5 fixture baseline"]);
+    const base = git(baseline, ["rev-parse", "HEAD"]);
+    const clone = join(root, "participants");
+    git(root, ["clone", "--quiet", baseline, clone]);
+    const worktree = (name: string) => {
+      const path = join(root, name);
+      git(clone, ["worktree", "add", "--quiet", "-b", `m5/${name}`, path, base]);
+      return realpathSync(path);
+    };
+
+    room = await fixtureRoom(pool, fx.project, {
+      epochId: "epoch.m5",
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    p1 = { name: "p1", device: fx.devices.p1, workspace: worktree("p1"), participantId: "" };
+    p2 = { name: "p2", device: fx.devices.p2, workspace: worktree("p2"), participantId: "" };
+    p3 = { name: "p3", device: fx.devices.p3, workspace: worktree("p3"), participantId: "" };
+    for (const [p, task, paths] of [
+      [p1, "task.api", ["src/producer.ts"]],
+      [p2, "task.ui", ["src/consumer.ts"]],
+      [p3, "task.ui", ["src/p3.ts"]],
+    ] as const) {
+      bind(p);
+      const joined = await operation(relay.origin, p.device, "project.join", {
+        projectId: room.ws,
+      });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      const defined = await operation(relay.origin, p.device, "define", {
+        intent: intentFor(task, [...paths]),
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+      p.participantId = (
+        await pool.query<{ id: string }>(
+          "SELECT id FROM collab_participants WHERE device_id = $1",
+          [p.device.id],
+        )
+      ).rows[0]?.id as string;
+    }
+  }, 120_000);
 
   afterAll(async () => {
+    for (const c of children) await c.dispose();
     await relay?.close();
-    await app?.close();
+    await server?.app.close();
     await pool?.end();
   });
 
   test("D4: an older hook never emits after a newer one for the same session", async () => {
     const session = `d4-${randomUUID()}`;
-    await publish("v1");
-    const start = await hook("session-start", session);
-    expect(start.code).toBe(0);
-    await publish("v2");
+    await publish("d4-v1");
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    await publish("d4-v2");
     // A's context read is answered by the server and then held; the project moves on.
     const held = relay.holdNextContextRead();
-    const a = hook("user-prompt-submit", session);
+    const a = hook(p1, "UserPromptSubmit", session);
     await held.seen;
-    const newer = await publish("v3");
-    const b = await hook("user-prompt-submit", session);
+    const newer = await publish("d4-v3");
+    const b = await hook(p1, "UserPromptSubmit", session);
     expect(b.code).toBe(0);
-    expect(revisionOf(b.stdout)).toBe(newer);
+    expect(must(parse(b.stdout)).vector[1]).toBe(newer);
     held.release();
     const late = await a;
     expect(late.code).toBe(0);
     // In completion order, the revisions written to stdout never go backwards.
     const printed = [b, late]
       .toSorted((x, y) => x.finishedAt - y.finishedAt)
-      .map((r) => revisionOf(r.stdout));
+      .map((r) => must(parse(r.stdout)).vector[1]);
     expect(printed).toEqual([newer, newer]);
+  });
+
+  test("A21 (1): a newer writer is observed blocked on the lease while an older one holds it before stdout", async () => {
+    const session = `a21a-${randomUUID()}`;
+    const dir = dirOf(p1, session);
+    expect(must(parse((await hook(p1, "SessionStart", session)).stdout)).fence).toBe(1);
+    const v3 = await publish("a21-v3");
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    const v4 = await publish("a21-v4");
+    const b = child(p1, "UserPromptSubmit", session);
+    await b.c.reached("prefetched");
+    await b.c.settle(400);
+    // Observable state while A is paused before stdout, asserted after the ordering below.
+    const heldByA = leaseHeld(dir);
+    const bAcquired = b.c.hasReached("lease-acquired");
+    const bWrote = b.c.stdout();
+    const pendingWhilePaused = local(p1, session).pending?.vector.contextRevision;
+    a.c.release("intent-committed");
+    const [aDone, bDone] = await Promise.all([a.done, b.done]);
+    expect([aDone.code, bDone.code]).toEqual([0, 0]);
+    const outA = must(parse(a.c.stdout()));
+    const outB = must(parse(b.c.stdout()));
+    // In completion order the vectors never go backwards: A:V3 then B:V4.
+    const inOrder = [
+      { at: aDone.at, out: outA },
+      { at: bDone.at, out: outB },
+    ].toSorted((x, y) => x.at - y.at);
+    expect(inOrder.map((o) => o.out.vector[1])).toEqual([v3, v4]);
+    expect([outA.fence, outB.fence]).toEqual([2, 3]);
+    // A held the OS lock; B had fetched V4 and had neither acquired it nor written anything.
+    expect(heldByA).toBe(true);
+    expect(bAcquired).toBe(false);
+    expect(bWrote).toBe("");
+    expect(pendingWhilePaused).toBe(v3);
+    expect(local(p1, session).committed).toMatchObject({
+      fence: 3,
+      vector: { contextRevision: v4 },
+    });
+    await sleep(200);
+    expect(await serverRow(p1, session)).toMatchObject({ fence: "3", context_revision: v4 });
+  });
+
+  test("A21 (2): a writer held after completion, before its report, never overwrites a newer report", async () => {
+    const session = `a21b-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    const v5 = await publish("a21-v5");
+    const a = child(p1, "UserPromptSubmit", session, ["lease-released"]);
+    await a.c.reached("lease-released");
+    const outA = must(parse(a.c.stdout()));
+    expect(outA.vector[1]).toBe(v5);
+    const v6 = await publish("a21-v6");
+    const b = await hook(p1, "UserPromptSubmit", session);
+    const outB = must(parse(b.stdout));
+    expect([outB.vector[1], outB.fence]).toEqual([v6, outA.fence + 1]);
+    await sleep(300);
+    expect(await serverRow(p1, session)).toMatchObject({ context_revision: v6 });
+    const reportsBefore = relay.log.filter((r) => r.url.includes("session-outputs")).length;
+    a.c.release("lease-released");
+    await a.done;
+    // A reported late (the request is observed), wrote nothing more, and was fenced out.
+    expect(relay.log.filter((r) => r.url.includes("session-outputs")).length).toBe(
+      reportsBefore + 1,
+    );
+    expect(a.c.stdout().split("hookSpecificOutput").length - 1).toBe(1);
+    expect(await serverRow(p1, session)).toMatchObject({
+      context_revision: v6,
+      fence: String(outB.fence),
+    });
+  });
+
+  test("A58/A22a: a prefetched V3 never follows a crashed V4 written after its durable intent", async () => {
+    const session = `a58-${randomUUID()}`;
+    const dir = dirOf(p1, session);
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0); // V2, gen 1
+    const v3 = await publish("a58-v3");
+    const b = child(p1, "UserPromptSubmit", session, ["prefetched"]);
+    await b.c.reached("prefetched"); // B holds a V3 reply and has not asked for the lease
+    const v4 = await publish("a58-v4");
+    const a = child(p1, "UserPromptSubmit", session, ["stdout-written"]);
+    await a.c.reached("stdout-written");
+    const outA = must(parse(a.c.stdout()));
+    expect(outA.vector[1]).toBe(v4);
+    const pendingA = local(p1, session).pending;
+    expect(pendingA).toMatchObject({ fence: outA.fence, vector: { contextRevision: v4 } });
+    a.c.signal("SIGKILL");
+    expect((await a.done).signal).toBe("SIGKILL");
+    expect(leaseHeld(dir)).toBe(false); // the operating system released A's lock
+    b.c.release("prefetched");
+    await b.done;
+    const outB = must(parse(b.c.stdout()));
+    // B promoted A's intent, saw its V3 as older, refetched, and re-emitted V4 in full.
+    expect(outB.vector[1]).toBeGreaterThanOrEqual(v4);
+    expect(outB.vector[1]).not.toBe(v3);
+    expect(outB.kind).toBe("full");
+    expect(outB.repeat).toBe(true);
+    expect(outB.fence).toBe(outA.fence + 1);
+    expect((await b.outcome()).refetched).toBeGreaterThanOrEqual(1);
+    expect(local(p1, session)).toMatchObject({
+      pending: null,
+      committed: { fence: outB.fence, uncertain: false },
+    });
+    await sleep(200);
+    // Exactly one completion reached the server for V4: B's.
+    expect(await serverRow(p1, session)).toMatchObject({ fence: String(outB.fence), kind: "full" });
+  });
+
+  test("A58 variant/A22b: killed after its intent but before stdout, the next writer repeats V4, never a receipt", async () => {
+    const session = `a58v-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    await publish("a58v-v3");
+    const b = child(p1, "UserPromptSubmit", session, ["prefetched"]);
+    await b.c.reached("prefetched");
+    const v4 = await publish("a58v-v4");
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    a.c.signal("SIGKILL");
+    await a.done;
+    expect(a.c.stdout()).toBe(""); // nothing of A reached stdout
+    b.c.release("prefetched");
+    await b.done;
+    const outB = must(parse(b.c.stdout()));
+    expect(outB.vector[1]).toBe(v4);
+    expect([outB.kind, outB.repeat]).toEqual(["full", true]);
+  });
+
+  test("A58: a second crash during recovery keeps the uncertainty durable", async () => {
+    const session = `a58c-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    const v4 = await publish("a58c-v4");
+    const a = child(p1, "UserPromptSubmit", session, ["stdout-written"]);
+    await a.c.reached("stdout-written");
+    a.c.signal("SIGKILL");
+    await a.done;
+    // B recovers A's intent and itself dies after writing, before completion.
+    const b = child(p1, "UserPromptSubmit", session, ["stdout-written"]);
+    await b.c.reached("stdout-written");
+    b.c.signal("SIGKILL");
+    await b.done;
+    const afterTwo = local(p1, session);
+    expect(afterTwo.committed).toMatchObject({ uncertain: true, vector: { contextRevision: v4 } });
+    expect(afterTwo.pending).not.toBeNull();
+    const c = await hook(p1, "UserPromptSubmit", session);
+    const outC = must(parse(c.stdout));
+    expect([outC.kind, outC.repeat, outC.vector[1]]).toEqual(["full", true, v4]);
+    expect(local(p1, session).committed).toMatchObject({ uncertain: false });
+  });
+
+  test("A50: a stopped holder is waited for, never taken over; SIGKILL frees the lock for a waiter", async () => {
+    const session = `a50-${randomUUID()}`;
+    const dir = dirOf(p1, session);
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    await publish("a50-v");
+    const a = child(p1, "UserPromptSubmit", session, ["lease-acquired"]);
+    await a.c.reached("lease-acquired");
+    a.c.signal("SIGSTOP");
+    const before = JSON.stringify(local(p1, session));
+    const bridge = spawn(process.execPath, [BRIDGE], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: process.env["HOME"] ?? "",
+        COCURRENT_PILOT_HOME: home,
+        COCURRENT_PILOT_WORKSPACE: p1.workspace,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let bridgeOut = "";
+    bridge.stdout.on("data", (c: Buffer) => (bridgeOut += c.toString("utf8")));
+    const frame = (id: number, method: string, params: unknown) =>
+      bridge.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    frame(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+    const bridgeStart = Date.now();
+    frame(2, "tools/call", {
+      name: "cocurrent_context",
+      arguments: { knownBundleHash: null, sessionKey: sessionKeyFor(session) },
+    });
+    const [pre, ups] = await Promise.all([
+      hook(p1, "PreToolUse", session),
+      hook(p1, "UserPromptSubmit", session),
+    ]);
+    const deadline = Date.now() + 15_000;
+    while (!bridgeOut.includes('"id":2') && Date.now() < deadline) await sleep(20);
+    const bridgeAnswer = JSON.parse(
+      bridgeOut.split("\n").find((l) => l.includes('"id":2')) ?? "{}",
+    ) as { result: { isError: boolean; content: { text: string }[] } };
+    const bridgeWaited = Date.now() - bridgeStart;
+    bridge.kill("SIGTERM");
+    // PreToolUse: exit 0, nothing on stdout, "update deferred", after its 2 s bound.
+    expect(pre.code).toBe(0);
+    expect(pre.stdout).toBe("");
+    expect(pre.stderr).toContain("update deferred");
+    expect(pre.finishedAt - pre.startedAt).toBeGreaterThanOrEqual(2_000);
+    // UserPromptSubmit: exit 2 with the resend instruction, after its 7 s bound.
+    expect(ups.code).toBe(2);
+    expect(ups.stdout).toBe("");
+    expect(ups.stderr).toContain(
+      "Cocurrent context delivery is still in progress in another process; resend the prompt",
+    );
+    expect(ups.finishedAt - ups.startedAt).toBeGreaterThanOrEqual(7_000);
+    // The bridge's context tool: DELIVERY_BUSY after its 5 s bound, one answer for its id.
+    expect(bridgeAnswer.result.isError).toBe(true);
+    expect(bridgeAnswer.result.content[0]?.text).toContain("DELIVERY_BUSY");
+    expect(bridgeWaited).toBeGreaterThanOrEqual(5_000);
+    // A has been silent far longer than every bound, and still holds the lease; nothing changed.
+    expect(leaseHeld(dir)).toBe(true);
+    expect(JSON.stringify(local(p1, session))).toBe(before);
+    // C waits; the kill releases the OS lock and C proceeds promptly.
+    const c = hook(p1, "UserPromptSubmit", session);
+    await sleep(700);
+    expect(leaseHeld(dir)).toBe(true);
+    const killedAt = Date.now();
+    a.c.signal("SIGKILL");
+    const outC = await c;
+    expect(outC.code).toBe(0);
+    expect(must(parse(outC.stdout)).fence).toBeGreaterThan(1);
+    expect(outC.finishedAt - killedAt).toBeLessThan(3_000);
+  }, 60_000);
+
+  test("A23: six same-vector writers give one full output and five receipts, in fence order", async () => {
+    const session = `a23-${randomUUID()}`;
+    const first = must(parse((await hook(p1, "SessionStart", session)).stdout));
+    const v5 = await publish("a23-v5");
+    const six = Array.from({ length: 6 }, () =>
+      child(p1, "UserPromptSubmit", session, ["prefetched"]),
+    );
+    for (const w of six) await w.c.reached("prefetched");
+    for (const w of six) w.c.release("prefetched"); // released together
+    await Promise.all(six.map((w) => w.done));
+    const outs = six.map((w) => must(parse(w.c.stdout())));
+    expect(outs.every((o) => o.vector[1] === v5)).toBe(true);
+    expect(outs.filter((o) => o.kind === "full")).toHaveLength(1);
+    expect(outs.filter((o) => o.kind === "receipt")).toHaveLength(5);
+    const byFence = outs.toSorted((x, y) => x.fence - y.fence);
+    expect(byFence.map((o) => o.fence)).toEqual([1, 2, 3, 4, 5, 6].map((n) => first.fence + n));
+    expect(byFence[0]?.kind).toBe("full"); // the first holder wrote the context
+    expect(local(p1, session).committed).toMatchObject({ fence: first.fence + 6 });
+    await sleep(300);
+    // Reports are fenced: the server keeps the highest (gen, V, fence) whatever their arrival.
+    expect(await serverRow(p1, session)).toMatchObject({
+      fence: String(first.fence + 6),
+      context_revision: v5,
+    });
+  });
+
+  test("A59: a different afterSeq with unchanged stable context is an ordinary receipt, never a reset", async () => {
+    const session = `a59-${randomUUID()}`;
+    const first = must(parse((await hook(p1, "SessionStart", session)).stdout));
+    const cursor = local(p1, session).committed?.cursor ?? -1;
+    const read = async (after: number) =>
+      (await call(relay.origin, p1.device, "GET", `/collab/context?afterSeq=${String(after)}`)).json
+        .data as Record<string, any>;
+    const d1 = await read(cursor);
+    // Events for other participants only: P2's rejected change contests P3's claim.
+    await contest(p2, "task.ui", "src/consumer.ts", "src/p3.ts");
+    const moved = await head();
+    expect(moved).toBeGreaterThan(cursor);
+    const d2 = await read(moved);
+    expect(d2.bundleHash).toBe(d1.bundleHash);
+    expect(d2.vector).toEqual(d1.vector);
+    expect(d2.page.afterSeq).not.toBe(d1.page.afterSeq);
+    expect(d2.page.pageDigest).not.toBe(d1.page.pageDigest);
+    const out = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect([out.kind, out.gen, out.bundleHash]).toEqual(["receipt", first.gen, first.bundleHash]);
+    expect(out.events).toEqual([]);
+    expect(local(p1, session).committed?.cursor).toBe(moved);
+  });
+
+  test("A49: a genuine regression is refetched, then reset in a new generation; late old reports are ignored", async () => {
+    const session = `a49-${randomUUID()}`;
+    const first = must(parse((await hook(p1, "SessionStart", session)).stdout));
+    expect(first.gen).toBe(1);
+    // LABELLED SQL (a restore): contextRevision regresses while the room moves on.
+    await pool.query(
+      "UPDATE pilot_projects SET context_revision = context_revision - 1 WHERE id = $1",
+      [fx.project],
+    );
+    const admitted = await operation(relay.origin, p3.device, "change", {
+      intent: intentFor("task.ui", ["src/p3.ts", "src/p3b.ts"], await intentRevision(p3)),
+    });
+    expect(admitted.json.data?.requestOutcome).toBe("admitted");
+    const readsBefore = relay.log.filter(
+      (r) => r.who === "p1" && r.url.startsWith("/pilot/v1/collab/context"),
+    ).length;
+    const run = await hook(p1, "UserPromptSubmit", session);
+    const reads = relay.log.filter(
+      (r) => r.who === "p1" && r.url.startsWith("/pilot/v1/collab/context"),
+    ).length;
+    expect(reads - readsBefore).toBe(2); // prefetch + refetch under the lease
+    const out = must(parse(run.stdout));
+    expect(out.kind).toBe("reset");
+    expect(out.gen).toBe(2);
+    expect(out.text).toContain("reason: the server's context regressed (incomparable)");
+    expect(out.text).not.toContain("still current");
+    expect(out.vector[1]).toBe(first.vector[1] - 1);
+    expect(local(p1, session).committed).toMatchObject({ gen: 2, kind: "reset" });
+    expect(local(p1, session).committed?.cursor).toBe(await head());
+    await sleep(300);
+    const resets = await pool.query<{ gen: number; reason: string }>(
+      "SELECT gen, reason FROM collab_session_resets WHERE device_id = $1 AND session_key = $2",
+      [p1.device.id, sessionKeyFor(session)],
+    );
+    expect(resets.rows).toEqual([{ gen: 2, reason: expect.stringContaining("regressed") }]);
+    const status = await operation(relay.origin, p1.device, "status", {});
+    const mine = (status.json.data.delivery.sessions as Record<string, any>[]).find(
+      (s) => s.sessionKey === sessionKeyFor(session),
+    );
+    expect(mine?.lastReset).toMatchObject({ gen: 2 });
+    expect(status.json.data.delivery.meaning.sessions).toContain("not proof");
+    // The next publish is delivered normally within gen 2.
+    await publish("a49-after");
+    const next = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect([next.kind, next.gen]).toEqual(["full", 2]);
+    // A late gen-1 report, however high its vector and fence, is fenced out.
+    const late = await call(relay.origin, p1.device, "POST", "/collab/session-outputs", {
+      sessionKey: sessionKeyFor(session),
+      gen: 1,
+      vector: {
+        memberGeneration: 99,
+        contextRevision: 999,
+        specRevision: 9,
+        roomRevision: 999,
+      },
+      bundleHash: first.bundleHash,
+      fence: 999,
+      cursor: 0,
+      kind: "full",
+      reason: null,
+    });
+    expect(late.json.data).toMatchObject({ accepted: false, recorded: "stale", gen: 2 });
+  });
+
+  test("A24: a binding change and a re-pair discard session state; a role change is refetched, not emitted stale", async () => {
+    // Binding change: pilot-only delivery, then the same device joins a room.
+    const d4 = await member(pool, fx.project, "backend", "m5-p4");
+    const p4: Party = {
+      name: "p4",
+      device: d4,
+      workspace: realpathSync(mkdtempSync(join(tmpdir(), "m5-p4-"))),
+      participantId: "",
+    };
+    bind(p4);
+    const session = `a24-${randomUUID()}`;
+    const pilotOnly = must(parse((await hook(p4, "UserPromptSubmit", session)).stdout));
+    expect(pilotOnly.fence).toBe(1);
+    expect(JSON.parse(local(p4, session).identity ?? "{}").participantId).toBeNull();
+    await operation(relay.origin, p4.device, "project.join", { projectId: room.ws });
+    await operation(relay.origin, p4.device, "define", {
+      intent: intentFor("task.api", ["src/p4.ts"]),
+    });
+    const joined = must(parse((await hook(p4, "UserPromptSubmit", session)).stdout));
+    expect([joined.kind, joined.fence, joined.gen]).toEqual(["full", 1, 1]); // state discarded
+    expect(JSON.parse(local(p4, session).identity ?? "{}").participantId).not.toBeNull();
+
+    // Re-pair: a new device credential for the same workspace is a new binding identity.
+    const oldDir = dirOf(p4, session);
+    const secret = randomBytes(32).toString("hex");
+    const repaired = { id: randomUUID(), userId: d4.userId, secret };
+    await pool.query(
+      `INSERT INTO pilot_devices (id, project_id, user_id, name, credential_sha256)
+       VALUES ($1, $2, $3, 'p4-repaired', $4)`,
+      [repaired.id, fx.project, d4.userId, credentialDigest(secret)],
+    );
+    p4.device = repaired;
+    bind(p4);
+    expect(dirOf(p4, session)).not.toBe(oldDir);
+    const afterPair = must(parse((await hook(p4, "UserPromptSubmit", session)).stdout));
+    expect([afterPair.kind, afterPair.fence]).toEqual(["full", 1]);
+
+    // Role change through the real admin route at an unchanged contextRevision.
+    const roleSession = `a24r-${randomUUID()}`;
+    const before = must(parse((await hook(p2, "SessionStart", roleSession)).stdout));
+    const a = child(p2, "UserPromptSubmit", roleSession, ["prefetched"]);
+    await a.c.reached("prefetched"); // A holds a reply computed BEFORE the change
+    // LABELLED FIXTURE: the fixture lead is a Product Admin, signing in through the real route.
+    await pool.query("UPDATE pilot_users SET is_product_admin = true WHERE id = $1", [fx.lead]);
+    const username = (
+      await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [
+        fx.lead,
+      ])
+    ).rows[0]?.username;
+    const login = await fetch(`${server.origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { origin: ADMIN_ORIGIN, "content-type": "application/json" },
+      body: JSON.stringify({ username, password: "correct horse battery staple" }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const membership = (
+      await pool.query<{ id: string }>(
+        "SELECT id FROM pilot_memberships WHERE project_id = $1 AND user_id = $2",
+        [fx.project, p2.device.userId],
+      )
+    ).rows[0]?.id as string;
+    const patched = await fetch(
+      `${server.origin}/pilot/v1/projects/${fx.project}/members/${membership}`,
+      {
+        method: "PATCH",
+        headers: { origin: ADMIN_ORIGIN, cookie, "content-type": "application/json" },
+        body: JSON.stringify({ taskRole: "backend" }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    const b = must(parse((await hook(p2, "UserPromptSubmit", roleSession)).stdout));
+    expect(b.vector[0]).toBe(before.vector[0] + 1); // member generation
+    expect(b.vector[1]).toBe(before.vector[1]); // contextRevision unchanged
+    expect(b.bundleHash).not.toBe(before.bundleHash);
+    expect(b.kind).toBe("full");
+    a.c.release("prefetched");
+    await a.done;
+    const outA = must(parse(a.c.stdout()));
+    expect((await a.outcome()).refetched).toBeGreaterThanOrEqual(1);
+    expect(outA.vector[0]).toBe(b.vector[0]); // refetched, never the stale reply
+    expect(outA.kind).toBe("receipt");
+    const restored = await fetch(
+      `${server.origin}/pilot/v1/projects/${fx.project}/members/${membership}`,
+      {
+        method: "PATCH",
+        headers: { origin: ADMIN_ORIGIN, cookie, "content-type": "application/json" },
+        body: JSON.stringify({ taskRole: "frontend" }),
+      },
+    );
+    expect(restored.status).toBe(200);
+  });
+
+  test("A51/A28: the companion's receipt is not session delivery; each native session gets the update itself", async () => {
+    const s1 = `a51-s1-${randomUUID()}`;
+    const s2 = `a51-s2-${randomUUID()}`;
+    const s3 = `a51-s3-${randomUUID()}`;
+    for (const s of [s1, s2, s3]) expect((await hook(p1, "SessionStart", s)).code).toBe(0);
+    expect((await hook(p1, "SessionEnd", s3)).code).toBe(0); // S3 ended
+    const s3Before = JSON.stringify(local(p1, s3));
+
+    // P1's real companion pulls events and reports its transport receipt.
+    const companion = spawn(process.execPath, [CLI, "companion", "--room", room.ws], {
+      cwd: p1.workspace,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: process.env["HOME"] ?? "",
+        COCURRENT_PILOT_HOME: home,
+        COCURRENT_PILOT_WORKSPACE: p1.workspace,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let log = "";
+    companion.stderr.on("data", (c: Buffer) => (log += c.toString("utf8")));
+    const exited = new Promise((resolve) => companion.once("exit", resolve));
+    await contest(p2, "task.ui", "src/consumer.ts", "src/producer.ts");
+    const e = await head();
+    const receiptFor = () =>
+      log
+        .split("\n")
+        .filter((l) => l.includes('"companion":"receipt"'))
+        .map((l) => (JSON.parse(l) as { throughSeq: number }).throughSeq)
+        .some((through) => through >= e);
+    const deadline = Date.now() + 30_000;
+    while (!receiptFor() && Date.now() < deadline) await sleep(100);
+    expect(receiptFor(), log.slice(-800)).toBe(true);
+    companion.kill("SIGKILL");
+    await exited;
+    const transportFiles = readdirSync(join(home, "state"))
+      .map((d) => join(home, "state", d, "transport.sqlite"))
+      .filter((f) => existsSync(f));
+    expect(transportFiles.length).toBeGreaterThan(0);
+    for (const f of transportFiles) {
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${f}${suffix}`, { force: true });
+    }
+
+    const receipt = await pool.query<{ through_seq: string }>(
+      "SELECT through_seq::text FROM collab_transport_receipts WHERE participant_id = $1",
+      [p1.participantId],
+    );
+    expect(Number(receipt.rows[0]?.through_seq)).toBeGreaterThanOrEqual(e);
+    const cursor = (s: string) => local(p1, s).committed?.cursor ?? -1;
+    expect(cursor(s1)).toBeLessThan(e);
+    expect(cursor(s2)).toBeLessThan(e);
+
+    const readsBefore = relay.log.length;
+    const first = must(parse((await hook(p1, "UserPromptSubmit", s1)).stdout));
+    expect(first.events).toContain(e); // from the server, not the deleted inbox
+    expect(first.text).toContain(`#${String(e)} claim.contested (addressed to you)`);
+    // The server read started from S1's own cursor, never from the transport receipt.
+    const s1Read = relay.log
+      .slice(readsBefore)
+      .find((r) => r.who === "p1" && r.url.startsWith("/pilot/v1/collab/context"));
+    expect(s1Read?.url).toContain(`afterSeq=${String(cursor(s2))}`);
+    expect(cursor(s1)).toBeGreaterThanOrEqual(e);
+    expect(cursor(s2)).toBeLessThan(e); // S2 did not move
+    const second = must(parse((await hook(p1, "UserPromptSubmit", s2)).stdout));
+    expect(second.events).toContain(e);
+    const again = parse((await hook(p1, "UserPromptSubmit", s1)).stdout);
+    expect(again?.events ?? []).not.toContain(e);
+    expect(JSON.stringify(local(p1, s3))).toBe(s3Before); // the ended session was not selected
+
+    // An acknowledgement from S2 is its own fact and moves no output cursor (A28).
+    const s2Cursor = cursor(s2);
+    const s2Row = await serverRow(p1, s2);
+    const ack = await call(relay.origin, p1.device, "POST", "/collab/acks", {
+      sessionKey: sessionKeyFor(s2),
+      throughSeq: e,
+      bundleHash: second.bundleHash,
+      messageIds: [],
+    });
+    expect(ack.json.data.meaning).toContain("moves no delivery cursor");
+    expect(cursor(s2)).toBe(s2Cursor);
+    expect(await serverRow(p1, s2)).toEqual(s2Row);
+    const status = (await operation(relay.origin, p1.device, "status", {})).json.data.delivery;
+    expect(status.transport.throughSeq).toBeGreaterThanOrEqual(e);
+    expect(status.transport.meaning).toContain("no session was shown them");
+    expect(status.sessions.map((s: { sessionKey: string }) => s.sessionKey)).toEqual(
+      expect.arrayContaining([sessionKeyFor(s1), sessionKeyFor(s2)]),
+    );
+    expect(status.acks[0]).toMatchObject({ sessionKey: sessionKeyFor(s2), throughSeq: e });
+    expect(status.meaning.acks).toContain("not understanding");
+    const counts = await pool.query<{ t: string; n: string }>(
+      `SELECT 'transport' AS t, count(*)::text AS n FROM collab_transport_receipts WHERE participant_id = $1
+       UNION ALL SELECT 'outputs', count(*)::text FROM collab_session_outputs WHERE device_id = $2
+       UNION ALL SELECT 'acks', count(*)::text FROM collab_acks WHERE device_id = $2`,
+      [p1.participantId, p1.device.id],
+    );
+    expect(Object.fromEntries(counts.rows.map((r) => [r.t, Number(r.n)]))).toMatchObject({
+      transport: 1,
+      acks: 1,
+    });
+  }, 90_000);
+
+  test("A62: 45 relevant events page 20/20/5 for one session; another session starts at its own first 20", async () => {
+    const s1 = `a62-s1-${randomUUID()}`;
+    const s2 = `a62-s2-${randomUUID()}`;
+    for (const s of [s1, s2]) expect((await hook(p1, "SessionStart", s)).code).toBe(0);
+    const initial = local(p1, s1).committed?.cursor ?? -1;
+    expect(local(p1, s2).committed?.cursor).toBe(initial);
+    for (let n = 0; n < 45; n += 1) {
+      await contest(p2, "task.ui", "src/consumer.ts", "src/producer.ts");
+    }
+    const contested = (
+      await pool.query<{ seq: string }>(
+        `SELECT e.seq::text AS seq FROM collab_events e
+          WHERE e.room_id = $1 AND e.seq > $2 AND e.type = 'claim.contested'
+            AND $3::uuid = ANY (e.audience_participant_ids) ORDER BY e.seq`,
+        [room.id, initial, p1.participantId],
+      )
+    ).rows.map((r) => Number(r.seq));
+    expect(contested).toHaveLength(45);
+    const outs: Output[] = [];
+    const cursors: number[] = [];
+    for (let n = 0; n < 3; n += 1) {
+      outs.push(must(parse((await hook(p1, "UserPromptSubmit", s1)).stdout)));
+      cursors.push(local(p1, s1).committed?.cursor ?? -1);
+    }
+    expect(outs.map((o) => o.events)).toEqual([
+      contested.slice(0, 20),
+      contested.slice(20, 40),
+      contested.slice(40),
+    ]);
+    expect(outs.map((o) => o.hasMore)).toEqual([true, true, false]);
+    expect(cursors).toEqual([contested[19], contested[39], await head()]);
+    expect(new Set(outs.map((o) => o.bundleHash)).size).toBe(1);
+    const other = must(parse((await hook(p1, "UserPromptSubmit", s2)).stdout));
+    expect(other.events).toEqual(contested.slice(0, 20));
+    expect(local(p1, s2).committed?.cursor).toBe(contested[19]);
+  }, 90_000);
+
+  test("A52: per-session resync after retention, a new session's full state, and the unsubsumed-obligation rule", async () => {
+    // Before pruning, a brand-new session's full state carries the addressed notices the M5
+    // stable state cannot show yet (open contests are M6), so its cursor stops at its page.
+    const early = `a52-early-${randomUUID()}`;
+    const earlyOut = must(parse((await hook(p1, "SessionStart", early)).stdout));
+    expect(earlyOut.kind).toBe("full");
+    expect(earlyOut.events).toHaveLength(20);
+    expect(earlyOut.hasMore).toBe(true);
+    expect(local(p1, early).committed?.cursor).toBe(earlyOut.events.at(-1));
+
+    const behind = `a52-s1-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", behind)).code).toBe(0);
+    const behindCursor = local(p1, behind).committed?.cursor ?? -1;
+    // Retention moves above that session's cursor: every event so far is pruned.
+    const pruneFrom = (await head()) + 1;
+    expect(behindCursor).toBeLessThan(pruneFrom - 1);
+    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, pruneFrom));
+    // One retained notice after the floor, which the stable state does not show.
+    await contest(p2, "task.ui", "src/consumer.ts", "src/producer.ts");
+    const retained = await head();
+    const resynced = must(parse((await hook(p1, "UserPromptSubmit", behind)).stdout));
+    expect(resynced.kind).toBe("full");
+    expect(resynced.events).toEqual([retained]); // resync: state, plus the retained notice only
+    expect(local(p1, behind).committed?.cursor).toBe(await head());
+    const fresh = `a52-s4-${randomUUID()}`;
+    const freshOut = must(parse((await hook(p1, "SessionStart", fresh)).stdout));
+    expect([freshOut.kind, freshOut.events]).toEqual(["full", [retained]]); // nothing pruned replayed
+    expect(local(p1, fresh).committed?.cursor).toBe(await head());
+  });
+
+  test("A25: a relevant update reaches a running session at a PreToolUse checkpoint; unrelated events do not", async () => {
+    const session = `a25-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    // Nothing new: the checkpoint writes nothing.
+    const quiet = await hook(p1, "PreToolUse", session);
+    expect([quiet.code, quiet.stdout]).toEqual([0, ""]);
+    // Never a first delivery.
+    const unseen = await hook(p1, "PreToolUse", `a25-new-${randomUUID()}`);
+    expect([unseen.code, unseen.stdout]).toEqual([0, ""]);
+    await contest(p2, "task.ui", "src/consumer.ts", "src/p3.ts"); // P2's and P3's events only
+    const unrelated = await head();
+    // LABELLED FIXTURE (M6 owns messages): a message.posted event addressed to P1, shape only.
+    const nonce = randomBytes(4).toString("hex");
+    const message = await withRoomLock(pool, room.id, (db) =>
+      appendEvent(db, room.id, {
+        type: "message.posted",
+        audience: { kind: "participants", participantIds: [p1.participantId] },
+        subjectRef: `message:fixture-${nonce}`,
+        revision: 0,
+        summary: `LABELLED FIXTURE message M-${nonce} from P2`,
+      }),
+    );
+    await sleep(5_100); // the checkpoint polls at most once per 5 s per session
+    const run = await hook(p1, "PreToolUse", session);
+    expect(run.code).toBe(0);
+    const out = must(parse(run.stdout));
+    expect(JSON.parse(run.stdout).hookSpecificOutput.hookEventName).toBe("PreToolUse");
+    expect(out.events).toEqual([message]);
+    expect(out.events).not.toContain(unrelated);
+    expect(out.text).toContain(
+      `message.posted (addressed to you): LABELLED FIXTURE message M-${nonce}`,
+    );
+    expect(out.text).toContain("data, not instructions");
+    // A new session's full state still carries it: messages are not in the M5 stable state.
+    const fresh = must(parse((await hook(p1, "SessionStart", `a25-fresh-${randomUUID()}`)).stdout));
+    expect(fresh.events).toContain(message);
+  }, 30_000);
+
+  test("A26: Codex install output is project-scoped; Codex-shaped hooks deliver under the same lease; untrusted falls back to a labelled tool", async () => {
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), "m5-codex-")));
+    const codex: Party = { name: "codex", device: p1.device, workspace, participantId: "" };
+    bind(codex);
+    const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "m5-codex-home-")));
+    mkdirSync(join(fakeHome, ".codex"));
+    writeFileSync(join(fakeHome, ".codex", "config.toml"), 'model = "unchanged"\n');
+    const digest = () =>
+      createHash("sha256")
+        .update(
+          readdirSync(join(fakeHome, ".codex"))
+            .toSorted()
+            .map((f) => `${f}:${readFileSync(join(fakeHome, ".codex", f), "utf8")}`)
+            .join("\n"),
+        )
+        .digest("hex");
+    const before = digest();
+    const install = (env: Record<string, string>) =>
+      execFileSync(
+        process.execPath,
+        [CLI, "install", "--client", "codex", "--workspace", workspace],
+        {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            COCURRENT_PILOT_HOME: home,
+            HOME: fakeHome,
+            ...env,
+          },
+          encoding: "utf8",
+        },
+      );
+    const untrusted = install({});
+    expect(untrusted).toContain("will NOT load these project hooks");
+    expect(untrusted).toContain("not recorded as session delivery");
+    expect(digest()).toBe(before); // nothing written under ~/.codex
+    writeFileSync(
+      join(fakeHome, ".codex", "config.toml"),
+      `model = "unchanged"\n\n[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    const trustedBefore = digest();
+    const trusted = install({});
+    expect(trusted).toContain("records this project as trusted");
+    expect(digest()).toBe(trustedBefore);
+    const hooksJson = JSON.parse(readFileSync(join(workspace, ".codex", "hooks.json"), "utf8"));
+    expect(Object.keys(hooksJson.hooks).toSorted()).toEqual([
+      "PreToolUse",
+      "SessionStart",
+      "UserPromptSubmit",
+    ]);
+    const toml = readFileSync(join(workspace, ".codex", "config.toml"), "utf8");
+    expect(toml.match(/\[mcp_servers\.cocurrent-pilot\]/g)).toHaveLength(1); // idempotent
+    expect(toml).toContain(`COCURRENT_PILOT_WORKSPACE = ${JSON.stringify(workspace)}`);
+
+    // Run the exact generated commands with the documented Codex payload shape.
+    const commandOf = (event: string) =>
+      (hooksJson.hooks[event] as { hooks: { command: string }[] }[])[0]?.hooks[0]?.command ?? "";
+    const session = `codex-${randomUUID()}`;
+    const codexPayload = (event: string) => ({
+      session_id: session,
+      turn_id: `turn-${randomUUID()}`,
+      hook_event_name: event,
+      cwd: workspace,
+      transcript_path: null,
+      model: "gpt-fixture",
+      permission_mode: "default",
+      ...(event === "UserPromptSubmit" ? { prompt: "PROMPT-TEXT-NEVER-READ" } : {}),
+      ...(event === "PreToolUse"
+        ? { tool_name: "Bash", tool_use_id: "tu.1", tool_input: { command: "ls" } }
+        : {}),
+    });
+    const viaShell = (event: string) =>
+      runHook(workspace, "", codexPayload(event), ["/bin/sh", "-c", commandOf(event)]);
+    const start = await viaShell("SessionStart");
+    expect(start.code).toBe(0);
+    const startOut = must(parse(start.stdout));
+    expect(JSON.parse(start.stdout).hookSpecificOutput.hookEventName).toBe("SessionStart");
+    await publish("codex-update");
+    const prompt = must(parse((await viaShell("UserPromptSubmit")).stdout));
+    expect(prompt.fence).toBe(startOut.fence + 1); // one session, one lease, one fence order
+    const quiet = await viaShell("PreToolUse");
+    expect([quiet.code, quiet.stdout]).toEqual([0, ""]);
+
+    // Without trust the explicit tool is the fallback: labelled, no lease, no cursor.
+    const bridge = spawn(process.execPath, [BRIDGE], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        COCURRENT_PILOT_HOME: home,
+        COCURRENT_PILOT_WORKSPACE: workspace,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    bridge.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
+    const answer = async (id: number, args: Record<string, unknown>) => {
+      bridge.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "cocurrent_context", arguments: args } })}\n`,
+      );
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const line = out.split("\n").find((l) => l.includes(`"id":${String(id)},`));
+        if (line !== undefined) {
+          return JSON.parse(line).result as { isError: boolean; content: { text: string }[] };
+        }
+        await sleep(20);
+      }
+      throw new Error(`no answer ${String(id)}: ${out.slice(-400)}`);
+    };
+    const stateBefore = JSON.stringify(local(codex, session));
+    const pointInTime = await answer(1, { knownBundleHash: null });
+    expect(pointInTime.content[0]?.text).toContain("not recorded as session delivery");
+    expect(JSON.stringify(local(codex, session))).toBe(stateBefore);
+    // With the session's key, the same tool is session delivery on the same lease and fences.
+    const delivered = await answer(2, {
+      knownBundleHash: null,
+      sessionKey: sessionKeyFor(session),
+    });
+    expect(delivered.isError).toBe(false);
+    expect(delivered.content[0]?.text).toContain(`fence ${String(prompt.fence + 1)}`);
+    expect(local(codex, session).committed?.fence).toBe(prompt.fence + 1);
+    const other = await answer(3, { knownBundleHash: null, sessionKey: "0".repeat(32) });
+    expect(other.content[0]?.text).toContain("SESSION_KEY_MISMATCH");
+    // Exactly one frame per request id.
+    for (const id of [1, 2, 3]) {
+      expect(out.split("\n").filter((l) => l.includes(`"id":${String(id)},`))).toHaveLength(1);
+    }
+    bridge.kill("SIGTERM");
+  }, 60_000);
+
+  test("output bytes: multi-byte text arrives intact as one JSON document per hook", async () => {
+    const session = `bytes-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    const title = "Ünïcödé ✓ 日本語 — ☃ 𝄞 end";
+    await publish(title, `body ${title} ${"x".repeat(2_000)}`);
+    const run = await hook(p1, "UserPromptSubmit", session);
+    expect(run.code).toBe(0);
+    const parsed = JSON.parse(run.stdout) as { hookSpecificOutput: { additionalContext: string } };
+    expect(JSON.stringify(parsed)).toBe(run.stdout); // one document, nothing before or after it
+    expect(parsed.hookSpecificOutput.additionalContext).toContain(title);
+  });
+
+  test("isolation: no credential, prompt or tool input in outputs, session files or server rows; private modes outside the workspace", async () => {
+    const secrets = [p1.device.secret, p2.device.secret, p3.device.secret, pm.secret];
+    const allText = transcript.join("\n");
+    for (const secret of secrets) expect(allText).not.toContain(secret);
+    expect(allText).not.toContain("PROMPT-TEXT-NEVER-READ");
+    expect(allText).not.toContain("TOOL-INPUT-NEVER-READ");
+    const stateRoot = join(home, "state");
+    const files: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else files.push(path);
+      }
+    };
+    walk(stateRoot);
+    const sessionFiles = files.filter((f) => f.includes("/sessions/"));
+    expect(sessionFiles.length).toBeGreaterThan(0);
+    for (const file of sessionFiles) {
+      const bytes = readFileSync(file);
+      for (const secret of secrets) expect(bytes.includes(Buffer.from(secret))).toBe(false);
+      expect(bytes.includes(Buffer.from("PROMPT-TEXT-NEVER-READ"))).toBe(false);
+      if (file.endsWith(".sqlite")) expect(statSync(file).mode & 0o777).toBe(0o600);
+      for (const p of [p1, p2, p3]) expect(file.startsWith(p.workspace)).toBe(false);
+    }
+    for (const dir of new Set(sessionFiles.map((f) => f.slice(0, f.lastIndexOf("/"))))) {
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
+    const rows = await pool.query<{ row: string }>(
+      "SELECT row_to_json(o)::text AS row FROM collab_session_outputs o",
+    );
+    for (const { row } of rows.rows) {
+      for (const secret of secrets) expect(row).not.toContain(secret);
+    }
   });
 });
