@@ -33,10 +33,17 @@ import {
 } from "./auth.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
+import { registerCollabOperations } from "../collab/operations.js";
+import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
 
 export interface PilotDeps {
   readonly pool: Pool;
   readonly config: PilotConfig;
+  /**
+   * Collaboration settings. Who may join a room is undecided (HD-B), so when this is absent, as in
+   * every production entry point, no new join is admitted.
+   */
+  readonly collab?: { readonly joinPolicy?: JoinPolicy };
 }
 
 export const ok = <T>(reply: FastifyReply, data: T, status = 200): FastifyReply =>
@@ -149,6 +156,10 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
       registerProjectRoutes(scope, deps);
+      registerCollabOperations(scope, {
+        pool: deps.pool,
+        joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
+      });
     },
     { prefix: "/pilot/v1" },
   );

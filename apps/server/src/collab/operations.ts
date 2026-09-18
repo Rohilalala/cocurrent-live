@@ -1,0 +1,182 @@
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { Pool } from "pg";
+import { isOperation, validateOperationInput, validateOperationResult } from "@cocurrent/contracts";
+import {
+  errorEnvelope,
+  invalidInput,
+  safeRequestId,
+  statusForErrorCode,
+  type ErrorCode,
+} from "../errors.js";
+import { requireDevice, type DeviceActor } from "../pilot/auth.js";
+import { PilotError } from "../pilot/errors.js";
+import { declareIntent, inspectTasks, listTasks, readContext, roomStatus } from "./intents.js";
+import { RequestIdReused } from "./ledger.js";
+import {
+  CollabRefusal,
+  inspectProject,
+  joinRoom,
+  type JoinPolicy,
+  type OperationInput,
+  type OperationOutcome,
+} from "./participants.js";
+
+/**
+ * POST /pilot/v1/operations/:op — the registry operations M3 implements, in registry
+ * `Input_<op>`/`Result_<op>` envelopes (docs/mcp-collaboration/PLAN.md §8.2).
+ *
+ * Every answer is a schema-valid registry envelope, including refusals and framework failures, and
+ * a success is validated against its Result schema before it is sent. Identity comes from the
+ * device credential only; request selectors are compared with it. Operations outside M3 answer
+ * CAPABILITY_MISSING, so nothing later is advertised as implemented, and there is no approval
+ * operation here at all.
+ */
+
+export const OPERATIONS_BODY_LIMIT = 65_536;
+
+type Handler = (
+  pool: Pool,
+  joinPolicy: JoinPolicy,
+  actor: DeviceActor,
+  input: OperationInput,
+) => Promise<OperationOutcome<unknown>>;
+
+const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
+  "project.inspect": (pool, _policy, actor, input) => inspectProject(pool, actor, input),
+  "project.join": (pool, policy, actor, input) => joinRoom(pool, policy, actor, input),
+  "tasks.list": (pool, _policy, actor, input) => listTasks(pool, actor, input),
+  "tasks.inspect": (pool, _policy, actor, input) => inspectTasks(pool, actor, input),
+  define: (pool, _policy, actor, input) => declareIntent(pool, actor, input, "define"),
+  change: (pool, _policy, actor, input) => declareIntent(pool, actor, input, "change"),
+  context: (pool, _policy, actor, input) => readContext(pool, actor, input),
+  status: (pool, _policy, actor, input) => roomStatus(pool, actor, input),
+});
+
+export const M3_OPERATIONS: readonly string[] = Object.freeze(Object.keys(HANDLERS).toSorted());
+
+/** The operation named by the trusted route, even when the body could not be read. */
+function routeOperation(req: FastifyRequest): string {
+  const params = req.params as { operation?: unknown } | undefined;
+  const candidate =
+    typeof params?.operation === "string"
+      ? params.operation
+      : decodeURIComponent((req.url.split("?")[0] ?? "").split("/").at(-1) ?? "");
+  return isOperation(candidate) ? candidate : "doctor";
+}
+
+function send(
+  reply: FastifyReply,
+  operation: string,
+  requestId: unknown,
+  code: ErrorCode,
+  message: string,
+  details: readonly string[] = [],
+) {
+  return reply
+    .code(statusForErrorCode(code))
+    .send(errorEnvelope(operation, requestId, code, message, details));
+}
+
+/** Only the SQLSTATE of a database failure is logged: never a message, body, header or path. */
+function sqlState(cause: unknown): string | undefined {
+  const code = (cause as { code?: unknown }).code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
+}
+
+export function registerCollabOperations(
+  scope: FastifyInstance,
+  deps: { readonly pool: Pool; readonly joinPolicy: JoinPolicy },
+): void {
+  void scope.register(async (ops: FastifyInstance) => {
+    ops.setErrorHandler(async (err: FastifyError, req, reply) => {
+      const operation = routeOperation(req);
+      const status = typeof err.statusCode === "number" ? err.statusCode : 500;
+      if (status >= 400 && status < 500) {
+        const message = status === 413 ? "request body too large" : "malformed request";
+        return reply
+          .code(status)
+          .send(errorEnvelope(operation, "unknown", "INVALID_INPUT", message));
+      }
+      req.log.error({ err: err.name, sqlstate: sqlState(err) }, "collaboration operation failed");
+      return send(reply, operation, "unknown", "INTERNAL", "internal error");
+    });
+
+    ops.post<{ Params: { operation: string }; Body: unknown }>(
+      "/operations/:operation",
+      { bodyLimit: OPERATIONS_BODY_LIMIT },
+      async (req, reply) => {
+        const { operation } = req.params;
+        const body = req.body;
+        const requestId =
+          typeof body === "object" && body !== null
+            ? (body as Record<string, unknown>).requestId
+            : undefined;
+        if (!isOperation(operation)) {
+          return send(reply, "doctor", requestId, "NOT_FOUND", "unknown operation");
+        }
+        const handler = HANDLERS[operation];
+        if (handler === undefined) {
+          return send(
+            reply,
+            operation,
+            requestId,
+            "CAPABILITY_MISSING",
+            `${operation} is not implemented here`,
+            [`the collaboration surface implements ${M3_OPERATIONS.join(", ")}`],
+          );
+        }
+
+        let actor: DeviceActor;
+        try {
+          actor = await requireDevice(deps.pool, req);
+        } catch (cause) {
+          if (cause instanceof PilotError && cause.code === "UNAUTHENTICATED") {
+            return send(reply, operation, requestId, "UNAUTHENTICATED", cause.message);
+          }
+          throw cause;
+        }
+        const validation = validateOperationInput(operation, body);
+        if (!validation.ok) {
+          return reply
+            .code(statusForErrorCode("INVALID_INPUT"))
+            .send(invalidInput(operation, requestId, validation.issues));
+        }
+
+        let outcome: OperationOutcome<unknown>;
+        try {
+          outcome = await handler(deps.pool, deps.joinPolicy, actor, body as OperationInput);
+        } catch (cause) {
+          if (cause instanceof CollabRefusal) {
+            return send(reply, operation, requestId, cause.code, cause.message, cause.details);
+          }
+          if (cause instanceof RequestIdReused) {
+            return send(reply, operation, requestId, "REQUEST_ID_REUSED", cause.message);
+          }
+          req.log.error(
+            { err: (cause as Error).name, sqlstate: sqlState(cause) },
+            "collaboration operation failed",
+          );
+          return send(reply, operation, requestId, "INTERNAL", "internal error");
+        }
+        const envelope = {
+          operation,
+          requestId: safeRequestId(requestId),
+          ok: true,
+          revision: outcome.revision,
+          data: outcome.data,
+          error: null,
+        };
+        const checked = validateOperationResult(operation, envelope);
+        if (!checked.ok) {
+          // Our own answer broke the contract: refuse rather than send it.
+          req.log.error(
+            { issues: checked.issues.map((i) => i.path).slice(0, 8) },
+            "result failed validation",
+          );
+          return send(reply, operation, requestId, "INTERNAL", "internal error");
+        }
+        return reply.code(200).send(envelope);
+      },
+    );
+  });
+}

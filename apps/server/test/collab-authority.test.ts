@@ -29,3 +29,35 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
     expect(importers.map((f) => f.path)).toEqual([]);
   });
 });
+
+describe("room join policy stays undecided in production (HD-B)", () => {
+  it("no production entry point passes a join policy to registerPilot", () => {
+    const entryPoints = files.filter(
+      (f) => f.path !== join("pilot", "routes.ts") && /registerPilot\(/.test(f.text),
+    );
+    expect(entryPoints.map((f) => f.path).toSorted()).toEqual([
+      "demo-server.ts",
+      "pilot-serve-cli.ts",
+    ]);
+    for (const f of entryPoints) expect(f.text, f.path).not.toMatch(/joinPolicy|collab\s*:/);
+  });
+
+  it("no source file answers a join with allow", () => {
+    const allowing = files.filter((f) => /(=>|return)\s*["']allow["']/.test(f.text));
+    expect(allowing.map((f) => f.path)).toEqual([]);
+  });
+
+  it("the collaboration surface serves exactly the M3 operations and no approval", async () => {
+    const { M3_OPERATIONS } = await import("../src/collab/operations.js");
+    expect(M3_OPERATIONS).toEqual([
+      "change",
+      "context",
+      "define",
+      "project.inspect",
+      "project.join",
+      "status",
+      "tasks.inspect",
+      "tasks.list",
+    ]);
+  });
+});

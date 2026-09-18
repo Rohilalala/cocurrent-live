@@ -7,5 +7,9 @@
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "include": ["src/**/*.ts"],
-  "references": [{ "path": "../../packages/contracts" }, { "path": "../../packages/context" }]
+  "references": [
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/context" },
+    { "path": "../../packages/analysis" }
+  ]
 }
