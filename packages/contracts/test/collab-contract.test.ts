@@ -223,3 +223,121 @@ describe("M4 room verification contract", () => {
     expect(validateDef("Event", { ...event, type: "agent.running" }).ok).toBe(false);
   });
 });
+
+/** M5: session delivery, output reports, acknowledgements. */
+describe("M5 session delivery contract", () => {
+  const vector = { memberGeneration: 1, contextRevision: 4, specRevision: 1, roomRevision: 7 };
+  const delivery = {
+    binding: {
+      pilotProjectId: "00000000-0000-4000-8000-000000000001",
+      deviceId: "dev.one",
+      memberId: "mem.one",
+      participantId: "pt.one",
+      participantGeneration: 1,
+      roomId: "ws.room",
+    },
+    vector,
+    bundleHash: hex("a"),
+    stable: {
+      renderedContext: "# context",
+      sections: {
+        pilot: { bundleHash: hex("b"), contextRevision: 4, taskRole: "backend", itemCount: 2 },
+        task: { bundleHash: hex("c"), specRevision: 1, intentRevision: 2 },
+        room: { roomRevision: 7, stateHash: hex("d") },
+      },
+    },
+    page: {
+      afterSeq: 3,
+      nextCursor: 5,
+      headSequence: 9,
+      hasMore: true,
+      resync: false,
+      pageDigest: hex("e"),
+      items: [
+        {
+          sequence: 5,
+          type: "claim.contested",
+          subjectId: "cl.one",
+          summary: "A request conflicted with your claim",
+          createdAt: "2026-09-18T00:00:00.000Z",
+          addressed: true,
+        },
+      ],
+    },
+  };
+
+  it("accepts a delivery with a pilot-only binding and refuses a page over 20 items", () => {
+    expect(validateDef("SessionDelivery", delivery)).toEqual({ ok: true });
+    const pilotOnly = {
+      ...delivery,
+      binding: {
+        ...delivery.binding,
+        participantId: null,
+        participantGeneration: null,
+        roomId: null,
+      },
+      stable: {
+        ...delivery.stable,
+        sections: { ...delivery.stable.sections, task: null, room: null },
+      },
+    };
+    expect(validateDef("SessionDelivery", pilotOnly)).toEqual({ ok: true });
+    const tooMany = {
+      ...delivery,
+      page: { ...delivery.page, items: Array.from({ length: 21 }, () => delivery.page.items[0]) },
+    };
+    expect(validateDef("SessionDelivery", tooMany).ok).toBe(false);
+    expect(validateDef("SessionDelivery", { ...delivery, approved: true }).ok).toBe(false);
+  });
+
+  it("carries the output ordering key and refuses an unknown kind", () => {
+    const report = {
+      sessionKey: "0123456789abcdef0123456789abcdef",
+      gen: 1,
+      vector,
+      bundleHash: hex("a"),
+      fence: 3,
+      cursor: 5,
+      kind: "full",
+      reason: null,
+    };
+    expect(validateDef("SessionOutputReport", report)).toEqual({ ok: true });
+    expect(
+      validateDef("SessionOutputReport", { ...report, kind: "reset", reason: "regressed" }),
+    ).toEqual({ ok: true });
+    expect(validateDef("SessionOutputReport", { ...report, kind: "consumed" }).ok).toBe(false);
+    expect(validateDef("SessionOutputReport", { ...report, fence: 0 }).ok).toBe(false);
+  });
+
+  it("stores an acknowledgement as its own fact and lets context name a session key", () => {
+    expect(
+      validateDef("AckRecord", {
+        sessionKey: null,
+        throughSeq: 5,
+        bundleHash: null,
+        messageIds: [],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput("context", {
+        protocolVersion: "0.2.0",
+        requestId: "rq.ctx",
+        projectId: null,
+        sessionId: null,
+        args: { knownBundleHash: null, sessionKey: "0123456789abcdef0123456789abcdef" },
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDef("Event", {
+        protocolVersion: "0.2.0",
+        projectId: "ws.room",
+        sequence: 1,
+        type: "message.posted",
+        subjectId: "msg.one",
+        revision: 1,
+        createdAt: "2026-09-18T00:00:00.000Z",
+        summary: "A message was posted to you",
+      }),
+    ).toEqual({ ok: true });
+  });
+});

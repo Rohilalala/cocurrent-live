@@ -888,6 +888,11 @@
               "string",
               "null"
             ]
+          },
+          "sessionKey": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "description": "When given, the connector delivers through that native session's serialized output; without it the answer is point-in-time and not recorded as session delivery."
           }
         },
         "required": [

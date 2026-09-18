@@ -355,7 +355,8 @@
             "claim.granted",
             "claim.contested",
             "claim.released",
-            "contribution.retained"
+            "contribution.retained",
+            "message.posted"
           ]
         },
         "subjectId": {
@@ -1832,6 +1833,11 @@
                 "string",
                 "null"
               ]
+            },
+            "sessionKey": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$",
+              "description": "When given, the connector delivers through that native session's serialized output (PLAN 7.4); without it the answer is point-in-time and not recorded as session delivery."
             }
           },
           "required": [
@@ -6565,6 +6571,400 @@
         "candidate",
         "failures",
         "history"
+      ]
+    },
+    "DeliveryPageEvent": {
+      "type": "object",
+      "description": "One relevant room event: a change notice with ids only, never a body or source.",
+      "additionalProperties": false,
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z]+(\\.[a-z_]+)+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "addressed": {
+          "type": "boolean",
+          "description": "True when the event's audience names this participant explicitly."
+        }
+      },
+      "required": [
+        "sequence",
+        "type",
+        "subjectId",
+        "summary",
+        "createdAt",
+        "addressed"
+      ]
+    },
+    "DeliveryPage": {
+      "type": "object",
+      "description": "The event part of a delivery. Never part of bundleHash.",
+      "additionalProperties": false,
+      "properties": {
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The cursor the page was read after."
+        },
+        "nextCursor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Everything up to here was returned or examined. The only cursor an incremental delivery may advance to."
+        },
+        "headSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The room head in the same snapshot. Only a full-state delivery (new session, resync, reset) may advance to it."
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "resync": {
+          "type": "boolean",
+          "description": "The cursor is below retention or ahead of the head: deliver full state and restart at headSequence."
+        },
+        "pageDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/DeliveryPageEvent"
+          }
+        }
+      },
+      "required": [
+        "afterSeq",
+        "nextCursor",
+        "headSequence",
+        "hasMore",
+        "resync",
+        "pageDigest",
+        "items"
+      ]
+    },
+    "SessionDelivery": {
+      "type": "object",
+      "description": "GET /pilot/v1/collab/context: one REPEATABLE READ snapshot. The stable context and its vector are separate from the event page.",
+      "additionalProperties": false,
+      "properties": {
+        "binding": {
+          "type": "object",
+          "description": "The binding identity a session's local state belongs to; any difference discards that state.",
+          "additionalProperties": false,
+          "properties": {
+            "pilotProjectId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "deviceId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "memberId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "participantId": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                }
+              ]
+            },
+            "participantGeneration": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ]
+            },
+            "roomId": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "pilotProjectId",
+            "deviceId",
+            "memberId",
+            "participantId",
+            "participantGeneration",
+            "roomId"
+          ]
+        },
+        "vector": {
+          "$ref": "#/$defs/DeliveryVector"
+        },
+        "bundleHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Identity of the stable context only (pilot knowledge, approved task context, room state)."
+        },
+        "stable": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "renderedContext": {
+              "type": "string"
+            },
+            "sections": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "pilot": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "bundleHash": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    },
+                    "contextRevision": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "taskRole": {
+                      "type": "string"
+                    },
+                    "itemCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "bundleHash",
+                    "contextRevision",
+                    "taskRole",
+                    "itemCount"
+                  ]
+                },
+                "task": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "bundleHash": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "specRevision": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "intentRevision": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [
+                        "bundleHash",
+                        "specRevision",
+                        "intentRevision"
+                      ]
+                    }
+                  ]
+                },
+                "room": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "roomRevision": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "stateHash": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        }
+                      },
+                      "required": [
+                        "roomRevision",
+                        "stateHash"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "pilot",
+                "task",
+                "room"
+              ]
+            }
+          },
+          "required": [
+            "renderedContext",
+            "sections"
+          ]
+        },
+        "page": {
+          "$ref": "#/$defs/DeliveryPage"
+        }
+      },
+      "required": [
+        "binding",
+        "vector",
+        "bundleHash",
+        "stable",
+        "page"
+      ]
+    },
+    "SessionOutputReport": {
+      "type": "object",
+      "description": "What a connector wrote to one native session, reported after its local output completed. Fenced by (gen, vector, fence). Not proof the client or model consumed it.",
+      "additionalProperties": false,
+      "properties": {
+        "sessionKey": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "gen": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vector": {
+          "$ref": "#/$defs/DeliveryVector"
+        },
+        "bundleHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "fence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "enum": [
+            "full",
+            "receipt",
+            "reset"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionKey",
+        "gen",
+        "vector",
+        "bundleHash",
+        "fence",
+        "cursor",
+        "kind",
+        "reason"
+      ]
+    },
+    "AckRecord": {
+      "type": "object",
+      "description": "An agent's assertion that it saw these updates. Stored as its own fact; never moves an output cursor.",
+      "additionalProperties": false,
+      "properties": {
+        "sessionKey": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          ]
+        },
+        "throughSeq": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "bundleHash": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          ]
+        },
+        "messageIds": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          }
+        }
+      },
+      "required": [
+        "sessionKey",
+        "throughSeq",
+        "bundleHash",
+        "messageIds"
       ]
     }
   }

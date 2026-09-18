@@ -735,6 +735,18 @@ Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead ap
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
 
+## M5 plan (2026-09-18, recorded before implementation)
+
+Prompt `11-M4-SIGNOFF-AND-M5.md` at signed-off `15c95a2`. Only serialized per-native-session delivery; no M6 message/plan workflows, no M7 handoff/pause/release, no HD/U decision. Leads, rooms and joins stay labelled fixtures.
+
+| Order | Files | What |
+|---|---|---|
+| 1. Contract | `specs/protocol.schema.json`, generated types, contract tests | `SessionDelivery` (binding identity, `vector`, `bundleHash`, stable rendered context, event page with `afterSeq`/`nextCursor`/`headSequence`/`hasMore`/`resync`/`pageDigest`), `SessionOutputReport`, `Input_context.args.sessionKey` (optional), `Event.type` + `message.posted` (fixture-only until M6) |
+| 2. Migration | `0012_collab_session_delivery.sql` | `collab_session_outputs` (device, session key; gen, V, bundle hash, fence, cursor, kind), `collab_session_resets`, `collab_acks` |
+| 3. Server | `collab/delivery.ts` (new), `collab/events.ts`, `collab/verification.ts`, `demo-runtime.ts` | `GET /pilot/v1/collab/context` in ONE `REPEATABLE READ READ ONLY` snapshot: pilot bundle (existing `loadContextSources` + `buildContextBundle`), task bundle (existing `buildContext` path), room state; event page through the existing `readEventPage` with a server-side relevance filter. `POST /collab/session-outputs` fenced by `(gen, V, fence)`; `POST /collab/acks` (storage only). Every mutable stable field needs a vector advance: candidate preparation and result recording gain a room-revision bump in their own transactions; presence and ages stay out of the stable context |
+| 4. Client | `packages/adapters/src/session-store.ts` (new), `pilot-hooks.ts`, `pilot-cli.ts`, `pilot-mcp-server.ts`, `collab-client.ts` | §7.4 lease.sqlite + state.sqlite per binding and native session; output algorithm with pending-intent recovery, refetch, labelled reset, blocking stdout, best-effort fenced report; hooks SessionStart/UserPromptSubmit/PreToolUse on it; bridge `context` with `sessionKey` through it, without it a labelled point-in-time answer; Claude + Codex project-scoped install output only |
+| 5. Proof | `apps/server/test/collab-delivery.integration.ts`, `packages/adapters/test/support/delivery-child.mjs` | Real server, real PostgreSQL, real child processes on the M0 gate harness and the real hook binary: A21-A28, A49-A52, A58, A59, A62 at the mechanism boundary; D4 red first; mutation controls (no output intent, lease released before stdout, `headSequence` as incremental cursor) |
+
 ## Next step: independent re-review of the M4 correction, then M5
 
 Stopped for independent re-review of `462448e`, `e87437c`, `f24cd1b` and this evidence commit (M4 itself: `290ddff` to `e4f03bb`). M5 has not started.

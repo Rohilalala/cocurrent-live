@@ -606,7 +606,8 @@ export interface Event {
     | "claim.granted"
     | "claim.contested"
     | "claim.released"
-    | "contribution.retained";
+    | "contribution.retained"
+    | "message.posted";
   subjectId: string;
   revision: number;
   createdAt: string;
@@ -962,6 +963,10 @@ export interface InputContext {
   sessionId: string | null;
   args: {
     knownBundleHash: string | null;
+    /**
+     * When given, the connector delivers through that native session's serialized output (PLAN 7.4); without it the answer is point-in-time and not recorded as session delivery.
+     */
+    sessionKey?: string;
   };
 }
 /**
@@ -1765,4 +1770,364 @@ export interface EventPage {
    * True when events between nextCursor and headSequence remain to be read.
    */
   hasMore?: boolean;
+}
+/**
+ * One relevant room event: a change notice with ids only, never a body or source.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "DeliveryPageEvent".
+ */
+export interface DeliveryPageEvent {
+  sequence: number;
+  type: string;
+  subjectId: string;
+  summary: string;
+  createdAt: string;
+  /**
+   * True when the event's audience names this participant explicitly.
+   */
+  addressed: boolean;
+}
+/**
+ * The event part of a delivery. Never part of bundleHash.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "DeliveryPage".
+ */
+export interface DeliveryPage {
+  /**
+   * The cursor the page was read after.
+   */
+  afterSeq: number;
+  /**
+   * Everything up to here was returned or examined. The only cursor an incremental delivery may advance to.
+   */
+  nextCursor: number;
+  /**
+   * The room head in the same snapshot. Only a full-state delivery (new session, resync, reset) may advance to it.
+   */
+  headSequence: number;
+  hasMore: boolean;
+  /**
+   * The cursor is below retention or ahead of the head: deliver full state and restart at headSequence.
+   */
+  resync: boolean;
+  pageDigest: string;
+  /**
+   * @maxItems 20
+   */
+  items:
+    | []
+    | [DeliveryPageEvent]
+    | [DeliveryPageEvent, DeliveryPageEvent]
+    | [DeliveryPageEvent, DeliveryPageEvent, DeliveryPageEvent]
+    | [DeliveryPageEvent, DeliveryPageEvent, DeliveryPageEvent, DeliveryPageEvent]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ]
+    | [
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+        DeliveryPageEvent,
+      ];
+}
+/**
+ * GET /pilot/v1/collab/context: one REPEATABLE READ snapshot. The stable context and its vector are separate from the event page.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "SessionDelivery".
+ */
+export interface SessionDelivery {
+  /**
+   * The binding identity a session's local state belongs to; any difference discards that state.
+   */
+  binding: {
+    pilotProjectId: string;
+    deviceId: string;
+    memberId: string;
+    participantId: null | string;
+    participantGeneration: null | number;
+    roomId: null | string;
+  };
+  vector: DeliveryVector;
+  /**
+   * Identity of the stable context only (pilot knowledge, approved task context, room state).
+   */
+  bundleHash: string;
+  stable: {
+    renderedContext: string;
+    sections: {
+      pilot: {
+        bundleHash: string;
+        contextRevision: number;
+        taskRole: string;
+        itemCount: number;
+      };
+      task: null | {
+        bundleHash: string;
+        specRevision: number;
+        intentRevision: number;
+      };
+      room: null | {
+        roomRevision: number;
+        stateHash: string;
+      };
+    };
+  };
+  page: DeliveryPage;
+}
+/**
+ * What a connector wrote to one native session, reported after its local output completed. Fenced by (gen, vector, fence). Not proof the client or model consumed it.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "SessionOutputReport".
+ */
+export interface SessionOutputReport {
+  sessionKey: string;
+  gen: number;
+  vector: DeliveryVector;
+  bundleHash: string;
+  fence: number;
+  cursor: number;
+  kind: "full" | "receipt" | "reset";
+  reason: null | string;
+}
+/**
+ * An agent's assertion that it saw these updates. Stored as its own fact; never moves an output cursor.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "AckRecord".
+ */
+export interface AckRecord {
+  sessionKey: null | string;
+  throughSeq: null | number;
+  bundleHash: null | string;
+  /**
+   * @maxItems 50
+   */
+  messageIds: string[];
 }
