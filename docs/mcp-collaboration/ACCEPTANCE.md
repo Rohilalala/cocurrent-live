@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: **every scenario is NOT_RUN.** No collaboration code exists yet. Revision R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57 (A50 split out of the old A22 crash case); it executed nothing.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62; M1 implements the module-level tests behind A17, A18 and A61.
 
 ## Shared setup
 
@@ -146,16 +146,28 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** event pages per reader, sequence assertions.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
-### A56 — A passing candidate that excludes an expected participant is room-incomplete
-- **Inputs:** `P1` and `P2` expected (both with admitted intents). Stop `P2`'s companion for 100 s (heartbeat expires; `P2` has not paused, finished or left). `P1` saves a change that passes every approved check in isolation. Variants: (b) `P2` pauses instead; (c) `P2` finishes with current evidence first; (d) a prior persisted failure exists when the partial candidate passes.
-- **Expected:** `P2` remains in the expected set throughout; the selection record shows expected = {P1, P2}, included = {P1}, excluded = {P2: companion_absent} ((b): `paused`). The runner's check rows show exit 0; the candidate's authority is coverage-limited (`covered = []`, passes reported as `observedPassedAcceptanceIds`); room verdict `incomplete` naming `P2` and the reason; `finish` for `P1` refused with `INCOMPLETE`. (c): `P2` leaves the expected set by the explicit transition, and the same `P1`-only candidate is `complete_passed`. (d): the prior failure is **not** cleared.
+### A56 — A passing candidate that excludes a required contribution is room-incomplete
+- **Inputs:** `P1` and `P2` active with admitted intents and snapshots. Stop `P2`'s companion for 100 s (heartbeat expires; `P2` has not paused, finished or left). `P1` saves a change that passes every approved check in isolation. Variants: (b) `P2` pauses instead; (c) `P2` finishes with a current complete candidate first, then its companion stops; (d) a prior persisted failure exists when the partial candidate passes.
+- **Expected:** `P2`'s contribution stays required throughout. (a)/(b): the selection record shows required = {P1, P2}, included = {P1}, excluded = {P2: companion_absent | paused}; the runner's check rows show exit 0; the candidate is coverage-limited (`covered = []`, passes reported as `observedPassedAcceptanceIds`); room verdict `incomplete`; `finish` for `P1` refused with `INCOMPLETE`. (c): `P2`'s retained final snapshot is included regardless of presence (`included = {P1 latest, P2 final}`); a candidate **without** it would be `incomplete`, and a `P1`-only candidate is never reported complete. (d): the prior failure is **not** cleared.
 - **Evidence:** selection rows, status payloads, check rows, clearance decision, presence timestamps.
+- **NOT_RUN when:** Docker unavailable.
+
+### A60 — A finished participant's completed producer changes stay in assembly
+- **Inputs:** baseline has the account contract without `email`. `P2` (producer) adds `email` to the producer and contract implementation, its companion uploads, a complete candidate passes, and `P2` finishes; then `P2`'s companion is stopped and its worktree is left untouched. `P1` (consumer) then changes the consumer to read `email` and saves. Mutation control: selection that drops retained (finished) contributions.
+- **Expected:** the next candidate includes `P1`'s latest snapshot and `P2`'s retained final snapshot; the consumer check passes because `P2`'s producer change is present; room verdict `complete_passed`; a snapshot submitted from `P2`'s device after finishing is refused `PARTICIPANT_FINISHED`. Mutation control — the candidate assembles without `P2`'s change, the consumer check fails, and the test fails, proving the dependency is real.
+- **Evidence:** contribution row (`final_sequence`, `final_manifest_hash`), selection rows, check rows with exit codes, the refused post-finish snapshot, the failing mutation run.
 - **NOT_RUN when:** Docker unavailable.
 
 ### A57 — A rejected change is atomic, replayable and distinct from ownership
 - **Inputs:** `P2` owns `src/consumer/**`; `P2` sends one `change` that drops `src/consumer/**` and adds `src/producer/**` (owned by `P1`); then retries the identical request id; then `P3` concurrently requests `src/consumer/**`.
 - **Expected:** the change is rejected whole: `src/consumer/**` is **not** released and `P3`'s concurrent request is rejected against `P2`'s still-live claim; the retry returns the stored rejection with `replayed: true` and the current effective state; no event claims a release; `status` shows `P2`'s effective scope and, separately, the rejected request.
 - **Evidence:** claim rows before/after, ledger and request rows, `P3`'s result, event page.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A61 — Event pages never skip an event (M1, module level)
+- **Inputs:** one room; readers `P1` and `P2`; events with audiences `all`, `[P1]`, `[P2]` interleaved. (a) 57 events visible to `P1` among 90, paged with limit 20; (b) a page that fills while later events are invisible to its reader; (c) six concurrent writers appending while each reader pages until `hasMore` is false; (d) two independent consumers starting at different cursors; (e) a cursor below the retained floor. Mutation control: a page function that advances `nextCursor` to the head when a page fills.
+- **Expected:** (a) three pages (20, 20, 17); the union equals exactly the visible events, in increasing order, without duplicates. (b) `nextCursor` equals the last returned sequence, `hasMore` is true, and the next page returns the following visible events. (c) after the writers finish, each reader's union equals exactly its visible events; sequences are gap-free 1..N in commit order. (d) each consumer receives exactly the events after its own cursor. (e) `resetRequired: true` with no items. Mutation control — (a) or (b) loses events and the test fails.
+- **Evidence:** test output from the committed module test against the disposable database, and the recorded mutation run.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ---
@@ -180,16 +192,28 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** exit codes and stdout of B and B2, SQLite row unchanged while A is stopped, time from kill to C's lock acquisition.
 - **NOT_RUN when:** never.
 
+### A58 — A prefetched stale reply is never emitted after a crashed newer output
+- **Inputs:** real processes, stored committed output V2 (gen 1). Worker B fetches V3 (prefetch) and blocks on the lease. Worker A holds the lease, commits its output intent for V4, writes V4 to stdout, and is `SIGKILL`ed at gate "stdout written" (before completion). B then acquires the lease. Variant: A is killed at gate "intent committed" (before stdout). Mutation control: the same schedule against a variant with no output intent (state committed only after stdout).
+- **Expected:** main schedule — B finds A's pending V4 intent, promotes it with `uncertain = true`, sees its prefetched V3 as older, refetches, and emits V4 (or newer) **in full**; the stdout sequence is A:V4 then B:≥V4; B never writes V3; exactly one completion is recorded for the re-emitted output; a second crash of B before completion still leaves `uncertain = true`. Variant — B re-emits V4 in full (a repeat, never a receipt), never V3. Mutation control — B writes V3 after A's V4 and the test fails.
+- **Evidence:** per-process stdout captures with `(gen, V, fence)`, `state.sqlite` rows after each step, server session output rows, the failing mutation run.
+- **NOT_RUN when:** never once M5 exists (real processes, real server, disposable database).
+
+### A59 — Stable identity versus event page, and generations
+- **Inputs:** two deliveries to one session with the same stable context but different `afterSeq` (an event appended to another participant's audience between them); then a genuine regression as in A49.
+- **Expected:** the first pair keeps the same `bundleHash` and `V`, differs only in the event page (`afterSeq`, `pageDigest`), and yields an ordinary receipt or incremental output — never a reset; only the regression produces a reset, as a new generation, recorded and displayed as a reset.
+- **Evidence:** both delivery payloads (hash, V, page fields), outputs, reset rows.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
 ### A23 — Concurrent hooks with the same vector
 - **Inputs:** six hook processes for one native session released together from a gate after a publish, all fetching the same vector V5.
 - **Expected:** exactly one full V5 bundle and five `unchanged` receipts; fences strictly increasing in commit order; one full-output row on the server.
 - **Evidence:** the six stdout payloads, fences, SQLite and server rows.
 - **NOT_RUN when:** never.
 
-### A49 — An incomparable vector forces refetch and a labelled reset, never a false receipt
-- **Inputs:** stored session vector `(1, 5, 2, 7)`; regress `contextRevision` in the disposable database to simulate a restore, so the server returns `(1, 4, 2, 8)`.
-- **Expected:** the hook issues a second server read while holding the lease (two requests observed); the vector is still incomparable, so it emits the full bundle labelled `reset` with the reason, records it as the new baseline, and never emits "newer context already delivered"; a later normal publish proceeds from the new baseline.
-- **Evidence:** server request log (two reads), stdout, SQLite row, session output row with `output_kind = reset`.
+### A49 — An incomparable vector forces refetch and a labelled reset in a new generation, never a false receipt
+- **Inputs:** stored session output `(gen 1, V (1, 5, 2, 7), fence 4)`; regress `contextRevision` in the disposable database to simulate a restore, so the server returns `(1, 4, 2, 8)`; then publish normally; then deliver a late server report from the old generation.
+- **Expected:** the hook issues a second server read while holding the lease (two requests observed); still incomparable → it emits the full context with the **reset** header and reason, commits `gen 2`, cursor at the snapshot head, and never emits "newer context already delivered"; the server records the report as a reset in `collab_session_resets` and `status` shows it as a reset, not an ordinary delivery; the next publish is delivered normally within `gen 2`; the late `gen 1` report is ignored.
+- **Evidence:** server request log (two reads), stdout, `state.sqlite` rows, session output and reset rows, status wording.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A24 — Binding and role changes
@@ -208,6 +232,12 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Inputs:** force retention below S1's cursor; open a brand-new session S4; `ack` from S2 only.
 - **Expected:** S1 receives `resync` → full state bundle and cursor = `throughSeq`; S4 starts with a full state bundle (current claims and open messages addressed to `P1`) without replaying older events; S2's acknowledgement row exists and moves no output cursor.
 - **Evidence:** outputs, cursors, ack row.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A62 — Session delivery pages beyond one page and per session
+- **Inputs:** 45 relevant events for `P1` accumulate while `P1`'s sessions S1 and S2 are idle; S1 runs three hooks; S2 runs one hook.
+- **Expected:** S1's first output carries 20 events with `hasMore: true` and advances S1's cursor to the 20th event's sequence (not the head); the second and third outputs carry the next 20 and 5; S2's single output carries the first 20 and its cursor is independent; no relevant event is skipped or repeated for either session; the stable `bundleHash` is the same across S1's three outputs when nothing else changed.
+- **Evidence:** hook outputs with page fields, `state.sqlite` cursors per session, server session output rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A25 — Relevant update reaches a running Claude session at a tool checkpoint (hook level)
@@ -303,9 +333,9 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A55 — Verification after a transfer neither drops nor duplicates work
-- **Inputs:** after A33: (a) `P1` keeps an identical copy of the transferred files and stays; (b) `P1` edits a transferred file; (c) `P1` tries to `leave` while holding untransferred changes in unclaimed paths; (d) `P1` leaves after reverting them, or with an explicit recorded `discard`.
-- **Expected:** (a) the candidate includes both `P1` and `P3`; assembly merges the identical content without conflict; status shows the transfer record linking both sequences. (b) a `stale_owner_edit` finding attributed to `P1` (and a conflict if the edit diverges). (c) `UNTRANSFERRED_WORK` listing the paths; `P1` stays expected. (d) `P1` leaves the expected set; the next candidate from `P3` still contains the transferred content; any discard is visible in the room history.
-- **Evidence:** selection rows with transfers, assembly result, findings, responses.
+- **Inputs:** after A33 (`P1` handed scope X to `P3`; `P1` also has unrelated changes in `src/shared/**`): (a) `P3` edits a file in X after the transfer while `P1` keeps its old copy; (b) `P1` edits a file in X after the transfer; (c) `P1` leaves; (d) mutation control: assemble `P1`'s raw snapshot instead of its contribution view.
+- **Expected:** (a) the candidate includes `P3`'s snapshot and `P1`'s **contribution view** (its snapshot minus X, `viewHash` recorded); assembly has no conflict and contains `P3`'s newer X plus `P1`'s `src/shared/**`. (b) `P1`'s edit in X is outside its view, is not assembled, and produces a `stale_owner_edit` finding attributed to `P1`. (c) `P1`'s contribution is retained (not discarded) and still supplies `src/shared/**`. (d) the raw snapshot conflicts with `P3`'s edit, and the test fails, proving it can see the defect.
+- **Evidence:** selection rows with views and transfers, assembly results, findings, the failing mutation run.
 - **NOT_RUN when:** Docker unavailable.
 
 ### A37 — Server restart during a candidate
@@ -321,9 +351,9 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A39 — Leaving with claims, and forced release
-- **Inputs:** `P2` leaves while holding claims; separately, an absent `P2`'s claim is force-released.
-- **Expected:** the leave returns `CLAIMS_HELD` (or `UNTRANSFERRED_WORK`); the forced release, once HD-C defines who may do it, is audited with actor and reason, emits `claim.released`, and does not remove `P2` from the expected set unless HD-C also defines removal.
-- **Evidence:** responses, audit/event rows, selection rows.
+- **Inputs:** `P2` leaves while holding claims; `P2` releases its claims and leaves; separately, an absent `P2`'s claim is force-released.
+- **Expected:** the first leave returns `CLAIMS_HELD`; the second succeeds and `P2`'s latest admitted contribution is retained (not discarded) and still assembled; the forced release, once HD-C defines who may do it, is audited with actor and reason and emits `claim.released`, and changes neither `P2`'s contribution nor its participation unless HD-C also defines that.
+- **Evidence:** responses, contribution rows, selection rows, audit/event rows.
 - **NOT_RUN when:** the forced-release half is NOT_RUN until HD-C is decided; the leave half runs in M7.
 
 ---

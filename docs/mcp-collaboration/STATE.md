@@ -34,6 +34,10 @@ A reviewer found six design defects in R0. R1 corrects the design in PLAN.md and
 
 While re-reading the authority rules for finding 6, one more genuine constraint surfaced: docs/DECISIONS.md forbids a silent web fallback for approval when native confirmation is unsupported, so the browser approval surface R0 assumed is itself a decision (HD-D).
 
+## Architecture review R2 (2026-09-18) — design review, not runtime verification
+
+Second review before M0-M1. Corrections, all design-only in this commit: event pages advance a consumer to the safely consumed `nextCursor`, never to the head (PLAN §7.5; A61 module test in M1, A62 in M5); crash recovery covers a prefetched stale reply with a durable output intent on a separate lease file, a persisted `uncertain` flag and an explicit recovery generation for resets (§7.4; A58, A59, revised A49); stable context identity (`bundleHash`, `V`) separated from the cursor-dependent event page (§7.4); activity separated from required contributions, so finished and departed work stays in assembly and handoff assembles contribution views (§7.8, §7.10; A60, revised A39, A55, A56). M1 trimmed to the tables its code uses; `scopeDigest` moved to M7.
+
 ## Sources inspected
 
 Stage 1 (R0): root `AGENTS.md`, `CLAUDE.md`, `START-HERE.md`; `docs/{AGENTS,PRODUCT-RULES,PRD,SYSTEM-DESIGN,CONTRACTS,COMMANDS,ADAPTERS,CLIENT-CAPABILITIES,REPOSITORY-MAP,ENGINEERING,DATA-MODEL,INTENT-LIFECYCLE,VERIFICATION,SNAPSHOTS,DECISIONS}.md`; `coordination/{PROTOCOL,AGENTS,WORKTREES}.md`; directory guides for `apps`, `apps/server`, `apps/companion` (+`demo`, `watcher`), `apps/runner` (+`src`), `packages` (+`adapters`, `adapters/src`, `contracts`, `context`, `analysis`), `specs`, `onboarding`, `demo/service`; `docs/demo-platform/{API-CONTRACT,CLIENT-CONNECTOR,CLIENT-INTEGRATION-EVIDENCE,INTEGRATION-STACK}.md`; `onboarding/COMPATIBILITY.md`; `packages/adapters/proof/cap-01/evidence/observation-table.md`.

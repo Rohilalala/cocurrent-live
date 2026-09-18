@@ -9,7 +9,8 @@ Governing rules: [PRODUCT-RULES.md](../PRODUCT-RULES.md), [CONTRACTS.md](../CONT
 | Revision | Commit | What changed |
 |---|---|---|
 | R0 | `5cb4544` | Stage 1 plan. |
-| R1 | this revision | Architecture review corrections (design only, nothing executed): output serialization covering stdout (§7.4); transport receipt separated from per-native-session delivery and acknowledgement (§7.5-7.6); handoff checkpoint availability separated from receiver readiness, with content digests (§7.8); expected participation separated from assembly availability (§7.10); atomic rejection of scope changes that preserves effective ownership (§7.3); approval authority split into established rules and genuinely open decisions (§7.11, §12). |
+| R1 | `fd68213` | Architecture review corrections (design only, nothing executed): output serialization covering stdout (§7.4); transport receipt separated from per-native-session delivery and acknowledgement (§7.5-7.6); handoff checkpoint availability separated from receiver readiness, with content digests (§7.8); expected participation separated from assembly availability (§7.10); atomic rejection of scope changes that preserves effective ownership (§7.3); approval authority split into established rules and genuinely open decisions (§7.11, §12). |
+| R2 | this revision | Second review, before M0-M1: event pages advance to a safely consumed cursor, never the head (§7.5); crash recovery covers prefetched stale replies with a durable output intent and a separate lease file, and resets use an explicit recovery generation (§7.4); stable context identity separated from the cursor-dependent event page (§7.4); activity separated from required contributions, so finished work stays in assembly and handoff uses contribution views (§7.8, §7.10); M1 trimmed to the tables its code uses. |
 
 ---
 
@@ -112,9 +113,10 @@ These never substitute for one another. Every response that carries more than on
 | Room `revision` | `collab_rooms.revision` | Any committed room mutation that changes effective state | Delivery vector component | Event cursor |
 | Event `sequence` | `collab_rooms.last_event_seq` | Each emitted event | Replay, resync, cursors below | Content version |
 | **Transport cursor** | `collab_transport_receipts` (participant) + companion `transport.sqlite` | Companion persisted events through N locally | Companion health and "machine holds events" display | Choosing what a native session is shown |
-| **Session output cursor** | `collab_session_outputs` + session store (per native session) | A committed output to that native session included relevant events through N | Selecting the next relevant updates for that session | Any other session |
+| **Session output cursor** | `collab_session_outputs` + session store (per native session) | A completed output: to the page's `nextCursor` (incremental) or the snapshot head (state-based sync) | Selecting the next relevant updates for that session | Any other session; never set to the head after an incremental page |
+| **Recovery generation** | session store `gen` + `collab_session_outputs.gen` | An explicit, labelled reset only (§7.4) | Leading component of the output ordering key | Ordinary delivery |
 | **Acknowledgement cursor** | `collab_acks` (per native session when known, else participant) | Agent called `ack` | Displaying "agent asserted it saw N" | Proof of understanding; selection |
-| Output `fence` | session store `output_seq` | Every committed output to that native session | Ordering prepared reports; rejecting zombie reports | Content version |
+| Output `fence` | session store `fence` | Every output intent for that native session | Ordering reports within a generation; rejecting zombie reports | Content version |
 | Source identity | `session_snapshots (project_id, session_id, sequence, manifest_hash)` | Each admitted capture | Candidate selection, handoff checkpoints | Intent |
 | Scope digest | computed, `collab_handoffs.checkpoint_scope_digest` | — | Handoff readiness comparison (§7.8) | Candidate identity |
 | Candidate digest / attempt ordinal | `attempts`, `project_attempt_cursor` (0002) | New selection / each dispatch | Evidence identity and clearing order | Wall clock |
@@ -212,7 +214,7 @@ Append-only migrations starting at `apps/server/migrations/0007_collab.sql` (spl
 | `collab_spec_proposals` | `id`, `pilot_project_id`, `base_revision`, `graph jsonb`, `graph_hash`, `submitted_by_member`, `submitted_via`, `state pending/approved/rejected/superseded`, `request_id` | Content immutable; approval binds `graph_hash` + `base_revision`. |
 | `collab_spec_revisions` | `(pilot_project_id, revision)`, `graph jsonb`, `graph_hash`, `proposal_id`, `approved_by_user`, `approval_surface`, `approved_at` | Append-only; inserted only by the designated lead's approval act; revision = previous + 1 under the project lead row lock. |
 | `collab_check_profiles` | `id`, `pilot_project_id`, `profile jsonb`, `profile_digest`, `image_identity`, `state proposed/approved/retired`, `approved_by_user` | Digest recomputed from content on every read (docs/CONTRACTS.md). Approved only by the designated lead (§7.11). |
-| `collab_rooms` | `id uuid`, `project_id text unique → projects(id)`, `pilot_project_id`, `title`, `epoch_id`, `base_commit`, `spec_revision`, `profile_id`, `state open/closed`, `revision`, `last_event_seq`, `created_by`, `configured_by` | The **lock row** for every room mutation. |
+| `collab_rooms` | `id uuid`, `project_id text unique → projects(id)`, `pilot_project_id`, `title`, `epoch_id`, `base_commit`, `spec_revision`, `profile_id`, `state open/closed`, `revision`, `last_event_seq`, `retained_from_seq`, `created_by`, `configured_by` | The **lock row** for every room mutation; `last_event_seq` and the events it counts commit together. |
 | `collab_participants` | `id uuid` (`pt.<uuid>`), `room_id`, `member_id`, `device_id`, `generation`, `state active/paused/finished/left`, `joined_at`, `ended_at`, `last_heartbeat_at`, `companion_version`, `worktree_ref` (companion-generated opaque id, never a path) | Partial unique `(device_id) WHERE state NOT IN ('finished','left')`; partial unique `(room_id, member_id)` likewise. |
 | `collab_native_sessions` | `(participant_id, session_key)`, `client`, `first_seen_at`, `last_seen_at`, `ended_at` | Observation only. |
 | `collab_intents` | `participant_id` PK (the **effective** declaration), `revision`, `task_ids`, `requirement_ids`, `summary`, `expected_spec_revision`, `phase planning/implementing/verifying/paused/handed_off/finished`, `progress` (≤ 500 chars) | Changes only when a request is admitted; CAS on `revision`. |
@@ -221,19 +223,20 @@ Append-only migrations starting at `apps/server/migrations/0007_collab.sql` (spl
 | `collab_request_ledger` | `(actor_device_id, operation, request_id)`, `body_hash`, `response jsonb`, `resulting_room_revision`, `created_at`, `expires_at` | Retained 7 days; same key + different `body_hash` → `REQUEST_ID_REUSED`. |
 | `collab_events` | `(room_id, seq)`, `type`, `audience all/participants/lead`, `audience_participant_ids uuid[]`, `subject_ref`, `revision`, `summary` (≤ 240, no source/bodies), `payload jsonb` (ids and revisions only), `created_at` | `seq` allocated from `collab_rooms.last_event_seq` in the mutating transaction; retention 7 days or 10 000 per room. |
 | `collab_transport_receipts` | `participant_id` PK, `through_seq`, `recorded_at` | Monotone; never read for session delivery. |
-| `collab_session_outputs` | `(participant_id, session_key)` PK, `fence`, `vector jsonb`, `bundle_hash`, `through_seq`, `output_kind full/receipt/reset`, `recorded_at` | Upsert only when `(vector, fence)` is newer than stored (§7.4 step 9). |
+| `collab_session_outputs` | `(participant_id, session_key)` PK, `gen`, `fence`, `vector jsonb`, `bundle_hash`, `cursor`, `output_kind full/receipt/reset`, `recorded_at`; resets also appended to `collab_session_resets` | Upsert only when `(gen, V, fence)` is newer than stored (§7.4 step 11). |
 | `collab_acks` | `id`, `participant_id`, `session_key` (nullable), `through_seq`, `bundle_hash`, `message_ids`, `recorded_at` | Append-only assertions by the agent. |
 | `collab_messages` | `id`, `room_id`, `from_participant_id`, `to_participant_id` / `to_task_role` / room, `kind question/info/request_change/blocker`, `body` (≤ 2000), `refs jsonb`, `in_reply_to`, `state open/answered/resolved/withdrawn`, `revision` | Body readable only by sender, addressee(s) and the designated lead; events carry ids only. |
 | `collab_plan_steps` | `id`, `room_id`, `title`, `owner_participant_id`, `task_ids`, `claim_ids`, `state todo/doing/blocked/done`, `ordinal`, `revision` | Only the owner changes state; ownership moves only by handoff. |
 | `collab_handoffs` | `id`, `room_id`, `from_participant_id`, `to_participant_id` / `to_task_role`, `claim_ids`, `scope_paths`, `plan_step_ids`, `summary`, `checkpoint_sequence`, `checkpoint_manifest_hash`, `checkpoint_scope_digest`, `checkpoint_base_commit`, `checkpoint_epoch_id`, `git_commit` (informational), `state offered/accepted/declined/cancelled/expired/superseded`, `revision`, `accepted_by`, `receiver_sequence`, `receiver_manifest_hash` | Exactly one terminal transition; accept is compare-and-set on `revision` and readiness (§7.8). |
-| `collab_candidate_selections` | `attempt_id` PK → `attempts`, `room_id`, `expected jsonb` (participant ids), `included jsonb` (participant, sequence, manifestHash), `excluded jsonb` (participant, reason), `transfers jsonb` | Written in the same transaction as the attempt (via `allocateWithin`); drives the room verdict (§7.10). |
+| `collab_contributions` | `participant_id` PK, `state required/incorporated/withdrawn`, `final_sequence`, `final_manifest_hash` (set at finish/leave), `transferred_scopes jsonb`, `withdrawn_paths jsonb`, `replaced_by`, `updated_at` | Only an incorporation, an accepted transfer or the contributor's own recorded withdrawal changes it (§7.10); retained blobs are protected from garbage collection. |
+| `collab_candidate_selections` | `attempt_id` PK → `attempts`, `room_id`, `required jsonb`, `included jsonb` (participant, sequence, manifestHash, viewHash), `excluded jsonb` (participant, reason), `transfers jsonb` | Written in the same transaction as the attempt (via `allocateWithin`); drives the room verdict (§7.10). |
 | `pilot_memberships.generation` (ALTER, additive) | `integer not null default 1` | Bumped by the member PATCH route (`pilot/routes.ts:430-530`) whenever `task_role` or `authority` changes. |
 
 Blobs live in `COCURRENT_COLLAB_DATA_DIR/<room project id>/blobs/<sha256>` (0700), written with exclusive create then rename, verified on reuse (same rules as `apps/companion/demo/index.mjs`). Blobs referenced by an open handoff checkpoint or by a candidate's selection are retained; garbage collection never removes a referenced blob.
 
 Local state (all under `<pilot home>/state/<binding digest>/`, 0700, never in a worktree or Git directory):
 - `transport.sqlite` — companion only: reserved/sent snapshot sequences with exact manifests, event inbox cache, transport cursor. WAL mode.
-- `sessions/<sessionKey digest>.sqlite` — one file per native session: the output lease (§7.4), `output_seq` fence, last output vector/hash/kind, session output cursor, binding identity. One file per session so a slow session never blocks another.
+- `sessions/<sessionKey digest>/lease.sqlite` and `state.sqlite` — one pair per native session: the lease file holds only the lock; the state file holds the committed output, any pending output intent, the recovery generation, the fence and the session output cursor (§7.4). One pair per session so a slow session never blocks another.
 
 ---
 
@@ -305,83 +308,121 @@ Consequences stated plainly:
 - Registry `Data_define`/`Data_change` gain additive fields `requestOutcome` and `effective`; `intentRevision` and `leaseId` always describe the **effective** state.
 - Resolution of a blocking conflict: narrow the request, the owner releases, handoff (§7.8), or a forced release (HD-C). A second `define` never silently takes ownership.
 
-### 7.4 Context freshness and serialized per-session output (fixes D1, D2, D4 and coordinator P1)
+### 7.4 Context freshness and serialized per-session output (fixes D1, D2, D4 and coordinator P1; R2 adds crash recovery for prefetched replies and recovery generations)
 
-**Server read.** A delivery read (`GET /pilot/v1/collab/context?sessionKey=&afterSeq=`) runs in one `REPEATABLE READ READ ONLY` transaction and returns: the pilot knowledge bundle (existing builder), the approved task bundle (`packages/context` `buildContext` over the pinned `specRevision` and the effective intent), a compact room section (others' live claims, open messages addressed to me), the relevant events with `seq > afterSeq` (bounded 20, with a `more` count), `throughSeq` (the room head in that snapshot), `resync: true` when `afterSeq` is below retention, a combined `bundleHash`, and the **delivery vector** `V = (memberGeneration, contextRevision, specRevision, roomRevision)` with the binding identity `(origin, pilot project, device, participant, generation)`.
+**Server read.** A delivery read (`GET /pilot/v1/collab/context?sessionKey=&afterSeq=`) runs in one `REPEATABLE READ READ ONLY` transaction and returns two separately identified parts:
+- the **stable context**: the pilot knowledge bundle (existing builder), the approved task bundle (`packages/context` `buildContext` over the pinned `specRevision` and the effective intent), and the room **state** section (others' live claims, open messages and open contests addressed to me, open handoff offers, verification currency). Its identity is `bundleHash` plus the **delivery vector** `V = (memberGeneration, contextRevision, specRevision, roomRevision)` and the binding identity `(origin, pilot project, device, participant, generation)`;
+- the **event page**: relevant events after `afterSeq` (§7.5 page algorithm, ≤ 20), with `afterSeq`, `nextCursor`, `headSequence`, `hasMore`, `resync` and its own `pageDigest`. The page never enters `bundleHash`, so a different `afterSeq` changes only the page and is never read as a changed or corrupt context.
 
-Each component of `V` is monotone on the server, so for two reads `R1` before `R2`, `V(R2) ≥ V(R1)` componentwise. Comparison: `newer`, `equal`, `older`, or `incomparable`. Incomparable can arise only from a server-side regression (restore from backup, counter reset) or a bug; it is never interpreted as "older".
+Each component of `V` is monotone on the server, so for two reads `R1` before `R2`, `V(R2) ≥ V(R1)` componentwise. Comparison yields `newer`, `equal`, `older` or `incomparable`. Equal `V` with a different `bundleHash` is treated as incomparable. Incomparability arises only from a server-side regression (restore from backup, counter reset) or a bug.
 
-**Guarantee (and its limits).**
-- G1: No connector process writes to stdout a bundle whose vector is `older` than or `incomparable` with the vector last committed as output for that native session.
-- G2: The output lease covers compare → stdout write → commit. It is held by the SQLite write lock of that session's file; the lock is released by the operating system when the holder exits for any reason. A waiter never treats elapsed time as proof that a holder stopped.
-- G3: Delivery is **at-least-once and non-regressing**, not exactly-once: a crash after the stdout write and before commit can repeat the same output. SQLite and stdout are not one atomic unit, and nothing claims they are.
-- G4: The connector cannot observe when the client consumes hook output. For hooks the client runs in parallel for one event, the order in which their outputs enter the conversation is client-defined; each output carries its vector and fence in its header so the order is at least legible. Across sequential events the client waits for (or times out and discards) each hook, so a slow process cannot append output after a later event.
+**Ordering key and recovery generation.** Every output to a native session carries `(gen, V, fence)`, compared lexicographically: `gen` is the session's **recovery generation**, `V` the delivery vector (componentwise), `fence` the session's output counter. A generation changes only through an explicit, labelled reset (below); within one generation outputs are monotone in `V`.
+
+**Guarantee and its limits.**
+- G1: Within one recovery generation, no connector process writes to stdout a context whose `V` is older than, or incomparable with, the highest `V` that any earlier holder **committed as output or recorded as an output intent** for that native session.
+- G2: The output lease covers the whole critical section (intent → stdout → completion). It is the SQLite write lock on a dedicated per-session `lease.sqlite`, held by an open `BEGIN IMMEDIATE` transaction for the entire section; the operating system releases it when the holder exits for any reason. Waiters never treat elapsed time as proof that a holder stopped.
+- G3: Output is **at-least-once and non-regressing**, not exactly-once. SQLite and stdout are not one atomic unit; a crash between the stdout write and the completion record leaves the output's fate unknown, and the next holder re-emits a context at least as new rather than guessing.
+- G4: **Ordered connector output is not client consumption.** The connector records what it wrote; it never observes whether or when the client injected it or the model read it. For hooks the client runs in parallel for one event, the order in which outputs enter the conversation is client-defined; each output carries `(gen, V, fence)` in its header so the order is legible. Across sequential events the client waits for (or times out and discards) each hook.
+- G5: A **reset** starts a new generation, is labelled as a reset in the output header ("earlier Cocurrent context in this session may be superseded; this is the current context as the server reports it"), carries a reason, and is recorded and displayed as a reset, never as an ordinary monotonic delivery.
+
+**Per-session files.** `<pilot home>/state/<binding digest>/sessions/<sessionKey digest>/lease.sqlite` (lock only) and `state.sqlite` (rows: committed output `C = (gen, V, bundleHash, fence, cursor, kind, uncertain)`, optional pending intent `P` with the same fields, binding identity). Both 0700/0600, outside any worktree or Git directory.
 
 **Per-session output algorithm** (hooks; the bridge's `context` tool uses it only when given a `sessionKey`):
 
 ```
-1. F := server read (5 s), afterSeq := unlocked read of the session output cursor (a hint only)
-2. open sessions/<k>.sqlite (WAL, busy_timeout = W_event); BEGIN IMMEDIATE
-      on busy past W_event → step 10 (never take over, never assume the holder died)
-3. S := row; if S.identity != binding identity → treat S as empty (new binding or re-pair)
-4. cmp := compare(F.V, S.V)
-   if cmp in {older, incomparable}:
-       refetch once while holding the lease (2 s deadline) → F; cmp := compare(F.V, S.V)
-       if still older or incomparable → output kind = reset, reason recorded;
-          the full bundle is emitted as a labelled reset and becomes the new baseline
-          (never a "newer context already delivered" receipt)
-   equal V with a different hash is treated as incomparable (same refetch-then-reset path)
-   if F.afterSeq != S.cursor (the hint was stale) and cmp != reset → refetch once under the lease
-5. choose output: full (newer, or first output, or resync) | receipt (equal V and equal hash) | reset
-6. fence := S.output_seq + 1
-   UPDATE row: V, hash, kind, output_seq = fence, cursor = F.throughSeq (full/reset) or S.cursor (receipt)
-7. write the whole output to stdout with a blocking loop until every byte is written   ← inside the lease
-8. COMMIT                                                                          ← lease released
-9. best effort, after commit: POST context.prepared {sessionKey, fence, V, hash, throughSeq, kind};
-   the server upserts collab_session_outputs only if (V newer) or (V equal and fence higher),
-   so a late report from an older holder is ignored (fencing)
-10. lease not acquired within W_event:
-      PreToolUse (W = 2 s)        → exit 0, no additionalContext, stderr note "update deferred"
+1. F := server read (5 s) with afterSeq := unlocked read of C.cursor          ← prefetch; may be stale
+2. lease: open lease.sqlite, busy_timeout = W_event, BEGIN IMMEDIATE (held until step 10)
+      busy past W_event → step 11 (never take over, never assume the holder died)
+3. read state.sqlite: C, P; if identity differs from the binding → treat C and P as empty
+4. if P exists:                                   ← a previous holder died after its intent (step 6)
+      the fate of P's output is UNKNOWN; promote P into C with C.uncertain := true, clear P
+      (COMMIT state.sqlite) — the flag is persisted, so a second crash cannot lose it
+   high := C
+5. cmp := compare((F.V, F.bundleHash), (high.V, high.bundleHash)); cursorStale := (F.afterSeq ≠ high.cursor)
+   if cmp ∈ {older, incomparable} or cursorStale:
+       refetch while holding the lease (2 s): F := server read with afterSeq := high.cursor
+       cmp := compare(F, high)
+       if cmp ∈ {older, incomparable}:
+           a later read can never be older than a committed or intended output unless the server regressed
+           → RESET: gen := high.gen + 1, kind := reset, reason recorded, cursor := F.headSequence
+             (full state; the stable context subsumes all events up to the head)
+6. choose kind (unless reset):
+       newer                              → full,    cursor := F.page.nextCursor
+       equal and not high.uncertain       → receipt, cursor := F.page.nextCursor
+       equal and high.uncertain           → full (a repeat, never a receipt), cursor := F.page.nextCursor
+       C empty, or F.resync               → full state, cursor := F.headSequence
+   fence := high.fence + 1
+7. INTENT: write P := (gen, F.V, F.bundleHash, fence, cursor, kind); COMMIT state.sqlite    ← durable before stdout
+8. write the whole output to stdout with a blocking loop until every byte is written
+9. COMPLETION: C := P with uncertain := false (only a completed full or reset output clears it;
+   a receipt keeps the previous flag), clear P; COMMIT state.sqlite
+10. end the lease transaction (or exit)
+11. after the lease: best-effort POST session-outputs {sessionKey, gen, V, bundleHash, fence, cursor, kind};
+    the server accepts it if gen > stored gen (recorded as a reset), or gen = stored gen and
+    (V newer, or V equal and fence higher); otherwise it is ignored as stale (fencing)
+12. lease not acquired within W_event:
+      PreToolUse (W = 2 s)        → exit 0, no additionalContext, stderr "update deferred"
       SessionStart (W = 5 s)      → exit 0, no output
-      UserPromptSubmit (W = 7 s)  → exit 2 with "Cocurrent context delivery is still in progress in
-                                     another process; resend the prompt" (required context unconfirmed)
+      UserPromptSubmit (W = 7 s)  → exit 2 "Cocurrent context delivery is still in progress in another
+                                     process; resend the prompt" (required context unconfirmed)
       bridge context tool (W = 5 s) → tool error DELIVERY_BUSY
 ```
 
-Handling the three writer situations:
-- **Existing writer holding the lease:** waiters block on the OS lock, bounded by `W_event`, then follow step 10. Hook processes are also bounded by the client's hook timeout, after which the client kills them and the OS releases the lock.
-- **Abandoned writer (process gone):** the lock is already released and SQLite rolls back its uncommitted transaction. The next holder sees the last committed state. If the dead writer had already written stdout (crash between steps 7 and 8), the next holder re-emits a bundle with a vector ≥ that one, which is a permitted repeat under G3.
-- **Fenced recovery:** a writer that committed and then stalled before its server report (step 9) cannot overwrite a newer holder's report, because the server orders by `(V, fence)`. No writer ever emits after its commit, so a post-commit stall has no stdout effect.
+Why the prefetched-reply schedule is safe (A58): stored output V2; worker B prefetches V3 and waits on the lease; worker A holds the lease, writes intent V4 (step 7), writes V4 to stdout, and dies before step 9. SQLite keeps the committed intent; A's death releases the lease. B acquires, finds pending V4 (step 4), promotes it as possibly output, compares its prefetched V3: older → refetch → a read taken now is ≥ V4 → B emits V4 (or newer) in full. B never emits V3. If A had died before step 7, there is no intent, nothing of A's could have reached stdout, and B's V3 is newer than V2 and correct to emit.
 
-The **bridge** without a `sessionKey` (Codex without hooks, or a Claude call where the key is not supplied) returns context labelled "response at vector V; not recorded as session delivery", advances no cursor and takes no lease. Claude Code does not expose its session id to an MCP server on the versions checked, so the key is supplied from the hook-injected header when present.
+Other writer situations:
+- **Existing writer holding the lease:** waiters block on the OS lock, bounded by `W_event`, then follow step 12. Hook processes are also bounded by the client's hook timeout, after which the client kills them and the OS releases the lock.
+- **Abandoned writer:** the lock is already released; an uncommitted transaction is rolled back by SQLite; a committed intent is recovered by step 4.
+- **Fenced recovery:** a writer that completed and stalled before its server report cannot overwrite a newer report, because the server orders by `(gen, V, fence)`. No writer writes stdout after completion.
 
-**Server `context.prepared` (D2 fix).** The existing `pilot_session_activity` upsert is changed to compare the issued delivery's vector (joined from `pilot_context_deliveries`, which gains `vector` and `fence`) before overwriting `prepared_*`.
+The **bridge** without a `sessionKey` (Codex without hooks, or a Claude call where the key is not supplied) returns context labelled "response at (V); not recorded as session delivery", advances no cursor and takes no lease. Claude Code does not expose its session id to an MCP server on the versions checked, so the key comes from the hook-injected header when present.
 
-### 7.5 Events, cursors and resynchronization
+**Server `context.prepared` (D2 fix, M1).** For the existing pilot surface, which has no generation or fence yet, the server orders prepared reports by the **issued** delivery's vector `(memberGeneration, contextRevision)`, recorded in `pilot_context_deliveries` at issue time (a re-issue of the same hash raises the stored generation, never lowers it). A report whose issued vector is older than the stored prepared vector is accepted as an event but does not change `prepared_*`. When M5 adds `gen` and `fence`, the key extends to `(gen, V, fence)` as above.
 
-- Allocation: `last_event_seq + 1` on the locked room row, inserted in the same transaction as the change (the transaction is the outbox).
-- Types (additive to the registry `Event.type` enum): `participant.joined/left/paused/resumed/finished`, `intent.changed`, `intent.rejected`, `claim.granted/contested/released/transferred`, `spec.approved`, `context.stale`, `room.configured`, `epoch.changed`, `snapshot.accepted`, `candidate.updated`, `finding.updated`, `message.posted/resolved`, `plan.updated`, `handoff.offered/accepted/declined/cancelled/superseded`.
+### 7.5 Events, pagination, cursors and resynchronization
+
+- Allocation: `last_event_seq + 1` on the locked room row, inserted in the same transaction as the change (the transaction is the outbox). Because the room row stays locked until commit, sequences commit **in order and without gaps** (a rolled-back allocation rolls back the counter too); any snapshot sees a gap-free prefix `1..last_event_seq`.
+- Types (additive to the registry `Event.type` enum when the route is exposed in M3): `participant.joined/left/paused/resumed/finished`, `intent.changed`, `intent.rejected`, `claim.granted/contested/released/transferred`, `spec.approved`, `context.stale`, `room.configured`, `epoch.changed`, `snapshot.accepted`, `candidate.updated`, `finding.updated`, `message.posted/resolved`, `plan.updated`, `handoff.offered/accepted/declined/cancelled/superseded`, `contribution.retained/incorporated/transferred/withdrawn`.
 - Audience filtering at read: `all`, explicit participant ids, or `lead`. Message and plan bodies are never in an event; readers fetch them through an authorized read.
-- Relevance: computed per reader at read time — addressed to me, touching my claims' paths/contracts/symbols/tasks, my candidate, or my handoffs.
+- Relevance (session delivery only): addressed to me, touching my claims' paths/contracts/symbols/tasks, my candidate, my handoffs or my contribution.
+
+**Page algorithm (one function for companion replay and session delivery; R2).** The room head and the page are read in **one statement** (one snapshot), and the page cursor never passes an event that was not decided:
+
+```
+page(room, reader, after, limit, filter):              -- filter = audience, or audience ∧ relevance
+  one SQL statement / one snapshot:
+    head  := room.last_event_seq
+    floor := room.retained_from_seq                    -- smallest retained sequence
+    if after + 1 < floor → { resetRequired: true, headSequence: head }   (never a partial page)
+    rows  := events with after < seq ≤ head, ordered by seq, filtered, first `limit`
+  if |rows| = limit:  nextCursor := seq of the last returned row;  hasMore := nextCursor < head
+  else:               nextCursor := head;                          hasMore := false
+  return { items: rows, afterSeq: after, nextCursor, headSequence: head, hasMore, resetRequired: false }
+```
+
+`nextCursor` is the safely consumed position: everything `≤ nextCursor` has been either returned or examined and filtered out. When a page fills at sequence k, events in `(k, head]` — visible or not — are left for the next page, so no relevant event is skipped. `headSequence` is reported separately and is **never** used as a consumer's cursor after an incremental page.
 
 Three cursors, never conflated:
 
-| Cursor | Scope | Advanced by | Consumed by |
+| Cursor | Scope | Advanced to | Consumed by |
 |---|---|---|---|
-| Transport | participant (one companion) | Companion after persisting an event page in `transport.sqlite`; reported via `POST .../receipts` | Companion health; "received on the participant's machine" display |
-| Session output | one native session | Step 6 of §7.4 for that session only | The next delivery read for that session (`afterSeq`) |
-| Acknowledgement | one native session (or participant when no key) | The agent's `ack` call | Display only |
+| Transport | participant (one companion) | the page's `nextCursor`, after the companion persisted the page in `transport.sqlite`; reported via `POST .../receipts` | Companion health; "received on the participant's machine" display |
+| Session output | one native session | incremental delivery: the page's `nextCursor`; state-based sync (new session, `resync`, reset): the snapshot's `headSequence`, because the state section subsumes every event up to it | The next delivery read for that session (`afterSeq`) |
+| Acknowledgement | one native session (or participant when no key) | the agent's `ack` call | Display only |
 
 Delivery never reads the transport cursor or the local inbox. Every native session asks the server with its **own** output cursor, so:
 - a companion restart, a lost inbox or an offline companion cannot hide an update from a session;
 - advancing session S1 never changes what S2 is shown; each eligible session receives each relevant event through its own output;
-- a **new** native session starts with a full state bundle (current claims, open messages addressed to the participant, verification currency) and its cursor set to the snapshot's `throughSeq`; earlier events are represented by that state, not replayed;
-- a session cursor below retention gets `resync: true`: a full state bundle and a cursor jump to `throughSeq`;
+- a delivery with `hasMore: true` states how many relevant updates remain unread ("more updates pending; they arrive at the next checkpoint or through `status`"), and the next delivery continues from `nextCursor`;
+- a **new** native session starts with a full state section and its cursor at the snapshot's `headSequence`; earlier events are represented by that state, not replayed;
+- a session cursor below retention gets `resync: true`: a full state section and a cursor at `headSequence`;
 - an ended session (`session.ended` observed) is not eligible and keeps its cursor for audit.
 
-Eligible sessions for an update are the participant's attached, non-ended native sessions. The server does not push; each session receives the update at its next output checkpoint (hook or explicit tool call).
+Everything a participant must act on is represented as **state** (open messages, open contests against my claims, open handoff offers, candidate currency, retained contributions), so a state-based sync never loses an obligation; events are change notices.
 
-Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` returns the registry `EventPage`; `after` below retention returns `resetRequired: true`, after which the companion re-reads `status` and restarts from the returned cursor. SSE is not required; the companion polls every 5 s while healthy.
+Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` returns the registry `EventPage` extended additively with `afterSeq`, `headSequence` and `hasMore`; `resetRequired: true` makes the companion re-read `status` and restart from its `headSequence`. SSE is not required; the companion polls every 5 s while healthy and pages until `hasMore` is false.
+
+`// ponytail: one statement per page scans at most up to the page limit plus filtered rows; add a per-audience index only if a room's retained log makes pages slow.`
 
 ### 7.6 Delivery facts are separate rows
 
@@ -394,13 +435,13 @@ Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` r
 
 ### 7.7 Presence
 
-Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a participant from the expected set; claims stay live until released.
+Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a required contribution; claims stay live until released.
 
 ### 7.8 Handoff: checkpoint availability versus receiver readiness
 
 A handoff moves ownership of a scope. Moving ownership is only safe when the receiver's saved source already contains the offerer's work for that scope. Git object presence proves neither; content digests do.
 
-**Scope digest** (shared helper in `@cocurrent/contracts`, one implementation for both sides):
+**Scope digest** (shared helper in `@cocurrent/contracts`, one implementation for both sides, added in M7):
 `scopeDigest(manifest, scopePatterns) = canonicalHash({ baseCommit, epochId, entries })`, where `entries` are the manifest's file entries whose paths match any transferred pattern, each `{path, sha256 | null, mode}` (deletions carry `null`), ordered by `comparePaths`. Because both manifests are full overlays against the same baseline, equal digests mean the two worktrees' saved content within the scope is identical, including uncommitted and deleted files.
 
 **Checkpoint** (fixed at offer): the offerer's latest admitted snapshot `(sequence m, manifestHash)`, the transferred claims and their path patterns, `baseCommit`, `epochId`, and `checkpoint_scope_digest`. A Git commit may be named as a convenience for the receiver; it is never evidence.
@@ -427,8 +468,8 @@ becoming ready (receiver, no server write to any worktree):
   option 1: obtain the offerer's content by the humans' own means (pushed branch, bundle) and save
   option 2: `cocurrent-pilot checkpoint materialize --handoff <id> --into <path>` downloads the
             checkpoint's scope files from the server (authorized for the target while the offer is open)
-            and writes them into a directory that must NOT exist yet (exclusive create); nothing
-            else is written; the human decides how to bring those files into their worktree
+            and writes them into a directory that must NOT exist yet (exclusive create); deletions are
+            listed, not performed; the human decides how to bring those files into their worktree
   then the receiver's companion captures and uploads as usual; readiness is judged on that admission
 
 accept (target):
@@ -438,52 +479,76 @@ accept (target):
   receiver latest scope digest != checkpoint → CHECKPOINT_NOT_READY with the differing paths (paths only)
   transfer: claims.owner := receiver, claim revisions += 1, state live
             receiver intent gets the transferred scope (admitted request, kind transfer)
-            offerer intent drops it; if nothing remains, offerer phase := handed_off
+            offerer intent drops it; offerer's contribution records the transferred-away scope (§7.10)
   handoff.state := accepted, receiver_sequence/manifest recorded
-  emit handoff.accepted, claim.transferred; commit
+  emit handoff.accepted, claim.transferred, contribution.transferred; commit
 ```
 
 Exactly one winner: receivers race on the room lock; the loser sees `accepted` and gets `HANDOFF_NOT_OPEN`. Any later mutation by the offerer on a transferred claim fails with `STALE_OWNER`. No provider credential, conversation state or transcript moves.
 
-**Verification after a transfer** — nothing duplicated, nothing dropped:
-- The receiver's admitted snapshot already contains the transferred content (readiness guarantees it), so the receiver's overlay carries it from acceptance on.
-- The offerer stays an **expected** participant until it finishes or leaves (§7.10). While it stays, its overlay may still contain the identical transferred content; private assembly merges identical changes to identical content without conflict, so nothing is counted twice.
-- If the offerer edits a transferred path after acceptance, assembly may conflict and a `stale_owner_edit` finding attributes the edit to the offerer.
-- The offerer may leave only when its latest admitted overlay, **outside** scopes it has transferred and that were received, is empty (reverted or delivered elsewhere) or the offerer records an explicit `discard` of the listed paths, which is kept in the room history. A departure therefore never silently drops untransferred work.
-- `collab_candidate_selections.transfers` records, per transfer, the offerer and receiver sequences and the scope digest, and `status` shows "scope X owned by P3; content from P3 seq k, identical to the checkpoint from P1 seq m".
+**Verification after a transfer (R2: contribution views).** Identical content only stays identical until the receiver edits it; assembling the offerer's old copy against the receiver's newer edits would conflict. So assembly never uses a raw snapshot of a participant that has transferred scope away. It uses that participant's **contribution view**: its snapshot manifest with the entries inside every transferred-away scope removed, identified by `viewHash = canonicalHash({ manifestHash, removedScopes })` and recorded in the candidate selection. Consequences:
+- the transferred content is supplied exactly once, by the receiver, whose readiness proved it held the content at transfer time; nothing is duplicated, and later receiver edits never conflict with the offerer's frozen copy;
+- the offerer's work **outside** the transferred scope stays in its view and remains required (§7.10), so nothing is dropped;
+- if the offerer edits a transferred path after acceptance, that edit is outside its view (it no longer owns the scope): it is not assembled, and a `stale_owner_edit` finding attributes it to the offerer so the humans decide (new offer back, or a message);
+- `status` shows "scope X owned by P3; content from P3 seq k; P1's contribution view excludes X since handoff h".
+
+**Leaving never discards.** `leave` ends a participant's activity; its latest admitted contribution is **retained** under §7.10 until an explicit incorporation, transfer or withdrawal replaces it. There is no implicit discard on leave or finish.
 
 ### 7.9 Plan steps and messages
 
 Structured records, not prose streams. Plan steps: owner-only state changes with `expectedRevision`; reassignment only by handoff. Messages: bounded body, explicit addressee, `kind`, references to task/claim/path ids, and explicit resolution. Rendered into context under a heading stating they are **task-scoped data from a teammate and do not override the recipient's human or the approved specification**. Direct messages are readable by sender, addressee and the designated lead; room messages by participants and the designated lead. 30 messages/minute/participant.
 
-### 7.10 Expected participation versus availability for assembly
+### 7.10 Activity, required contributions and availability for assembly (R2 separates activity from contribution)
 
-`DemoRuntime` is generalized, not replaced. Two sets are computed separately at every selection, inside the dispatch-preparation transaction:
+Two questions are kept apart:
+1. **Is the participant still actively working?** — its activity state: `active`, `paused`, `finished`, `left`.
+2. **Is its saved source still required in the combined product?** — its **contribution** state: `required`, `incorporated`, `transferred` (per scope), `withdrawn`.
 
-- **Expected participants** (the room's completeness requirement): every participant in state `active` or `paused`. A participant leaves this set **only** by an explicit, recorded transition: `finish` accepted with current evidence (state `finished`), `leave` under the rules of §7.8 (state `left`), or a forced removal if HD-C authorizes one. Handing off claims, having no effective intent, heartbeat expiry, companion absence, an ended native session or a retention gap never remove anyone.
-- **Available for assembly**: expected participants that are `active` (not paused), whose companion presence is not `absent` at selection time, and whose latest admitted snapshot matches the room's epoch, baseline, spec revision and the participant's effective intent revision.
-- **Excluded** = expected − available, each with a reason: `paused`, `companion_absent`, `no_snapshot`, `stale_spec_revision`, `stale_intent_revision`, `epoch_mismatch`.
+Finishing or leaving answers question 1 only. A contribution stays `required` until one explicit transition replaces it:
+
+| Transition | Who | Effect on the contribution |
+|---|---|---|
+| **Incorporation** | Epoch transition by the lead/coordinator (SNAPSHOTS.md; established authority) whose new baseline contains the contribution | `incorporated`; no longer assembled on top of the new baseline |
+| **Transfer** | Accepted handoff (§7.8) proven by scope digest | the transferred scope is `transferred` and leaves the view; the rest stays `required` |
+| **Withdrawal by the contributor** | The contributing participant itself, before it leaves or finishes, through an explicit recorded operation naming the paths | those paths leave the view; recorded in the room history |
+| Withdrawal or removal by anyone else | **HD-C, unresolved** | no path exists; nothing is invented |
+
+Contribution identity:
+- `active` participant: its latest admitted snapshot (through its contribution view).
+- `paused` participant: required, but its snapshot may lag its saved files (INTENT-LIFECYCLE: an old snapshot cannot masquerade as current work) → excluded as unavailable.
+- `finished` or `left` participant: its **retained final snapshot**, pinned at the transition (`final_sequence`, `final_manifest_hash`). Its blobs are protected from garbage collection. Later snapshots from that device are refused (`PARTICIPANT_FINISHED`). Because the retained snapshot cannot change, it is always available for assembly regardless of presence.
+
+**Sets computed at every selection**, inside the dispatch-preparation transaction:
+- **Required contributions** = one entry per participant whose contribution is `required` (any activity state), each with its identity above.
+- **Available** = required contributions of `active` participants whose companion is not `absent` and whose latest admitted snapshot matches the room's epoch, baseline, spec revision and the participant's effective intent revision, **plus** every retained (finished/left) contribution on the current epoch.
+- **Excluded** = required − available, each with a reason: `paused`, `companion_absent`, `no_snapshot`, `stale_spec_revision`, `stale_intent_revision`, `epoch_mismatch`, `retained_epoch_mismatch`.
+
+Heartbeat expiry, companion absence, an ended native session, a retention gap, finishing or leaving never remove a required contribution.
 
 Algorithm:
 
 ```
 in the prepareDispatch transaction (allocateWithin hook):
-  E := expected(room); A := available(room) ⊆ E; X := E − A
+  R := required(room); A := available(room) ⊆ R; X := R − A
   if A is empty → no candidate; status = awaiting_participants with X
-  job := RunnerJob over A in participant-id order (existing candidateDigest)
-  insert collab_candidate_selections(attempt, expected E, included A, excluded X, transfers)
+  job := RunnerJob over A's contribution views in participant-id order (existing candidateDigest,
+         whose participant entries carry the view hash when a view differs from the raw snapshot)
+  insert collab_candidate_selections(attempt, required R, included A with views, excluded X, transfers)
 on result:
   runner status and check rows are stored exactly as the runner reported them
-  if X non-empty → the candidate's authority is coverage-limited: covered = [], passing checks are
-     reported as observedPassedAcceptanceIds, and it cannot clear any persisted failure
-     (docs/CONTRACTS.md: a passed candidate may not conceal an excluded expected participant)
+  if X non-empty → the candidate is coverage-limited: covered = [], passes reported as
+     observedPassedAcceptanceIds, and it cannot clear any persisted failure
 room verdict:
   complete_passed / complete_failed  only when X is empty for the current candidate and it is not stale
-  incomplete                         when X is non-empty, listing every excluded participant and reason
+  incomplete                         when X is non-empty, listing every excluded contribution and reason
   stale | pending | awaiting_participants | setup_required  otherwise
 ```
 
-Partial candidates are useful early signal and may run, labelled `incomplete`; a newer selection that includes a previously excluded participant supersedes them. Other bindings: `intentRevision` is checked per participant against the snapshot; `blobsDir` is the server's room blob store; spec revision, epoch, baseline and profile come from the room row; runner configuration (baseline repository, trusted root and inventory, image reference) comes from an operator file named by `COCURRENT_COLLAB_RUNNER_CONFIG`, whose profile content must hash to the room's approved profile digest. One `ServiceScheduler` per open room with a project-ownership advisory lock (`ownership.ts`), plus one host-wide runner semaphore. `status` exposes candidate identity, expected/included/excluded participants, check rows, authoritative coverage, observed-only passes, uncovered criteria, findings, and `current | stale | historical`.
+`finish` requires the participant's contribution to be included in the current complete candidate and pins that exact snapshot as the retained final one; a newer admitted snapshot than the candidate's makes `finish` answer `NOT_CURRENT`.
+
+Correction of the R1 example: a `P1`-only passing candidate is **not** room-complete merely because `P2` finished. `P2`'s retained final snapshot is a required contribution and is assembled together with `P1`'s current source; a candidate without it is `incomplete`.
+
+Other bindings are unchanged: `intentRevision` is checked per participant against the snapshot; `blobsDir` is the server's room blob store; spec revision, epoch, baseline and profile come from the room row; runner configuration comes from `COCURRENT_COLLAB_RUNNER_CONFIG`, whose profile content must hash to the room's approved profile digest. One `ServiceScheduler` per open room with a project-ownership advisory lock (`ownership.ts`), plus one host-wide runner semaphore. `status` exposes candidate identity, required/included/excluded contributions with views, check rows, authoritative coverage, observed-only passes, uncovered criteria, findings, and `current | stale | historical`.
 
 ### 7.11 Approval authority
 
@@ -525,7 +590,7 @@ All are called by the bridge as `POST /pilot/v1/operations/<op>` with the device
 |---|---|---|---|---|---|---|
 | `project.inspect` | existing | read | — | open rooms of the device's project; own `Binding` or null; `eventCursor` | device valid | `UNAUTHENTICATED` → re-pair |
 | `project.join` | existing | write | `projectId` = room id | `Binding`, `eventCursor` | room open; join policy per HD-B; device not active in another room | `NOT_FOUND`; `CONFLICT` (active elsewhere); same device again → same participant |
-| `project.leave` | existing | write | `projectId`, `discardPaths?` | `Binding` null | no live/offered claims; overlay rule of §7.8 | `CLAIMS_HELD`; `UNTRANSFERRED_WORK` listing paths |
+| `project.leave` | existing | write | `projectId` | `Binding` null; contribution retained | no live/offered claims | `CLAIMS_HELD`; leaving never discards the contribution (§7.10) |
 | `tasks.list` / `tasks.inspect` | existing | read | `query` / `ids` | approved records of the pinned revision | participant | missing id → `NOT_FOUND` per id |
 | `spec.prepare` / `spec.validate` / `spec.propose` / `spec.review` | existing | read / write (propose) | per registry | per registry | member; propose uses ledger | invalid graph → diagnostics |
 | `context` | existing, extended | read | `knownBundleHash`, `sessionKey?` | `ContextBundle` + room section + vector + fence when a session key is given | participant | `DELIVERY_BUSY` (§7.4 step 10) |
@@ -534,7 +599,8 @@ All are called by the bridge as `POST /pilot/v1/operations/<op>` with the device
 | `pause` / `resume` | existing | write | `reason` / `expectedSpecRevision` | `Data_pause` / `Data_resume` | CAS | pause releases exclusive claims (R16) and keeps the participant expected; resume re-admits under lock |
 | `handoff` | existing, args extended | write | `summary`, `nextTaskIds`, `to`, `claimIds`, `gitCommit?` | `Data_handoff` + `handoffId`, `revision`, availability | caller owns the claims; admitted snapshot exists; blobs verified | `NO_CHECKPOINT`, `CHECKPOINT_BLOBS_MISSING` |
 | `handoff.accept` (new) | new | write | `handoffId`, `expectedRevision`, `decision accept/decline` | receiver start result (`Data_define` shape) | target; offer open; state `ready` | `HANDOFF_NOT_OPEN`, `CHECKPOINT_NOT_READY` (+paths), `CHECKPOINT_SUPERSEDED`, `CHECKPOINT_BLOBS_MISSING` |
-| `finish` | existing | write | `candidateId` | `Data_finish` | candidate current, room verdict complete for this participant's scope and passed | `NOT_CURRENT`, `INCOMPLETE` |
+| `finish` | existing | write | `candidateId` | `Data_finish`; final snapshot pinned as the retained contribution | candidate current and complete (no excluded required contribution) and passed, and it includes the caller's latest admitted snapshot | `NOT_CURRENT`, `INCOMPLETE` |
+| `contribution.withdraw` (new) | new | write | `paths`, `reason`, `expectedRevision` | updated contribution view | caller is the contributor and still active | `NOT_OWNER`; withdrawal by anyone else waits on HD-C |
 | `message` (new) | new | write | `action send/resolve/withdraw`, `to`, `kind`, `body`, `refs`, `inReplyTo`, `expectedRevision` | message + `eventSeq` | participant | `RATE_LIMITED`; body over 2000 → `INVALID_INPUT` |
 | `messages` (new) | new | read | `state?`, `after?` | authorized messages, bounded 50 | participant | — |
 | `plan` (new) | new | write | `action upsert/set_state`, `stepId?`, `title`, `state`, `taskIds`, `claimIds`, `expectedRevision` | step | owner for state changes | `STALE_OWNER`, `REVISION_CONFLICT` |
@@ -598,17 +664,18 @@ Record per client: exact version, OS, install shape (redacted), invocation path,
 Each milestone ends with commits, an updated STATE.md and its exit gate passing on the exact SHA. Pre-existing failures are recorded, not fixed. Integration gates use a disposable database from `docker compose -p cc-mcp-collab -f infra/compose.yaml` on loopback port 55443 (checked free on 2026-09-18) or an equivalent local PostgreSQL 17.6; the development server uses port 14330. Tests that need a designated lead or a room seed them as labelled fixtures; such fixtures never become a production path, and scenarios needing the real human act stay NOT_RUN until the decision exists.
 
 ### M0 — Baseline, harness, capability probes (no product change; no decision dependency)
-- Install worktree-private dependencies with the pinned toolchain; `corepack pnpm install --frozen-lockfile`, `build`, `typecheck`, `lint`, per-package `test`, `test:contracts`, `test:integration` against the disposable database, `vitest run --root apps/web`, `format:check`. Record every exit.
-- Reproduce D1-D5 against `main` code with throwaway scratchpad scripts (never committed) and record command, output and exit. Each becomes a committed red-then-green regression in the milestone that fixes it.
-- Build the real-process harness used by §7.4 tests: file-gate pause points (`COCURRENT_TEST_GATE_DIR`, test builds only) at "lease acquired", "state written, before stdout", "stdout written, before COMMIT" and "after COMMIT, before report", plus `SIGSTOP`/`SIGCONT`/`SIGKILL` control.
-- Verify the Codex skill packaging path and project-hook trust behaviour in an isolated `CODEX_HOME`, and the `PreToolUse` `additionalContext` schema string in the 2.1.274 binary.
-- Exit: STATE.md baseline table complete; D1-D5 each reproduced or recorded as not reproducible with the reason; harness can pause and kill a real child process at each gate.
+- Install worktree-private dependencies with the pinned toolchain; `corepack pnpm install --frozen-lockfile`, `build`, `typecheck`, `lint`, per-package `test`, `test:contracts`, `test:integration` against the disposable database, `vitest run --root apps/web`, `format:check`, and the companion and runner `node --test` suites. Record every exit.
+- Reproduce D1-D5 against `main` code: D1 and D2 as committed regressions that fail before the M1 fix; D3-D5 with throwaway scratchpad scripts (their fixes are M4, M5, M1) whose command, output and exit are recorded.
+- Build the real-process gate harness used by the ordering scenarios (`packages/adapters/test/support/`): a child-side `gate(name)` that blocks on a file the parent controls, and parent helpers to wait for a gate, release it, and `SIGSTOP`/`SIGCONT`/`SIGKILL` the child; prove it on a synthetic child at every gate name the §7.4 algorithm uses (`lease acquired`, `intent committed`, `stdout written`, `completion committed`, `after report`).
+- Verify the Codex skill packaging path and project-hook trust behaviour from official documentation and read-only CLI output, and the `PreToolUse` `additionalContext` schema string in the installed Claude Code binary.
+- Exit: STATE.md baseline table complete; D1-D5 reproduced or recorded as not reproducible with the reason; harness self-test green.
 
 ### M1 — Durable primitives and consistency fixes (no decision dependency)
-- Paths: `apps/server/migrations/0007_collab.sql` (rooms, participants, native sessions, ledger, events, receipts, session outputs, acks; membership `generation`; `pilot_context_deliveries` vector/fence), `apps/server/src/collab/{ledger,events,locks,vector}.ts`, `apps/server/src/pilot/project-routes.ts` (consistency point, ordered `context.prepared`), `apps/server/src/pilot/routes.ts` (generation bump), `packages/contracts/src/collab.ts` (vector compare, `scopeDigest`) + specs additions for event types.
-- Port `e786e0a` server half with its test.
-- Tests (real PostgreSQL): consistency point under a concurrent publish; D2 ordering by `(V, fence)`; ledger replay after intervening update, changed-body reuse, 6+ concurrent duplicates (module level); event sequence gap-free under 6+ concurrent writers; replay after cursor; retention gap → `resetRequired`; `scopeDigest` golden vectors with Python parity (same pattern as `SNAPSHOT_FIXTURE`).
-- Exit: ACCEPTANCE A17-A18 green plus the module-level ledger/event tests (their operation-level scenarios close in M3 and M6); existing pilot integration suite unchanged and green.
+- Paths: `apps/server/migrations/0007_collab.sql` (`collab_rooms` with lock row, `revision`, `last_event_seq`, `retained_from_seq`; minimal `collab_participants`; `collab_events`; `collab_request_ledger`; `pilot_memberships.generation`; `pilot_context_deliveries.member_generation`), `apps/server/src/collab/{rooms,events,ledger}.ts`, `apps/server/src/pilot/{context,project-routes,routes}.ts` (one consistency point, ordered `context.prepared`, generation bump), `packages/contracts/src/collab.ts` (`compareVectors`).
+- Deliberately **not** in M1: session outputs, receipts and acks tables (M5), contributions (M4), `scopeDigest` (M7), any HTTP route for rooms or events (M3). Tables arrive with the code that uses them.
+- Port `e786e0a`'s server idea (one snapshot per read) with a deterministic regression.
+- Tests (real PostgreSQL): D1 with a publish injected between statements of one read; D2 late-report ordering and same-revision role changes; event sequence gap-free and commit-ordered under ≥ 6 concurrent writers; page algorithm across > 2 pages, audience filtering, concurrent appends and independent consumers with a mutation control; retention gap → `resetRequired`; ledger replay after an intervening update, changed-body reuse and ≥ 6 concurrent duplicates; `compareVectors` cases.
+- Exit: ACCEPTANCE A17, A18 and A61 green, plus module-level ledger and event tests (their operation-level scenarios A16 and A20 close in M3 and M6); existing suites unchanged and green.
 
 ### M2 — Approved spec and check profile store
 - Unblocked: `collab_project_leads` read path, `collab_spec_proposals`/`revisions`, `collab_check_profiles`, `spec.propose/validate/review`, and the approval transaction (designated lead, digest, expected revision, single use, room bump + events) exercised by tests through a fixture lead.
@@ -624,14 +691,14 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 - Exit: ACCEPTANCE A03-A08, A14-A16, A57.
 
 ### M4 — Companion transport and room verification (first vertical slice)
-- Paths: `apps/companion/src/{companion,transport,store}.mjs` (reusing `watcher/`, `proof/lib/capture.mjs`, `proof/lib/scheduler.mjs`, `demo/index.mjs` coherence rules), `packages/adapters/src/pilot-cli.ts` `companion` subcommand, blob/snapshot routes, `demo-runtime.ts` generalization (expected/available per call, per-participant intent revision, D3 fix), `apps/server/src/collab/verification.ts`, `collab_candidate_selections`, operator runner config.
-- Tests: exact retry idempotent, N then N+2, lower unseen stale, crash between server acceptance and local ack; two companion **processes** on two real worktrees → snapshots → real runner in Docker → status through MCP; failing then fixed contract; edit during verification; a passing candidate that excludes an expected participant stays room-incomplete; participant `HEAD`, index bytes and files unchanged (`apps/companion/proof/lib/preserve.mjs`, never `git status` on the participant); server never reads a participant path.
-- Exit: ACCEPTANCE A01-A13 (A01 by fixture until HD-A/B/D), A19, A56 pass on one machine with two worktrees; Docker required.
+- Paths: `apps/companion/src/{companion,transport,store}.mjs` (reusing `watcher/`, `proof/lib/capture.mjs`, `proof/lib/scheduler.mjs`, `demo/index.mjs` coherence rules), `packages/adapters/src/pilot-cli.ts` `companion` subcommand, blob/snapshot routes, `demo-runtime.ts` generalization (required/available per call, contribution views, per-participant intent revision, D3 fix), `apps/server/src/collab/verification.ts`, `collab_contributions`, `collab_candidate_selections`, finish with retained final snapshot, operator runner config.
+- Tests: exact retry idempotent, N then N+2, lower unseen stale, crash between server acceptance and local ack; two companion **processes** on two real worktrees → snapshots → real runner in Docker → status through MCP; failing then fixed contract; edit during verification; a passing candidate that excludes a required contribution stays room-incomplete; a finished participant's retained producer changes are assembled with the other participant's consumer (with a mutation control that drops retained contributions); participant `HEAD`, index bytes and files unchanged (`apps/companion/proof/lib/preserve.mjs`, never `git status` on the participant); server never reads a participant path.
+- Exit: ACCEPTANCE A01-A13 (A01 by fixture until HD-A/B/D), A19, A56, A60 pass on one machine with two worktrees; Docker required.
 
 ### M5 — Serialized per-session delivery and live updates, both clients
-- Paths: `packages/adapters/src/session-store.ts` (`node:sqlite`, one file per native session), hooks rewritten onto §7.4, `PreToolUse` hook (port `8be48cf`), bridge `context` with `sessionKey`, `apps/server` delivery read with `afterSeq`/`throughSeq`/`resync`, session-output and ack routes, Codex hook/MCP install output (project-scoped files, documented trust step; nothing global).
-- Tests (real processes via the M0 harness): older writer paused inside the lease before stdout, and after COMMIT before its report (with a mutation control proving the test catches commit-before-stdout); concurrent hooks with the same vector; crash after output before commit; incomparable vector refetch and reset; live holder stopped past the wait bound; companion restart before delivery with two native sessions; per-session resync and independence.
-- Exit: A21-A28, A49-A52 pass (hook-binary and multi-process); native rows remain for M8.
+- Paths: `packages/adapters/src/session-store.ts` (`node:sqlite` lease and state files per native session, output intent, recovery generation), hooks rewritten onto §7.4, `PreToolUse` hook (port `8be48cf`), bridge `context` with `sessionKey`, `apps/server` delivery read with the stable context separated from the event page (`afterSeq`/`nextCursor`/`headSequence`/`hasMore`/`resync`), session-output (with resets) and ack routes, Codex hook/MCP install output (project-scoped files, documented trust step; nothing global).
+- Tests (real processes via the M0 harness): older writer paused inside the lease before stdout, and after completion before its report; the prefetched-stale-reply crash schedule (with a mutation control that omits the output intent); concurrent hooks with the same vector; crash after output before completion; incomparable vector → refetch → labelled reset in a new generation, and a changed `afterSeq` alone never triggering a reset; live holder stopped past the wait bound; companion restart before delivery with two native sessions; session delivery pagination beyond one page; per-session resync and independence.
+- Exit: A21-A28, A49-A52, A58, A59, A62 pass (hook-binary and multi-process); native rows remain for M8.
 
 ### M6 — Messages, plan steps, acknowledgements, scope change
 - Paths: `apps/server/src/collab/{messages,plan}.ts`, new registry operations, bridge tools, rendering with the data-not-instructions label.
@@ -641,8 +708,8 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 ### M7 — Handoff and recovery
 - Paths: `apps/server/src/collab/handoff.ts`, `scopeDigest` use, checkpoint routes, `cocurrent-pilot checkpoint materialize`, pause/resume/leave paths, server and companion restart recovery.
 - Blocked: forced release/removal (HD-C).
-- Tests: ready handoff; two receivers race (6+ attempts, exactly one winner); stale-owner mutation; blobs missing; object present but wrong working tree; uncommitted checkpoint content via materialize into a new directory; offerer changed scope after offering; verification after transfer (offerer leaves, keeps identical copy, edits a transferred path); leave with untransferred work; server restart mid-candidate; companion offline and reconnect.
-- Exit: A33-A38, A53-A55 pass; A39 split: the `CLAIMS_HELD`/`UNTRANSFERRED_WORK` half passes, the forced-release half NOT_RUN until HD-C.
+- Tests: ready handoff; two receivers race (6+ attempts, exactly one winner); stale-owner mutation; blobs missing; object present but wrong working tree; uncommitted checkpoint content via materialize into a new directory; offerer changed scope after offering; verification after transfer through contribution views (offerer leaves, receiver edits after transfer, offerer edits a transferred path); leaving retains the contribution; contributor withdrawal; server restart mid-candidate; companion offline and reconnect.
+- Exit: A33-A38, A53-A55 pass; A39 split: the `CLAIMS_HELD` half passes, the forced-release half NOT_RUN until HD-C.
 
 ### M8 — Packaging, doctor, native acceptance, capacity
 - Paths: `packages/adapters` install/doctor output per client, `docs/mcp-collaboration/RUNBOOK.md`, onboarding updates (both copies), rehearsal scripts.
@@ -674,10 +741,10 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 4. Claims are compared within a room only. `// ponytail:` cross-room overlap detection when a project runs concurrent rooms on overlapping code.
 5. Exclusive path overlap blocks coordinated start (R10); rejected requests never change effective ownership (§7.3).
 6. Pause relinquishes exclusive claims (R16) and keeps the participant expected; stale leases keep blocking until released.
-7. Per-native-session output lease on a per-session `node:sqlite` file, holding the write lock across the stdout write; delivery is at-least-once and non-regressing, not exactly-once.
-8. Delivery selection uses per-session output cursors from the server; transport receipts never select content.
-9. Handoff readiness is decided by the server from admitted manifests and scope digests; the connector never writes into an existing worktree.
-10. Presence never shrinks the expected-participant set.
+7. Per-native-session output lease on a dedicated `node:sqlite` lease file held across intent, stdout and completion, with a durable output intent and an explicit recovery generation; at-least-once and non-regressing within a generation, never exactly-once; connector output is not client consumption.
+8. Delivery selection uses per-session output cursors from the server; an incremental page advances to its safely consumed `nextCursor`, never to the head; transport receipts never select content.
+9. Handoff readiness is decided by the server from admitted manifests and scope digests; assembly uses contribution views; the connector never writes into an existing worktree.
+10. Finishing, leaving and presence never remove a required contribution; only incorporation, transfer or the contributor's own withdrawal does.
 11. The companion is started explicitly by the participant, not by a hook and not as a login service.
 12. Direct messages are private to sender, addressee and the designated lead.
 13. Claude channels, Codex `queue` and MCP elicitation approval are not used.
@@ -690,7 +757,7 @@ The rule that only the one designated lead approves specification revisions (R04
 |---|---|---|---|
 | HD-A | Who appoints and replaces the designated lead for a pilot project? | The rules require one lead but the pilot model has only Product Admin and PM authority, and pilot projects are created by a Product Admin, not by the lead as in the PRD journey. | The appointment path; every real approval (A01, A32). Not M0-M1; not M2's domain logic. |
 | HD-B | Rooms: who creates and closes a room, who may join it, and who chooses which already-approved profile and baseline it pins? | Rooms are new. Existing rules assign project-level `configure` and epoch selection to the lead, but say nothing about work sessions. | Room creation/close/join-policy routes; real A01, A03, A04. Not M0-M1; M3-M7 logic proceeds with fixture rooms. |
-| HD-C | May anyone forcibly release an absent participant's claims or remove it from the expected set, and who? | The only documented mechanism is a lead-approved coordination **exception** with identity and expiry (INTENT-LIFECYCLE.md), not revocation. | The forced-release half of A39 and any removal path. Nothing else. |
+| HD-C | May anyone other than the contributor forcibly release an absent participant's claims, withdraw its required contribution, or end its participation, and who? | The only documented mechanism is a lead-approved coordination **exception** with identity and expiry (INTENT-LIFECYCLE.md), not revocation. | The forced-release half of A39 and any removal path. Nothing else. |
 | HD-D | On which surface does the designated lead approve: browser session (the pilot's existing review precedent) or native interactive confirmation (COMMANDS.md, NOT_TESTED)? | R04: "Native human confirmation must be proven"; DECISIONS.md: "Any unsupported native human-approval path requires a specific user scope decision; no silent model approval or web fallback." Native confirmation is NOT_TESTED on both clients. | The approval route and A01/A02 surface rows. Not the approval transaction logic. |
 
 Prerequisites (not product decisions): Docker Desktop running for M4+ gates; explicit authorization for billable native rehearsals (which accounts, which models) before M8; two distinct pilot member accounts for the two participants.
