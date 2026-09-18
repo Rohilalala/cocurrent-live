@@ -10,7 +10,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | Branch | `codex/mcp-collaboration` (no upstream configured) | `git rev-parse --abbrev-ref HEAD`; `git config --get-regexp '^branch\.codex/mcp-collaboration\.'` (empty) |
 | Base | `a31d8bbc865fdb57d34341c8b99eb11c62fa08b2` (= fetched `origin/main`, no fetch since) | `git rev-parse` |
 | Plan revisions | R0 `5cb4544`, R1 `fd68213`, R2 `dc0d4db` | `git log` |
-| M0-M1 code | `9457051`, `4f25243`, `38cd22d`; this commit records the evidence | `git log` (see "M0-M1 run" below) |
+| M0-M1 code | `9457051`, `4f25243`, `38cd22d`; ledger correction `13480d2` | `git log` (see "M0-M1 run" and "M1 ledger correction" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -165,13 +165,51 @@ The two new integration files passed 14 of 14 in three consecutive runs.
 - zsh expands `${…}` inside an unquoted heredoc; quote the delimiter when writing JavaScript.
 - `POST …/notes` answers 201, not 200.
 
+## M1 ledger correction (2026-09-18) — independent review finding, fixed with runtime evidence
+
+**Finding (independent review of `651fb58`).** The ledger key is `(actor device, operation, request id)`, but concurrent duplicates were serialized only by the room lock. The same key used from two rooms ran under two different room locks, both transactions passed the missing-key lookup, and the loser raised a raw PostgreSQL `23505` instead of `REQUEST_ID_REUSED`. The same race existed around an expired entry (the expired row's `FOR UPDATE` did not stop the second writer once the first had deleted and re-inserted it).
+
+**Reproduced on the baseline.**
+- Scratchpad script against the built `651fb58` ledger (disposable DB): `observed: B committed while A was still inside perform`; `A: rejected 23505 duplicate key value violates unique constraint "collab_request_ledger_pkey"`; `B: fulfilled`; `committed mutations: 1`.
+- The committed regression file run with `651fb58`'s `ledger.ts` put back temporarily: `Tests 4 failed | 13 passed (17)` — both cross-room cases (`expected false to be true`: the second transaction never waited), expiry across rooms and the backstop (raw `23505`).
+
+**Fix (`13480d2`).** `runLedgered` takes `pg_advisory_xact_lock(0x0c0d, hash(device, operation, request id))` right after the room lock (documented lock order: room row → ledger key → other rows; PLAN §7.1, §7.2). A second holder waits in the database, then sees the first's committed entry and is refused before `perform`. Key contract and primary key unchanged; `room_id` was **not** added to the key. A unique violation on insert, reachable only by a writer that bypasses the lock, is reported as `REQUEST_ID_REUSED` and the caller's transaction rolls back. The same script against the rebuilt server: `observed: B still waiting after 1s`; `A: fulfilled`; `B: rejected REQUEST_ID_REUSED`; `committed mutations: 1`.
+
+**Tests** (`apps/server/test/collab-primitives.integration.ts`, "request ledger"; A16 module half). The race tests hold only transaction A inside `perform` and observe B's lock wait in `pg_stat_activity`; there is no two-party callback barrier.
+
+| Test | On `651fb58` ledger | At `13480d2` | Mutation control |
+|---|---|---|---|
+| Cross-room reuse, same body: B waits in the database, is refused before perform, commits nothing | fails (B never waits; A leaks `23505`) | passes | key lock removed → fails |
+| Cross-room reuse, different body | fails (same) | passes | key lock removed → fails |
+| Reuse around expiry across rooms: one new mutation, the other refused before perform, no raw error | fails (raw `23505`) | passes | key lock removed (backstop kept) → fails: the loser entered perform |
+| Reuse around expiry in one room: six concurrent → one mutation, five replays | passes | passes | — (guard) |
+| Failed perform rolls back everything; key reusable | passes | passes | — (guard) |
+| Unique backstop: a key committed by a writer bypassing the ledger → `REQUEST_ID_REUSED`, mutation rolled back | fails (raw `23505`) | passes | backstop translation removed → fails |
+| Existing: exact retry after an intervening update; changed body refused; six concurrent same-room duplicates; expired entry performs again | pass | pass | — |
+
+Two harness mistakes were found and corrected before the red run was accepted: comparing replayed responses with `JSON.stringify` (JSONB normalizes key order; now deep equality), and a bypass insert referencing the room the held transaction had locked `FOR UPDATE` (its foreign-key check waited on that lock; now it references another fixture room).
+
+**Gates at `13480d2`.**
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | — |
+| contracts / server unit / adapters | 0 / 0 / 0 | 364 / 148 / 169 |
+| `test:integration` (disposable DB) | 0 | 177 in 9 files (171 + 6 new) |
+| `collab-primitives.integration.ts` three consecutive runs | 0 ×3 | 17 / 17 each |
+| `prettier --check` on the two touched TS files | 0 | clean |
+| `git diff --check` | 0 | clean |
+| `validate_pack.py` | 1 | pre-existing `website` guide only |
+
+Context, analysis, web, companion and runner were not re-run: no file they build or test changed in this correction.
+
 ## NOT_RUN and prerequisites
 
 | Gate | Reason |
 |---|---|
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
 | D3, D4, D5 fixes | Belong to M4, M5 and M3 respectively; reproduced only. |
-| A16, A20 at operation level | Need the M3 operations route and the M6 messages. |
+| A16, A20 at operation level | Need the M3 operations route and the M6 messages (A16's module half, including the cross-room correction, passes). |
 | Every scenario from A01-A15, A19, A21-A60, A62 | Their milestones (M2-M8) have not started. |
 | Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
@@ -195,7 +233,7 @@ The two new integration files passed 14 of 14 in three consecutive runs.
 
 ## Next step: M2 (approved spec and check profile store)
 
-M2 may proceed only for work that does not depend on HD-A, HD-B or HD-D.
+Stopped for independent review of the ledger correction (`13480d2`). After that review, M2 may proceed only for work that does not depend on HD-A, HD-B or HD-D.
 
 1. Write the failing integration test first: `apps/server/test/collab-approval.integration.ts`, seeding a **labelled fixture** row for the designated lead, and asserting that the approval transaction refuses a PM who is not the lead, a Product Admin who is not the lead, a device credential, a stale expected revision and a mismatched proposal digest; that approval is single-use; and that approving revision N+1 advances every open room of that project and appends `spec.approved` and `context.stale` events through `appendEvent`.
 2. Then add migration `0009` (`collab_project_leads` read path, `collab_spec_proposals`, `collab_spec_revisions`, `collab_check_profiles`, and the `collab_rooms` columns `epoch_id`, `base_commit`, `spec_revision`, `profile_id`), and `apps/server/src/collab/spec.ts` reusing `packages/context` `validateProposal` and `@cocurrent/contracts` `graphContentHash` / `checkProfileDigest`, with the approval run under `withRoomLock` for each affected room in ascending id.
