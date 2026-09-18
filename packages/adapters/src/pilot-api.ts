@@ -49,7 +49,7 @@ interface PilotEnvelopeError {
  * Streaming rather than `response.text()` so an oversized or endless body is refused after a
  * bounded number of bytes instead of being buffered in full.
  */
-async function readCapped(response: Response, maxBytes: number): Promise<string> {
+export async function readCapped(response: Response, maxBytes: number): Promise<string> {
   const body = response.body;
   if (body === null) return "";
   const reader = body.getReader();

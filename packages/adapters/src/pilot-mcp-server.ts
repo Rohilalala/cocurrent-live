@@ -11,7 +11,9 @@
  *    read or publish as somebody else;
  *  - no role granting and no token retrieval — the credential never leaves this process, and no
  *    tool returns it, echoes it or reports its value;
- *  - no transcript access of any kind.
+ *  - no transcript access of any kind;
+ *  - no approval of any kind — the collaboration tools below are the registry operations M3
+ *    implements (join, inspect, tasks, define/change, context, status); none approves a spec.
  *
  * Every tool result is bounded, and every refusal states the server's own authorization answer
  * rather than a guess.
@@ -19,6 +21,8 @@
 
 import process from "node:process";
 
+import { commandFor, protocolSchema } from "@cocurrent/contracts";
+import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
 import { PilotRefusal, bindingForWorkspace, readSecretFile } from "./pilot-client.js";
 import {
   fetchAuthorizedFileText,
@@ -34,6 +38,8 @@ const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
 const MAX_LINE_BYTES = 1_048_576;
 const MAX_REPLY_BYTES = 262_144;
 const MAX_TEXT_CHARS = 20_000;
+/** Registry answers are structured and are refused when too large, never cut. */
+const MAX_REGISTRY_TEXT_CHARS = 120_000;
 
 /** Diagnostics go to stderr only; stdout carries JSON-RPC frames and nothing else. */
 function log(message: string): void {
@@ -81,7 +87,7 @@ function bound(): { projectId: string; http: PilotHttpOptions; origin: string } 
   };
 }
 
-const TOOLS = [
+const TOOLS: { name: string; description: string; inputSchema: unknown }[] = [
   {
     name: "cocurrent_pilot_identity",
     description:
@@ -132,9 +138,66 @@ const TOOLS = [
   },
 ];
 
+/** Inline `#/$defs/...` references so a client sees one self-contained input schema. */
+function inlineRefs(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(inlineRefs);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const record = schema as Record<string, unknown>;
+  if (typeof record.$ref === "string" && record.$ref.startsWith("#/$defs/")) {
+    return inlineRefs(protocolSchema.$defs[record.$ref.slice("#/$defs/".length)]);
+  }
+  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, inlineRefs(value)]));
+}
+
+/** Registry collaboration tools, named and shaped by specs/commands.json. */
+const REGISTRY_TOOLS = COLLAB_OPERATIONS.map((operation) => {
+  const command = commandFor(operation);
+  if (command === undefined) throw new Error(`${operation} is not catalogued`);
+  return {
+    operation,
+    name: command.mcpTool,
+    description: `${command.description} Answered by the Cocurrent server from your device's own identity.`,
+    inputSchema: inlineRefs(command.argsSchema),
+  };
+});
+
+TOOLS.push(
+  ...REGISTRY_TOOLS.map(({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema,
+  })),
+);
+
+/** A server answer as tool text: a summary line, `---`, then the answer's data as JSON. */
+function registryResult(envelope: OperationEnvelope): unknown {
+  if (!envelope.ok || envelope.error !== null) {
+    const error = envelope.error;
+    return textResult(
+      [
+        `COCURRENT REFUSED (${error?.code ?? "INTERNAL"}): ${error?.message ?? "refused"}`,
+        ...(error?.details ?? []).map((detail) => `  - ${detail}`),
+      ].join("\n"),
+      true,
+    );
+  }
+  const text = `${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
+  if (text.length > MAX_REGISTRY_TEXT_CHARS) {
+    return textResult(
+      "COCURRENT REFUSED (OVERSIZED_REPLY): the answer is larger than this connector returns; it was not truncated.",
+      true,
+    );
+  }
+  return { content: [{ type: "text", text }], isError: false };
+}
+
 async function callTool(name: unknown, args: Record<string, unknown>): Promise<unknown> {
   try {
     const context = bound();
+    const registry = REGISTRY_TOOLS.find((tool) => tool.name === name);
+    if (registry !== undefined) {
+      return registryResult(await callOperation(context.http, registry.operation, args));
+    }
     switch (name) {
       case "cocurrent_pilot_identity": {
         const me = await deviceIdentity(context.http);
