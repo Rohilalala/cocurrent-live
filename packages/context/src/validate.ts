@@ -9,6 +9,7 @@
  * and anchors are checked against a caller-supplied manifest produced by the
  * local prepare step, never against a claim inside the proposal.
  */
+import { diffGraphs, ImpactInputError, type GraphDiff } from './impact.js';
 import { ACYCLIC_RELATIONS, RELATION_RULES } from './relations.js';
 import { parseProposal } from './shape.js';
 import type {
@@ -32,7 +33,15 @@ const DETAIL_REQUIREMENTS: { kind: GraphNode['kind']; field: keyof GraphNode['de
  * graph semantics hold. `approvable` is false whenever any diagnostic exists,
  * so a preview run can never be mistaken for approval readiness.
  */
-const APPROVAL_ONLY_CODES = new Set(['BLOCKING_QUESTION', 'EMPTY_GRAPH', 'SOURCE_MANIFEST_REQUIRED']);
+const APPROVAL_ONLY_CODES = new Set([
+  'BLOCKING_QUESTION',
+  'EMPTY_GRAPH',
+  'SOURCE_MANIFEST_REQUIRED',
+  'PREVIOUS_REVISION_REQUIRED',
+  'RETIREMENT_REVERSAL_UNDECIDED',
+  'ID_KIND_CHANGE_UNDECIDED',
+  'SOURCE_RETARGET_UNDECIDED',
+]);
 
 /** Repository-relative POSIX patterns only: no absolute, traversal or machine paths. */
 export function isSafePath(path: string): boolean {
@@ -63,20 +72,181 @@ function error(code: string, message: string, path: string, ids: string[] = []):
 }
 
 /**
+ * Update identity, retirement and provenance against the approved revision the
+ * proposal names (docs/GRAPH-IMPORT.md steps 5-6; prompts/PM-CONVERT.md "Stable
+ * identity and updates"). The proposal itself still runs every other check in
+ * `validateProposal`; hashes and anchors of carried records are re-verified
+ * against the new prepared manifest there.
+ *
+ * Deterministic checks cannot show that a kept ID still means the same thing,
+ * nor that new IDs are not a wholesale re-ID: the diff makes both visible and
+ * the lead decides. Changes the documents do not settle are refused with an
+ * `*_UNDECIDED` code naming the options, so only the proposals that depend on
+ * them stop.
+ */
+function updateDiagnostics(
+  graph: RequirementsGraph,
+  previous: RequirementsGraph | null,
+  previousRevision: number | null,
+): Diagnostic[] {
+  if (previous === null) {
+    return graph.baseRevision === 0
+      ? []
+      : [
+          error(
+            'PREVIOUS_REVISION_REQUIRED',
+            `This proposal was authored against revision ${graph.baseRevision}; validate it against that approved graph and revision number, never as an initial proposal.`,
+            '/baseRevision',
+          ),
+        ];
+  }
+  if (!parseProposal(previous).graph) {
+    return [
+      error(
+        'INVALID_PREVIOUS',
+        'The previous approved graph does not satisfy the v0.2.0 document shape, so no update can be validated against it.',
+        '',
+      ),
+    ];
+  }
+  const out: Diagnostic[] = [];
+  if (previousRevision === null || !Number.isSafeInteger(previousRevision) || previousRevision < 1) {
+    out.push(
+      error(
+        'PREVIOUS_REVISION_REQUIRED',
+        'An update is validated against a named approved revision: a whole number of at least 1.',
+        '/baseRevision',
+      ),
+    );
+  } else if (graph.baseRevision !== previousRevision) {
+    out.push(
+      error(
+        'BASE_REVISION_MISMATCH',
+        `The proposal was authored against revision ${graph.baseRevision}, not approved revision ${previousRevision}; rebase it through a new proposal.`,
+        '/baseRevision',
+      ),
+    );
+  }
+  if (graph.projectId !== previous.projectId) {
+    out.push(
+      error(
+        'PROJECT_MISMATCH',
+        `The proposal addresses ${graph.projectId}; the approved revision belongs to ${previous.projectId}.`,
+        '/projectId',
+      ),
+    );
+    return out;
+  }
+  let diff: GraphDiff;
+  try {
+    diff = diffGraphs(previous, graph);
+  } catch (cause) {
+    if (!(cause instanceof ImpactInputError)) throw cause;
+    out.push(error('UPDATE_NOT_COMPARABLE', cause.message, ''));
+    return out;
+  }
+  const previousNodes = new Map(previous.nodes.map((node) => [node.id, node] as const));
+  const nextNodes = new Map(graph.nodes.map((node) => [node.id, node] as const));
+  const retired = new Set(graph.retiredIds);
+  const previouslyRetired = new Set(previous.retiredIds);
+
+  const unretired = diff.removedNodeIds.filter((id) => !retired.has(id));
+  if (unretired.length > 0) {
+    out.push(
+      error(
+        'UNRETIRED_REMOVAL',
+        `Records removed from the approved revision must be listed in retiredIds: ${unretired.join(', ')}.`,
+        '/retiredIds',
+        unretired,
+      ),
+    );
+  }
+  const unknown = graph.retiredIds.filter((id) => !previouslyRetired.has(id) && !previousNodes.has(id)).toSorted();
+  if (unknown.length > 0) {
+    out.push(
+      error(
+        'UNKNOWN_RETIREMENT',
+        `A retirement must name a record of the approved revision; these were never declared there: ${unknown.join(', ')}.`,
+        '/retiredIds',
+        unknown,
+      ),
+    );
+  }
+  graph.edges.forEach((edge, index) => {
+    if (retired.has(edge.from) || retired.has(edge.to)) {
+      out.push(
+        error(
+          'RETIRED_ID_REFERENCED',
+          `Edge ${edge.from} ${edge.type} ${edge.to} still references a retired ID; a retirement leaves no live reference.`,
+          `/edges/${index}`,
+          [edge.from, edge.to],
+        ),
+      );
+    }
+  });
+
+  const reversed = previous.retiredIds.filter((id) => !retired.has(id)).toSorted();
+  if (reversed.length > 0) {
+    out.push(
+      error(
+        'RETIREMENT_REVERSAL_UNDECIDED',
+        `Undecided policy: ${reversed.join(', ')} ${reversed.length === 1 ? 'was' : 'were'} retired and ${reversed.length === 1 ? 'is' : 'are'} no longer listed in retiredIds. The documents do not say whether retirement is permanent. Options: (a) retirement is permanent and a retired ID is never reused; (b) a retired ID may be reinstated with its original meaning after lead review; (c) reinstated meaning must use a new ID.`,
+        '/retiredIds',
+        reversed,
+      ),
+    );
+  }
+  const kindChanged = [...previousNodes.values()]
+    .filter((node) => nextNodes.has(node.id) && nextNodes.get(node.id)?.kind !== node.kind)
+    .map((node) => node.id)
+    .toSorted();
+  if (kindChanged.length > 0) {
+    out.push(
+      error(
+        'ID_KIND_CHANGE_UNDECIDED',
+        `Undecided policy: ${kindChanged.join(', ')} now ${kindChanged.length === 1 ? 'denotes' : 'denote'} a different kind of record. The documents require stable IDs but do not say whether a kind may change under one. Options: (a) forbidden: retire the ID and declare the new record under a new ID; (b) allowed after lead review, with impact keeping both kinds.`,
+        '/nodes',
+        kindChanged,
+      ),
+    );
+  }
+  const previousSources = new Map(previous.sources.map((source) => [source.id, source.path] as const));
+  const retargeted = graph.sources
+    .filter((source) => previousSources.has(source.id) && previousSources.get(source.id) !== source.path)
+    .map((source) => source.id)
+    .toSorted();
+  if (retargeted.length > 0) {
+    out.push(
+      error(
+        'SOURCE_RETARGET_UNDECIDED',
+        `Undecided policy: source ${retargeted.join(', ')} now ${retargeted.length === 1 ? 'names' : 'name'} a different path, so kept citations would point at another document without any record changing. Stable source IDs are required, but a moved document is not addressed. Options: (a) a source ID is bound to its path; a moved document gets a new ID and its citations change visibly; (b) a path change is accepted as a move after lead review.`,
+        '/sources',
+        retargeted,
+      ),
+    );
+  }
+  return out;
+}
+
+/**
  * Validate an approved-candidate graph document.
  *
- * @param previous The currently approved graph. Update-identity, retirement
- *   and revision-diff validation is CTX-02 work, so a non-null value is
- *   reported as unimplemented rather than silently ignored.
+ * @param previous The approved graph the proposal was authored against, or null
+ *   for an initial proposal (baseRevision 0). A non-null value runs update
+ *   identity, retirement and provenance checks on top of every other check.
  * @param sourceManifest Prepared source facts. Without it the run is a preview:
  *   `valid` can still be true (structure and graph semantics hold) but
  *   `approvable` is false, because provenance was never checked. The proposal's
  *   own `sources` array is a claim, never a substitute for prepared facts.
+ * @param previousRevision The server's revision number of `previous`. Graphs do
+ *   not carry their own approved revision, so an update without it is never
+ *   approvable.
  */
 export function validateProposal(
   proposal: unknown,
   previous: RequirementsGraph | null = null,
   sourceManifest: SourceManifest | null = null,
+  previousRevision: number | null = null,
 ): ValidationResult {
   const shape = parseProposal(proposal);
   if (!shape.graph) {
@@ -90,15 +260,7 @@ export function validateProposal(
   const graph = shape.graph;
   const diagnostics: Diagnostic[] = [];
 
-  if (previous !== null) {
-    diagnostics.push(
-      error(
-        'UNIMPLEMENTED_UPDATE_VALIDATION',
-        'Validation against a previous approved revision is not implemented in this revision (CTX-02 scope). Do not treat this proposal as a reviewed update.',
-        '',
-      ),
-    );
-  }
+  diagnostics.push(...updateDiagnostics(graph, previous, previousRevision));
 
   const nodes = new Map<string, GraphNode>();
   graph.nodes.forEach((node, index) => {

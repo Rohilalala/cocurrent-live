@@ -10,10 +10,9 @@
  * freeze" and the contract request in coordination/reports/aayush/.
  *
  * computeImpact is implemented here as an isolated revision-impact checkpoint
- * (README, "Revision impact"). It reports potential impact for review; it does
- * not approve a proposal, and validateProposal still refuses to validate an
- * update against a previous revision until the remaining retirement and
- * provenance checks land.
+ * (README, "Revision impact"). It reports potential impact for review and
+ * approves nothing. validateProposal checks an update against its previous
+ * revision (README, "Update validation").
  */
 export { canonicalJson } from './canonical.js';
 export { ACYCLIC_RELATIONS, NODE_KINDS, RELATION_RULES, RELATION_TYPES, SCHEMA_VERSION } from './relations.js';
