@@ -44,6 +44,7 @@ export type CheckpointName =
   | "intent-committed"
   | "stdout-written"
   | "completion-committed"
+  | "lease-released"
   | "after-report";
 
 export type Checkpoint = (name: CheckpointName) => Promise<void> | void;
@@ -81,12 +82,12 @@ function compare(
 
 /**
  * Every output advances ONLY to its page's nextCursor: never past an event it did not render or
- * that its stable state does not subsume. A full-state page holds only unsubsumed events, so its
- * nextCursor is the head when there are none. A resync (events below the retained floor, or a log
- * behind the cursor) has no page: the stable state is all there is.
+ * that its stable state does not subsume. A full-state page (and a resync, which the server answers
+ * with one from the retained floor) holds only unsubsumed events, so its nextCursor is the head
+ * when there are none. `headSequence` is display only, never a cursor.
  */
 function cursorOf(delivery: SessionDelivery): number {
-  return delivery.page.resync ? delivery.page.headSequence : delivery.page.nextCursor;
+  return delivery.page.nextCursor;
 }
 
 /** The binding identity a session's state belongs to; any difference discards that state. */
@@ -376,12 +377,13 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
     let text = renderNow();
     while (text.length > options.budget && delivery.page.items.length > 1) {
       const before = delivery.bundleHash;
+      const wasResync = delivery.page.resync;
       delivery = await options.fetch(delivery.page.afterSeq, {
         limit: Math.floor(delivery.page.items.length / 2),
         fullState: fullRead,
       });
       refetched += 1;
-      if (identityOf(origin, delivery) !== identity || delivery.page.resync) {
+      if (identityOf(origin, delivery) !== identity || delivery.page.resync !== wasResync) {
         throw new Error("the binding or event log changed while the output was bounded; retry");
       }
       if (delivery.bundleHash !== before && high !== null) {
@@ -452,6 +454,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
   const done = written as OutputRecord | null;
   if (done === null) return { status: "nothing-new" };
+  await at("lease-released");
   if (options.report !== undefined) {
     await options
       .report({

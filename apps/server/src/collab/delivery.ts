@@ -35,7 +35,10 @@ import { toSeq } from "./rooms.js";
  * state was discarded) pages only the events whose obligation the stable state does not show:
  * events addressed to the reader and the `all`-audience types in `FULL_STATE_ALL_TYPES`. Every
  * other relevant event is subsumed by the room state, so a full-state output reaches the head
- * only when nothing unsubsumed lies before it (PLAN §7.5; ACCEPTANCE A52).
+ * only when nothing unsubsumed lies before it (PLAN §7.5; ACCEPTANCE A52). A RESYNC (a cursor
+ * below the retained floor or ahead of the log) is answered in the same snapshot with that
+ * full-state page from the retained floor: pruned history is gone, but a retained notice the state
+ * does not show is never skipped.
  *
  * The server never decides what a session was shown: the connector serializes its own output and
  * reports it afterwards (`POST /collab/session-outputs`), fenced by (gen, V, fence).
@@ -186,19 +189,34 @@ export async function readDelivery(
                        WHERE pilot_project_id = $1 AND lead_user_id = $2) AS lead`,
       [room.pilot_project_id, actor.userId],
     );
-    const read = await readEventPage(db, {
+    const reader = { participantId: participant.id, isLead: lead.rows[0]?.lead === true };
+    let read = await readEventPage(db, {
       roomId: room.id,
-      reader: { participantId: participant.id, isLead: lead.rows[0]?.lead === true },
+      reader,
       after,
       limit,
       allTypes: fullState ? FULL_STATE_ALL_TYPES : RELEVANT_ALL_TYPES,
     });
+    const resync = read.resetRequired;
+    if (resync) {
+      const floor = await db.query<{ floor: string }>(
+        "SELECT retained_from_seq::text AS floor FROM collab_rooms WHERE id = $1",
+        [room.id],
+      );
+      read = await readEventPage(db, {
+        roomId: room.id,
+        reader,
+        after: toSeq(floor.rows[0]?.floor) - 1,
+        limit,
+        allTypes: FULL_STATE_ALL_TYPES,
+      });
+    }
     page = {
-      afterSeq: read.afterSeq,
+      afterSeq: after,
       nextCursor: read.nextCursor,
       headSequence: read.headSequence,
       hasMore: read.hasMore,
-      resync: read.resetRequired,
+      resync,
       pageDigest: "",
       items: read.items.map((e) => ({
         sequence: e.seq,
