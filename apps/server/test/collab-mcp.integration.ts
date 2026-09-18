@@ -449,6 +449,7 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
       "cocurrent_change",
       "cocurrent_context",
       "cocurrent_status",
+      "cocurrent_finish",
       "cocurrent_pilot_identity",
       "cocurrent_pilot_context",
       "cocurrent_pilot_files",
@@ -457,7 +458,8 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
     ]) {
       expect(names).toContain(name);
     }
-    expect(names.filter((n) => /approve|spec_|leave|pause|handoff|finish/.test(n))).toEqual([]);
+    // finish is served since M4; pause, leave and handoff are later scope.
+    expect(names.filter((n) => /approve|spec_|leave|pause|handoff/.test(n))).toEqual([]);
     await b.stop();
   });
 

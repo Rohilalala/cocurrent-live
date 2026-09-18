@@ -37,6 +37,7 @@ export const COLLAB_OPERATIONS: readonly string[] = Object.freeze([
   "change",
   "context",
   "status",
+  "finish",
 ]);
 
 /** One more attempt after the first, at most two, for a request that got no answer. */

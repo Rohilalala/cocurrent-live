@@ -10,6 +10,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -65,6 +66,7 @@ import {
   renderReceiptInjection,
   type PilotHookInput,
 } from "./pilot-hooks.js";
+import { callOperation } from "./collab-client.js";
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
@@ -909,6 +911,66 @@ async function commandSmoke(argv: readonly string[]): Promise<number> {
   return EXIT_OK;
 }
 
+/* ---------------------------------------------------------------- companion */
+
+/**
+ * `cocurrent-pilot companion [--room <ws.id>]`: the M4 companion for THIS bound workspace
+ * (apps/companion/src/companion.mjs). It watches only the bound worktree, keeps its private
+ * state under `<pilot home>/state/<binding digest>/`, and runs until SIGTERM/SIGINT or until the
+ * server says the participant finished. One JSON line per event on stderr; nothing on stdout.
+ */
+async function commandCompanion(argv: readonly string[]): Promise<number> {
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) {
+    err("this workspace is not bound; run `cocurrent-pilot pair` first");
+    return EXIT_ERROR;
+  }
+  const credential = readSecretFile(binding.credentialFile).value;
+  let room = flag(argv, "room");
+  if (room === undefined) {
+    const inspected = await callOperation(
+      { origin: binding.origin, credential },
+      "project.inspect",
+      {},
+    );
+    const bound = inspected.ok
+      ? (inspected.data as { binding: { projectId: string } | null }).binding
+      : null;
+    if (bound === null) {
+      err("this device has no room binding; join a room first");
+      return EXIT_ERROR;
+    }
+    room = bound.projectId;
+  }
+  const digest = createHash("sha256")
+    .update([binding.origin, binding.deviceId, room, binding.workspaceRoot].join("\0"))
+    .digest("hex")
+    .slice(0, 32);
+  const stateDir = path.join(pilotHome(), "state", digest);
+  const companion = (await import(
+    new URL("../../../apps/companion/src/companion.mjs", import.meta.url).href
+  )) as {
+    runCompanion: (options: Record<string, unknown>) => Promise<{
+      stop: (why?: string) => Promise<string>;
+      done: Promise<string>;
+    }>;
+  };
+  const handle = await companion.runCompanion({
+    origin: binding.origin,
+    credential,
+    roomId: room,
+    worktree: binding.workspaceRoot,
+    stateDir,
+    log: (event: string, fields: Record<string, unknown>) =>
+      void process.stderr.write(`${JSON.stringify({ companion: event, ...fields })}\n`),
+  });
+  process.on("SIGTERM", () => void handle.stop("sigterm"));
+  process.on("SIGINT", () => void handle.stop("sigint"));
+  await handle.done;
+  return EXIT_OK;
+}
+
 /* ----------------------------------------------------------------- dispatch */
 
 async function main(): Promise<number> {
@@ -951,6 +1013,8 @@ async function main(): Promise<number> {
       return commandStatus(argv);
     case "smoke":
       return commandSmoke(argv);
+    case "companion":
+      return commandCompanion(argv);
     case "logout":
     case "disconnect":
       return commandLogout(argv);
@@ -1556,6 +1620,7 @@ Write  (the server enforces authority; PM/Admin where required)
 
 Local
   draft <path> [--validate knowledge]    Write a draft from stdin; never overwrites
+  companion [--room <ws.id>]             Capture and upload this worktree's saved source (runs until stopped)
   smoke                                  End-to-end client check; invokes no model
 
 Not available from a device credential (browser only, by contract):
