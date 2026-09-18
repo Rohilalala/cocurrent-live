@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62; M1 implements the module-level tests behind A17, A18 and A61.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing at `38cd22d`: A17, A18, A61, and the module-level halves of A16 and A20** (see STATE.md). R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
 
 ## Shared setup
 
@@ -123,15 +123,15 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A17 — Context read is one consistency point
-- **Inputs:** publish a note concurrently with repeated context reads.
-- **Expected:** every response's receipt revision matches its content; no response mixes revisions.
-- **Evidence:** ≥ 200 interleaved reads with the mixed-case count asserted zero and the publish count asserted nonzero.
+- **Inputs:** a context read during which a note is published between two of its statements (forced deterministically: the pool is wrapped so the first `SELECT context_revision` of the read runs the publish to completion before the read continues).
+- **Expected:** the receipt's revision covers the late note exactly when the note is in the content; no response mixes revisions. Mutation control: the same read at `READ COMMITTED` fails.
+- **Evidence:** `apps/server/test/pilot-context-order.integration.ts` ("D1: …") against the disposable database; the recorded mutation run.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A18 — Late `context.prepared` cannot regress prepared state
-- **Inputs:** two deliveries H1 (older vector, fence 1) then H2 (fence 2); report H2, then H1; also report H2 again with fence 1.
-- **Expected:** stored prepared hash stays H2 with fence 2 in every case; `contextStale` computed from H2.
-- **Evidence:** session activity and session output rows after each call.
+- **Inputs:** (a) deliveries H1 then, after a publish, H2; report H2, then H1 late. (b) a role change at an unchanged `contextRevision` (H_backend then H_frontend); report H_frontend, then H_backend late. (c) the role flips back, re-issuing the identical H_backend as the newest delivery; report it, then H_frontend late.
+- **Expected:** the stored prepared hash is H2 in (a), H_frontend in (b), and the re-issued H_backend in (c) — ordered by the issued delivery's `(member_generation, context_revision)`, never by arrival; a re-issue raises the stored generation of the existing delivery row. Mutation control: an always-apply predicate fails (a) and (b)/(c). The `(gen, V, fence)` extension is proven later by A21/A58 (M5).
+- **Evidence:** `apps/server/test/pilot-context-order.integration.ts` ("D2: …") against the disposable database; the recorded mutation run.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A19 — Snapshot admission sequencing

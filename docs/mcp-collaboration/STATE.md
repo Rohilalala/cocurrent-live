@@ -8,14 +8,10 @@ Updated at the end of every milestone and before any interruption. When this fil
 |---|---|---|
 | Worktree | `.cocurrent-local/mcp-collaboration` under the primary checkout | `git worktree list` |
 | Branch | `codex/mcp-collaboration` (no upstream configured) | `git rev-parse --abbrev-ref HEAD`; `git config --get-regexp '^branch\.codex/mcp-collaboration\.'` (empty) |
-| Base | `a31d8bbc865fdb57d34341c8b99eb11c62fa08b2` ("Swap in the new landing hero image") | `git rev-parse HEAD` before any change |
-| `origin/main` (local ref) | `a31d8bbc865fdb57d34341c8b99eb11c62fa08b2` — equal to base | `git rev-parse origin/main` (no fetch performed) |
-| Remotes | `origin` = `https://github.com/Rohilalala/cocurrent-live.git`; a second local-path remote `live-agents` also exists | `git remote -v` (whole output) |
-| Stage 1 (R0) commit | `5cb45445e307b3cec39e8a48f227cbcac23b4177` | `git log` |
-| Architecture review (R1) commit | the commit that adds this revision; read it with `git log -2 -- docs/mcp-collaboration` | — |
-| Files changed by this workstream so far | `docs/mcp-collaboration/{AGENTS,PLAN,ACCEPTANCE,STATE}.md` only; **no application source** | `git diff --stat a31d8bb HEAD` |
-| Git binary | Apple `/usr/bin/git` refuses (Xcode licence not accepted); all Git commands used `~/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback/git` (git 2.53.0) | direct run |
-| Local `main` of the primary checkout | `cfac043`, diverged from `origin/main`; not the product line | `git worktree list`; project memory |
+| Base | `a31d8bbc865fdb57d34341c8b99eb11c62fa08b2` (= fetched `origin/main`, no fetch since) | `git rev-parse` |
+| Plan revisions | R0 `5cb4544`, R1 `fd68213`, R2 `dc0d4db` | `git log` |
+| M0-M1 code | `9457051`, `4f25243`, `38cd22d`; this commit records the evidence | `git log` (see "M0-M1 run" below) |
+| Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
 
@@ -50,7 +46,7 @@ R1 re-read: `docs/mcp-collaboration/AGENTS.md`; the authority passages were re-c
 
 Official documentation fetched in R0: Claude Code hooks and channels references (code.claude.com); Codex hooks (learn.chatgpt.com, redirected from developers.openai.com/codex/hooks).
 
-## Diagnostic commands and exits
+## Diagnostic commands and exits (planning revisions R0-R2)
 
 | When | Command (from the worktree root) | Exit | Result |
 |---|---|---|---|
@@ -70,28 +66,116 @@ Official documentation fetched in R0: Claude Code hooks and channels references 
 | R0 | `git diff --cached --check` | 0 | clean |
 | R1 | `git status --short` at start; `git rev-parse HEAD` | 0 | clean; `5cb4544` |
 | R1 | `node -e` in the scratchpad: `new DatabaseSync(":memory:", {timeout: 1000})`, `BEGIN IMMEDIATE` … `COMMIT` | 0 | `node:sqlite` available in v24.20.0 without a flag; SQLite 3.53.4. Availability only — no locking, crash or ordering behaviour was tested |
-| R1 | `python3 scripts/validate_pack.py`, `git diff --cached --check`, scenario-id and link checks after writing | see below | — |
+| R1 | `python3 scripts/validate_pack.py`; `git diff --cached --check`; scenario-id and home-path checks after writing | 1 / 0 / — | pre-existing `website` error only; clean; A01-A57 present; no home paths |
+| R2 | the same checks after writing | 1 / 0 / — | pre-existing `website` error only; clean; A01-A62 present; no home paths |
 
-## Post-write checks (R1)
+## M0-M1 run (2026-09-18) — implementation, with runtime evidence
 
-| Command | Exit | Result |
+Authorized by the user as sole implementer for M0-M1 on this branch. Engineering authorization only: no product specification approved and none of HD-A through HD-D resolved.
+
+### Commits
+
+| Commit | What | Paths |
 |---|---|---|
-| `python3 scripts/validate_pack.py` | 1 | only the pre-existing `Missing top-level guide website` |
-| `git add -- docs/mcp-collaboration && git diff --cached --check` | 0 | clean |
-| scenario ids `^### A\d\d` in ACCEPTANCE.md | — | A01-A57 all present, none duplicated |
-| `grep -rnE "/Users/[A-Za-z]" docs/mcp-collaboration/` | 1 | no absolute home paths (pattern avoids matching this row's own text) |
+| `dc0d4db` | R2 plan amendment (design) | `docs/mcp-collaboration/{PLAN,ACCEPTANCE,STATE}.md` |
+| `9457051` | D1 one-snapshot context reads; D2 ordered `context.prepared`; migration 0007 | `apps/server/migrations/0007_pilot_delivery_order.sql`, `apps/server/src/pilot/project-routes.ts`, `apps/server/src/pilot/routes.ts`, `apps/server/test/pilot-context-order.integration.ts`, `apps/server/AGENTS.md` |
+| `4f25243` | Real-process gate harness (test-only) | `packages/adapters/test/process-gates.test.ts`, `packages/adapters/test/support/{AGENTS.md,gate.mjs,gate-child.mjs,process-gates.ts}` |
+| `38cd22d` | Room lock, ordered event log with page algorithm, request ledger; migration 0008 | `apps/server/migrations/0008_collab_rooms_events.sql`, `apps/server/src/collab/{AGENTS.md,rooms.ts,events.ts,ledger.ts}`, `apps/server/test/collab-primitives.integration.ts` |
+| this commit | M1 as built, evidence, next step | `docs/mcp-collaboration/{PLAN,ACCEPTANCE,STATE}.md` |
 
-## NOT_RUN, with reason
+### Environment
+
+- Node 24.20.0 (nvm) first on `PATH`; `corepack pnpm` 10.11.0; dependencies installed **offline** from the existing pnpm store into this worktree only (`pnpm install --frozen-lockfile --offline`, exit 0, 119 packages reused, none downloaded).
+- Git: a two-line wrapper script in the session scratchpad that `exec`s the bundled Git, placed first on `PATH`. **Not** the bundled directory itself: it also contains a `pnpm` 11 shim that brings Node 24.19, which shadowed the pinned toolchain, ran `pnpm install` implicitly and aborted with `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` (nothing was removed; `node_modules` verified intact). `DEVELOPER_DIR` does not help the companion/runner suites because their Git helpers pass a sanitized environment that keeps only `PATH`/`HOME`.
+- Docker Desktop was not running and was started with `open -a Docker` (no configuration changed). Three other agents' containers then restarted under their own restart policies (`cc-context-sync-postgres-1`, `cc-c1-legion-smoke-*`, `cc-aditya-postgres-1`); they were not touched.
+- Disposable database: `docker compose -p cc-mcp-collab -f infra/compose.yaml up -d` with `POSTGRES_PORT=55443` and a generated password supplied through the environment (kept in the session scratchpad, 0600; nothing written to `infra/.env` or the repository). PostgreSQL 17.6 on `127.0.0.1:55443`; still running. Teardown: `docker compose -p cc-mcp-collab -f infra/compose.yaml down -v`.
+
+### Baseline (M0), before any code change (HEAD `dc0d4db`, code identical to `a31d8bb`)
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` | 0 | — |
+| `corepack pnpm typecheck` | 0 | — |
+| `corepack pnpm lint` | 0 | silent on success; proven live by a planted unused variable (exit 1) |
+| `@cocurrent/contracts` test | 0 | 364 passed (10 files) |
+| `@cocurrent/server` test (unit) | 0 | 148 passed (10 files) |
+| `@cocurrent/adapters` test | 0 | 165 passed (8 files) |
+| `@cocurrent/context` test | 0 | 106 passed |
+| `@cocurrent/analysis` test | 0 | 167 passed (17 files) |
+| `vitest run --root apps/web` | 0 | 96 passed |
+| `@cocurrent/companion` test (bundled Git on PATH) | 0 | 41 passed; with Apple Git: 40 of 41 fail on the Xcode licence (environment, not code) |
+| `@cocurrent/runner` test (bundled Git on PATH) | 0 | 266 passed on this machine; still non-portable (reads untracked absolute paths) |
+| `corepack pnpm test:integration` (disposable DB) | 0 | 157 passed (7 files) |
+| `corepack pnpm format:check` | 1 | **pre-existing**: 108 files, same as recorded at `4458182` |
+| `python3 scripts/validate_pack.py` | 1 | **pre-existing**: `Missing top-level guide website` only |
+
+### Defect reproductions (M0)
+
+| ID | How | Observed on unfixed code |
+|---|---|---|
+| D1 | Committed regression, deterministic publish between two statements of one read | `expected true to be false`: the late note was in the content while the receipt named the older revision |
+| D2 | Committed regressions (late older report; role change at one revision; re-issued hash) | the late, older bundle hash replaced the newer prepared hash in all three schedules |
+| D3 | Scratchpad script on built `DemoRuntime`, disposable DB | exact retry of sequence 1 → `SEQUENCE_NOT_MONOTONIC "sequence 1 is not ahead of the admitted 1"` (fix is M4) |
+| D4 | Two real processes on the built `writeSessionState`/`readSessionState` | state `bundle-4` written by the newer process, then `bundle-3` by the older one (lost update); `pilot-cli.ts:500` writes stdout before persisting at `:509` (fix is M5) |
+| D5 | Scratchpad script: subscribe to `DemoRuntime.events` after an admission | `0` events replayed to the late subscriber (in-memory emitter; durable log now exists in `collab_events`, route in M3) |
+
+### Harness and probes (M0)
+
+- Gate harness self-test `packages/adapters/test/process-gates.test.ts`: 4 passed (hold at every gate; `SIGSTOP` holds a released gate until `SIGCONT`; `SIGKILL` at `stdout-written` never reaches `completion-committed`; an unreleased gate exits 3 loudly). Mutation control (`gate()` made a no-op): 4 of 4 fail.
+- Claude Code 2.1.274 binary contains the hook output schema `hookEventName:"PreToolUse", permissionDecision?, permissionDecisionReason?, updatedInput?, additionalContext?` (byte search; `grep` here is ugrep and refuses the pattern, Python used). Schema acceptance only; in-session delivery on 2.1.274 remains NOT_RUN.
+- Codex skills (official docs, 308-redirected to learn.chatgpt.com/docs/build-skills): repository skills are discovered in `.agents/skills` from the working directory up to the repository root, user skills in `$HOME/.agents/skills`; `SKILL.md` with `name` and `description`; invoked with `$<name>` or `/skills`. Whether repository skills need project trust is not documented; NOT_RUN.
+
+### M1 regressions: failing before the fix, passing after
+
+| Test (file) | Before | After | Mutation control |
+|---|---|---|---|
+| D1 one consistency point (`pilot-context-order.integration.ts`, A17) | failed on `a31d8bb` code | passes at `9457051` | `READ COMMITTED` instead of `REPEATABLE READ` → fails |
+| D2 late older report (same file, A18a) | failed | passes | always-apply prepared predicate → fails |
+| D2 role change and re-issued hash (same file, A18b/c) | failed | passes | same mutation → fails |
+| Gap-free, commit-ordered sequences under 6 concurrent writers with a polling reader (`collab-primitives.integration.ts`) | module absent (fails to import) | passes at `38cd22d` | — |
+| A61(a) > 2 pages across three audiences | module absent | passes | full page advancing to the head → fails |
+| A61(b) full page followed by invisible events | module absent | passes | same → fails |
+| A61(c) six writers appending while two readers page | module absent | passes | head read in a separate statement → fails 3 of 3 runs |
+| A61(d) independent consumers | module absent | passes | full page advancing to the head → fails |
+| A61(e) cursor below the retained floor | module absent | passes | — |
+| Rolled-back append leaves no gap | module absent | passes | — |
+| Ledger: exact retry after an intervening update (A16 module half) | module absent | passes | ledger that never replays → fails |
+| Ledger: changed-body reuse refused, nothing written | module absent | passes | same → fails |
+| Ledger: six concurrent duplicates perform once | module absent | passes | same → fails |
+| Ledger: expired entry no longer replays | module absent | passes | — |
+
+The two new integration files passed 14 of 14 in three consecutive runs.
+
+### Gates at `38cd22d`
+
+| Gate | Exit | Result |
+|---|---|---|
+| build / typecheck / lint | 0 / 0 / 0 | — |
+| contracts / server unit / adapters / context / analysis | 0 each | 364 / 148 / 169 (165 + 4 harness) / 106 / 167 |
+| `vitest run --root apps/web` | 0 | 96 |
+| companion / runner (`node --test`) | 0 / 0 | 41 / 266 |
+| `test:integration` (disposable DB) | 0 | 171 in 9 files (157 + 3 D1/D2 + 11 primitives) |
+| `format:check` | 1 | the same 108 pre-existing files; every file this run created or edited is prettier-clean |
+| `validate_pack.py` | 1 | pre-existing `website` guide only |
+
+### Hazards met this run (recorded so they are not rediscovered)
+
+- The bundled Git directory also ships `pnpm`/Node shims; never prepend it to `PATH` — use an exec wrapper for `git` alone.
+- `grep` in this shell is ugrep; long `-o` context patterns hit its complexity limit and print nothing useful. Use Python for binary searches.
+- zsh expands `${…}` inside an unquoted heredoc; quote the delimiter when writing JavaScript.
+- `POST …/notes` answers 201, not 200.
+
+## NOT_RUN and prerequisites
 
 | Gate | Reason |
 |---|---|
-| `pnpm install`, `build`, `typecheck`, `lint`, package tests, `test:contracts`, `test:integration`, `vitest --root apps/web`, `format:check` | No `node_modules` in this worktree; installing is the first M0 action. `format:check` known to fail on 108 files at `4458182`; re-measure, never fix as a side effect. |
-| Runner suite portability | `apps/runner/src/demo-runner.test.mjs` reads untracked absolute paths (known). |
 | `scripts/validate_schemas.py` | Needs a worktree-local venv and a network install of `requirements-planning.txt`. |
-| Defect reproductions D1-D5 | Need built packages and a database; M0. |
-| Every R1 correction (output lease, cursors, readiness, expected set, atomic rejection, authority) | Design only; the scenarios that prove them are listed in the R1 table and are NOT_RUN. |
-| Any Docker, runner or integration check | Docker daemon not running. |
+| D3, D4, D5 fixes | Belong to M4, M5 and M3 respectively; reproduced only. |
+| A16, A20 at operation level | Need the M3 operations route and the M6 messages. |
+| Every scenario from A01-A15, A19, A21-A60, A62 | Their milestones (M2-M8) have not started. |
+| Codex skill/hook trust behaviour; `PreToolUse` delivery on Claude Code 2.1.274 | Need a native client run or an isolated `CODEX_HOME` experiment (M5/M8). |
 | Any native Claude Code or Codex session | Billable; not authorized. No hook, MCP server or setting was installed into any client. |
+| Docker runner verification | Docker now runs, but no candidate was executed; that is M4. |
 
 ## Decisions
 
@@ -102,23 +186,18 @@ Official documentation fetched in R0: Claude Code hooks and channels references 
 | ID | Question | Blocks | Does not block |
 |---|---|---|---|
 | HD-A | Who appoints and replaces the designated lead of a pilot project? | Lead appointment path; real approvals (A01, A32 real act, A42 approval half) | M0, M1, M2 approval domain logic with a fixture lead |
-| HD-B | Rooms: who creates/closes them, who may join, and who chooses which already-approved profile and baseline a room pins? | Room creation/close/join-policy routes; real A01, A03, A04 | M0-M1; M3-M7 logic with fixture rooms |
-| HD-C | May anyone force-release an absent participant's claims or remove it from the expected set, and who? | Forced-release half of A39; any removal path | Everything else |
+| HD-B | Rooms: who creates/closes them, who may join, and who chooses which already-approved profile and baseline a room pins? | Room creation/close/join-policy routes; real A01, A03, A04 | M0-M1 (rooms exist only as labelled test fixtures); M3-M7 logic with fixture rooms |
+| HD-C | May anyone other than the contributor force-release an absent participant's claims, withdraw its required contribution, or end its participation, and who? | Forced-release half of A39; any removal or third-party withdrawal path | Everything else |
 | HD-D | Approval surface: browser session (pilot precedent) or native interactive confirmation (COMMANDS.md, NOT_TESTED)? R04 requires proven native human confirmation and DECISIONS.md forbids a silent web fallback. | The approval route; A01/A02 surface rows | Approval transaction logic |
 
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
-## Readiness to start
 
-M0 and M1 depend on no open decision and no Docker: M0 needs the pinned toolchain and a disposable PostgreSQL (Docker Compose or a local PostgreSQL 17.6); M1 needs the same database. Both may begin once this revision is reviewed. M2's approval domain logic may follow with a labelled fixture lead; its appointment path, surface and room routes wait for HD-A, HD-D and HD-B.
+## Next step: M2 (approved spec and check profile store)
 
-## First implementation action (M0)
+M2 may proceed only for work that does not depend on HD-A, HD-B or HD-D.
 
-From the worktree root, with Node 24.20.0 first on `PATH` and the bundled Git exported as `GIT`:
-
-1. `corepack pnpm install --frozen-lockfile` (worktree-private `node_modules`), then `corepack pnpm build`, `corepack pnpm typecheck`, `corepack pnpm lint`, `corepack pnpm --filter @cocurrent/{contracts,server,adapters,context,analysis} test`, `corepack pnpm exec vitest run --root apps/web`, `corepack pnpm format:check`; record each exit here.
-2. Provide a disposable PostgreSQL 17.6 on loopback 55443 (`infra/.env` kept local and uncommitted, `docker compose -p cc-mcp-collab --env-file infra/.env -f infra/compose.yaml up -d` once Docker runs, or an equivalent local server); run `COCURRENT_TEST_DATABASE_URL=… corepack pnpm test:integration`; record.
-3. Reproduce D1-D5 (PLAN.md §2.3) with throwaway scratchpad scripts against the built code; record command, output and exit.
-4. Build the real-process gate harness (PLAN.md §10 M0) and prove it can pause and kill a child at each named gate.
-5. Verify the Codex skill packaging path and project-hook trust behaviour in an isolated `CODEX_HOME`, and the `PreToolUse` `additionalContext` schema string in the installed Claude Code binary; record.
-6. Update this file, commit, then start M1.
+1. Write the failing integration test first: `apps/server/test/collab-approval.integration.ts`, seeding a **labelled fixture** row for the designated lead, and asserting that the approval transaction refuses a PM who is not the lead, a Product Admin who is not the lead, a device credential, a stale expected revision and a mismatched proposal digest; that approval is single-use; and that approving revision N+1 advances every open room of that project and appends `spec.approved` and `context.stale` events through `appendEvent`.
+2. Then add migration `0009` (`collab_project_leads` read path, `collab_spec_proposals`, `collab_spec_revisions`, `collab_check_profiles`, and the `collab_rooms` columns `epoch_id`, `base_commit`, `spec_revision`, `profile_id`), and `apps/server/src/collab/spec.ts` reusing `packages/context` `validateProposal` and `@cocurrent/contracts` `graphContentHash` / `checkProfileDigest`, with the approval run under `withRoomLock` for each affected room in ascending id.
+3. Do **not** add a lead-appointment path (HD-A), an approval route or dashboard surface (HD-D), or room creation/close/join routes (HD-B).
+4. Gate: the new test red then green, a mutation of the lead check going red, the full gate table above unchanged otherwise; update this file and commit.
