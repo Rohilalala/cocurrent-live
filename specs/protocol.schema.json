@@ -21,7 +21,9 @@
             "SETUP_REQUIRED",
             "RATE_LIMITED",
             "OFFLINE",
-            "INTERNAL"
+            "INTERNAL",
+            "CONFLICT",
+            "REQUEST_ID_REUSED"
           ]
         },
         "message": {
@@ -94,6 +96,38 @@
         "expectedIntentRevision": {
           "type": "integer",
           "minimum": 0
+        },
+        "consumesContractIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "uniqueItems": true
+        },
+        "interfaces": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 120
+              },
+              "shape": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              }
+            },
+            "required": [
+              "symbol",
+              "shape"
+            ]
+          }
         }
       },
       "required": [
@@ -2288,6 +2322,11 @@
             "resolved",
             "historical"
           ]
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       },
       "required": [
@@ -2320,12 +2359,26 @@
           "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
         },
         "worktreeId": {
-          "type": "string",
-          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          ]
         },
         "leadMemberId": {
-          "type": "string",
-          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          ]
         },
         "epochId": {
           "anyOf": [
@@ -2636,6 +2689,39 @@
         "eventCursor": {
           "type": "integer",
           "minimum": 0
+        },
+        "rooms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "roomId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "state": {
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              "specRevision": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "roomId",
+              "title",
+              "state",
+              "specRevision"
+            ]
+          }
         }
       },
       "required": [
@@ -4165,6 +4251,55 @@
           "items": {
             "$ref": "#/$defs/Finding"
           }
+        },
+        "requestOutcome": {
+          "enum": [
+            "admitted",
+            "rejected"
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveIntent"
+        },
+        "verificationState": {
+          "enum": [
+            "ready",
+            "setup_required"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "detail"
+            ]
+          }
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/CurrentIntent"
+            }
+          ]
         }
       },
       "required": [
@@ -4280,6 +4415,55 @@
           "items": {
             "$ref": "#/$defs/Finding"
           }
+        },
+        "requestOutcome": {
+          "enum": [
+            "admitted",
+            "rejected"
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/EffectiveIntent"
+        },
+        "verificationState": {
+          "enum": [
+            "ready",
+            "setup_required"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "detail"
+            ]
+          }
+        },
+        "replayed": {
+          "type": "boolean"
+        },
+        "current": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/CurrentIntent"
+            }
+          ]
         }
       },
       "required": [
@@ -4486,6 +4670,45 @@
       "properties": {
         "bundle": {
           "$ref": "#/$defs/ContextBundle"
+        },
+        "vector": {
+          "$ref": "#/$defs/DeliveryVector"
+        },
+        "canStart": {
+          "type": "boolean"
+        },
+        "verificationState": {
+          "enum": [
+            "ready",
+            "setup_required"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "detail": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "detail"
+            ]
+          }
+        },
+        "unchanged": {
+          "type": "boolean"
+        },
+        "delivery": {
+          "const": "response_only"
         }
       },
       "required": [
@@ -4648,6 +4871,9 @@
         "eventCursor": {
           "type": "integer",
           "minimum": 0
+        },
+        "room": {
+          "$ref": "#/$defs/RoomState"
         }
       },
       "required": [
@@ -5361,6 +5587,420 @@
         "resetRequired"
       ],
       "additionalProperties": false
+    },
+    "IntentScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "taskIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "uniqueItems": true
+        },
+        "requirementIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "uniqueItems": true
+        },
+        "contractIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "uniqueItems": true
+        },
+        "consumesContractIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "uniqueItems": true
+        },
+        "plannedPaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "interfaces": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 120
+              },
+              "shape": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              }
+            },
+            "required": [
+              "symbol",
+              "shape"
+            ]
+          }
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "specRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "taskIds",
+        "requirementIds",
+        "contractIds",
+        "consumesContractIds",
+        "plannedPaths",
+        "interfaces",
+        "summary",
+        "specRevision"
+      ]
+    },
+    "Claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "claimId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "kind": {
+          "enum": [
+            "path",
+            "contract",
+            "symbol"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "exclusive",
+            "shared"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "live",
+            "offered",
+            "released"
+          ]
+        }
+      },
+      "required": [
+        "claimId",
+        "kind",
+        "mode",
+        "value",
+        "shape",
+        "revision",
+        "state"
+      ]
+    },
+    "EffectiveIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "intentRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "leaseId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/IntentScope"
+            }
+          ]
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Claim"
+          }
+        },
+        "canStart": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "intentRevision",
+        "leaseId",
+        "scope",
+        "claims"
+      ]
+    },
+    "CurrentIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "intentRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "leaseId": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/IntentScope"
+            }
+          ]
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Claim"
+          }
+        },
+        "grantStillHeld": {
+          "type": "boolean"
+        },
+        "roomRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "intentRevision",
+        "leaseId",
+        "scope",
+        "claims",
+        "grantStillHeld",
+        "roomRevision"
+      ]
+    },
+    "RoomState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "specRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "roomRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "eventCursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "participants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "memberId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1
+              },
+              "taskRole": {
+                "type": "string",
+                "minLength": 1
+              },
+              "state": {
+                "enum": [
+                  "active",
+                  "paused",
+                  "finished",
+                  "left"
+                ]
+              },
+              "effective": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/EffectiveIntent"
+                  }
+                ]
+              },
+              "requested": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "requestId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+                      },
+                      "kind": {
+                        "enum": [
+                          "define",
+                          "change"
+                        ]
+                      },
+                      "outcome": {
+                        "const": "rejected"
+                      },
+                      "label": {
+                        "const": "requested, not owned"
+                      },
+                      "scope": {
+                        "$ref": "#/$defs/IntentScope"
+                      },
+                      "conflicts": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/Finding"
+                        }
+                      },
+                      "basedOnRevision": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "createdAt": {
+                        "type": "string",
+                        "format": "date-time"
+                      }
+                    },
+                    "required": [
+                      "requestId",
+                      "kind",
+                      "outcome",
+                      "label",
+                      "scope",
+                      "conflicts",
+                      "basedOnRevision",
+                      "createdAt"
+                    ]
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionId",
+              "memberId",
+              "username",
+              "taskRole",
+              "state",
+              "effective",
+              "requested"
+            ]
+          }
+        }
+      },
+      "required": [
+        "roomId",
+        "title",
+        "specRevision",
+        "roomRevision",
+        "eventCursor",
+        "participants"
+      ]
+    },
+    "DeliveryVector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memberGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contextRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "specRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "roomRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "memberGeneration",
+        "contextRevision",
+        "specRevision",
+        "roomRevision"
+      ]
     }
   }
 }

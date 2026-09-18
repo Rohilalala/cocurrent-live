@@ -3,7 +3,7 @@
   "info": {
     "title": "Cocurrent Live coordination API",
     "version": "0.2.0",
-    "description": "Planning contract v0.2 with strict per-operation request/response variants. Implementation and client behavior remain acceptance gates. Status codes record the mapping apps/server/src/errors.ts actually implements (INVALID_INPUT 400, UNAUTHENTICATED 401, FORBIDDEN 403, NOT_FOUND 404, REVISION_CONFLICT/AMBIGUOUS_INTENT/SCOPE_CONFLICT/STALE_CONTEXT 409, RATE_LIMITED 429, INTERNAL 500, CAPABILITY_MISSING 501, SETUP_REQUIRED/OFFLINE 503). Documenting a status does not imply the operation is implemented; every operation currently answers 501."
+    "description": "Planning contract v0.2 with strict per-operation request/response variants. Implementation and client behavior remain acceptance gates. Status codes record the mapping apps/server/src/errors.ts actually implements (INVALID_INPUT 400, UNAUTHENTICATED 401, FORBIDDEN 403, NOT_FOUND 404, REVISION_CONFLICT/AMBIGUOUS_INTENT/SCOPE_CONFLICT/STALE_CONTEXT/CONFLICT/REQUEST_ID_REUSED 409, RATE_LIMITED 429, INTERNAL 500, CAPABILITY_MISSING 501, SETUP_REQUIRED/OFFLINE 503). Documenting a status does not imply the operation is implemented; every operation currently answers 501."
   },
   "security": [
     {

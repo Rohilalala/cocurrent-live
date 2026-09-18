@@ -515,7 +515,9 @@ export interface Error {
     | "SETUP_REQUIRED"
     | "RATE_LIMITED"
     | "OFFLINE"
-    | "INTERNAL";
+    | "INTERNAL"
+    | "CONFLICT"
+    | "REQUEST_ID_REUSED";
   message: string;
   retryable: boolean;
   details: string[];
@@ -532,6 +534,14 @@ export interface Intent {
   summary: string;
   expectedSpecRevision: number;
   expectedIntentRevision: number;
+  consumesContractIds?: string[];
+  /**
+   * @maxItems 64
+   */
+  interfaces?: {
+    symbol: string;
+    shape: string;
+  }[];
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1051,8 +1061,8 @@ export interface Binding {
   projectId: string;
   sessionId: string;
   deviceId: string;
-  worktreeId: string;
-  leadMemberId: string;
+  worktreeId: null | string;
+  leadMemberId: null | string;
   epochId: null | string;
   state: "ready" | "active" | "paused" | "context_stale" | "agent_done" | "unbound";
   specRevision: number;
@@ -1075,6 +1085,12 @@ export interface DataProjectJoin {
 export interface DataProjectInspect {
   binding: null | Binding;
   eventCursor: number;
+  rooms?: {
+    roomId: string;
+    title: string;
+    state: "open" | "closed";
+    specRevision: number;
+  }[];
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1301,6 +1317,15 @@ export interface DataDefine {
   intentRevision: number;
   leaseId: null | string;
   conflicts: Finding[];
+  requestOutcome?: "admitted" | "rejected";
+  effective?: EffectiveIntent;
+  verificationState?: "ready" | "setup_required";
+  reasons?: {
+    code: string;
+    detail: string;
+  }[];
+  replayed?: boolean;
+  current?: null | CurrentIntent;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1317,6 +1342,63 @@ export interface Finding {
   revision: number;
   evidenceRefs: string[];
   state: "open" | "resolved" | "historical";
+  code?: string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "EffectiveIntent".
+ */
+export interface EffectiveIntent {
+  intentRevision: number;
+  leaseId: null | string;
+  scope: null | IntentScope;
+  claims: Claim[];
+  canStart?: boolean;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "IntentScope".
+ */
+export interface IntentScope {
+  taskIds: string[];
+  requirementIds: string[];
+  contractIds: string[];
+  consumesContractIds: string[];
+  plannedPaths: string[];
+  /**
+   * @maxItems 64
+   */
+  interfaces: {
+    symbol: string;
+    shape: string;
+  }[];
+  summary: string;
+  specRevision: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Claim".
+ */
+export interface Claim {
+  claimId: string;
+  kind: "path" | "contract" | "symbol";
+  mode: "exclusive" | "shared";
+  value: string;
+  shape: null | string;
+  revision: number;
+  state: "live" | "offered" | "released";
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "CurrentIntent".
+ */
+export interface CurrentIntent {
+  intentRevision: number;
+  leaseId: null | string;
+  scope: null | IntentScope;
+  claims: Claim[];
+  grantStillHeld: boolean;
+  roomRevision: number;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1328,6 +1410,15 @@ export interface DataChange {
   intentRevision: number;
   leaseId: null | string;
   conflicts: Finding[];
+  requestOutcome?: "admitted" | "rejected";
+  effective?: EffectiveIntent;
+  verificationState?: "ready" | "setup_required";
+  reasons?: {
+    code: string;
+    detail: string;
+  }[];
+  replayed?: boolean;
+  current?: null | CurrentIntent;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1346,6 +1437,25 @@ export interface DataResume {
  */
 export interface DataContext {
   bundle: ContextBundle;
+  vector?: DeliveryVector;
+  canStart?: boolean;
+  verificationState?: "ready" | "setup_required";
+  reasons?: {
+    code: string;
+    detail: string;
+  }[];
+  unchanged?: boolean;
+  delivery?: "response_only";
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "DeliveryVector".
+ */
+export interface DeliveryVector {
+  memberGeneration: number;
+  contextRevision: number;
+  specRevision: number;
+  roomRevision: number;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1365,6 +1475,36 @@ export interface DataStatus {
   }[];
   coverage: string[];
   eventCursor: number;
+  room?: RoomState;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "RoomState".
+ */
+export interface RoomState {
+  roomId: string;
+  title: string;
+  specRevision: number;
+  roomRevision: number;
+  eventCursor: number;
+  participants: {
+    sessionId: string;
+    memberId: string;
+    username: string;
+    taskRole: string;
+    state: "active" | "paused" | "finished" | "left";
+    effective: null | EffectiveIntent;
+    requested: null | {
+      requestId: string;
+      kind: "define" | "change";
+      outcome: "rejected";
+      label: "requested, not owned";
+      scope: IntentScope;
+      conflicts: Finding[];
+      basedOnRevision: number;
+      createdAt: string;
+    };
+  }[];
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
