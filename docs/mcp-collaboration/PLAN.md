@@ -244,17 +244,18 @@ Local state (all under `<pilot home>/state/<binding digest>/`, 0700, never in a 
 
 ### 7.1 Lock order
 
-Every collaboration mutation opens one transaction and takes, in this order: (1) `collab_rooms` row `FOR UPDATE`; (2) the caller's `collab_participants` row; (3) any other participant rows in ascending id; (4) claim, message, plan or handoff rows. Spec approval that updates several rooms first locks the `collab_project_leads` row, then the rooms in ascending id. Nothing takes a pilot table lock inside a room transaction, except reading membership with `FOR SHARE` where authority is decided.
+Every collaboration mutation opens one transaction and takes, in this order: (1) `collab_rooms` row `FOR UPDATE`; (1b) for a ledgered request, the transaction-scoped advisory lock on its ledger key (§7.2), because the key's scope is the device, not the room; (2) the caller's `collab_participants` row; (3) any other participant rows in ascending id; (4) claim, message, plan or handoff rows. Spec approval that updates several rooms first locks the `collab_project_leads` row, then the rooms in ascending id. Nothing takes a pilot table lock inside a room transaction, except reading membership with `FOR SHARE` where authority is decided.
 `// ponytail: one lock per room; switch to per-claim advisory ranges only if a room ever exceeds the pilot's 5-8 participants.`
 
 ### 7.2 Request ledger (fixes coordinator P2)
 
 1. Canonical body hash = `canonicalHash` of the validated `Input_<op>` without transport auth (docs/CONTRACTS.md).
-2. Inside the room transaction, after the room lock: `SELECT` the ledger key. If present and hash equal → return the stored response with `replayed: true` plus a **freshly read** `current` block (current effective intent/claim revision and whether this participant still holds what the replay granted). A replayed grant never masquerades as current authorization. If the hash differs → `REQUEST_ID_REUSED` (409), nothing written.
-3. If absent → perform the mutation (admitted or rejected, §7.3), insert the ledger row with the response, commit.
-4. Concurrent duplicates serialize on the room lock; the second sees the committed ledger row and replays.
-5. Write operations **require** `expectedIntentRevision` / `expectedRevision`; a missing precondition is `INVALID_INPUT`, never "latest wins".
-6. After expiry (7 days) a reused id is treated as new but still bound by its revision precondition, so an old body cannot restore superseded state.
+2. Inside the room transaction, after the room lock, take `pg_advisory_xact_lock(0x0c0d, hash(device, operation, requestId))`. The room lock alone does not cover the key: the same key can arrive in two rooms under two different room locks (M1 regression: both passed the missing-key lookup and the loser raised a raw unique violation).
+3. `SELECT` the ledger key. If live, same room and hash equal → return the stored response with `replayed: true` plus a **freshly read** `current` block (current effective intent/claim revision and whether this participant still holds what the replay granted). A replayed grant never masquerades as current authorization. If live with a different hash **or a different room** → `REQUEST_ID_REUSED` (409) before anything is performed; nothing written. If expired → delete it and continue.
+4. If absent → perform the mutation (admitted or rejected, §7.3), insert the ledger row with the response, commit. A concurrent holder of the same key makes the transaction wait on the key lock in the database; after it commits or rolls back, step 3 sees its outcome.
+5. The primary key stays the backstop: a unique violation on insert (only reachable when a writer bypassed the key lock) is reported as `REQUEST_ID_REUSED`, and the caller's transaction rolls back with everything performed.
+6. Write operations **require** `expectedIntentRevision` / `expectedRevision`; a missing precondition is `INVALID_INPUT`, never "latest wins".
+7. After expiry (7 days) a reused id is treated as new but still bound by its revision precondition, so an old body cannot restore superseded state.
 
 ### 7.3 Claim admission and atomic rejection (fixes coordinator P1, R10, and the A08 contradiction)
 

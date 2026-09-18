@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing at `38cd22d`: A17, A18, A61, and the module-level halves of A16 and A20** (see STATE.md). R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`) and the module-level halves of A16 (with the cross-room correction) and A20** (see STATE.md). R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62.
 
 ## Shared setup
 
@@ -116,10 +116,10 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** three responses, intent and request rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
-### A16 — Changed-body reuse and concurrent duplicates
-- **Inputs:** A's request id with a different body; six concurrent identical requests with one new id.
-- **Expected:** `REQUEST_ID_REUSED` with nothing written; exactly one mutation and five replays of it.
-- **Evidence:** responses, ledger rows, event count.
+### A16 — Changed-body reuse, concurrent duplicates and cross-room reuse
+- **Inputs:** A's request id with a different body; six concurrent identical requests with one new id; the same key used concurrently from two rooms (same body, then different body) while the first transaction is held inside its mutation; the same around an expired entry; a mutation that fails; a key committed by a writer that bypasses the ledger.
+- **Expected:** `REQUEST_ID_REUSED` with nothing written; exactly one mutation and five replays of it; across rooms the second transaction is observed **waiting in the database** (`pg_stat_activity` lock wait) until the first commits, is then refused with `REQUEST_ID_REUSED` before its mutation runs, and commits nothing; exactly one new mutation after expiry; a failed mutation leaves no ledger entry and the key reusable; the bypass trips the unique backstop as `REQUEST_ID_REUSED` with the mutation rolled back; no raw database error reaches the caller in any case.
+- **Evidence:** module level (M1): `apps/server/test/collab-primitives.integration.ts` "request ledger" tests against the disposable database, the unsafe-baseline run and the mutation runs recorded in STATE.md. Operation level (M3): the same through `/pilot/v1/operations/:op`.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A17 — Context read is one consistency point

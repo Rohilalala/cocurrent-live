@@ -349,6 +349,221 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
       expect(await eventCount()).toBe(1);
     });
 
+    /**
+     * The same ledgered mutation in an explicit room. `during` runs inside perform, after the
+     * mutation and before the ledger entry is written, so a test can hold one transaction there.
+     */
+    /** `room:requestId` for every call that ENTERED perform, committed or not. */
+    const performed: string[] = [];
+    const ledgered = (
+      room: string,
+      requestId: string,
+      body: Record<string, unknown>,
+      during?: () => Promise<void>,
+    ) =>
+      withRoomLock(pool, room, (db) =>
+        runLedgered(
+          db,
+          { actorDeviceId: deviceId, operation: "test.mutate", requestId, roomId: room },
+          body,
+          async () => {
+            performed.push(`${room}:${requestId}`);
+            const seq = await appendEvent(db, room, {
+              type: "message.posted",
+              audience: { kind: "all" },
+              subjectRef: `test:${requestId}`,
+              revision: 0,
+              summary: String(body.summary),
+            });
+            await db.query("UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1", [room]);
+            if (during !== undefined) await during();
+            return { room, seq };
+          },
+        ),
+      );
+    const committedMutations = async (requestId: string): Promise<number> =>
+      Number(
+        (
+          await pool.query<{ n: string }>(
+            "SELECT count(*) AS n FROM collab_events WHERE subject_ref = $1",
+            [`test:${requestId}`],
+          )
+        ).rows[0]?.n,
+      );
+    const roomRevision = async (room: string): Promise<number> =>
+      Number(
+        (
+          await pool.query<{ revision: string }>(
+            "SELECT revision FROM collab_rooms WHERE id = $1",
+            [room],
+          )
+        ).rows[0]?.revision,
+      );
+    /** True once another backend in this database is observed waiting on a lock. */
+    const observeLockWait = async (settled: () => boolean, timeoutMs = 5_000): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline && !settled()) {
+        const waiting = await pool.query<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'`,
+        );
+        if (Number(waiting.rows[0]?.n) > 0) return true;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return false;
+    };
+
+    /**
+     * Hold transaction A inside perform (it holds its room and has passed the key lookup), start
+     * transaction B in ANOTHER room with the same key, and require B to be seen WAITING in the
+     * database before A is released. Only one party is held; B is observed, not called back.
+     */
+    const raceAcrossRooms = async (
+      requestId: string,
+      bodyA: Record<string, unknown>,
+      bodyB: Record<string, unknown>,
+    ) => {
+      const roomA = roomId;
+      const roomB = await fixtureRoom();
+      let enteredA!: () => void;
+      const aInside = new Promise<void>((resolve) => (enteredA = resolve));
+      let releaseA!: () => void;
+      const aHeld = new Promise<void>((resolve) => (releaseA = resolve));
+      const a = ledgered(roomA, requestId, bodyA, async () => {
+        enteredA();
+        await aHeld;
+      });
+      await aInside;
+      let bSettled = false;
+      const b = ledgered(roomB, requestId, bodyB);
+      const bOutcome = Promise.allSettled([b]).then(([r]) => {
+        bSettled = true;
+        return r;
+      });
+      let waited = false;
+      try {
+        waited = await observeLockWait(() => bSettled);
+      } finally {
+        releaseA();
+      }
+      const [aResult] = await Promise.allSettled([a]);
+      return { waited, aResult, bResult: await bOutcome, roomA, roomB };
+    };
+
+    test("cross-room reuse with the same body: the second waits in the database and is refused", async () => {
+      const requestId = `req.x-${randomUUID().slice(0, 8)}`;
+      const before = await roomRevision(roomId);
+      const { waited, aResult, bResult, roomB } = await raceAcrossRooms(
+        requestId,
+        { summary: "X" },
+        { summary: "X" },
+      );
+      expect(waited).toBe(true);
+      expect(aResult.status).toBe("fulfilled");
+      expect(bResult.status).toBe("rejected");
+      expect((bResult as PromiseRejectedResult).reason).toMatchObject({
+        code: "REQUEST_ID_REUSED",
+      });
+      expect(await committedMutations(requestId)).toBe(1);
+      expect(await roomRevision(roomId)).toBe(before + 1);
+      expect(await roomRevision(roomB)).toBe(0);
+      expect(performed).not.toContain(`${roomB}:${requestId}`); // refused before perform
+    });
+
+    test("cross-room reuse with a different body: the second waits and is refused", async () => {
+      const requestId = `req.y-${randomUUID().slice(0, 8)}`;
+      const { waited, aResult, bResult, roomB } = await raceAcrossRooms(
+        requestId,
+        { summary: "Y" },
+        { summary: "changed" },
+      );
+      expect(waited).toBe(true);
+      expect(aResult.status).toBe("fulfilled");
+      expect((bResult as PromiseRejectedResult).reason).toMatchObject({
+        code: "REQUEST_ID_REUSED",
+      });
+      expect(await committedMutations(requestId)).toBe(1);
+      expect(await roomRevision(roomB)).toBe(0);
+      expect(performed).not.toContain(`${roomB}:${requestId}`);
+    });
+
+    test("reuse around expiry across rooms: one new mutation, the other refused without a raw error", async () => {
+      const requestId = `req.z-${randomUUID().slice(0, 8)}`;
+      await ledgered(roomId, requestId, { summary: "Z" });
+      await pool.query(
+        "UPDATE collab_request_ledger SET expires_at = now() - interval '1 second' WHERE request_id = $1",
+        [requestId],
+      );
+      const { waited, aResult, bResult, roomB } = await raceAcrossRooms(
+        requestId,
+        { summary: "Z" },
+        { summary: "Z" },
+      );
+      expect(waited).toBe(true);
+      expect(aResult.status).toBe("fulfilled");
+      expect((aResult as PromiseFulfilledResult<{ replayed: boolean }>).value.replayed).toBe(false);
+      expect((bResult as PromiseRejectedResult).reason).toMatchObject({
+        code: "REQUEST_ID_REUSED",
+      });
+      expect(await committedMutations(requestId)).toBe(2); // the expired original + one new
+      expect(await roomRevision(roomB)).toBe(0);
+      expect(performed).not.toContain(`${roomB}:${requestId}`);
+    });
+
+    test("reuse around expiry in one room: one new mutation, the concurrent duplicate replays it", async () => {
+      const requestId = `req.w-${randomUUID().slice(0, 8)}`;
+      await ledgered(roomId, requestId, { summary: "W" });
+      await pool.query(
+        "UPDATE collab_request_ledger SET expires_at = now() - interval '1 second' WHERE request_id = $1",
+        [requestId],
+      );
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => ledgered(roomId, requestId, { summary: "W" })),
+      );
+      expect(results.filter((r) => !r.replayed)).toHaveLength(1);
+      // Deep equality: JSONB normalizes key order, so a replay's text can differ from the original.
+      for (const r of results) expect(r.response).toEqual(results[0]?.response);
+      expect(await committedMutations(requestId)).toBe(2);
+    });
+
+    test("a failed perform rolls back everything and leaves the key usable", async () => {
+      const requestId = `req.f-${randomUUID().slice(0, 8)}`;
+      const before = await roomRevision(roomId);
+      await expect(
+        ledgered(roomId, requestId, { summary: "F" }, async () => {
+          throw new Error("perform failed");
+        }),
+      ).rejects.toThrow("perform failed");
+      expect(await committedMutations(requestId)).toBe(0);
+      expect(await roomRevision(roomId)).toBe(before);
+      const retry = await ledgered(roomId, requestId, { summary: "F" });
+      expect(retry.replayed).toBe(false);
+      expect(await committedMutations(requestId)).toBe(1);
+    });
+
+    test("uniqueness stays a backstop: a key committed outside the ledger surfaces as REQUEST_ID_REUSED", async () => {
+      const requestId = `req.b-${randomUUID().slice(0, 8)}`;
+      // The bypassing row references another room: this transaction holds its own room FOR UPDATE,
+      // which would block that insert's foreign-key check.
+      const elsewhere = await fixtureRoom();
+      const outcome = await Promise.allSettled([
+        ledgered(roomId, requestId, { summary: "B" }, async () => {
+          // A writer that bypasses runLedgered commits the same key while this one is in perform.
+          await pool.query(
+            `INSERT INTO collab_request_ledger
+               (actor_device_id, operation, request_id, room_id, body_hash, response, expires_at)
+             VALUES ($1, 'test.mutate', $2, $3, $4, '{}'::jsonb, now() + interval '1 day')`,
+            [deviceId, requestId, elsewhere, "0".repeat(64)],
+          );
+        }),
+      ]);
+      expect(outcome[0].status).toBe("rejected");
+      expect((outcome[0] as PromiseRejectedResult).reason).toMatchObject({
+        code: "REQUEST_ID_REUSED",
+      });
+      expect(await committedMutations(requestId)).toBe(0);
+    });
+
     test("an expired entry no longer replays", async () => {
       await mutate("req.e", { summary: "E" });
       await pool.query(
