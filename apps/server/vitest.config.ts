@@ -21,6 +21,18 @@ export default defineConfig({
           fileParallelism: false,
         },
       },
+      {
+        // The M4 real-process proof: spawned companions and bridges, the real Docker runner.
+        // Opt in with `pnpm test:e2e` (needs the database, Docker and a built workspace).
+        test: {
+          name: "e2e",
+          include: ["test/**/*.e2e.ts"],
+          environment: "node",
+          testTimeout: 600_000,
+          hookTimeout: 120_000,
+          fileParallelism: false,
+        },
+      },
     ],
   },
 });

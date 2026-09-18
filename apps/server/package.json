@@ -10,7 +10,8 @@
     "start": "node dist/index.js",
     "migrate": "node dist/migrate-cli.js",
     "test": "vitest run --project unit",
-    "test:integration": "vitest run --project integration"
+    "test:integration": "vitest run --project integration",
+    "test:e2e": "vitest run --project e2e"
   },
   "dependencies": {
     "@cocurrent/analysis": "workspace:*",
