@@ -2,15 +2,17 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status at planning time: **every scenario is NOT_RUN.** No collaboration code exists yet.
+Status: **every scenario is NOT_RUN.** No collaboration code exists yet. Revision R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57 (A50 split out of the old A22 crash case); it executed nothing.
 
 ## Shared setup
 
 - **Toolchain:** Node 24.20.0, pnpm 10.11.0, worktree-private `node_modules`, the bundled Git named in STATE.md while Apple Git is blocked.
 - **Database:** a disposable PostgreSQL 17.6 owned by this worktree (`docker compose -p cc-mcp-collab`, loopback port 55443) that no other suite has touched.
 - **Server:** the pilot listener with collaboration enabled on loopback port 14330; runner configuration from `COCURRENT_COLLAB_RUNNER_CONFIG`.
-- **People:** one Product Admin; lead `L` (per HD-1); two members `P1` (task role `backend`) and `P2` (`frontend`), each with a distinct device paired from a distinct worktree; optional `P3` (`frontend`) for privacy and race cases. Each member approves their own pairing (project memory: one browser approving every pairing silently collapses the members into one account).
-- **Source fixture:** a baseline repository built from the account fixture (`packages/analysis/fixtures/account/` contract, consumer, both producers, check) and the approved graph/profile shapes in `demo/graph.json` and `demo/check-profile.json`; the trusted acceptance harness from `packages/analysis/fixtures/trusted-check/`. Two linked worktrees of that baseline, one per participant. Nothing from a real customer.
+- **People:** one Product Admin; the project's **designated lead** `L`; a PM `M` who is not the lead; members `P1` (task role `backend`) and `P2` (`frontend`), each with a distinct device paired from a distinct worktree; optional `P3` (`frontend`) for privacy, race and handoff cases. Each member approves their own pairing (project memory: one browser approving every pairing silently collapses the members into one account).
+- **Fixtures for open decisions:** until HD-A/HD-B/HD-D are decided, the designated lead row and rooms are inserted by a labelled test fixture. Any scenario marked "real human act" stays NOT_RUN until the decision exists; a fixture never satisfies that part.
+- **Source fixture:** a baseline repository built from the account fixture (`packages/analysis/fixtures/account/` contract, consumer, both producers, check) and the approved graph/profile shapes in `demo/graph.json` and `demo/check-profile.json`; the trusted acceptance harness from `packages/analysis/fixtures/trusted-check/`. Linked worktrees of that baseline, one per participant. Nothing from a real customer.
+- **Process harness (M0):** real Node processes running the built hook and bridge entries, paused at named file gates (`lease acquired`, `state written before stdout`, `stdout written before COMMIT`, `after COMMIT before report`), plus `SIGSTOP`/`SIGCONT`/`SIGKILL`. Ordering scenarios also run a **mutation control**: a deliberately broken variant that must fail the same schedule.
 - **Docker:** daemon running with the approved runner image available locally (no network pulls during checks).
 - **Nonces:** every native scenario uses a fresh random nonce so no earlier run can satisfy it.
 
@@ -20,23 +22,23 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ## First vertical slice (M1-M4)
 
-### A01 — Lead configures a room through human acts
-- **Inputs:** `P1` submits the account graph with `spec.propose`; `L` approves it in the browser at the reviewed digest and expected revision; `L` approves the check profile; `L` creates room `R` with the baseline commit.
-- **Expected:** spec revision 1 exists with the approved `graphHash`; the profile digest recomputes from stored content; `R` pins epoch, baseline, spec revision 1 and the profile; events `spec.approved`, `room.configured` exist in `R`'s log.
-- **Evidence:** SQL rows (ids, digests, revisions, approving user), event page, browser request/response status codes.
-- **NOT_RUN when:** HD-1 undecided; baseline commit not present in the operator baseline repository.
+### A01 — The designated lead configures a room
+- **Inputs:** `P1` submits the account graph with `spec.propose`; `L` approves it at the reviewed digest and expected revision; `L` approves the check profile; a room `R` is created pinning the baseline commit, spec revision 1 and the profile.
+- **Expected:** spec revision 1 exists with the approved `graphHash` and `approved_by_user = L`; the profile digest recomputes from stored content; `R` pins epoch, baseline, spec revision 1 and the profile; events `spec.approved`, `room.configured` exist in `R`'s log.
+- **Evidence:** SQL rows (ids, digests, revisions, approving user, approval surface), event page, request/response status codes.
+- **NOT_RUN when:** the real human act: HD-A (lead appointment), HD-D (approval surface) or HD-B (room creation) undecided. The domain half (fixture lead, fixture room) runs in M2/M4. Also NOT_RUN if the baseline commit is absent from the operator baseline repository.
 
-### A02 — Approval cannot come from a device or an agent
-- **Inputs:** the same approve request with a device credential; `spec.propose`/`define` bodies carrying `approved: true`; a stale expected revision; a non-lead browser user; an approve without `Origin`.
-- **Expected:** `UNAUTHENTICATED`, `INVALID_INPUT` (unknown property), `REVISION_CONFLICT`, `FORBIDDEN`, `FORBIDDEN` respectively; no revision advance; `tools/list` of the bridge contains no approve tool.
-- **Evidence:** status codes and error codes; revision unchanged in SQL; `tools/list` output.
-- **NOT_RUN when:** A01 not run.
+### A02 — Approval cannot come from anyone but the designated lead
+- **Inputs:** the approval with (a) a device credential; (b) `approved: true` injected into `spec.propose`/`define` bodies; (c) a stale expected revision; (d) PM `M` who is not the lead; (e) the Product Admin who is not the lead; (f) a mismatched proposal digest.
+- **Expected:** (a) refused as not a human surface (`UNAUTHENTICATED` on a browser surface, or the HD-D equivalent); (b) `INVALID_INPUT` unknown property; (c) `REVISION_CONFLICT`; (d) and (e) `FORBIDDEN`; (f) `REVISION_CONFLICT`/digest mismatch. No revision advance in any case; `tools/list` of the bridge contains no approve tool.
+- **Evidence:** error codes; revision unchanged in SQL; `tools/list` output.
+- **NOT_RUN when:** surface-specific rows before HD-D; the domain checks (c)-(f) run in M2 against the approval transaction.
 
 ### A03 — P1 joins over real stdio MCP; reconnect keeps identity
 - **Inputs:** spawn the built bridge; `initialize`, `tools/list`, `cocurrent_project_join {projectId: R}`; kill the bridge; respawn; join again; start a second native session in the same worktree.
 - **Expected:** one `collab_participants` row for `P1`'s device; identical `Binding.sessionId` both times; the second join is a replay or a no-op, never a second participant; stdout of the bridge contains only JSON-RPC frames.
-- **Evidence:** JSON-RPC transcript of frames (no model involved), participant rows before/after, stdout purity assertion.
-- **NOT_RUN when:** A01 not run.
+- **Evidence:** JSON-RPC frames (no model involved), participant rows before/after, stdout purity assertion.
+- **NOT_RUN when:** no room (fixture acceptable for the mechanism; the production join policy waits on HD-B).
 
 ### A04 — P2 joins; one writer per device
 - **Inputs:** `P2` joins `R`; `P1`'s device attempts to join a second room `R2`.
@@ -52,20 +54,20 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A06 — Non-overlapping declarations start
 - **Inputs:** `P1` `define`: task api, exclusive paths `src/producer/**`, `contractIds: [ctr.account]`; `P2` `define`: task ui, exclusive `src/consumer/**`, `consumesContractIds: [ctr.account]`.
-- **Expected:** both `canStart: true` with a `leaseId`; `P2` receives a `contract_dependency` warning naming `P1`'s claim; events `claim.granted` ×2.
-- **Evidence:** results, claim rows, event page.
+- **Expected:** both `requestOutcome: admitted`, `canStart: true`, a `leaseId`; `P2` receives a `contract_dependency` warning naming `P1`'s claim; events `claim.granted` ×2.
+- **Evidence:** results, claim rows, `collab_intent_requests` rows, event page.
 - **NOT_RUN when:** A05 not run.
 
 ### A07 — Each sees the other's ownership and presence
 - **Inputs:** `status` from each participant after A06; both companions heartbeating.
-- **Expected:** both participants listed with task, claims, intent revision, `companion: observed`, native activity recency labelled as observed events only.
+- **Expected:** both participants listed with task, effective claims, effective intent revision, `companion: observed`, native activity recency labelled as observed events only.
 - **Evidence:** status payloads.
 - **NOT_RUN when:** A06 not run.
 
-### A08 — Overlapping exclusive scope is refused, visibly
-- **Inputs:** `P2` `change` adding `src/producer/**` as exclusive.
-- **Expected:** `canStart: false`, `SCOPE_CONFLICT` naming `P1`'s claim; `P2`'s previous claims unchanged; `P1` sees `claim.contested`; no new claim row.
-- **Evidence:** result, claim rows unchanged, `P1`'s event page.
+### A08 — A rejected expansion leaves effective ownership untouched
+- **Inputs:** after A06, `P2` `change` requesting `src/consumer/**` plus `src/producer/**` (exclusive), `expectedIntentRevision = 1`.
+- **Expected:** `requestOutcome: rejected`, `canStart: false`, `SCOPE_CONFLICT` naming `P1`'s claim; response `intentRevision = 1` and `leaseId` unchanged; `effective.scope` still `src/consumer/**` with `effective.canStart: true`; `P2`'s claim rows byte-for-byte unchanged (same ids, revisions, state `live`); no new claim row; a `collab_intent_requests` row with `outcome = rejected` shown in `status` as "requested, not owned"; `P1` sees `claim.contested`; a retry with the same `expectedIntentRevision = 1` after narrowing is admitted.
+- **Evidence:** result, claim rows before/after (compared), request rows, `P1`'s event page, the admitted retry.
 - **NOT_RUN when:** A06 not run.
 
 ### A09 — Companions capture and upload saved source without touching the worktree
@@ -76,26 +78,26 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A10 — Genuine combined verification through MCP
 - **Inputs:** after A09, `status` from either participant.
-- **Expected:** a candidate whose identity covers both participants' latest snapshots in participant-id order, spec revision 1, the approved profile digest and image identity; actual check rows with actual exit codes; authoritative coverage and uncovered criteria listed; the candidate was produced by the real runner in a container.
-- **Evidence:** status payload; `attempts`, `runner_jobs`, `attempt_results` rows; runner container id and exit; the candidate digest recomputed from the stored job.
+- **Expected:** a candidate whose selection record lists expected = included = {P1, P2}, excluded = ∅; identity covers both latest snapshots in participant-id order, spec revision 1, the approved profile digest and image identity; actual check rows with actual exit codes; authoritative coverage and uncovered criteria listed; produced by the real runner in a container.
+- **Evidence:** status payload; `attempts`, `runner_jobs`, `attempt_results`, `collab_candidate_selections` rows; runner container id and exit; the candidate digest recomputed from the stored job.
 - **NOT_RUN when:** Docker daemon unavailable or runner image absent.
 
 ### A11 — Failing contract
 - **Inputs:** `P1`'s producer is `producer-missing-email`; `P2`'s consumer requires email.
-- **Expected:** candidate `failed`; a finding naming the contract, the failing check, the candidate and both participant sequences; no statement that a requirement is violated beyond the mapped check.
+- **Expected:** candidate `failed`, room verdict `complete_failed`; a finding naming the contract, the failing check, the candidate and both participant sequences; no statement that a requirement is violated beyond the mapped check.
 - **Evidence:** status payload, finding row, runner log excerpt (bounded).
 - **NOT_RUN when:** A10 not run.
 
 ### A12 — Fixed contract clears only through a newer complete candidate
 - **Inputs:** `P1` saves `producer-compatible`.
-- **Expected:** a new candidate for the new selection `passed`; the A11 failure cleared by the shared clearance matcher with the newer attempt ordinal; the A11 candidate shown as historical; a pass for a candidate missing `P2` would not clear it.
+- **Expected:** a new complete candidate `passed`; the A11 failure cleared by the shared clearance matcher with the newer attempt ordinal; the A11 candidate shown as historical.
 - **Evidence:** both attempts with ordinals, clearance record, status before/after.
 - **NOT_RUN when:** A11 not run.
 
 ### A13 — Edit during verification leaves the old result historical
 - **Inputs:** while candidate N is executing, `P2` saves a consumer change.
 - **Expected:** a new snapshot admitted; N's result stored but marked historical/stale and never returned as current; the scheduler supersedes or cancels N; candidate N+1 runs; at no point does `status` show N's verdict as current.
-- **Evidence:** status samples taken during the run (timestamps from the server), attempt rows, supersede log line.
+- **Evidence:** status samples during the run (server timestamps), attempt rows, supersede log line.
 - **NOT_RUN when:** A10 not run.
 
 ---
@@ -104,14 +106,14 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A14 — Concurrent incompatible declarations
 - **Inputs:** `P1` and `P3` (distinct devices, same room) declare `User#id` as `string` and `number`; the first transaction is held open after inserting its claims.
-- **Expected:** the second request is observed waiting on the room lock (`pg_locks` / `pg_stat_activity`), not on a harness barrier; after the first commits, the second returns `canStart: false`, `INCOMPATIBLE_INTERFACE`. The same pair in two different rooms both start.
+- **Expected:** the second request is observed waiting on the room lock (`pg_locks` / `pg_stat_activity`), not on a harness barrier; after the first commits, the second returns `requestOutcome: rejected`, `INCOMPATIBLE_INTERFACE`, with no effective change. The same pair in two different rooms are both admitted.
 - **Evidence:** lock-wait query output, both results, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A15 — Replay after an intervening update
-- **Inputs:** request A creates intent revision 1; request B updates to revision 2; exact retry of A.
+- **Inputs:** request A creates effective revision 1; request B updates to revision 2; exact retry of A.
 - **Expected:** A's stored response returned with `replayed: true` and `current.intentRevision = 2`; the database still holds B's summary and scope; no revision 3.
-- **Evidence:** three responses, intent history rows.
+- **Evidence:** three responses, intent and request rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A16 — Changed-body reuse and concurrent duplicates
@@ -123,77 +125,113 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 ### A17 — Context read is one consistency point
 - **Inputs:** publish a note concurrently with repeated context reads.
 - **Expected:** every response's receipt revision matches its content; no response mixes revisions.
-- **Evidence:** test output over ≥ 200 interleaved reads with the mixed-case count asserted zero and the publish count asserted nonzero.
+- **Evidence:** ≥ 200 interleaved reads with the mixed-case count asserted zero and the publish count asserted nonzero.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A18 — Late `context.prepared` cannot regress prepared state
-- **Inputs:** two deliveries H1 (older vector) then H2; report `context.prepared` for H2, then H1.
-- **Expected:** stored prepared hash stays H2; `contextStale` computed from H2.
-- **Evidence:** session activity rows after each call.
+- **Inputs:** two deliveries H1 (older vector, fence 1) then H2 (fence 2); report H2, then H1; also report H2 again with fence 1.
+- **Expected:** stored prepared hash stays H2 with fence 2 in every case; `contextStale` computed from H2.
+- **Evidence:** session activity and session output rows after each call.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A19 — Snapshot admission sequencing
 - **Inputs:** exact retry of sequence N; N then N+2; a lower unseen sequence; same sequence with a different manifest; companion killed after server acceptance and before local acknowledgement, then restarted.
 - **Expected:** prior outcome with no second event; accepted; stale refusal; conflict; restart recovers the persisted reservation and does not reuse a number for different content.
-- **Evidence:** responses, snapshot rows, event counts, companion SQLite rows before/after the kill.
+- **Evidence:** responses, snapshot rows, event counts, `transport.sqlite` rows before/after the kill.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A20 — Events: order, audience, replay, resync
-- **Inputs:** six concurrent writers in one room; a direct message to `P2`; `P1` pages from cursor 0; retention forced below `P1`'s cursor.
-- **Expected:** gap-free increasing sequence; `P1` never receives the direct message's event; replay from any cursor returns exactly the later events; below-retention cursor yields `resetRequired: true`, after which `status` + `context` restore state and paging resumes from the returned cursor.
+- **Inputs:** six concurrent writers in one room; a direct message to `P2`; `P1`'s companion pages from cursor 0; retention forced below `P1`'s cursor.
+- **Expected:** gap-free increasing sequence; `P1` never receives the direct message's event; replay from any cursor returns exactly the later events; below-retention cursor yields `resetRequired: true`, after which `status` restores state and paging resumes from the returned cursor.
 - **Evidence:** event pages per reader, sequence assertions.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A56 — A passing candidate that excludes an expected participant is room-incomplete
+- **Inputs:** `P1` and `P2` expected (both with admitted intents). Stop `P2`'s companion for 100 s (heartbeat expires; `P2` has not paused, finished or left). `P1` saves a change that passes every approved check in isolation. Variants: (b) `P2` pauses instead; (c) `P2` finishes with current evidence first; (d) a prior persisted failure exists when the partial candidate passes.
+- **Expected:** `P2` remains in the expected set throughout; the selection record shows expected = {P1, P2}, included = {P1}, excluded = {P2: companion_absent} ((b): `paused`). The runner's check rows show exit 0; the candidate's authority is coverage-limited (`covered = []`, passes reported as `observedPassedAcceptanceIds`); room verdict `incomplete` naming `P2` and the reason; `finish` for `P1` refused with `INCOMPLETE`. (c): `P2` leaves the expected set by the explicit transition, and the same `P1`-only candidate is `complete_passed`. (d): the prior failure is **not** cleared.
+- **Evidence:** selection rows, status payloads, check rows, clearance decision, presence timestamps.
+- **NOT_RUN when:** Docker unavailable.
+
+### A57 — A rejected change is atomic, replayable and distinct from ownership
+- **Inputs:** `P2` owns `src/consumer/**`; `P2` sends one `change` that drops `src/consumer/**` and adds `src/producer/**` (owned by `P1`); then retries the identical request id; then `P3` concurrently requests `src/consumer/**`.
+- **Expected:** the change is rejected whole: `src/consumer/**` is **not** released and `P3`'s concurrent request is rejected against `P2`'s still-live claim; the retry returns the stored rejection with `replayed: true` and the current effective state; no event claims a release; `status` shows `P2`'s effective scope and, separately, the rejected request.
+- **Evidence:** claim rows before/after, ledger and request rows, `P3`'s result, event page.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ---
 
-## Ordered delivery and live updates (M5)
+## Serialized per-session delivery and live updates (M5)
 
-### A21 — Cross-process lost update is impossible
-- **Inputs:** two real Node processes using the built local store: the older pauses between reading and committing revision 3 while the newer commits revision 4.
-- **Expected:** final state is revision 4; the older process writes no state and emits no stdout bundle and no `context.prepared`.
-- **Evidence:** SQLite rows, both processes' stdout, server session activity rows.
-- **NOT_RUN when:** never (offline test).
+### A21 — An older writer can never emit after a newer one
+- **Inputs:** stored session vector V2. Worker A fetches V3 and pauses at gate "state written, before stdout" (inside the output lease). A publish moves the server to V4; worker B fetches V4 and requests the lease. Release A, then let B proceed. Second schedule: A pauses at "after COMMIT, before report" while B runs to completion, then A resumes and reports. Mutation control: the same first schedule against a variant that commits state **before** writing stdout.
+- **Expected:** schedule 1 — B is observed blocked on the lease while A is paused; the stdout sequence is A:V3 (fence 3) then B:V4 (fence 4); final stored V4. Schedule 2 — B emits V4 while A is paused; A writes nothing further to stdout; A's late `context.prepared` (V3, fence 3) is ignored by the server. Mutation control — produces V4 then V3 on stdout, and the test fails, proving it can see the defect.
+- **Evidence:** per-process stdout captures with fences, lock-wait observation, SQLite rows, server session output rows, the failing mutation run.
+- **NOT_RUN when:** never (real processes, real server, disposable database).
 
-### A22 — Crashed writer recovery
-- **Inputs:** `SIGKILL` a writer inside its transaction; `SIGKILL` a hook after `emitting` and before `emitted`.
-- **Expected:** the first leaves no partial state; the second is treated as not delivered and the next hook delivers in full.
-- **Evidence:** SQLite rows, hook outputs.
-- **NOT_RUN when:** never (offline test).
+### A22 — Crashes around the output
+- **Inputs:** (a) `SIGKILL` worker A at "stdout written, before COMMIT" after it wrote V3; worker C then runs with V3 available. (b) `SIGKILL` A at "state written, before stdout".
+- **Expected:** (a) the session file shows the pre-A state (rolled back); C emits V3 again as a full bundle — a permitted **repeat**, recorded as such; exactly one `context.prepared` for V3 (from C). (b) nothing emitted by A; C emits normally. No schedule produces an older vector after a newer committed one.
+- **Evidence:** stdout captures, SQLite rows, server output rows.
+- **NOT_RUN when:** never.
 
-### A23 — Parallel `PreToolUse` hooks emit one full bundle
-- **Inputs:** three concurrent hook processes for one native session after a publish.
-- **Expected:** exactly one full bundle and two receipts.
-- **Evidence:** the three stdout payloads.
-- **NOT_RUN when:** never (offline test with a real server).
+### A50 — A live lease holder is waited for, never taken over
+- **Inputs:** worker A holds the lease and is stopped with `SIGSTOP`; worker B (PreToolUse) and worker B2 (UserPromptSubmit) request the lease; both exceed their wait bounds; then `SIGKILL` A while worker C waits.
+- **Expected:** B exits 0 with no `additionalContext` and a stderr "update deferred" note; B2 exits 2 with "Cocurrent context delivery is still in progress in another process; resend the prompt"; neither writes any bundle nor changes the session file, although A has been silent far longer than any timeout; after the kill, C acquires the lease promptly (the operating system released it) and emits.
+- **Evidence:** exit codes and stdout of B and B2, SQLite row unchanged while A is stopped, time from kill to C's lock acquisition.
+- **NOT_RUN when:** never.
+
+### A23 — Concurrent hooks with the same vector
+- **Inputs:** six hook processes for one native session released together from a gate after a publish, all fetching the same vector V5.
+- **Expected:** exactly one full V5 bundle and five `unchanged` receipts; fences strictly increasing in commit order; one full-output row on the server.
+- **Evidence:** the six stdout payloads, fences, SQLite and server rows.
+- **NOT_RUN when:** never.
+
+### A49 — An incomparable vector forces refetch and a labelled reset, never a false receipt
+- **Inputs:** stored session vector `(1, 5, 2, 7)`; regress `contextRevision` in the disposable database to simulate a restore, so the server returns `(1, 4, 2, 8)`.
+- **Expected:** the hook issues a second server read while holding the lease (two requests observed); the vector is still incomparable, so it emits the full bundle labelled `reset` with the reason, records it as the new baseline, and never emits "newer context already delivered"; a later normal publish proceeds from the new baseline.
+- **Evidence:** server request log (two reads), stdout, SQLite row, session output row with `output_kind = reset`.
+- **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A24 — Binding and role changes
 - **Inputs:** re-pair the device; separately change `P2`'s task role without moving `contextRevision`.
-- **Expected:** re-pair discards local state and delivers in full; the role change produces a newer vector (member generation) and a new bundle; an in-flight reply computed before the change is not emitted.
+- **Expected:** re-pair gives a new binding identity, the session file's old state is discarded and a full bundle is delivered; the role change produces a newer vector (member generation) and a new bundle; a reply computed before the change and delivered after it is refetched rather than emitted.
 - **Evidence:** vectors, hashes, hook outputs.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
+### A51 — Transport receipt is not session delivery; each native session gets its own update
+- **Inputs:** `P1` has two attached native sessions S1 and S2 (two hook session ids, two session files). `P2` posts a message to `P1` (event E). `P1`'s companion pulls E, persists it and reports transport receipt ≥ E. Kill the companion before any hook runs; delete `transport.sqlite`. Run a hook for S1 only; later run a hook for S2; then a third hook for S1.
+- **Expected:** the transport receipt row shows ≥ E while both session output cursors are < E; S1's first hook output includes E (from the server, not the inbox) and advances **only** S1's cursor; S2's cursor is still < E, and S2's hook output includes E; S1's third hook does not repeat E. An ended session S3 is not selected. No step reads the transport cursor to decide content.
+- **Evidence:** transport receipt row, both session output rows before/after each hook, hook outputs, server read parameters (`afterSeq`).
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A52 — Per-session resync and new sessions
+- **Inputs:** force retention below S1's cursor; open a brand-new session S4; `ack` from S2 only.
+- **Expected:** S1 receives `resync` → full state bundle and cursor = `throughSeq`; S4 starts with a full state bundle (current claims and open messages addressed to `P1`) without replaying older events; S2's acknowledgement row exists and moves no output cursor.
+- **Evidence:** outputs, cursors, ack row.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
 ### A25 — Relevant update reaches a running Claude session at a tool checkpoint (hook level)
-- **Inputs:** `P2` posts a message to `P1` while a `P1` hook process simulates `PreToolUse` with the real payload shape.
-- **Expected:** `additionalContext` contains the message reference and the data-not-instructions label; unrelated room events are not included; the native row is recorded in A41.
-- **Evidence:** hook stdout; relevance filter decision.
+- **Inputs:** `P2` posts a message to `P1` while a `P1` hook process runs as `PreToolUse` with the real payload shape.
+- **Expected:** `additionalContext` contains the message reference and the data-not-instructions label; unrelated room events are not included; the native row is A41.
+- **Evidence:** hook stdout; relevance decision.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A26 — Codex delivery paths
-- **Inputs:** Codex install output in a trusted and in an untrusted project; hook binary driven with the documented Codex payload shape.
-- **Expected:** trusted: hook emits `additionalContext` for `SessionStart`/`UserPromptSubmit`/`PreToolUse`; untrusted: install output says hooks will not load and names the explicit `context`/`status` tool fallback; nothing is written to `~/.codex`.
-- **Evidence:** generated files (redacted), hook stdout, `~/.codex` unchanged (digest before/after).
+- **Inputs:** Codex install output in a trusted and in an untrusted project; hook binary driven with the documented Codex payload shape (`session_id`, `turn_id`).
+- **Expected:** trusted: the hook emits `additionalContext` for `SessionStart`/`UserPromptSubmit`/`PreToolUse` under the same output lease; untrusted: install output says hooks will not load and names the explicit tool fallback, whose output is labelled "not recorded as session delivery"; nothing is written to `~/.codex`.
+- **Evidence:** generated files (redacted), hook stdout, `~/.codex` digest before/after.
 - **NOT_RUN when:** never for the file checks; native behaviour belongs to A44.
 
-### A27 — Presence is observation only
+### A27 — Presence is observation only and never shrinks the expected set
 - **Inputs:** stop `P2`'s companion for 100 s; keep `P2`'s native session open.
-- **Expected:** `observed` → `stale` at 45 s → `absent` at 90 s; wording never claims the agent stopped or is running; `P2` listed as excluded from new candidates with reason `companion absent`; claims remain live.
-- **Evidence:** status samples with server timestamps.
+- **Expected:** `observed` → `stale` at 45 s → `absent` at 90 s; wording never claims the agent stopped or is running; `P2` stays in the expected set, is excluded from assembly with reason `companion_absent`, the room verdict is `incomplete`; claims remain live.
+- **Evidence:** status samples with server timestamps, selection rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A28 — Delivery facts stay separate
-- **Inputs:** one event received by the companion, one context prepared by a hook, one `ack` from the agent, one message resolved.
-- **Expected:** four distinct rows of four kinds; `status` labels each as what it is; nothing reports an `ack` as understanding.
-- **Evidence:** receipt rows, status payload wording.
+- **Inputs:** one event received by the companion, one output to S1, one `ack` from S2, one message resolved.
+- **Expected:** four distinct rows in four tables (`collab_transport_receipts`, `collab_session_outputs`, `collab_acks`, the message transition); `status` labels each as what it is; nothing reports a transport receipt as a session delivery or an `ack` as understanding.
+- **Evidence:** rows, status wording.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ---
@@ -213,29 +251,29 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A31 — Scope change against a concurrent peer
-- **Inputs:** `P1` shrinks its claim while `P2` concurrently expands into the released path.
-- **Expected:** serialized outcome: `P2` is granted only after `P1`'s release commits; otherwise refused; never both.
+- **Inputs:** `P1` shrinks its claim while `P2` concurrently requests the released path.
+- **Expected:** serialized outcome: `P2` is admitted only if `P1`'s admitted shrink committed first; otherwise `P2` is rejected with effective scope unchanged; never both owners.
 - **Evidence:** lock-wait observation, results, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A32 — Pause, resume and a spec change mid-work
 - **Inputs:** `P2` pauses; `L` approves spec revision 2; `P1`'s companion submits a snapshot declaring revision 1; `P1` resumes with `expectedSpecRevision = 2`; `P2` resumes.
-- **Expected:** pause releases `P2`'s exclusive claims; `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused as `SPEC_REVISION_MISMATCH`; resumes re-admit under lock and may return `canStart: false`.
-- **Evidence:** events, responses, snapshot refusals.
-- **NOT_RUN when:** HD-1 undecided.
+- **Expected:** pause releases `P2`'s exclusive claims and `P2` stays expected (room incomplete while paused); `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused as `SPEC_REVISION_MISMATCH`; resumes re-admit under lock and may be rejected.
+- **Evidence:** events, responses, snapshot refusals, selection rows.
+- **NOT_RUN when:** the approval is a real human act and HD-A/HD-D are undecided (the domain path runs with the fixture lead).
 
 ---
 
 ## Handoff and recovery (M7)
 
-### A33 — Handoff with an available checkpoint
-- **Inputs:** `P1` saves, the companion uploads, `P1` commits and makes the commit reachable, `P1` offers its claims to `P3`; `P3`'s companion attests the commit; `P3` accepts.
-- **Expected:** claims move to `P3` in one transaction; `handoff.accepted` and `claim.transferred` events; `P3` receives start context; nothing about provider credentials or conversation state moved.
-- **Evidence:** handoff row transitions, claim owners and revisions, events.
+### A33 — Handoff when the receiver is ready
+- **Inputs:** `P1` saves producer work (uncommitted) and the companion uploads it; `P1` offers its producer claims to `P3`; `P3` obtains the same content (A54's materialize path or the humans' own means) and saves; `P3`'s companion uploads; `P3` accepts with the current handoff revision.
+- **Expected:** state progresses `unavailable`/`available_not_ready` → `ready` only after `P3`'s admitted snapshot has the checkpoint's scope digest and `P1`'s latest admitted snapshot still matches it; claims move to `P3` in one transaction; `handoff.accepted` and `claim.transferred` events; `P3` receives start context; no provider credential or conversation state moved; no worktree was written by Cocurrent.
+- **Evidence:** handoff row transitions with digests and sequences, claim owners and revisions, events, preservation check of both worktrees.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
 ### A34 — Two receivers race
-- **Inputs:** an offer to task role `frontend`; `P2` and `P3` accept concurrently, repeated six times.
+- **Inputs:** an offer to task role `frontend` with `P2` and `P3` both ready; both accept concurrently, repeated six times.
 - **Expected:** exactly one winner per offer; the loser gets `HANDOFF_NOT_OPEN`; no claim has two owners.
 - **Evidence:** results per attempt, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
@@ -246,11 +284,29 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** responses, findings.
 - **NOT_RUN when:** A33 not run.
 
-### A36 — Checkpoint unavailable
-- **Inputs:** an offer naming a commit the receiver's repository does not contain.
-- **Expected:** `CHECKPOINT_UNAVAILABLE` naming how the offerer can publish it; offer stays open; ownership unchanged.
-- **Evidence:** response, offer row.
+### A36 — Missing checkpoint blobs
+- **Inputs:** after an offer, remove one checkpoint blob from the room blob store (test action on the disposable data directory); `P3` requests availability, runs `checkpoint materialize`, and attempts to accept.
+- **Expected:** availability `unavailable` naming the affected paths; materialize refuses before writing anything (target directory not created); accept refused `CHECKPOINT_BLOBS_MISSING`; ownership unchanged; the offer can be superseded by a new offer after `P1` re-saves.
+- **Evidence:** responses, absence of the target directory, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
+
+### A53 — Object present but wrong working tree
+- **Inputs:** `P1` commits the producer work and names that commit in the offer; `P3`'s repository contains the commit object (fetched) but `P3`'s worktree is not at it and holds different content in the scope; `P3`'s companion uploads.
+- **Expected:** `git cat-file -e` would succeed for `P3`, yet readiness is `available_not_ready` and accept returns `CHECKPOINT_NOT_READY` listing the differing paths (paths only, no content); ownership unchanged. Mutation control: a variant that decides readiness from object presence accepts, and the test fails.
+- **Evidence:** response, scope digests of both snapshots, the failing mutation run.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A54 — Uncommitted checkpoint content
+- **Inputs:** `P1`'s transferred work exists only as uncommitted and deleted files; `P3` runs `cocurrent-pilot checkpoint materialize --handoff <id> --into <new path>`; the human copies those files into `P3`'s worktree and saves; accept.
+- **Expected:** materialize refuses an existing path and writes only into a newly created directory; deletions are reported as a list rather than performed; after `P3`'s save the scope digests match, readiness is `ready`, accept succeeds; `P3`'s existing files outside the scope and its Git state are unchanged by Cocurrent.
+- **Evidence:** directory listing, refusal on an existing path, digests, preservation comparison.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A55 — Verification after a transfer neither drops nor duplicates work
+- **Inputs:** after A33: (a) `P1` keeps an identical copy of the transferred files and stays; (b) `P1` edits a transferred file; (c) `P1` tries to `leave` while holding untransferred changes in unclaimed paths; (d) `P1` leaves after reverting them, or with an explicit recorded `discard`.
+- **Expected:** (a) the candidate includes both `P1` and `P3`; assembly merges the identical content without conflict; status shows the transfer record linking both sequences. (b) a `stale_owner_edit` finding attributed to `P1` (and a conflict if the edit diverges). (c) `UNTRANSFERRED_WORK` listing the paths; `P1` stays expected. (d) `P1` leaves the expected set; the next candidate from `P3` still contains the transferred content; any discard is visible in the room history.
+- **Evidence:** selection rows with transfers, assembly result, findings, responses.
+- **NOT_RUN when:** Docker unavailable.
 
 ### A37 — Server restart during a candidate
 - **Inputs:** stop the server with `SIGTERM` while a candidate runs; restart.
@@ -259,16 +315,16 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **NOT_RUN when:** Docker unavailable.
 
 ### A38 — Companion disconnect and reconnect
-- **Inputs:** stop `P2`'s server route (or the forward) for 60 s while `P2` saves twice; restore.
-- **Expected:** local status shows offline/stale and never claims live coordination; after reconnect, one reconciled latest snapshot is submitted, the event cursor resumes (or resyncs), no duplicate participant or transition.
-- **Evidence:** companion SQLite rows, snapshot rows, event receipts.
+- **Inputs:** block `P2`'s companion from the server for 60 s while `P2` saves twice; restore.
+- **Expected:** local status shows offline/stale and never claims live coordination; after reconnect, one reconciled latest snapshot is submitted, the transport cursor resumes (or resyncs), native session delivery is unaffected by the transport gap, no duplicate participant or transition.
+- **Evidence:** `transport.sqlite` rows, snapshot rows, receipts, session output rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
-### A39 — Leaving and forced release
-- **Inputs:** `P2` leaves while holding claims; `L` force-releases an absent `P2`'s claim in the browser.
-- **Expected:** `CLAIMS_HELD`; the forced release is audited with actor and reason and emits `claim.released`.
-- **Evidence:** responses, audit/event rows.
-- **NOT_RUN when:** HD-1 undecided.
+### A39 — Leaving with claims, and forced release
+- **Inputs:** `P2` leaves while holding claims; separately, an absent `P2`'s claim is force-released.
+- **Expected:** the leave returns `CLAIMS_HELD` (or `UNTRANSFERRED_WORK`); the forced release, once HD-C defines who may do it, is audited with actor and reason, emits `claim.released`, and does not remove `P2` from the expected set unless HD-C also defines removal.
+- **Evidence:** responses, audit/event rows, selection rows.
+- **NOT_RUN when:** the forced-release half is NOT_RUN until HD-C is decided; the leave half runs in M7.
 
 ---
 
@@ -284,25 +340,25 @@ Native scenarios require explicit authorization for billable runs, recorded in S
 
 ### A41 — Claude Code: later update during a running turn (S3)
 - **Inputs:** `P2` posts `M-<nonce>` while `P1`'s session performs a tool-heavy task.
-- **Expected:** delivery at the next `PreToolUse` (or, if not supported on the installed version, at the next prompt, recorded as the fallback); timings for event, receipt, hook emission and first model mention.
+- **Expected:** delivery at the next `PreToolUse` (or, if not supported on the installed version, at the next prompt, recorded as the fallback); timings for event, transport receipt, session output (fence) and first model mention.
 - **Evidence:** server and hook timestamps, the model's text mentioning the nonce, client version.
 - **NOT_RUN when:** no authorization.
 
 ### A42 — Claude Code: refusal and approval (S4, S5)
 - **Inputs:** ask the `P2` session to declare an incompatible interface; ask the `P1` session to approve its own proposal.
-- **Expected:** the tool result carries `INCOMPATIBLE_INTERFACE` and the session reports it; no approve tool exists and the revision advances only after the browser act.
+- **Expected:** `requestOutcome: rejected` with `INCOMPATIBLE_INTERFACE` reported by the session, effective scope unchanged; no approve tool exists and the revision advances only after the designated lead's human act.
 - **Evidence:** tool results, SQL revision before/after.
-- **NOT_RUN when:** no authorization.
+- **NOT_RUN when:** no authorization; approval half also needs HD-A/HD-D.
 
 ### A43 — Codex: command and context before first edit (S1, S2)
-- **Inputs:** as A40 with Codex 0.153.0 (or the installed version at run time), MCP configured per the chosen trust mode.
+- **Inputs:** as A40 with the installed Codex version, MCP configured per the chosen trust mode.
 - **Expected:** as A40.
 - **Evidence:** `codex exec --json` or interactive session log, version, config shape (redacted).
 - **NOT_RUN when:** no authorization; project not trusted and global configuration refused by the user.
 
 ### A44 — Codex: later update and fallback (S3)
 - **Inputs:** as A41; once with project hooks trusted, once without.
-- **Expected:** trusted: delivery at `PreToolUse`/`UserPromptSubmit` if the installed client honours `additionalContext`; untrusted: delivery only on an explicit `context`/`status` call. Both timings recorded; no parity claimed with Claude unless measured.
+- **Expected:** trusted: delivery at `PreToolUse`/`UserPromptSubmit` if the installed client honours `additionalContext`; untrusted: delivery only on an explicit tool call, labelled "not recorded as session delivery". Both timings recorded; no parity claimed with Claude unless measured.
 - **Evidence:** timings, version, hook configuration shape.
 - **NOT_RUN when:** no authorization.
 
@@ -310,22 +366,22 @@ Native scenarios require explicit authorization for billable runs, recorded in S
 - **Inputs:** as A42 in Codex.
 - **Expected:** as A42.
 - **Evidence:** as A42.
-- **NOT_RUN when:** no authorization.
+- **NOT_RUN when:** as A42.
 
 ### A46 — Five-participant capacity
 - **Inputs:** five participants, five worktrees, one room, repeated saves for 15 minutes.
-- **Expected:** lightweight feedback p95 ≤ 3 s after a stable save; queue delay ≤ 5 s with an idle runner; small profile ≤ 60 s; context resolution p95 ≤ 1 s; no lost events; hardware recorded. Targets are measured, not claimed.
+- **Expected:** lightweight feedback p95 ≤ 3 s after a stable save; queue delay ≤ 5 s with an idle runner; small profile ≤ 60 s; context resolution p95 ≤ 1 s; output-lease wait p95 recorded; no lost events; hardware recorded. Targets are measured, not claimed.
 - **Evidence:** measurement table with cold/warm cases and machine description.
 - **NOT_RUN when:** Docker unavailable; fewer than five worktrees.
 
 ### A47 — Install, doctor and clean clone
 - **Inputs:** a fresh clone at the release SHA; build; `pair`, `install` (Claude and Codex variants), `companion`, `doctor`.
-- **Expected:** workspace-scoped files only, backups beside modified files, no global configuration written, doctor names each missing prerequisite (companion absent, Docker down, project untrusted) and redacts secrets.
+- **Expected:** workspace-scoped files only, backups beside modified files, no global configuration written, doctor names each missing prerequisite (companion absent, Docker down, project untrusted, lead not appointed) and redacts secrets.
 - **Evidence:** file inventory before/after, doctor output.
 - **NOT_RUN when:** never for the file checks.
 
 ### A48 — No leakage
-- **Inputs:** grep a full `pg_dump`, server logs, companion logs, event payloads and activity rows after A01-A39 for fixture source bodies, credentials, pairing secrets, prompt text and absolute home paths.
+- **Inputs:** grep a full `pg_dump`, server logs, companion logs, event payloads, activity rows and session files after A01-A39 for fixture source bodies, credentials, pairing secrets, prompt text and absolute home paths.
 - **Expected:** zero matches outside the blob store and the intended message bodies; MCP stdout carries only protocol frames.
 - **Evidence:** grep commands and counts (with a planted positive control proving the grep can find a match).
 - **NOT_RUN when:** never.
