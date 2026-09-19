@@ -2237,6 +2237,15 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const sender = await roomParty("b4s");
     const owner = await roomParty("b4o");
     const q5 = await roomParty("q5");
+    // A substantial mandatory context (about 6,000 characters, topped up with an approved note), so
+    // previews must be budgeted WITH it, whether this case runs alone or after the whole suite.
+    const base = (
+      (await call(relay.origin, q5.device, "GET", "/collab/context?afterSeq=0&state=full")).json
+        .data as { stable: { renderedContext: string } }
+    ).stable.renderedContext.length;
+    if (base < 6_000) {
+      await publish("budget-mandatory", `mandatory ${"n".repeat(Math.min(7_900, 6_000 - base))}`);
+    }
     const resumed = `m6b-res-${randomUUID()}`;
     const incremental = `m6b-inc-${randomUUID()}`;
     for (const s of [resumed, incremental])
@@ -2262,8 +2271,6 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       });
       expect(created.status, JSON.stringify(created.json)).toBe(200);
     }
-    // A substantial approved note: the previews must be budgeted WITH the mandatory context.
-    await publish("budget-mandatory", `mandatory ${"n".repeat(2_500)}`);
     const totalSteps = Number(
       (
         await pool.query<{ n: string }>(
