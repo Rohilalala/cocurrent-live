@@ -2116,6 +2116,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       });
       expect(created.status, JSON.stringify(created.json)).toBe(200);
     }
+    // A substantial approved note: the previews must be budgeted WITH the mandatory context.
+    await publish("budget-mandatory", `mandatory ${"n".repeat(2_500)}`);
     const totalSteps = Number(
       (
         await pool.query<{ n: string }>(
@@ -2153,8 +2155,10 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(out.text).toMatch(
         /title \d+ characters: read it with status|more plan steps are not listed here/,
       );
-      // Escaped text survives rendering as quoted teammate data.
-      if (listed.length > 0) expect(out.text).toContain(`  | ${escaped.split("\n")[0]}`);
+      // Escaped text survives rendering as quoted teammate data wherever a full preview is shown.
+      if (out.text.includes("\n  | ")) {
+        expect(out.text).toContain(`  | ${escaped.split("\n")[0]}`);
+      }
     }
     // Complete retrieval through the explicit tools.
     const read = (
