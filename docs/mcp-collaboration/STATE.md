@@ -20,6 +20,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M5 code | `daadb0d`, `9ed18a1` (contracts), `1e7659b` (server), `5981fb9` (connector), `621cea6` (resync correction), `317f1b6` (real-process proof), `d7f43c8` (M4 E2E assertion), then the evidence commit | `git log` (see "M5" below) |
 | M5 corrections | `a79db25` (plan, G6/G7, A63/A64), `002de40` (session store), `4477e9f` and `dce4ddc` (real-process proof), then the evidence commit | `git log` (see "M5 corrections" below) |
 | M6 code | `5b21d1a` (contracts; amended from `4e2e024` to fix a lint warning in its contract test), `f2fb0f0` (server), `62b9b88` (bridge), `9dcd679` and `7c2f49c` (proof), `65a4577` (served-operation guard), then the evidence commit | `git log` (see "M6" below) |
+| M6 corrections | `c913b59` and `74d5fd9` (contracts), `d0ed9e4` and `12bf44d` (server, bridge, hooks), `cfb49ec`, `f789827`, `cac587f`, `7a4d12b`, `a6bc90f` (proof), `3908657` (docs), then the evidence commit | `git log` (see "M6 corrections" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -1049,6 +1050,79 @@ All M5 cases (A21-A26, A49-A52, A58-A64, D4) pass unchanged in the same run.
 - **Rate-limit clock.** The limit uses the database clock (`clock_timestamp()`), not the client's.
 - **NOT_RUN:** A32 (M7), and every native Claude/Codex, human-surface and production gate (M8; HD-A to HD-D). Nothing claims that a model read or understood a message.
 
-## Next step: independent review of M6, then M7
+## M6 corrections (2026-09-19) — reviews 14 and 15 at `1d53db8`
 
-Stopped for independent review of `5b21d1a` through this evidence commit. M7 has not started. It may proceed only after sign-off and only for work that does not depend on HD-A to HD-D. Native-client runs stay unauthorized and NOT_RUN.
+`14-M6-INDEPENDENT-REVIEW.md` reported three findings and `15-M6-AUDIT-RECONCILIATION.md` added two more, each reproduced by the reviewers with real processes. Nothing else from the baseline-only audit was implemented; its C4 is finding 1, fixed once. M7 has not started, and HD-A to HD-D and U1-U3 are untouched.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `c913b59` | Contracts: `Data_plan.notice` (required) and `Data_status.notice` (optional). Amended from `1f94f1e`, which committed a lint warning because the lint exit code did not gate the commit. Contract tests red 2 of 15 against `1d53db8` (`m6c/contract-red.log`), 383 green |
+| `d0ed9e4` | Findings 1-3: full-state/resync pages keep resolution notices; the honest overflow wording; `underLock` for message, plan and ack; `PLAN_NOTICE` on plan and status |
+| `12bf44d` | Findings 4-5: previews budgeted with the mandatory context; the bridge fences keyed acks to its pinned session; corrected refusal guidance |
+| `cfb49ec`, `f789827`, `cac587f`, `7a4d12b`, `a6bc90f` | Proof, and its corrections (harness errors 3-5 below) |
+| `74d5fd9` | `DeliveryPage` cursor descriptions (descriptions only; types regenerated) |
+| `3908657` | PLAN, ACCEPTANCE (A49, A52, A32, new A65-A69) and guides |
+
+**Red on the `1d53db8` product code, then green.** Specs, contracts, adapters and server source were checked out from `1d53db8`, built and run, then restored to HEAD (verified) and rebuilt; `m6c/red-*.sh`. Every red is a product assertion:
+
+| Finding | Red at `1d53db8` | Green |
+|---|---|---|
+| 1 Resolutions | The sender's resumed SessionStart, a resync keeping a retained resolution, and recovery after a crash following a full-state intent all lacked `#N message.resolved (addressed to you): A message was resolved [msg.…]` (`m6c/red-delivery-1d53db8.log`) | Each output renders the line with its message id before its cursor passes N. A second new session drains it; 21 resolutions page and all arrive. P3 never sees the id |
+| 1 Overflow | After retention, 12 open messages: the text still promised "each arrives as an update notice" | An explicit count, "Read them with cocurrent_messages; an update notice for one arrives only while the room still retains its event". `messages` paging (limit 5) returns all 12 ids in order |
+| 2 Serialization | A real additive revision-2 approval (fixture lead, real M2 transactions) waited first on the held room row, then a message and a plan step referencing its new task (three waits observed). Both answered `[400, INVALID_INPUT]` (`m6c/red-messages-1d53db8.log`) | Both admitted `[200]` with the new task in their refs. The reverse order: both refused `INVALID_INPUT` naming the later task, with message and step counts unchanged, then the same calls admitted after revision 3 |
+| 3 Plan label | The built bridge's plan answer began `plan answered at revision …` | Plan, another participant's status, and a replayed plan answer (the relay dropped the first answer, and the bridge retried the same request id: `"replayed":true`, `current` title intact) all lead with "Plan step titles are task-scoped data from teammates…", with owner and revision in the data |
+| 4 Budget | With a ~6,000-character mandatory context, the five 2,000-character messages alone made the UserPromptSubmit hook exit 2 (`m6c/red-4c-1d53db8.log`). The first run, before the mandatory top-up, failed at the SessionStart hook with "rendered context exceeds the client budget" | Fresh SessionStart, resumed SessionStart and incremental UserPromptSubmit all exit 0 within 10,000 characters. Every message and step is shown in full, as a reference or counted, and unlisted notices are paged. Escaped text (quotes, backslash, tab, newline, non-ASCII) is quoted intact. `messages` and `status` return every body and title |
+| 4 Honest refusal | The overflow guidance said "A PM must reduce it in the dashboard" | Two 8,000-character notes: exit 2, `CONTEXT_TOO_LARGE`, with guidance naming the approved context and saying teammate text was already shortened |
+| 5 Ack fence | The key-B ack returned `isError: false` (`m6c/red-5-1d53db8.log`) | Key B: `SESSION_KEY_MISMATCH`, with no ack and no ledger row. Key A and a keyless ack are stored. A lost answer is retried and replayed as one row. A fresh bridge's first keyed ack pins its own key, and a later key is refused. Six concurrent same-request-id calls: 200 ×6, 5 replays, one row |
+
+**Mutation controls** (each built cleanly, ran only its intended tests, failed a product assertion, was restored with `cmp` and `git diff --quiet`, and rebuilt; `m6c/mutations.log`, `m6c/mutations-34.log`, `m6c/mutations-4.log`):
+
+| # | Mutation | Result |
+|---|---|---|
+| 1 | Resolutions dropped from full-state pages again | The three resolution cases failed on the missing line |
+| 2 | Send validates against the pre-lock room | The queued case answered `[400, INVALID_INPUT]` instead of `[200, undefined]` |
+| 3 | Status sends no label (`PLAN_NOTICE.length === 0` spread) | The bridge's status answer began `status answered at revision …` |
+| 4 | Previews budgeted without the mandatory size | The budget case's hook exited 2 |
+| 5 | Keyed acks bypass the fence | Key B was accepted (`isError: false`) |
+
+**Harness errors, counted separately** (`m6c/harness-errors.txt`):
+1. **Collateral red.** The first red run of the ack case followed the budget case, whose titles pushed P1 over budget on `1d53db8`. It was rerun alone.
+2. **Mutation 3 v1 did not compile** (a literal-type comparison). Rewritten.
+3. **Mutation 4 survived.** Run alone, the mandatory context fit inside the reserve. The case gained an approved note.
+4. **Ordering.** In the full suite, that note plus about 20 test participants made P1's mandatory context honestly too large for two later cases. The budget case moved to the end.
+5. **Fixed note size.** The fixed note made the case depend on earlier cases (8,899 mandatory characters). The note now tops the mandatory context up to about 6,000 characters.
+
+**Gates.** The full set ran on `74d5fd9` (`m6c/gates/`). Product source has not changed since; later commits touch only tests and docs.
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint also 0 before each later commit |
+| contracts / context / analysis / adapters / server unit | 0 each | 383 / 117 / 167 / 173 / 171 |
+| `corepack pnpm test:integration` | 1, then 0 | 308/310 at `74d5fd9` (harness error 4); **310/310** after `a6bc90f` (`m6c/integration-final2.log`, 56.6 s), including every M5 case, A63 and A64 |
+| `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker, the six M4 regressions) | 0 | 6/6, 144.0 s |
+| `corepack pnpm format:check` | 1 | the identical 108-file set |
+| `git diff --check 1d53db8` | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Documentation corrections (addendum):**
+- Stable state holds open messages and plan steps; contests and resolutions are notices, never state.
+- Every cursor description and the pseudocode use `nextCursor` and `confirmedCursor`, A49/A52 included.
+- Preconditions list their exceptions (send, plan create, ack), and the ledgered registry ack is distinguished from the legacy HTTP ack route.
+- The audience and message-transition tables are recorded.
+- A32 stays in M7, with its implemented refusal codes named.
+- The room-wide vector exposes activity, not content.
+- Ledger response copies are recorded for the A48 storage audit.
+- No withdrawal, retention, erasure, lead-appointment or ownership-reference policy was changed.
+
+**Limitations and NOT_RUN:**
+- **Budget accounting.** The budget mirrors the connector's 10,000-character limit and uses a fixed 1,800-character reserve. A mandatory context larger than the budget is refused, not shortened; the room core grows with the number of participants, and the 8-participant cap is not enforced.
+- **Pinned key.** A keyed ack before any context pins its own key. The pin is process-local, not proof of native session identity.
+- **Room-wide vector.** It still moves for every participant on private traffic; this is documented, not redesigned.
+- **NOT_RUN:** A32 (M7), native Claude/Codex sessions, human surfaces and production gates.
+
+## Next step: independent re-review of the M6 corrections, then M7
+
+Stopped for independent re-review of `c913b59` through this evidence commit. M7 has not started. Native-client runs stay unauthorized and NOT_RUN.
