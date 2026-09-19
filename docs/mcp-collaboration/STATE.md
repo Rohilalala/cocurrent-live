@@ -828,6 +828,34 @@ A27 (presence is observation only) is M4's A56 real-process scenario, rerun in t
 - The bridge's session key comes from the hook header the model sees; Claude Code does not give its session id to MCP servers on the versions checked. One bridge process serves one native session.
 - Production still configures no room (HD-B): delivery serves pilot-only sessions everywhere, and room state only for fixture rooms.
 
-## Next step: independent review of M5, then M6
+## M5 corrections plan (2026-09-19, recorded before implementation)
 
-Stopped for independent review of `daadb0d` through this evidence commit. M6 has not started. It may proceed only after sign-off and only for work that does not depend on HD-A to HD-D. Native-client runs stay unauthorized and NOT_RUN.
+Review `12-M5-INDEPENDENT-REVIEW.md` at `7614c53`: M5 is not signed off and M6 stays stopped. Two P1 findings, each reproduced by the reviewer with real subprocesses:
+1. **Recovery consumed a notice.** A pending intent's advanced cursor became the recovered high-water cursor, so recovery read past a notice that never reached stdout.
+2. **A stale prefetched identity erased newer state.** Step 3 deleted the stored rows whenever the prefetched identity differed from the stored one.
+
+The fixes are scoped to `packages/adapters/src/session-store.ts`. There are no contract, server or migration changes, and no message, plan or handoff work.
+
+**State transitions** (one `state.sqlite` per binding and native session; C = committed, P = pending):
+
+| Transition | Before | After |
+|---|---|---|
+| Intent (step 7) | C = X | P = {gen, V, hash, fence = X.fence+1, cursor = page.nextCursor, confirmedCursor = X.confirmedCursor}; C unchanged |
+| Completion (step 9) | P | C = {...P, uncertain false, confirmedCursor = P.cursor}; P cleared |
+| Recovery (step 4) | P left by a dead holder | C = {...P, uncertain true}, keeping P.confirmedCursor, so the last safe progress survives any number of crashes; P cleared |
+| Read start (steps 1, 5, 6) | | afterSeq = C.confirmedCursor; a full-state read from 0 when it is null (nothing ever completed) or for SessionStart |
+| Binding mismatch (step 3) | stored identity S ≠ prefetched F | re-read under the lease → S: keep C and P; F: treat them as empty and delete them only inside the next intent's transaction; anything else, or a failed read: throw with nothing deleted |
+
+The no-regression high-water mark stays `(gen, V, bundleHash, fence)`, including uncertain outputs. `cursor` remains the output's own page end, which is what the server report carries.
+
+**Tests first** (added to `apps/server/test/collab-delivery.integration.ts`, run red against the `7614c53` build):
+- **A63:** notice recovery before stdout, after stdout, after partial stdout, through a second crash, over 25 notices spanning two pages, and with a prefetched older reply.
+- **A64:** the reviewer's first-ever schedule, an already initialized session, a pending newer holder, and a failed revalidation read.
+
+The test-only additions are a `partialBytes` option on the delivery child and a one-shot failing context read in the relay. Assertions check notice text and stored identity, not only vectors.
+
+**Mutations:** (1) recovery that treats the intent's cursor as confirmed; (2) trusting the prefetched identity (no revalidation read).
+
+## Next step: M5 corrections, then independent re-review
+
+M6 stays stopped until the corrections are signed off.

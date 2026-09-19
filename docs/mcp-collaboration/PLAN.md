@@ -325,23 +325,31 @@ Each component of `V` is monotone on the server, so for two reads `R1` before `R
 - G3: Output is **at-least-once and non-regressing**, not exactly-once. SQLite and stdout are not one atomic unit; a crash between the stdout write and the completion record leaves the output's fate unknown, and the next holder re-emits a context at least as new rather than guessing.
 - G4: **Ordered connector output is not client consumption.** The connector records what it wrote; it never observes whether or when the client injected it or the model read it. For hooks the client runs in parallel for one event, the order in which outputs enter the conversation is client-defined; each output carries `(gen, V, fence)` in its header so the order is legible. Across sequential events the client waits for (or times out and discards) each hook.
 - G5: A **reset** starts a new generation, is labelled as a reset in the output header ("earlier Cocurrent context in this session may be superseded; this is the current context as the server reports it"), carries a reason, and is recorded and displayed as a reset, never as an ordinary monotonic delivery.
+- G6 (added after the M5 review): **event progress advances only with a completed output.** An output whose fate is unknown raises the context high-water mark `(gen, V, bundleHash, fence)`, so nothing older is emitted after it. It never raises the confirmed event progress `confirmedCursor`. Recovery re-reads the page from `confirmedCursor`, so a retained notice of an uncertain output is repeated, never skipped, however many holders crash before stdout, after stdout or in the middle of it.
+- G7 (added after the M5 review): **only an authoritative read decides a binding change.** A prefetched reply's binding identity never erases or regresses durable session state. When it differs from the stored identity, the holder re-reads under the lease. If that read matches the stored identity, the prefetch was stale and the state is kept. If it confirms the new identity, the old state is discarded in the same commit as the next intent. A third identity, or a failed read, leaves everything as it was and the caller retries.
 
-**Per-session files.** `<pilot home>/state/<binding digest>/sessions/<sessionKey digest>/lease.sqlite` (lock only) and `state.sqlite` (rows: committed output `C = (gen, V, bundleHash, fence, cursor, kind, uncertain)`, optional pending intent `P` with the same fields, binding identity). Both 0700/0600, outside any worktree or Git directory.
+**Per-session files.** `<pilot home>/state/<binding digest>/sessions/<sessionKey digest>/lease.sqlite` (lock only) and `state.sqlite` (rows: committed output `C = (gen, V, bundleHash, fence, cursor, kind, uncertain, confirmedCursor)`, optional pending intent `P` with the same fields, binding identity; `cursor` is the output's own page end, `confirmedCursor` the event progress of the last COMPLETED output, null when none). Both 0700/0600, outside any worktree or Git directory.
 
 **Per-session output algorithm** (hooks; the bridge's `context` tool uses it only when given a `sessionKey`):
 
 ```
-1. F := server read (5 s) with afterSeq := unlocked read of C.cursor          ← prefetch; may be stale
+1. F := server read (5 s) with afterSeq := unlocked read of C.confirmedCursor  ← prefetch; may be stale
+      (a full-state read from 0 when nothing is confirmed, and for SessionStart)
 2. lease: open lease.sqlite, busy_timeout = W_event, BEGIN IMMEDIATE (held until step 10)
       busy past W_event → step 11 (never take over, never assume the holder died)
-3. read state.sqlite: C, P; if identity differs from the binding → treat C and P as empty
+3. read state.sqlite: stored identity, C, P. If a stored identity differs from F's (G7):
+      re-read under the lease; same as stored → the prefetch was stale, keep C and P;
+      same as F's → a genuine change: treat C and P as empty, discard them only in step 7's commit;
+      anything else, or a failed read → stop with nothing discarded (the caller retries)
 4. if P exists:                                   ← a previous holder died after its intent (step 6)
       the fate of P's output is UNKNOWN; promote P into C with C.uncertain := true, clear P
-      (COMMIT state.sqlite) — the flag is persisted, so a second crash cannot lose it
+      (COMMIT state.sqlite) — the flag is persisted, so a second crash cannot lose it.
+      P.confirmedCursor is the last completed output's progress, so C.confirmedCursor never
+      takes P's own cursor (G6)
    high := C
-5. cmp := compare((F.V, F.bundleHash), (high.V, high.bundleHash)); cursorStale := (F.afterSeq ≠ high.cursor)
+5. cmp := compare((F.V, F.bundleHash), (high.V, high.bundleHash)); cursorStale := (F.afterSeq ≠ high.confirmedCursor)
    if cmp ∈ {older, incomparable} or cursorStale:
-       refetch while holding the lease (2 s): F := server read with afterSeq := high.cursor
+       refetch while holding the lease (2 s): F := server read with afterSeq := high.confirmedCursor
        cmp := compare(F, high)
        if cmp ∈ {older, incomparable}:
            a later read can never be older than a committed or intended output unless the server regressed
@@ -353,10 +361,11 @@ Each component of `V` is monotone on the server, so for two reads `R1` before `R
        equal and high.uncertain           → full (a repeat, never a receipt), cursor := F.page.nextCursor
        C empty, or F.resync               → full state, cursor := F.headSequence
    fence := high.fence + 1
-7. INTENT: write P := (gen, F.V, F.bundleHash, fence, cursor, kind); COMMIT state.sqlite    ← durable before stdout
+7. INTENT: write P := (gen, F.V, F.bundleHash, fence, cursor, kind, confirmedCursor := high.confirmedCursor)
+   (with step 3's discard of another binding's rows, in the same transaction); COMMIT    ← durable before stdout
 8. write the whole output to stdout with a blocking loop until every byte is written
 9. COMPLETION: C := P with uncertain := false (only a completed full or reset output clears it;
-   a receipt keeps the previous flag), clear P; COMMIT state.sqlite
+   a receipt keeps the previous flag) and confirmedCursor := P.cursor, clear P; COMMIT state.sqlite
 10. end the lease transaction (or exit)
 11. after the lease: best-effort POST session-outputs {sessionKey, gen, V, bundleHash, fence, cursor, kind};
     the server accepts it if gen > stored gen (recorded as a reset), or gen = stored gen and
