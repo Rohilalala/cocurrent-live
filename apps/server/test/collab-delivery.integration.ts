@@ -1566,6 +1566,38 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     }
   });
 
+  test("A64 (e): a binding that changed again before revalidation discards nothing; the next hook is a genuine change", async () => {
+    const p = await freshParty("b5");
+    const session = `a64e-${randomUUID()}`;
+    const a = child(p, "UserPromptSubmit", session, ["prefetched"]);
+    await a.c.reached("prefetched"); // A holds identity I0 (pilot-only)
+    await joinRoom2(p);
+    const b = must(parse((await hook(p, "UserPromptSubmit", session)).stdout)); // stores I1
+    const i1 = local(p, session).identity;
+    const before = JSON.stringify(local(p, session));
+    // LABELLED SQL: the participant's generation moves, so the server now answers a third I2.
+    await pool.query(
+      "UPDATE collab_participants SET generation = generation + 1 WHERE device_id = $1",
+      [p.device.id],
+    );
+    a.c.release("prefetched");
+    const exit = await a.done;
+    expect(a.c.stdout()).toBe(""); // neither I0 nor I2 written by A
+    expect(JSON.stringify(local(p, session))).toBe(before); // I1's state untouched
+    expect(a.c.stderr()).toContain("the binding changed again during delivery");
+    expect(exit.code).not.toBe(0);
+    // The next hook re-reads I2 under the lease: a genuine change, full at a fresh fence.
+    const next = must(parse((await hook(p, "UserPromptSubmit", session)).stdout));
+    expect([next.kind, next.gen, next.fence]).toEqual(["full", 1, 1]);
+    expect(next.text).toContain("# Room");
+    const i2 = local(p, session).identity;
+    expect(i2).not.toBe(i1);
+    expect(JSON.parse(i2 ?? "{}").participantGeneration).toBe(
+      JSON.parse(i1 ?? "{}").participantGeneration + 1,
+    );
+    expect(b.fence).toBe(1);
+  });
+
   test("output bytes: multi-byte text arrives intact as one JSON document per hook", async () => {
     const session = `bytes-${randomUUID()}`;
     expect((await hook(p1, "SessionStart", session)).code).toBe(0);
