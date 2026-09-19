@@ -252,6 +252,20 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** outputs and lengths, retrieval answers, refusal texts and exit codes, and two failing mutations: one ignores the mandatory size, one reinstates the unconditional wrappers.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
+### A70 — Recovery at the budget limit (added after review 17)
+- **Inputs:**
+  - Review 16's near-limit state: a session confirmed at 9, notice 10, and a delivery child killed after its durable intent with empty stdout; then actual UserPromptSubmit hooks on the SAME session.
+  - The 9,960-character plan-only state after a crash on a session that never completed an output.
+  - An at-limit room: the plain first output, with one notice and more pending, sized to 9,995 characters, and two notices. On it: a crash before stdout, a crash after stdout before completion, a second crash during recovery, a never-confirmed session, recovery by resumed SessionStart and by the keyed MCP context, and an unavoidable overflow after a crash.
+  - Two notices at the near limit.
+- **Expected:**
+  - Every recovery output is a labelled repeat ("(REPEAT)", "may or may not have been written") within 10,000 characters, with the trust boundary, the order fields and the exact notice line.
+  - `confirmedCursor` moves only after that output completes; then notices drain in order. Duplicates after a crash that followed stdout are allowed; skips and indefinite refusal are not.
+  - After an unavoidable overflow, recovery is refused (exit 2, no stdout) with the uncertain intent and `confirmedCursor` unchanged.
+  - No label (repeat, reset with the longest reason, more pending) is longer than the plain full output, even with one more digit in gen and fence.
+- **Evidence:** outputs, lengths, stored records, the unit invariant, and failing mutations that restore the repeat paragraph and the separate "more pending" line.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
 ### A69 — A keyed acknowledgement stays in its native session (added after the M6 audit)
 - **Inputs:** one built bridge process: context with key A, then acks keyed B, keyed A, and unkeyed; a lost answer retried; a fresh bridge whose first keyed call is an ack; six concurrent calls sharing one request id.
 - **Expected:** the B ack is refused with `SESSION_KEY_MISMATCH` and writes no ack and no ledger row. The A and unkeyed acks are stored, and the retry replays as one row. An ack before any context pins its own key, so a later different key is refused. The six concurrent calls store one row, with five replays.
