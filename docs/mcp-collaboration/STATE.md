@@ -18,6 +18,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M4 code | `290ddff` (D3), `c9c5e22` (contracts), `dbf6b51` (analysis), `81cc4bd` (server), `df0f700` (companion), `c9ab59b` (real-process proof) | `git log` (see "M4" below) |
 | M4 correction | `462448e` (contracts), `e87437c` (server + companion), `f24cd1b` (real-process proof) | `git log` (see "M4 correction" below) |
 | M5 code | `daadb0d`, `9ed18a1` (contracts), `1e7659b` (server), `5981fb9` (connector), `621cea6` (resync correction), `317f1b6` (real-process proof), `d7f43c8` (M4 E2E assertion), then the evidence commit | `git log` (see "M5" below) |
+| M5 corrections | `a79db25` (plan, G6/G7, A63/A64), `002de40` (session store), `4477e9f` and `dce4ddc` (real-process proof), then the evidence commit | `git log` (see "M5 corrections" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -856,6 +857,73 @@ The test-only additions are a `partialBytes` option on the delivery child and a 
 
 **Mutations:** (1) recovery that treats the intent's cursor as confirmed; (2) trusting the prefetched identity (no revalidation read).
 
-## Next step: M5 corrections, then independent re-review
+## M5 corrections (2026-09-19) — confirmed event progress and authoritative binding change
 
-M6 stays stopped until the corrections are signed off.
+Review `12-M5-INDEPENDENT-REVIEW.md` at `7614c53`. Both P1 findings are fixed in `packages/adapters/src/session-store.ts` only. There were no contract, server, migration or renderer changes, and no message, plan or handoff work. The plan and the two safety properties (PLAN §7.4 G6, G7; ACCEPTANCE A63, A64) were committed first in `a79db25`.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `a79db25` | State-transition plan, G6/G7 in PLAN §7.4 with the pseudocode corrected, A63/A64 in ACCEPTANCE |
+| `002de40` | Session store. **G6:** every record keeps `confirmedCursor` (the progress of the last completed output); an intent carries it, promotion keeps it, only completion advances it, and reads start there. **G7:** a differing stored identity is decided by a fresh read under the lease, and a genuine change's discard commits with the next intent |
+| `4477e9f` | Ten real-process cases: A63 (a)-(f) and A64 (a)-(d). The delivery child gains `partialBytes`, and the relay can fail one delivery read (labelled) |
+| `dce4ddc` | A64 (e): the binding changed again before the revalidation read |
+
+**Red first.** The new tests ran against a build of the `7614c53` product source (`m5c/red-7614c53.log`: 10 failed, 18 passed). A64 (e) ran separately against a build of the `7614c53` session store (`m5c/red-a64e-7614c53.log`: 1 failed). Every failure was a product assertion, not a harness error.
+- **A63 (a), (b), (c), (f):** the recovery output did not contain the notice line (`expected '# Cocurrent approved project context…' to contain '#116 claim.contested (addressed to you…'`). (a) is the reviewer's schedule: an initialized cursor, a real addressed contest, and the child killed after its intent and before stdout, with an empty stdout.
+- **A63 (d):** after two crashes the progress was the killed intent's cursor, 122, instead of the safe 120.
+- **A63 (e):** 25 notices, with the killed page covering the first 20. Only notices 21-25 were ever delivered.
+- **A64 (a):** the reviewer's first-ever schedule; the stored identity became `participantId: null`.
+- **A64 (b):** A erased the state and then threw, so it wrote no output.
+- **A64 (c):** A wrote pilot-only context, discarding B's pending bound intent.
+- **A64 (d):** A wrote pilot-only context without any revalidation read.
+- **A64 (e):** A wrote the stale pilot-only output.
+
+**Green:** `collab-delivery.integration.ts` 29/29 (`m5c/green2.log`, verbose): the 18 M5 cases unchanged, plus 11 new ones.
+
+| Case | Evidence |
+|---|---|
+| A63 (a) before stdout | The killed child's pending cursor is ≥ the notice and its stdout is empty. Recovery is a full repeat CONTAINING `#N claim.contested (addressed to you): Another participant requested scope that conflicts with your claims`; progress is then ≥ N |
+| A63 (b) after stdout | The notice was in A's stdout; since its fate is unknown, recovery repeats it |
+| A63 (c) partial write | The child wrote 160 bytes, not a JSON document, then SIGKILLed itself with its intent pending. Recovery contains the notice |
+| A63 (d) second crash | After A and B were both killed after their intents, `committed.uncertain` is true and `confirmedCursor` is still the safe cursor. C's full repeat contains the notice |
+| A63 (e) multi-page | 25 notices; the killed page covered the first 20. The next two outputs carry exactly all 25 in order, every line rendered |
+| A63 (f) older prefetch | B held a reply from before the publish and the notice. After A's crash, B refetched (≥ 1) and wrote A's contextRevision as a repeat, containing the notice |
+| A64 (a) first-ever | A, released after B wrote the bound room context, writes a receipt at B's vector, gen and fence B+1. The stored identity is still the joined participant, the committed gen/V/bundleHash are B's, and `refetched` ≥ 1 |
+| A64 (b) initialized | The genuine join got a full output at fence 1, gen 1, with room context. A then writes a receipt at that vector; identity kept |
+| A64 (c) pending newer holder | B was killed after writing the bound context, with its intent pending. A promoted it and wrote a full repeat of the bound context at B's vector, fence B+1; identity kept |
+| A64 (d) failed revalidation | The relay refused A's revalidation read (503, labelled). A exited non-zero with empty stdout, and the session files read back identical. The refused read was A's |
+| A64 (e) changed again | Labelled SQL moved the participant generation, so the read returned a third identity. A exited non-zero ("the binding changed again during delivery"), wrote nothing and changed nothing. The next hook was a genuine change: full at fence 1, gen 1, participant generation +1 |
+
+Role-change fencing (A24), labelled server-regression resets (A49), re-pair (A24), fenced reports (A21 (2)), output bounds, session isolation and the byte checks are unchanged and still pass in the same run.
+
+**Mutation controls** (`m5c/mutations.sh`, each followed by restore, `cmp` and `git diff --quiet`, and a rebuild; `m5c/mutations2.log`, run after A64 (e) was added):
+
+| Mutation | Result |
+|---|---|
+| Recovery takes the killed intent's cursor as confirmed (`confirmedCursor: pending.cursor`) | Only the A63 tests failed: 6 failed, 23 skipped. Each failed on the same assertion as at `7614c53` (notice missing; progress 17 vs 15; 5 of 25 delivered) |
+| The prefetched identity is trusted (the revalidation branch never taken) | Only the A64 tests failed: 5 failed, 24 skipped (identity null; no output; unbound output; output despite a failed read; stale output). With the deferred discard, (b)'s state survives even under this mutation, and it fails on A's missing output |
+
+**Gates** on `4477e9f` (`m5c/gates/`; `dce4ddc` adds only the A64 (e) test, after which full integration was rerun):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint also 0 at `dce4ddc` |
+| contracts / context / analysis / adapters / server unit | 0 each | 378 / 117 / 167 / 173 / 171 |
+| `corepack pnpm test:integration` in `apps/server` | 0 | 281 in 16 files at `4477e9f`; **282** at `dce4ddc` (`m5c/integration-final.log`, 43 s) |
+| `apps/companion` / `apps/runner` `corepack pnpm test` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker, the six M4 regressions) | 0 | 6/6, 142.3 s |
+| `corepack pnpm format:check` | 1 | the identical 108-file set (compared file by file with the M5 record) |
+| `git diff --check 7614c53` | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Limitations and NOT_RUN:**
+- **Duplicates by design.** A recovered output re-reads from the confirmed progress, so a notice already written by a killed holder is written again: at least once, never exactly once.
+- **Revalidation cost.** One extra read, only when the stored and prefetched identities differ. A third identity or a failed read is an error the caller retries: UserPromptSubmit exits 2, PreToolUse defers (exit 0), SessionStart exits 1, a non-blocking hook error, with the message on stderr.
+- **Unreleased records.** Records written by the `7614c53` build carry no `confirmedCursor`. They are read as progress 0, which is safe but replays notices. None exist outside test directories.
+- **Unchanged from M5:** no real messages or resolution (M6) and no native Claude or Codex run (M8, unauthorized). The addressed notices are real contests, and the room, lead, join policy, the relay failure and the generation bump are labelled fixtures.
+
+## Next step: independent re-review of the M5 corrections, then M6
+
+Stopped for independent re-review of `a79db25` through this evidence commit. M6 has not started. It may proceed only after sign-off and only for work that does not depend on HD-A to HD-D. Native-client runs stay unauthorized and NOT_RUN.

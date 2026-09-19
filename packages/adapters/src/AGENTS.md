@@ -43,6 +43,11 @@ SessionStart, UserPromptSubmit and PreToolUse hooks and the bridge's `cocurrent_
 output outside `deliverToSession`'s `write` callback, never end the lease before every stdout byte is
 written, never use a prefetched reply before a pending intent is promoted to the uncertain
 high-water mark, and never advance a cursor to `headSequence` (only to the page's `nextCursor`).
+Reads start at `confirmedCursor` (the progress of the last COMPLETED output), never at an uncertain
+output's own `cursor`: an intent carries the confirmed progress and only completion advances it
+(PLAN §7.4 G6; a recovered output re-reads its notices). Never let a prefetched reply's binding
+identity delete rows: a differing stored identity is decided by a fresh read under the lease, and a
+genuine change's discard commits in the same transaction as the next intent (G7).
 Elapsed time never permits a takeover: a busy lease is the event's fallback (PreToolUse "update
 deferred" exit 0, SessionStart exit 0, UserPromptSubmit exit 2, bridge DELIVERY_BUSY).
 The bridge writes every frame with the synchronous `writeAll(1, …)`: a session frame is written
