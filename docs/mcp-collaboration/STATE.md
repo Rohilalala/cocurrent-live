@@ -21,6 +21,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M5 corrections | `a79db25` (plan, G6/G7, A63/A64), `002de40` (session store), `4477e9f` and `dce4ddc` (real-process proof), then the evidence commit | `git log` (see "M5 corrections" below) |
 | M6 code | `5b21d1a` (contracts; amended from `4e2e024` to fix a lint warning in its contract test), `f2fb0f0` (server), `62b9b88` (bridge), `9dcd679` and `7c2f49c` (proof), `65a4577` (served-operation guard), then the evidence commit | `git log` (see "M6" below) |
 | M6 corrections | `c913b59` and `74d5fd9` (contracts), `d0ed9e4` and `12bf44d` (server, bridge, hooks), `cfb49ec`, `f789827`, `cac587f`, `7a4d12b`, `a6bc90f` (proof), `3908657` (docs), then the evidence commit | `git log` (see "M6 corrections" below) |
+| M7 code | `66eab16` and `c8b1224` (contracts), `ce4c615` (bridge, CLI), `88285a0` (server), `e86bbe3` (delivery proof), `d394c8d` (A37 fix), `1a8c53b` and `ccc592b` (real-process proof), `e825fb5` (docs), then the evidence commit | `git log` (see "M7" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -1392,6 +1393,137 @@ Prompt `18-M6-SIGNOFF-AND-M7.md`: M6 is independently signed off in its implemen
 6. Mutation controls: readiness from Git-object presence, the offerer digest recheck bypassed, raw-snapshot assembly, and paused/left contributions dropped from the required set. A control counts only when its intended test runs and fails on a behavioural assertion; each is restored and rebuilt.
 7. Full gates, docs and guides, then stop for review before M8.
 
-## Next step: M7 implementation, then independent review before M8
+## M7 (2026-09-20) — handoff, pause/resume/leave, own withdrawal, views, restart and reconnect
 
-M7 is in progress on this branch. Nothing is pushed.
+Prompt `18-M6-SIGNOFF-AND-M7.md`, from the independently reviewed head `bd2258e`. The plan above ("M7 plan") was recorded before any code. Everything below is **fixture evidence**, not native or production acceptance. Rooms, leads and joins are LABELLED FIXTURES; A32's approval is the fixture lead's; A37's server process is a LABELLED TEST COMPOSITION, because no production entry point wires collaboration verification. HD-A to HD-D and U1-U3 are untouched.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `66eab16` | Contracts: registry, schemas and generated types together; contract tests (red at `bd2258e`); `scopeDigest`, `scopeEntries`, `scopeDifference` and `contributionView` in `@cocurrent/analysis` with 5 tests; the STATE plan |
+| `c8b1224` | Contracts follow-up: a rejected resume shows as requested (`kind: resume`); the `handoff.accept` answer carries the handoff label |
+| `ce4c615` | Bridge tools, `cocurrent-pilot checkpoint materialize`, and a left participant's companion refused at startup |
+| `88285a0` | Server: migration `0014`, `handoff.ts`, `lifecycle.ts`, resume, stale owner, views and `stale_owner_edit`, the required set, checkpoint routes, delivery rendering; `collab-handoff.integration.ts` (9); served-operation guards updated |
+| `e86bbe3` | Handoff notices in session delivery (`collab-delivery.integration.ts`); `saveSnapshot` moves to the shared fixture |
+| `d394c8d` | **Fix (A37):** a run cancelled by shutdown is not stored as the attempt's result |
+| `1a8c53b` | Real-process proof `collab-m7.e2e.ts` (5 scenarios); the M4 E2E's module-level helpers move to `test/support/e2e-harness.ts`; the A37 server child |
+| `ccc592b` | A55: the receiver's edit rewrites the line the offerer changed, so a raw assembly genuinely conflicts |
+| `e825fb5` | PLAN as built, ACCEPTANCE evidence, and the collab, adapters, companion and analysis guides |
+| this commit | STATE evidence |
+
+**Acceptance (fixture scope):**
+
+| Row | Result | Where |
+|---|---|---|
+| A32 | PASS: pause, the fixture lead's real M2 approval, old-spec refusals, resumes re-admitted under lock, and rejected-resume safety | routes (project B) |
+| A33 | PASS | routes and real processes |
+| A34 | PASS: six offers with two ready receivers, plus PLAN's six-caller gate; lock waits observed in `pg_stat_activity` | routes |
+| A35 | PASS | routes and the bridge |
+| A36 | PASS: the blob is moved aside recoverably and restored; the built CLI refuses before creating its target | routes and the built CLI |
+| A37 | PASS after the `d394c8d` fix | real server process and Docker |
+| A38 | PASS: a real 60 s cut | real companion and hooks |
+| A39 | Leave half PASS; forced release **NOT_RUN** (HD-C) | routes and real processes |
+| A53 | PASS | real processes |
+| A54 | PASS | real processes and the built CLI |
+| A55 | PASS: (a)-(c), and the (d) control is red | real processes and Docker |
+| A56 (b) | PASS through a real pause | real processes and Docker |
+| Own withdrawal; offered-scope change | PASS | routes |
+| Handoff notices: new sessions, resync, paging, crashes | PASS | built hooks, gated children, bridge |
+
+**Handoff notices in delivery** (`collab-delivery.integration.ts`, its own project-B room):
+- A transport receipt through the offer does not deliver it.
+- The running session gets the addressed notice and the listed offer under the handoff label, with the offerer's summary quoted.
+- Rendering and an ack through the notice do not accept it.
+- A bystander sees neither; a new session lists the offer and still pages the addressed notice.
+- 32 messages behind it and two crashes after the durable intent: every notice, the offer's first, is recovered across pages.
+- After retention, a lagging session and a new session recover the offer from state.
+- Accepting through the bridge moves the claim, and both sides page `handoff.accepted`.
+
+**Found and fixed (A37).** SIGTERM during a run aborted the job, and the runner's `cancelled` answer was stored as the attempt's result. After the restart, `prepareCurrent` kept that attempt (same candidate and selection) and `runCurrent` returned the stored `cancelled`, so the room never ran the candidate again until its source changed. That contradicted the at-least-once guarantee `service.ts` states. `CollabVerification.run` now throws instead once `close()` has begun: the scheduler ends quietly, nothing is stored, and the next owner resumes the pending dispatch. Red first: the new A37 case against the product before `d394c8d` (`m7/red-a37-cancelled.keep.log`: `expected [ { status: 'cancelled' } ] to deeply equal []`).
+
+**Red, then green:**
+
+| Run | Log | Result |
+|---|---|---|
+| Contract tests against `bd2258e`'s schemas | `m7/contract-red-bd2258e.log` | 6 failed, 15 passed |
+| `scopeDigest` tests before `scope.ts` existed | `m7/scope-red.log` | failed to load (module missing): not an assertion failure, recorded as such |
+| Handoff routes at `66eab16` (contracts only) | `m7/handoff-red-66eab16.keep.log` | **9/9 failed** |
+| A37 against the pre-fix product | `m7/red-a37-cancelled.keep.log` | failed on the stored `cancelled` row |
+| Green | `m7/handoff-run2.log`, `m7/deliv5.log`, `m7/e2e-3.log`, `m7/e2e-m4-1.log` | handoff 9/9 (3.1 s); delivery plus handoff 57/57 (51.8 s); M7 E2E 5/5 (166.9 s); M4 E2E 6/6 (140.0 s) |
+
+Written after the code they prove, and never observed red before it: the delivery case and the E2E scenarios other than A37. The mutation controls below show that A53, A55 and A56 (b) can fail. The delivery case has no mutation run.
+
+**Mutation controls** (`m7/mutation.sh`, `m7/mutate.py`). Each control was built and run against its intended test, alone and in its whole file. Afterwards the source was restored with `cmp` equal to the saved original and equal to HEAD, and rebuilt. Every counted failure is a behavioural assertion.
+
+| # | Mutation | Alone | Whole file |
+|---|---|---|---|
+| M1 | Readiness `ready` whenever a Git commit is named (`handoff.ts readiness`) | A53: `availability "ready"` where `"available_not_ready"` and `differingPaths [src/producer.ts]` are expected | E2E 1 failed, 4 passed |
+| M2 | The offerer's scope-digest recheck bypassed | Offered-scope change: `expected 'ready' to be 'superseded'` | Handoff file 1 failed, 8 passed |
+| M3 | The raw snapshot assembled, never the view (`verification.ts viewOf`) | A55 (a): `["incomplete","conflict"]` where `["complete_passed","passed"]` is expected | E2E 1 failed, 4 passed |
+| M4 | Paused and left contributions dropped from `required` | E2E A56 (b): required has 1 of 2. Integration: A39 leave half and the pause case, 2 failed | E2E 2 failed (A55 (c) and A56 (b)), 3 passed; handoff file 2 failed, 7 passed |
+
+Two attempts were not counted:
+- **M2, first form:** made `offerer` of type `never` and the build refused it. Nothing ran; it was rewritten to keep the types.
+- **M3, first run:** P3's edit only appended a line, git's three-way assembly merged the raw copy cleanly, and the test tripped a TypeError on missing view metadata. The scenario was corrected in `ccc592b` (harness 20), and the rerun above counts.
+
+Logs are in `m7/mut/`, as `M*-alone.*.log` and `M*-full.*.log`.
+
+**Gates** (`m7/gates18.sh` at `e825fb5`, tree clean; logs in `m7/gates18/`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | Lint and the touched packages' unit tests also gated each commit |
+| contracts / context / analysis / adapters / server unit | 0 each | 390 / 117 / 172 / 175 / 171 |
+| `corepack pnpm test:integration` | 0 | **325/325** in 18 files, 66.3 s |
+| `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker: M4's 6 plus M7's 5) | 0 | **11/11** in 2 files, 320.1 s |
+| Touched-file formatting (28 files changed since `bd2258e` in the format scope, minus the baseline) | 0 | All Prettier-clean. `packages/analysis/src/index.ts` is in the baseline and was not reformatted |
+| `git diff --check bd2258e` | 0 | clean |
+| `corepack pnpm format:check` | 1 | Repository-wide BASELINE, not a pass: the identical 108-file set (`cmp` against `m6c/fmt-17.txt`) |
+| `python3 scripts/validate_pack.py` | 1 | BASELINE: the pre-existing `Missing top-level guide website` only |
+
+`apps/companion/src/companion.mjs` is outside the format scope (`.mjs`) and keeps its own style.
+
+**Evidence identities** (`m7/e2e-evidence-3.json`):
+- **A37:** attempt `att.e60ed0b3…`.
+  - First process: `runner_start` → `sigterm` → `draining` → `runner_end cancelled` → `stopped`, and no stored result.
+  - Owner backend 17675 → none → 17684 after the restart.
+  - Two runner starts, then `passed`.
+- **A53:** checkpoint scope digest `84ad3f29…`, receiver `a2056978…`.
+- **A33/A55:**
+  - Handoff `ho.18e1f427…`, scope digest `2a8650a0…`, receiver sequence 3.
+  - P1's view `6426700a…` over raw `7ab8b69d…`.
+  - Three passing candidates, and `stale_owner_edit` on `src/producer.ts`.
+- **A38:**
+  - 20 companion requests dropped; presence `stale` during the cut.
+  - Snapshots 1 and 3 (2 was abandoned unchanged).
+  - `transport.sqlite` reservations 1 and 3 `accepted`, cursor `{through_seq 10, reported 10}`.
+  - The session output row stayed `{fence 2, cursor 10, receipt}` through the reconnect and moved only with the next hook.
+
+**Harness mistakes, counted separately** (continuing from 11; no product change unless stated):
+12. The scopeDigest test manifests were not in canonical order, so `signManifest` refused them; the helper sorts them.
+13. The A33 route test asserted a refusal lacked `checkpoint'`, but the message legitimately says `checkpoint's`; it now asserts the content is absent.
+14. The A39 route test re-posted an admitted manifest, which correctly replays 200; it now posts a new sequence.
+15. The delivery case expected the handoff label on the bridge's first line; the plan label leads and the handoff label follows.
+16. The delivery case first ran after the project-B near-limit case, which grows the whole project's context, so the offer was correctly counted and not listed. It now runs before that section.
+17. The E2E ran the CLI and hook with `spawnSync`, blocking the event loop that hosts the in-process server; they are now async.
+18. A38 assumed consecutive sequence numbers, but an unchanged periodic capture abandons its number.
+19. The A55 (a) wait caught a transient `incomplete` (see the limitations below); it now waits for the candidate holding both P1's view and P3's edit.
+20. A55's receiver edit only appended a line, so a raw assembly merged cleanly (see M3).
+
+Auto-mode classifier outages delayed a few commands; nothing ran partially.
+
+**Limitations and NOT_RUN:**
+- **Transient `incomplete` after a transfer.** Both intents move, so each side's earlier snapshot is `stale_intent_revision` until its companion's next capture (at most one 30 s sweep). The room is honestly `incomplete` meanwhile; nothing is assembled from a stale intent.
+- **`superseded` is derived, not stored.** Status and accept derive it; the row stays `offered` until the offerer offers again, which marks it `superseded`.
+- **Readiness is not in the stable context.** A snapshot changes it without a vector change, so the listing says "readiness: call status".
+- **Handoff notices are not subsumed.** In full state and resync, an addressed `handoff.*` notice is paged even when the offer is listed: delivery is at least once.
+- **No production verification entry point.** A37 is proven with a test composition of the real routes, verification and runner.
+- **Not built:** forced release, removal, third-party withdrawal, and a room/epoch policy (HD-C and later). A39's forced half is NOT_RUN.
+- **NOT_RUN:** native Claude/Codex sessions, client installation, human surfaces, production gates (M8 and the human decisions).
+- **Carried from M6 unchanged:** SessionStart connector overflow exits 1; genuine mandatory-context overflow is refused.
+
+## Next step: independent review of M7, then M8
+
+M7 is implemented in its fixture scope at `e825fb5` plus this evidence commit and stops here for independent review. Nothing is pushed, merged or deployed. M8 has not started.
