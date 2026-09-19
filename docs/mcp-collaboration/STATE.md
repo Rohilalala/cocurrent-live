@@ -1524,6 +1524,56 @@ Auto-mode classifier outages delayed a few commands; nothing ran partially.
 - **NOT_RUN:** native Claude/Codex sessions, client installation, human surfaces, production gates (M8 and the human decisions).
 - **Carried from M6 unchanged:** SessionStart connector overflow exits 1; genuine mandatory-context overflow is refused.
 
-## Next step: independent review of M7, then M8
+## M7 review-19 corrections plan (2026-09-20, recorded before code)
 
-M7 is implemented in its fixture scope at `e825fb5` plus this evidence commit and stops here for independent review. Nothing is pushed, merged or deployed. M8 has not started.
+`19-M7-INDEPENDENT-REVIEW.md` at `b4579e9` reproduced two handoff defects. Only these two are fixed; M8 stays stopped. No authority is broadened and no HD-A to HD-D or U1-U3 policy is chosen.
+
+**R19-1. Effective contribution views (return transfer A→B→A).**
+- **History stays history.** Every accepted handoff still appends one immutable record to the offerer's `collab_contributions.transfers`; nothing rewrites or deletes one. Each new record also carries `roomRevision`, the room revision its accept produced. Accepts run under the room lock, so that number orders transfers within a room. `ContributionTransfer` gains it as an optional field. Records written before this fix have none and count as older than any record that does (test databases only; M7 is unreleased).
+- **Effective removal.** Participant P's view removes scope pattern x exactly when P's latest accepted outgoing transfer containing x is later (higher `roomRevision`) than every accepted transfer of x back to P. Examples:
+  - A→B→A: A's view keeps x again, and B's view removes x.
+  - A→B→C: A and B remove x; C supplies it.
+  - A→B→A→B: A removes x again.
+- Patterns match by their exact recorded string (the moved claim's value), never by overlap: returning one pattern restores only that pattern.
+- **Withdrawals are unchanged.** A path P withdrew stays out of P's view whatever transfers happen.
+- **Stale-owner findings** use the same effective transfers. An outgoing transfer counts only for its still-effective patterns, compared against that transfer's checkpoint. A returned owner's later saves are its own work, never `stale_owner_edit`; the participant that handed the scope back is attributed if it edits it afterwards.
+- **Unchanged:**
+  - Dispatched candidates keep the removed scopes recorded in `collab_contribution_views`, and `snapshotsForJob` resolves them from that row. Only NEW selections use the rule, so a returned scope never rewrites an earlier candidate's input.
+  - Selections still record the full transfer history they were derived from.
+  - Retained (finished or left) contributions follow the same rule.
+  - Change, define, resume and plan stale-owner checks (`movedAway`) already compare against the claim's CURRENT owner, so they need no change.
+- **Not done:** no return handoff is forbidden, and no historical raw snapshot is re-included.
+
+**R19-2. Durable supersession at accept (PLAN §7.8).**
+- **Trigger:** `handoff.accept` with decision `accept`, run under room lock → ledger key → caller row → offerer row → handoff row `FOR UPDATE`, on an OPEN offer at the expected revision. The blob check comes first, as before. If the offerer's latest admitted scope digest then differs from the checkpoint (availability `superseded`), ONE transaction commits all of this:
+  1. The offer becomes state `superseded`, with `decided_at` set and `decided_by` null (no target decided it; the table's constraints require this), and revision + 1.
+  2. Its claims still `offered` and still owned by the offerer return to `live` with the offerer, exactly as a decline does. No ownership moves; claim revisions are unchanged.
+  3. The room revision goes up by one, because the offer leaves every reader's stable list.
+  4. One `handoff.superseded` event goes to the offerer and the targets, with payload `{handoffId, revision, reason: "offerer_scope_changed", observedBy}`.
+  5. The ledger entry for this request id stores the typed refusal as the request's outcome.
+- **Answer:** after COMMIT, the caller receives the typed refusal `CHECKPOINT_SUPERSEDED` (409) with the differing paths only. The refusal is thrown AFTER the transaction commits. It is not thrown inside it: `runLedgered` rolls back thrown refusals, so an update followed by a throw would vanish.
+- **Retries and later calls:**
+  - An exact retry (same request id and body) replays the stored refusal: no write, no second event, no second transition.
+  - Any other later accept or decline of that offer is `HANDOFF_NOT_OPEN`, even after the offerer's bytes return to the checkpoint. Only a new offer (new id and checkpoint) can move the claims.
+- **Still transient:** `CHECKPOINT_BLOBS_MISSING`, `CHECKPOINT_NOT_READY`, `REVISION_CONFLICT`, `HANDOFF_NOT_OPEN` and `NOT_FOUND` write nothing and are not ledgered.
+- **Reads stay read-only:** status and delivery never write. An open offer whose offerer's scope moved reads `availability: superseded` (derived) until an accept attempt or a new offer makes it terminal.
+- **Pause** counts only `state = 'offered'` offers, so a durably superseded offer no longer blocks it.
+- **Racing targets:** the first commits the supersession; the second waits on the room lock and gets `HANDOFF_NOT_OPEN`.
+
+**Sequence:**
+1. This plan and the PLAN §7.8 amendments.
+2. Regressions through real routes and PostgreSQL, with current intent-aligned snapshots and real heartbeats, committed first and red against the `b4579e9` product. For R19-1 they assert the view contents and each file's single supplier, the findings, the untouched history and the non-return guard. For R19-2 they assert the persisted row, claims, events, ledger and room revision, the retry, the reverted bytes, pause and a new offer. A Docker scenario proves A→B→A assembly of the returned owner's later save.
+3. The contract field, then the server fix.
+4. Mutation controls, one per guarantee:
+   - every historical transfer masks;
+   - transfers ignored (the non-return guard);
+   - findings over all history;
+   - supersession not persisted;
+   - the refusal not ledgered;
+   - claims left `offered`.
+   Each is restored byte for byte and rebuilt.
+5. Full gates, including M4/M7 Docker and the M5/M6 delivery regressions, then docs and a stop for re-review.
+
+## Next step: M7 review-19 corrections, then independent re-review before M8
+
+In progress on this branch. Nothing is pushed. M8 has not started.

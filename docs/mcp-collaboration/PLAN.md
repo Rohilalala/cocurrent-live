@@ -498,6 +498,11 @@ accept (target):
   lock room; handoff state = offered and revision = expected, else HANDOFF_NOT_OPEN
   recompute availability → CHECKPOINT_BLOBS_MISSING
   offerer latest scope digest != checkpoint → state superseded, CHECKPOINT_SUPERSEDED (offerer re-offers)
+      committed durably in this transaction (review 19): offer state superseded, decided_at set,
+      decided_by null, revision + 1; its offered claims back to live with the offerer; room
+      revision + 1; one handoff.superseded event; the refusal stored in the request ledger. The
+      typed refusal is answered AFTER commit (a refusal thrown inside the ledgered perform rolls
+      back); an exact retry replays it; every later decision on that offer is HANDOFF_NOT_OPEN
   receiver latest scope digest != checkpoint → CHECKPOINT_NOT_READY with the differing paths (paths only)
   transfer: claims.owner := receiver, claim revisions += 1, state live
             receiver intent gets the transferred scope (admitted request, kind transfer)
@@ -513,6 +518,8 @@ Exactly one winner: receivers race on the room lock; the loser sees `accepted` a
 - the offerer's work **outside** the transferred scope stays in its view and remains required (§7.10), so nothing is dropped;
 - if the offerer edits a transferred path after acceptance, that edit is outside its view (it no longer owns the scope): it is not assembled, and a `stale_owner_edit` finding attributes it to the offerer so the humans decide (new offer back, or a message);
 - `status` shows "scope X owned by P3; content from P3 seq k; P1's contribution view excludes X since handoff h".
+
+**Effective views after a return (review 19).** Transfer records are immutable history, each carrying the room revision its accept produced. A participant's view removes a transferred pattern only while its latest outgoing transfer of that exact pattern is later than every transfer of it back to that participant. A→B→A restores the pattern to A's view (and B's view removes it); A→B→C keeps it out of A's and B's views. Withdrawals are unaffected. `stale_owner_edit` findings use the same effective transfers, so a returned owner's saves are never an old-owner edit. Dispatched candidates keep the removed scopes recorded for them.
 
 **Leaving never discards.** `leave` ends a participant's activity; its latest admitted contribution is **retained** under §7.10 until an explicit incorporation, transfer or withdrawal replaces it. There is no implicit discard on leave or finish.
 
@@ -787,7 +794,8 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
   - **Server:** migration `0014_collab_handoff.sql`; `handoff.ts` (offer, readiness, the atomic accept, decline, checkpoint routes), `lifecycle.ts` (pause, leave, own withdrawal, contribution records), resume and the stale-owner checks in `intents.ts` and `plan.ts`, and contribution views, `stale_owner_edit` findings and the required set in `verification.ts`. Open offers render first in the stable collaboration section, only when present, under their own label; `handoff.*` notices are addressed to the offerer and the targets.
   - **Bridge and CLI:** the six tools; `cocurrent-pilot checkpoint materialize` writes only into a new directory outside the worktree and applies no deletion.
   - **Found and fixed:** a run cancelled by the server's own shutdown was stored as the attempt's result, so the restarted owner never ran it again (A37, `d394c8d`).
-  - **Rules derived rather than decided** (STATE.md "M7 plan"): readiness order `unavailable` → `superseded` → `available_not_ready` → `ready`; `superseded` is derived at read and accept time and persisted only when the offerer offers again; pause is refused while an outgoing offer is open; leaving with nothing admitted retains nothing and is not required; `resume` also re-resolves a stale context for an active participant.
+  - **Rules derived rather than decided** (STATE.md "M7 plan"): readiness order `unavailable` → `superseded` → `available_not_ready` → `ready`; `superseded` is derived for reads, and made durable by the accept that observes it (corrected after review 19, below) or by a new offer; pause is refused while an outgoing offer is open; leaving with nothing admitted retains nothing and is not required; `resume` also re-resolves a stale context for an active participant.
+  - **Corrected after review 19** (evidence in STATE.md "M7 review-19 corrections"): a returned scope is restored to the returning owner's view (effective views over immutable transfer history), and an accept that observes a moved checkpoint durably supersedes the offer before refusing.
   - **Deliberate differences:** no forced release, removal, third-party withdrawal or room/epoch policy (HD-C and later). After an accepted transfer both sides' earlier snapshots are `stale_intent_revision` until their companions' next capture (at most one 30 s sweep), so the room is briefly `incomplete`. A38's reconnect admits one latest snapshot, but sequence numbers may skip.
 
 ### M8 — Packaging, doctor, native acceptance, capacity
