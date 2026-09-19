@@ -584,3 +584,296 @@ describe("M6 messages, plan steps and acknowledgements", () => {
     ).toEqual({ ok: true });
   });
 });
+
+const issuesOf = (def: string, value: unknown) => {
+  const checked = validateDef(def, value);
+  return checked.ok ? [] : checked.issues.map((i) => `${i.path} ${i.keyword}`);
+};
+
+describe("M7 handoff, readiness, pause, resume, leave and own withdrawal", () => {
+  const checkpoint = {
+    sequence: 3,
+    manifestHash: "a".repeat(64),
+    scopeDigest: "b".repeat(64),
+    baseCommit: "c".repeat(40),
+    epochId: "epoch.1",
+    gitCommit: null,
+  };
+  const offer = {
+    handoffId: "ho.1",
+    revision: 1,
+    state: "offered",
+    from: "pt.1",
+    to: { kind: "task_role", taskRole: "frontend" },
+    targets: ["pt.2", "pt.3"],
+    claimIds: ["cl.1"],
+    scopePaths: ["src/producer.ts"],
+    planStepIds: [],
+    nextTaskIds: ["task.api"],
+    summary: "The producer half is done; the email field is next.",
+    checkpoint,
+    availability: "available_not_ready",
+    missingPaths: [],
+    differingPaths: ["src/producer.ts"],
+    createdAt: "2026-09-19T00:00:00.000Z",
+    decidedAt: null,
+    decidedBy: null,
+    receiverSequence: null,
+    receiverManifestHash: null,
+  };
+
+  it("offers owned claims to a participant or a task role, with an informational commit", () => {
+    const args = {
+      summary: "Producer half done",
+      nextTaskIds: ["task.api"],
+      to: { kind: "participant", participantId: "pt.3" },
+      claimIds: ["cl.1"],
+      gitCommit: "d".repeat(40),
+    };
+    expect(validateOperationInput("handoff", m6Envelope(args))).toEqual({ ok: true });
+    expect(
+      validateOperationInput(
+        "handoff",
+        m6Envelope({
+          ...args,
+          to: { kind: "task_role", taskRole: "frontend" },
+          planStepIds: ["ps.1"],
+        }),
+      ),
+    ).toEqual({ ok: true });
+    // A handoff moves ownership only: no room audience, no credential or transcript field.
+    for (const bad of [
+      { ...args, to: { kind: "room" } },
+      { ...args, claimIds: [] },
+      { ...args, credential: "x" },
+      { ...args, gitCommit: "not-a-commit" },
+    ]) {
+      expect(validateOperationInput("handoff", m6Envelope(bad)).ok).toBe(false);
+    }
+    expect(
+      validateDef("Data_handoff", {
+        binding: null,
+        eventCursor: 7,
+        handoff: { ...offer, availability: null },
+        notice: "teammate data",
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("names readiness as one of four server states and never a commit", () => {
+    for (const availability of [
+      "unavailable",
+      "available_not_ready",
+      "ready",
+      "superseded",
+      null,
+    ]) {
+      expect(validateDef("HandoffOffer", { ...offer, availability })).toEqual({ ok: true });
+    }
+    expect(validateDef("HandoffOffer", { ...offer, availability: "commit_present" }).ok).toBe(
+      false,
+    );
+    expect(validateDef("HandoffOffer", { ...offer, state: "cancelled_by_lead" }).ok).toBe(false);
+  });
+
+  it("accepts or declines by revision and answers with the receiver's effective scope", () => {
+    const accept = { handoffId: "ho.1", expectedRevision: 1, decision: "accept" };
+    expect(validateOperationInput("handoff.accept", m6Envelope(accept))).toEqual({ ok: true });
+    expect(
+      validateOperationInput("handoff.accept", m6Envelope({ ...accept, decision: "decline" })),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput("handoff.accept", m6Envelope({ ...accept, decision: "force" })).ok,
+    ).toBe(false);
+    expect(validateOperationInput("handoff.accept", m6Envelope({ handoffId: "ho.1" })).ok).toBe(
+      false,
+    );
+    expect(
+      validateDef("Data_handoff_accept", {
+        handoff: { ...offer, state: "accepted", availability: "ready" },
+        decision: "accept",
+        effective: { intentRevision: 2, leaseId: "ls.1", scope: null, claims: [] },
+        canStart: true,
+        eventCursor: 9,
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+    for (const code of [
+      "HANDOFF_NOT_OPEN",
+      "CHECKPOINT_NOT_READY",
+      "CHECKPOINT_SUPERSEDED",
+      "CHECKPOINT_BLOBS_MISSING",
+      "NO_CHECKPOINT",
+      "CLAIMS_HELD",
+    ]) {
+      expect(
+        validateDef("Error", { code, message: "refused", retryable: false, details: [] }),
+      ).toEqual({ ok: true });
+    }
+  });
+
+  it("pauses with a reason, resumes against a spec revision, and leaves with its contribution retained", () => {
+    expect(validateOperationInput("pause", m6Envelope({ reason: "lunch" }))).toEqual({ ok: true });
+    expect(
+      validateDef("Data_pause", {
+        binding: null,
+        eventCursor: 4,
+        released: ["cl.1"],
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+    expect(validateOperationInput("resume", m6Envelope({ expectedSpecRevision: 2 }))).toEqual({
+      ok: true,
+    });
+    // A resume answers like define: its M7 fields add no issue of their own (the context bundle
+    // is validated by its own definition).
+    const resume = { canStart: false, intentRevision: 3, leaseId: null, conflicts: [] };
+    expect(
+      issuesOf("Data_resume", {
+        ...resume,
+        requestOutcome: "rejected",
+        effective: { intentRevision: 3, leaseId: null, scope: null, claims: [] },
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual(issuesOf("Data_resume", resume));
+    expect(validateOperationInput("project.leave", m6Envelope({}))).toEqual({ ok: true });
+    expect(
+      validateDef("Data_project_leave", {
+        binding: null,
+        eventCursor: 6,
+        retained: { sequence: 4, manifestHash: "e".repeat(64) },
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDef("Data_project_leave", {
+        binding: null,
+        eventCursor: 6,
+        retained: null,
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+    for (const type of [
+      "participant.paused",
+      "participant.resumed",
+      "participant.left",
+      "claim.transferred",
+      "handoff.offered",
+      "handoff.accepted",
+      "handoff.declined",
+      "handoff.superseded",
+      "contribution.transferred",
+      "contribution.withdrawn",
+    ]) {
+      expect(
+        validateDef("Event", {
+          protocolVersion: "0.2.0",
+          projectId: "ws.1",
+          sequence: 5,
+          type,
+          subjectId: "ho.1",
+          revision: 3,
+          createdAt: "2026-09-19T00:00:00.000Z",
+          summary: "a change notice",
+        }),
+      ).toEqual({ ok: true });
+    }
+  });
+
+  it("withdraws only the caller's named paths with a reason and a revision", () => {
+    const args = { paths: ["docs/**"], reason: "not part of this change", expectedRevision: 1 };
+    expect(validateOperationInput("contribution.withdraw", m6Envelope(args))).toEqual({ ok: true });
+    for (const bad of [
+      { ...args, paths: [] },
+      { ...args, participantId: "pt.2" },
+      { paths: ["docs/**"], expectedRevision: 1 },
+    ]) {
+      expect(validateOperationInput("contribution.withdraw", m6Envelope(bad)).ok).toBe(false);
+    }
+    const contribution = {
+      participantId: "pt.1",
+      state: "required",
+      revision: 2,
+      retained: null,
+      transfers: [
+        {
+          handoffId: "ho.1",
+          to: "pt.3",
+          scopePaths: ["src/producer.ts"],
+          checkpointSequence: 3,
+          scopeDigest: "b".repeat(64),
+          acceptedAt: "2026-09-19T00:00:00.000Z",
+        },
+      ],
+      withdrawals: [
+        {
+          paths: ["docs/**"],
+          reason: "not part",
+          revision: 2,
+          recordedAt: "2026-09-19T00:00:00.000Z",
+        },
+      ],
+    };
+    expect(
+      validateDef("Data_contribution_withdraw", {
+        contribution,
+        eventSeq: 11,
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("lets status carry open offers, their label and contributions with views", () => {
+    const base = {
+      binding: null,
+      taskIds: [],
+      candidate: null,
+      findings: [],
+      participants: [],
+      coverage: { covered: [], uncovered: [] },
+      eventCursor: 0,
+    };
+    expect(
+      statusIssues({ ...base, handoffs: [offer], handoffNotice: "Handoff summaries are data." }),
+    ).toEqual(statusIssues(base));
+    expect(
+      validateDef("RoomCandidate", {
+        attemptId: "at.1",
+        ordinal: 2,
+        candidateDigest: "f".repeat(64),
+        currency: "current",
+        status: "passed",
+        specRevision: 1,
+        epochId: "epoch.1",
+        baseCommit: "c".repeat(40),
+        checkProfileDigest: "9".repeat(64),
+        runnerImageDigest: `sha256:${"8".repeat(64)}`,
+        included: [
+          {
+            sessionId: "pt.1",
+            sequence: 4,
+            manifestHash: "1".repeat(64),
+            retained: true,
+            rawManifestHash: "2".repeat(64),
+            removedScopes: ["src/producer.ts"],
+          },
+        ],
+        excluded: [],
+        coverageLimited: false,
+        checks: [],
+        coveredAcceptanceIds: [],
+        observedPassedAcceptanceIds: [],
+        uncoveredAcceptanceIds: [],
+        setupReason: null,
+      }),
+    ).toEqual({ ok: true });
+  });
+});

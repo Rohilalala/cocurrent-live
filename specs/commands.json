@@ -63,7 +63,7 @@
       "mcpTool": "cocurrent_project_leave",
       "role": "member",
       "effect": "write",
-      "description": "Pause the local session and clear binding; preserve local source.",
+      "description": "Leave the room. Needs no live or offered claims; your latest admitted snapshot is retained as your required contribution and later uploads are refused. Local source is untouched.",
       "argsSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -940,14 +940,15 @@
       "mcpTool": "cocurrent_pause",
       "role": "member",
       "effect": "write",
-      "description": "Pause session; no new candidate inclusion until resumed and fresh snapshot received.",
+      "description": "Pause: your exclusive claims are released and your contribution stays required (excluded as paused) until you resume.",
       "argsSchema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "reason": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 500
           }
         },
         "required": [
@@ -961,7 +962,7 @@
       "mcpTool": "cocurrent_resume",
       "role": "member",
       "effect": "write",
-      "description": "Reconcile source and refresh context before canStart=true.",
+      "description": "Re-admit your effective intent whole against the room's current approved revision, under the room lock; it may be rejected and then changes nothing.",
       "argsSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -982,14 +983,16 @@
       "mcpTool": "cocurrent_handoff",
       "role": "member",
       "effect": "write",
-      "description": "Persist task checkpoint and release lease; does not launch another agent or transfer credentials.",
+      "description": "Offer claims you own to a participant or task role, pinned to your latest admitted snapshot; ownership moves only when a ready target accepts. Launches no agent and moves no credential.",
       "argsSchema": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Offer claims you own and hold live to a participant or a task role. The offer is pinned to your latest admitted snapshot; ownership moves only when a target accepts while ready. No agent is launched and no credential, conversation or transcript moves.",
         "properties": {
           "summary": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 2000
           },
           "nextTaskIds": {
             "type": "array",
@@ -997,15 +1000,86 @@
               "type": "string",
               "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
             },
-            "uniqueItems": true
+            "uniqueItems": true,
+            "maxItems": 64
+          },
+          "to": {
+            "$ref": "#/$defs/HandoffTo"
+          },
+          "claimIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 64
+          },
+          "planStepIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+            },
+            "uniqueItems": true,
+            "maxItems": 50
+          },
+          "gitCommit": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+              }
+            ]
           }
         },
         "required": [
           "summary",
-          "nextTaskIds"
+          "nextTaskIds",
+          "to",
+          "claimIds"
         ]
       },
       "canonicalCommand": "/co-current handoff"
+    },
+    {
+      "name": "handoff.accept",
+      "mcpTool": "cocurrent_handoff_accept",
+      "role": "member",
+      "effect": "write",
+      "description": "Accept or decline a handoff offered to you. Accept moves the claims only while you are ready (your admitted snapshot holds the checkpoint's scope content).",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Accept or decline an open offer made to you, at its current revision. Accept moves the claims to you in one transaction, only while you are ready: your latest admitted snapshot has the checkpoint's scope digest and the offerer's still does.",
+        "properties": {
+          "handoffId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z][a-zA-Z0-9._-]{0,95}$"
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "accept",
+              "decline"
+            ]
+          }
+        },
+        "required": [
+          "handoffId",
+          "expectedRevision",
+          "decision"
+        ]
+      },
+      "canonicalCommand": "/co-current handoff accept"
     },
     {
       "name": "finish",
@@ -1027,6 +1101,46 @@
         ]
       },
       "canonicalCommand": "/co-current finish"
+    },
+    {
+      "name": "contribution.withdraw",
+      "mcpTool": "cocurrent_contribution_withdraw",
+      "role": "member",
+      "effect": "write",
+      "description": "Withdraw named paths from your own contribution, with a reason. Nobody withdraws another participant's contribution.",
+      "argsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Withdraw paths from your OWN contribution, with a reason, at its current revision. The paths leave your contribution view (they are no longer assembled from your saved source); nothing else changes. Nobody withdraws another participant's contribution.",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 400
+            }
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "paths",
+          "reason",
+          "expectedRevision"
+        ]
+      },
+      "canonicalCommand": "/co-current contribution withdraw"
     },
     {
       "name": "doctor",

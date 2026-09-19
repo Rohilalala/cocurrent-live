@@ -165,11 +165,28 @@
         "eventCursor"
       ]
     },
+    "handoff.accept": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_handoff_accept",
+      "requiredData": [
+        "handoff",
+        "decision",
+        "effective",
+        "canStart",
+        "eventCursor"
+      ]
+    },
     "finish": {
       "schemaRef": "protocol.schema.json#/$defs/Result_finish",
       "requiredData": [
         "binding",
         "eventCursor"
+      ]
+    },
+    "contribution.withdraw": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_contribution_withdraw",
+      "requiredData": [
+        "contribution",
+        "eventSeq"
       ]
     },
     "doctor": {

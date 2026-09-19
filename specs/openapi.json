@@ -205,7 +205,7 @@
     "/v1/operations/project.leave": {
       "post": {
         "operationId": "cocurrent_project_leave",
-        "summary": "Pause the local session and clear binding; preserve local source.",
+        "summary": "Leave the room. Needs no live or offered claims; your latest admitted snapshot is retained as your required contribution and later uploads are refused. Local source is untouched.",
         "requestBody": {
           "required": true,
           "content": {
@@ -998,7 +998,7 @@
     "/v1/operations/pause": {
       "post": {
         "operationId": "cocurrent_pause",
-        "summary": "Pause session; no new candidate inclusion until resumed and fresh snapshot received.",
+        "summary": "Pause: your exclusive claims are released and your contribution stays required (excluded as paused) until you resume.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1059,7 +1059,7 @@
     "/v1/operations/resume": {
       "post": {
         "operationId": "cocurrent_resume",
-        "summary": "Reconcile source and refresh context before canStart=true.",
+        "summary": "Re-admit your effective intent whole against the room's current approved revision, under the room lock; it may be rejected and then changes nothing.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1120,7 +1120,7 @@
     "/v1/operations/handoff": {
       "post": {
         "operationId": "cocurrent_handoff",
-        "summary": "Persist task checkpoint and release lease; does not launch another agent or transfer credentials.",
+        "summary": "Offer claims you own to a participant or task role, pinned to your latest admitted snapshot; ownership moves only when a ready target accepts. Launches no agent and moves no credential.",
         "requestBody": {
           "required": true,
           "content": {
@@ -1138,6 +1138,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "./protocol.schema.json#/$defs/Result_handoff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request. Envelope error.code INVALID_INPUT; on a parser failure requestId is 'unknown' while the operation discriminator is preserved from the route."
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "404": {
+            "description": "Unknown operation name on this route. Envelope error.code NOT_FOUND."
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "413": {
+            "description": "Request body exceeds COCURRENT_MAX_BODY_BYTES. Envelope error.code INVALID_INPUT; the operation discriminator is preserved from the route."
+          },
+          "415": {
+            "description": "Unsupported request content type. Envelope error.code INVALID_INPUT; the operation discriminator is preserved from the route."
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          },
+          "500": {
+            "description": "Unhandled server error. Envelope error.code INTERNAL, message redacted."
+          },
+          "501": {
+            "description": "Operation is not implemented in this build. Envelope error.code CAPABILITY_MISSING. FND-01 implements no coordination transaction."
+          },
+          "503": {
+            "description": "A prerequisite is absent or the service is offline. Envelope error.code SETUP_REQUIRED or OFFLINE."
+          }
+        }
+      }
+    },
+    "/v1/operations/handoff.accept": {
+      "post": {
+        "operationId": "cocurrent_handoff_accept",
+        "summary": "Offer claims you own to a participant or task role, pinned to your latest admitted snapshot; ownership moves only when a ready target accepts: accept or decline an offer made to you.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_handoff_accept"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for handoff.accept. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_handoff_accept"
                 }
               }
             }
@@ -1199,6 +1260,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "./protocol.schema.json#/$defs/Result_finish"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or request. Envelope error.code INVALID_INPUT; on a parser failure requestId is 'unknown' while the operation discriminator is preserved from the route."
+          },
+          "401": {
+            "description": "No valid device credential"
+          },
+          "403": {
+            "description": "Membership/role denied"
+          },
+          "404": {
+            "description": "Unknown operation name on this route. Envelope error.code NOT_FOUND."
+          },
+          "409": {
+            "description": "Revision or idempotency conflict"
+          },
+          "413": {
+            "description": "Request body exceeds COCURRENT_MAX_BODY_BYTES. Envelope error.code INVALID_INPUT; the operation discriminator is preserved from the route."
+          },
+          "415": {
+            "description": "Unsupported request content type. Envelope error.code INVALID_INPUT; the operation discriminator is preserved from the route."
+          },
+          "429": {
+            "description": "Rate/size bound exceeded"
+          },
+          "500": {
+            "description": "Unhandled server error. Envelope error.code INTERNAL, message redacted."
+          },
+          "501": {
+            "description": "Operation is not implemented in this build. Envelope error.code CAPABILITY_MISSING. FND-01 implements no coordination transaction."
+          },
+          "503": {
+            "description": "A prerequisite is absent or the service is offline. Envelope error.code SETUP_REQUIRED or OFFLINE."
+          }
+        }
+      }
+    },
+    "/v1/operations/contribution.withdraw": {
+      "post": {
+        "operationId": "cocurrent_contribution_withdraw",
+        "summary": "Withdraw named paths from your own contribution, with a reason.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "./protocol.schema.json#/$defs/Input_contribution_withdraw"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Strict typed result for contribution.withdraw. See docs/CONTRACTS.md for semantics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "./protocol.schema.json#/$defs/Result_contribution_withdraw"
                 }
               }
             }

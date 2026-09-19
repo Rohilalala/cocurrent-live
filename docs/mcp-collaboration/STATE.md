@@ -1347,6 +1347,51 @@ Two auto-mode classifier outages delayed commands; nothing ran partially.
 - **Not built:** zero-notice paging. Compact labels met every recovery case.
 - **NOT_RUN:** A32 (M7), native Claude/Codex sessions, human surfaces and production gates.
 
-## Next step: independent re-review of the M6 recovery budget, then M7
+## M6 sign-off
 
-Stopped for independent re-review of `0a7a7cc` through this evidence commit. M7 has not started. Native-client runs stay unauthorized and NOT_RUN. Nothing is pushed.
+Prompt `18-M6-SIGNOFF-AND-M7.md`: M6 is independently signed off in its implemented fixture scope at `bd2258e` (fixture evidence, not native or production acceptance). The limits it carries forward are unchanged: production joins closed, HD-A to HD-D and U1-U3 open, no native sessions, SessionStart connector overflow exits 1, delivery at least once, genuine overflow refused.
+
+## M7 plan (2026-09-19, recorded before implementation)
+
+**Scope.** Handoff (offer, readiness, accept/decline, checkpoint materialization), pause, resume, leave, the contributor's own withdrawal, contribution views in verification, handoff delivery, server restart during a candidate and companion reconnect. Exit: A33-A38, A53-A55, A39's CLAIMS_HELD/own-release/leave half, A32 carried from M6, and A56 (b) through a real pause. Not built: forced release or removal (HD-C), third-party withdrawal, a room/epoch policy, M8. HD-A to HD-D and U1-U3 stay untouched; rooms, leads and joins stay labelled fixtures.
+
+**Contracts first** (registry, schemas, openapi, protocol-responses and generated types together):
+
+| Operation (tool) | Args (flat; the server refuses unknown fields) | Data | Typed refusals |
+|---|---|---|---|
+| `pause` (`cocurrent_pause`) | `reason` (1-500) | binding, `released` claim ids, `eventCursor`, `replayed`, `current` | `CLAIMS_HELD` (an open outgoing offer holds claims), `CONFLICT` (not active) |
+| `resume` (`cocurrent_resume`) | `expectedSpecRevision` | the `define` shape: requestOutcome, effective, conflicts, canStart | `REVISION_CONFLICT` (old spec), `NOT_FOUND`/`AMBIGUOUS_INTENT` (the stored intent no longer resolves), rejected with conflicts (participant stays paused, nothing granted) |
+| `project.leave` (`cocurrent_project_leave`) | none | binding null, `retained` (latest admitted snapshot or null) | `CLAIMS_HELD` (live or offered claims) |
+| `handoff` (`cocurrent_handoff`) | `summary`, `nextTaskIds`, `to` {participant \| task_role}, `claimIds` (owned and live), optional `planStepIds`, optional informational `gitCommit` | the offer (`HandoffOffer`), `notice`, `replayed`, `current` | `NO_CHECKPOINT`, `CHECKPOINT_BLOBS_MISSING` (paths), `NOT_FOUND` (claims not owned, unknown target) |
+| `handoff.accept` (`cocurrent_handoff_accept`, new) | `handoffId`, `expectedRevision`, `decision` accept \| decline | the offer, the receiver's `effective` scope and `canStart` | `HANDOFF_NOT_OPEN`, `REVISION_CONFLICT`, `CHECKPOINT_BLOBS_MISSING`, `CHECKPOINT_SUPERSEDED`, `CHECKPOINT_NOT_READY` (differing paths only), `NOT_FOUND` (not a target) |
+| `contribution.withdraw` (`cocurrent_contribution_withdraw`, new) | `paths` (1-64 patterns), `reason`, `expectedRevision` | the caller's contribution (revision, withdrawals, transfers) | `REVISION_CONFLICT`, `INVALID_INPUT` |
+| `status` (extended) | none | open offers the caller may see, with readiness for a target; contributions with transfers, withdrawals and retained snapshots | none |
+
+`Error.code` gains the six codes above; `Event.type` gains `participant.paused/resumed/left`, `claim.transferred`, `handoff.offered/accepted/declined/superseded`, `contribution.transferred/withdrawn`. `RoomCandidate.included` gains optional `rawManifestHash` and `removedScopes`. A `stale_owner_edit` finding uses the existing `Finding.code`.
+
+**Scope digest.** `scopeDigest(manifest, patterns) = canonicalHash({baseCommit, epochId, entries})`, entries `{path, sha256 | null, mode}` matched with the existing `parsePathPattern`/`matchesPattern` and ordered by `comparePaths`, deletions carrying null. It lives in `@cocurrent/analysis`, not `@cocurrent/contracts` as PLAN §7.8 says: the contracts package cannot import the matching rules without a dependency cycle (analysis depends on contracts), and copying them would create a second implementation.
+
+**Rules derived from the approved contracts** (flagged for review, not new policy):
+- **Readiness** is computed by the server from stored manifests and blobs: `unavailable` (an in-scope checkpoint blob missing or corrupt), `available_not_ready` (the receiver's latest admitted snapshot is missing, on another epoch or baseline, or has another scope digest), `ready`, and `superseded` when the offerer's latest admitted snapshot no longer has the checkpoint's scope digest. Superseding is detected where accept checks it and shown in `status`; it is persisted only when the offerer offers again, which marks its earlier open offer over the same claims `superseded`. The named Git commit is informational and never read.
+- **Accept** runs under room lock → ledger key → the caller's participant row → the offerer's row → the handoff row, and re-checks everything there. A transfer moves the claim rows (owner, revision + 1, live), records `transfer` intent requests for both sides (receiver gains the scope and `nextTaskIds`; offerer drops it), moves named plan steps, records the offerer's transferred-away scope in its contribution and the receiver's sequence and manifest in the offer, and bumps the room once. A refusal writes nothing.
+- **Stale owner.** A `define`/`change` naming a path or contract that an accepted handoff moved away from the caller, or a `plan` edit of a moved step or naming a moved claim, is `STALE_OWNER`.
+- **Pause** releases the caller's exclusive claims and keeps shared ones; the participant stays required (excluded as `paused`). It is refused while an outgoing offer is open. **Resume** re-admits the stored intent whole against the room's current revision under lock, for a paused participant (re-granting its claims) or an active one (re-resolving a stale context); a rejected resume changes nothing and is recorded.
+- **Leave** needs no live or offered claims (own release: `change` to an empty path scope). The latest admitted snapshot is retained as the final contribution (no candidate needed) and later uploads and heartbeats are refused. A participant that leaves with no admitted snapshot has no contribution and is not required.
+- **Withdrawal** is the contributor's own, while active: it names path patterns and a reason, records a revision, and removes those paths from the contribution view only.
+- **Contribution views.** A contribution with transferred-away scopes or withdrawn paths is assembled as its snapshot manifest with those entries removed and re-hashed, because the runner re-verifies every manifest hash. The view's manifest hash is the `viewHash`, the job carries it, and the selection records the raw manifest hash, the removed patterns and the transfers. A new `SelectionSource.viewOf` hook lets `DemoRuntime.snapshotsForJob` resolve a view by recomputing it from the stored raw manifest and the recorded patterns, and checking the hash. An old-owner edit in a transferred scope (the offerer's latest in-scope entries differ from its checkpoint) is a `stale_owner_edit` finding attributed to the offerer.
+- **Delivery.** Open offers to the reader and the reader's own open offers are rendered in the stable collaboration section, only when present: bounded and budget-fitted like messages, labelled teammate data, retrieved in full through `status`. Readiness stays out of the stable context because a snapshot changes it without a vector change. `handoff.*` notices are addressed to the offerer and the targets, so full-state, resync, paging and crash recovery carry them like any addressed event. The core's "Open handoff offers are not available before M7" line goes.
+
+**Storage:** migration `0014_collab_handoff.sql`: `collab_handoffs`; `collab_intent_requests.kind` gains `resume` and `transfer`; `collab_contributions` gains transfers, withdrawals and a revision, and its final-snapshot columns become nullable (active contributors may have transfers; a leave has no candidate); `collab_candidate_selections.transfers`; `collab_contribution_views`.
+
+**Sequence** (tests before the code they prove where feasible; each commit gated on lint and the touched packages' unit tests):
+1. Contracts and their tests, red against `bd2258e`'s schemas; `scopeDigest` with unit tests.
+2. Integration regressions against real routes (red first): offer/readiness/accept/decline, A34's race (two receivers, six offers, lock waits observed in `pg_stat_activity`), A35, A36 (blob moved aside and restored, with the built CLI refusing before creating its target), offered-scope change, pause/resume/leave/withdraw, A32 with the fixture lead's real M2 approval, and handoff notices across new sessions, resync, paging and crash recovery.
+3. Server: migration, `handoff.ts`, pause/resume/leave/withdraw, stale owner, views and `stale_owner_edit`, checkpoint routes, delivery rendering.
+4. Bridge tools and `cocurrent-pilot checkpoint materialize`.
+5. Real processes (`collab-m7.e2e.ts`, Docker): A33 + A54 (companions, the real CLI, preservation), A53 (commit object present, worktree different), A55 (views, stale-owner edit, offerer leave, and the raw-snapshot mutation), A56 (b) through a real pause, A37 (a real server process stopped with SIGTERM mid-candidate and restarted), A38 (companion blocked for 60 s over two saves).
+6. Mutation controls: readiness from Git-object presence, the offerer digest recheck bypassed, raw-snapshot assembly, and paused/left contributions dropped from the required set. A control counts only when its intended test runs and fails on a behavioural assertion; each is restored and rebuilt.
+7. Full gates, docs and guides, then stop for review before M8.
+
+## Next step: M7 implementation, then independent review before M8
+
+M7 is in progress on this branch. Nothing is pushed.
