@@ -4,6 +4,8 @@
 // state directory, lease, wait bound, fetch, render and hook-shaped stdout. The only addition is
 // the checkpoint: it pauses at the gates named in COCURRENT_DELIVERY_CHILD.pause and marks every
 // other checkpoint as reached, so the parent can observe progress without holding the child.
+// `partialBytes` (M5 correction, A63 (c)): write only that many bytes of the output, then SIGKILL
+// itself, as a client killing a hook in the middle of its write would.
 import { writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { fetchDelivery, reportSessionOutput } from "../../dist/pilot-api.js";
@@ -33,7 +35,12 @@ const outcome = await deliverToSession({
   fetch: (afterSeq, page) => fetchDelivery({ ...http, timeoutMs: 5_000 }, afterSeq, page),
   render: (input) => renderDelivery({ ...input, sessionKey }),
   budget: PILOT_MAX_INJECTED_CHARACTERS,
-  write: (text) => writeAll(1, hookOutput(spec.event, text)),
+  write: (text) => {
+    const output = hookOutput(spec.event, text);
+    if (spec.partialBytes === undefined) return writeAll(1, output);
+    writeSync(1, Buffer.from(output, "utf8").subarray(0, spec.partialBytes));
+    process.kill(process.pid, "SIGKILL");
+  },
   report: async (report) => {
     await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
   },

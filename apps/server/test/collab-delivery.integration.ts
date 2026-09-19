@@ -151,10 +151,14 @@ function leaseHeld(dir: string): boolean {
   }
 }
 
-/** A loopback relay in front of the server: logs every request and can hold ONE context read. */
+/**
+ * A loopback relay in front of the server: logs every request, can hold ONE context read, and can
+ * fail ONE delivery read (a labelled transport failure; the server is never asked).
+ */
 function startRelay(target: string, names: Map<string, string>) {
   const log: { at: number; who: string; method: string; url: string }[] = [];
   let hold: { seen: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | null = null;
+  let failNext = false;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -172,6 +176,24 @@ function startRelay(target: string, names: Map<string, string>) {
           method: req.method ?? "",
           url: req.url ?? "",
         });
+        if (
+          failNext &&
+          req.method === "GET" &&
+          (req.url ?? "").startsWith("/pilot/v1/collab/context")
+        ) {
+          failNext = false;
+          res.writeHead(503, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: {
+                code: "UNAVAILABLE",
+                message: "labelled relay failure of one delivery read",
+              },
+            }),
+          );
+          return;
+        }
         const body = Buffer.concat(chunks);
         const isContextRead =
           req.method === "GET" &&
@@ -198,6 +220,7 @@ function startRelay(target: string, names: Map<string, string>) {
     origin: string;
     log: typeof log;
     holdNextContextRead: () => { seen: Promise<void>; release: () => void };
+    failNextDeliveryRead: () => { consumed: () => boolean; cancel: () => void };
     close: () => Promise<void>;
   }>((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -213,6 +236,10 @@ function startRelay(target: string, names: Map<string, string>) {
           };
           hold = next;
           return { seen: next.seen.promise, release: () => next.release.resolve() };
+        },
+        failNextDeliveryRead: () => {
+          failNext = true;
+          return { consumed: () => !failNext, cancel: () => (failNext = false) };
         },
         close: () => new Promise((done) => server.close(() => done())),
       });
@@ -250,6 +277,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
   let relay: Awaited<ReturnType<typeof startRelay>>;
   let home = "";
   let room: { id: string; ws: string };
+  /** A second LABELLED FIXTURE room for the binding-change cases, so fresh devices join there. */
+  let room2: { id: string; ws: string };
   let pm: Device;
   let p1: Party;
   let p2: Party;
@@ -338,7 +367,13 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     runHook(p.workspace, EVENT_SUB[event] as string, payload(event, sessionId, p.workspace));
 
   /** The gated delivery child for `p`'s native session `sessionId`. */
-  function child(p: Party, event: string, sessionId: string, pause: string[] = []) {
+  function child(
+    p: Party,
+    event: string,
+    sessionId: string,
+    pause: string[] = [],
+    extra: Record<string, unknown> = {},
+  ) {
     const c = startGatedChild(CHILD, [], {
       gateTimeoutMs: 120_000,
       env: {
@@ -349,6 +384,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
           sessionId,
           event,
           pause,
+          ...extra,
         }),
       },
     });
@@ -456,6 +492,11 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
 
     room = await fixtureRoom(pool, fx.project, {
       epochId: "epoch.m5",
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    room2 = await fixtureRoom(pool, fx.project, {
+      epochId: "epoch.m5b",
       baseCommit: base,
       profileId: fx.profileId,
     });
@@ -1270,6 +1311,260 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     }
     bridge.kill("SIGTERM");
   }, 60_000);
+
+  /* ------------------------------------------------ M5 corrections (review of 7614c53) */
+
+  const NOTICE = "Another participant requested scope that conflicts with your claims";
+  /** The rendered line of one addressed contest notice: its reference and its summary. */
+  const noticeLine = (seq: number) =>
+    `#${String(seq)} claim.contested (addressed to you): ${NOTICE}`;
+  /** A real rejected change by P2 against P1's claim: one notice P1's stable state does not show. */
+  const noticeForP1 = async (): Promise<number> => {
+    await contest(p2, "task.ui", "src/consumer.ts", "src/producer.ts");
+    return head();
+  };
+  /** Confirmed event progress; before the fix the store kept only `cursor`. */
+  const confirmedOf = (p: Party, sessionId: string): number | null => {
+    const record = local(p, sessionId).committed as Record<string, unknown> | null;
+    if (record === null) return null;
+    return (
+      record["confirmedCursor"] === undefined ? record["cursor"] : record["confirmedCursor"]
+    ) as number | null;
+  };
+  const initialized = async (sessionId: string): Promise<number> => {
+    expect((await hook(p1, "SessionStart", sessionId)).code).toBe(0);
+    return local(p1, sessionId).committed?.cursor ?? -1;
+  };
+
+  test("A63 (a): a notice of an intent killed before stdout is re-delivered, not consumed", async () => {
+    const session = `a63a-${randomUUID()}`;
+    const safe = await initialized(session);
+    const notice = await noticeForP1();
+    expect(notice).toBeGreaterThan(safe);
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    expect(local(p1, session).pending?.cursor).toBeGreaterThanOrEqual(notice);
+    a.c.signal("SIGKILL");
+    await a.done;
+    expect(a.c.stdout()).toBe(""); // the notice never reached stdout
+    const recovery = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect(recovery.repeat).toBe(true);
+    expect(recovery.text).toContain(noticeLine(notice));
+    expect(confirmedOf(p1, session)).toBeGreaterThanOrEqual(notice);
+  });
+
+  test("A63 (b): a notice written before the crash is repeated, since its fate is unknown", async () => {
+    const session = `a63b-${randomUUID()}`;
+    await initialized(session);
+    const notice = await noticeForP1();
+    const a = child(p1, "UserPromptSubmit", session, ["stdout-written"]);
+    await a.c.reached("stdout-written");
+    expect(must(parse(a.c.stdout())).text).toContain(noticeLine(notice));
+    a.c.signal("SIGKILL");
+    await a.done;
+    const recovery = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect([recovery.kind, recovery.repeat]).toEqual(["full", true]);
+    expect(recovery.text).toContain(noticeLine(notice));
+  });
+
+  test("A63 (c): a partial write is recovered with its notice", async () => {
+    const session = `a63c-${randomUUID()}`;
+    await initialized(session);
+    const notice = await noticeForP1();
+    const a = child(p1, "UserPromptSubmit", session, [], { partialBytes: 160 });
+    const exit = await a.done;
+    expect(exit.signal).toBe("SIGKILL");
+    expect(Buffer.byteLength(a.c.stdout(), "utf8")).toBe(160); // truncated, not a JSON document
+    expect(() => JSON.parse(a.c.stdout())).toThrow();
+    expect(local(p1, session).pending?.cursor).toBeGreaterThanOrEqual(notice);
+    const recovery = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect(recovery.repeat).toBe(true);
+    expect(recovery.text).toContain(noticeLine(notice));
+  });
+
+  test("A63 (d): a second crash during recovery keeps the last confirmed progress", async () => {
+    const session = `a63d-${randomUUID()}`;
+    const safe = await initialized(session);
+    const notice = await noticeForP1();
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    a.c.signal("SIGKILL");
+    await a.done;
+    const b = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await b.c.reached("intent-committed");
+    // B promoted A's intent; its own intent carries the notice again; progress is still `safe`.
+    expect(local(p1, session).committed).toMatchObject({ uncertain: true });
+    expect(confirmedOf(p1, session)).toBe(safe);
+    b.c.signal("SIGKILL");
+    await b.done;
+    expect(b.c.stdout()).toBe("");
+    expect(confirmedOf(p1, session)).toBe(safe);
+    const recovery = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect(recovery.repeat).toBe(true);
+    expect(recovery.text).toContain(noticeLine(notice));
+  });
+
+  test("A63 (e): notices of a killed first page are all delivered across the following pages", async () => {
+    const session = `a63e-${randomUUID()}`;
+    await initialized(session);
+    const notices: number[] = [];
+    for (let n = 0; n < 25; n += 1) notices.push(await noticeForP1());
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    expect(local(p1, session).pending?.cursor).toBe(notices[19]); // A's page was the first 20
+    a.c.signal("SIGKILL");
+    await a.done;
+    const first = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    const second = must(parse((await hook(p1, "UserPromptSubmit", session)).stdout));
+    expect(first.repeat).toBe(true);
+    expect([...first.events, ...second.events]).toEqual(notices);
+    for (const seq of notices) expect(first.text + second.text).toContain(noticeLine(seq));
+  });
+
+  test("A63 (f): an older reply prefetched before the notice still delivers it after a crash", async () => {
+    const session = `a63f-${randomUUID()}`;
+    await initialized(session);
+    const b = child(p1, "UserPromptSubmit", session, ["prefetched"]);
+    await b.c.reached("prefetched"); // B holds a reply from before the publish and the notice
+    const v = await publish("a63f");
+    const notice = await noticeForP1();
+    const a = child(p1, "UserPromptSubmit", session, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    expect(local(p1, session).pending?.vector.contextRevision).toBe(v);
+    a.c.signal("SIGKILL");
+    await a.done;
+    b.c.release("prefetched");
+    await b.done;
+    const out = must(parse(b.c.stdout()));
+    expect(out.vector[1]).toBe(v); // never older than A's intent
+    expect(out.repeat).toBe(true);
+    expect(out.text).toContain(noticeLine(notice));
+    expect((await b.outcome()).refetched).toBeGreaterThanOrEqual(1);
+  });
+
+  /** A new member's device with its own workspace; it starts pilot-only (no room). */
+  const freshParty = async (name: string): Promise<Party> => {
+    const device = await member(pool, fx.project, "backend", `m5c-${name}`);
+    const p: Party = {
+      name,
+      device,
+      workspace: realpathSync(mkdtempSync(join(tmpdir(), `m5c-${name}-`))),
+      participantId: "",
+    };
+    bind(p);
+    return p;
+  };
+  const joinRoom2 = async (p: Party) => {
+    const joined = await operation(relay.origin, p.device, "project.join", {
+      projectId: room2.ws,
+    });
+    expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    const defined = await operation(relay.origin, p.device, "define", {
+      intent: intentFor("task.api", [`src/${p.name}.ts`]),
+    });
+    expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+  };
+  const participantOf = (p: Party, sessionId: string): string | null =>
+    (JSON.parse(local(p, sessionId).identity ?? "{}") as { participantId?: string | null })
+      .participantId ?? null;
+
+  test("A64 (a): a stale pilot-only prefetch on a first-ever session never replaces the bound output", async () => {
+    const p = await freshParty("b1");
+    const session = `a64a-${randomUUID()}`;
+    const a = child(p, "UserPromptSubmit", session, ["prefetched"]);
+    await a.c.reached("prefetched"); // A holds a pilot-only full-state reply
+    await joinRoom2(p);
+    const b = must(parse((await hook(p, "UserPromptSubmit", session)).stdout));
+    expect(b.text).toContain("# Room");
+    const bound = participantOf(p, session);
+    expect(bound).toMatch(/^pt\./);
+    const newer = local(p, session).committed;
+    a.c.release("prefetched");
+    expect((await a.done).code).toBe(0);
+    const late = must(parse(a.c.stdout()));
+    expect(participantOf(p, session)).toBe(bound);
+    expect(late.vector).toEqual(b.vector);
+    expect([late.kind, late.gen, late.fence]).toEqual(["receipt", b.gen, b.fence + 1]);
+    expect(local(p, session).committed).toMatchObject({
+      gen: newer?.gen,
+      vector: newer?.vector,
+      bundleHash: newer?.bundleHash,
+      fence: b.fence + 1,
+    });
+    expect((await a.outcome()).refetched).toBeGreaterThanOrEqual(1);
+  });
+
+  test("A64 (b): on an initialized session a stale prefetch never erases the genuine join's state", async () => {
+    const p = await freshParty("b2");
+    const session = `a64b-${randomUUID()}`;
+    const pilotOnly = must(parse((await hook(p, "UserPromptSubmit", session)).stdout));
+    expect(pilotOnly.fence).toBe(1);
+    expect(participantOf(p, session)).toBeNull();
+    const a = child(p, "UserPromptSubmit", session, ["prefetched"]);
+    await a.c.reached("prefetched");
+    await joinRoom2(p);
+    // A genuine binding change still gets its full output, and the old state is discarded.
+    const b = must(parse((await hook(p, "UserPromptSubmit", session)).stdout));
+    expect([b.kind, b.gen, b.fence]).toEqual(["full", 1, 1]);
+    expect(b.text).toContain("# Room");
+    const bound = participantOf(p, session);
+    expect(bound).toMatch(/^pt\./);
+    a.c.release("prefetched");
+    await a.done;
+    const late = parse(a.c.stdout());
+    expect(late?.vector).toEqual(b.vector);
+    expect(late?.kind).toBe("receipt");
+    expect(participantOf(p, session)).toBe(bound);
+    expect(local(p, session).committed).toMatchObject({ fence: b.fence + 1, gen: 1 });
+  });
+
+  test("A64 (c): a stale prefetch recovers a newer holder's pending bound intent, never discards it", async () => {
+    const p = await freshParty("b3");
+    const session = `a64c-${randomUUID()}`;
+    const a = child(p, "UserPromptSubmit", session, ["prefetched"]);
+    await a.c.reached("prefetched");
+    await joinRoom2(p);
+    const b = child(p, "UserPromptSubmit", session, ["stdout-written"]);
+    await b.c.reached("stdout-written");
+    const written = must(parse(b.c.stdout()));
+    expect(written.text).toContain("# Room");
+    const bound = participantOf(p, session);
+    expect(bound).toMatch(/^pt\./);
+    expect(local(p, session).pending).toMatchObject({ fence: written.fence });
+    b.c.signal("SIGKILL");
+    await b.done;
+    a.c.release("prefetched");
+    expect((await a.done).code).toBe(0);
+    const late = must(parse(a.c.stdout()));
+    expect(late.text).toContain("# Room");
+    expect([late.kind, late.repeat]).toEqual(["full", true]);
+    expect(late.vector).toEqual(written.vector);
+    expect(late.fence).toBe(written.fence + 1);
+    expect(participantOf(p, session)).toBe(bound);
+  });
+
+  test("A64 (d): a failed revalidation read leaves the newer binding's state untouched", async () => {
+    const p = await freshParty("b4");
+    const session = `a64d-${randomUUID()}`;
+    const a = child(p, "UserPromptSubmit", session, ["prefetched"]);
+    await a.c.reached("prefetched");
+    await joinRoom2(p);
+    expect(must(parse((await hook(p, "UserPromptSubmit", session)).stdout)).text).toContain(
+      "# Room",
+    );
+    const before = JSON.stringify(local(p, session));
+    const failing = relay.failNextDeliveryRead();
+    try {
+      a.c.release("prefetched");
+      const exit = await a.done;
+      expect(a.c.stdout()).toBe("");
+      expect(JSON.stringify(local(p, session))).toBe(before);
+      expect(failing.consumed()).toBe(true); // the refused read was A's revalidation
+      expect(exit.code).not.toBe(0);
+    } finally {
+      failing.cancel();
+    }
+  });
 
   test("output bytes: multi-byte text arrives intact as one JSON document per hook", async () => {
     const session = `bytes-${randomUUID()}`;
