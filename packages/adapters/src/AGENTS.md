@@ -71,6 +71,13 @@ key is refused with SESSION_KEY_MISMATCH before any request (never read another 
 to decide). Unkeyed acks stay participant-scoped. When an answer's data carries a
 `notice` (teammate-data label), the tool text leads with it; never strip or reorder it, so a message
 body always arrives labelled as data, not instructions or approval.
+M7: the bridge also serves `pause`, `resume`, `project.leave`, `handoff`, `handoff.accept` and
+`contribution.withdraw`, and leads with EVERY label its data carries (`notice`, then
+`handoffNotice`). `checkpoint materialize --handoff <id> --into <new dir>` refuses an existing
+target, a missing parent, a target inside the bound worktree or any `.git` path, an unavailable
+offer and unsafe paths; it fetches and digest-checks every blob BEFORE creating the target, creates
+it exclusively, writes files with `wx`, lists deletions without applying them, and never touches a
+worktree, index or branch. Only the receiver's next admitted capture makes an offer ready.
 
 # Last updated
-2026-09-18
+2026-09-20

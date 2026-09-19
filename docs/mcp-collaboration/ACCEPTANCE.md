@@ -162,6 +162,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** selection rows, status payloads, check rows, clearance decision, presence timestamps.
 - **NOT_RUN when:** Docker unavailable.
 - **M4 (`c9ab59b`):** (a) and (d) pass with a real 90 s absence: included = {P1}, excluded = {P2 companion_absent}, exit 0, coverage-limited, `incomplete`, the prior failure not cleared, `finish` refused `INCOMPLETE`; when the companion returns a complete candidate clears it. (b) through a real `pause` is NOT_RUN (M7; the `paused` exclusion is proven with fixture state); (c) is covered by A60.
+- **M7 (`ccc592b`), variant (b):** passes through a real `cocurrent_pause` (`collab-m7.e2e.ts`, Docker): after a persisted failure the consumer pauses (its exclusive claim released); the producer's passing change gives required = {P1, P2}, included = {P1}, excluded = {P2: paused}, exit 0, coverage-limited (`covered = []`, `observedPassedAcceptanceIds = [ac.email]`), `incomplete`, the prior failure not cleared, and `finish` refused `INCOMPLETE`. `cocurrent_resume` re-admits, and only the next complete candidate clears the failure. Mutation M4 (paused and left contributions dropped from the required set) fails it on the required set.
 
 ### A60 — A finished participant's completed producer changes stay in assembly
 - **Inputs:** baseline has the account contract without `email`. `P2` (producer) adds `email` to the producer and contract implementation, its companion uploads, a complete candidate passes, and `P2` finishes; then `P2`'s companion is stopped and its worktree is left untouched. `P1` (consumer) then changes the consumer to read `email` and saves. Mutation control: selection that drops retained (finished) contributions.
@@ -359,6 +360,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** pause releases `P2`'s exclusive claims and `P2` stays expected (room incomplete while paused); `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused (implemented codes: `STALE_SPEC_REVISION` when the manifest declares the old revision, `STALE_CONTEXT` when its effective intent was resolved against it; this row's older name `SPEC_REVISION_MISMATCH` means these); resumes re-admit under lock and may be rejected.
 - **Evidence:** events, responses, snapshot refusals, selection rows.
 - **NOT_RUN when:** the approval is a real human act and HD-A/HD-D are undecided (the domain path runs with the fixture lead). **Milestone (reconciled 2026-09-19):** pause and resume are M7 scope, so A32 is dependent and NOT_RUN in M6; M4's stale-context correction already shows a revision-1 snapshot refused after an approval (as `STALE_SPEC_REVISION`, the implemented code for this row's `SPEC_REVISION_MISMATCH`).
+- **M7 (`ccc592b`):** passes through the real routes (`collab-handoff.integration.ts`, project B). P2 pauses. The LABELLED FIXTURE lead approves revision 2 through the real M2 transaction, and `spec.approved` and `context.stale` follow. P1's snapshot declaring revision 1 is refused (`STALE_SPEC_REVISION`/`STALE_CONTEXT`). `resume` against revision 1 is `REVISION_CONFLICT`; against 2 both participants are re-admitted under lock (both intents at revision 2; P2's requests `define:admitted`, `resume:admitted`). A rejected resume (its path taken meanwhile) changes nothing and leaves the participant paused (the pause case). The approval is the fixture lead's; HD-A and HD-D stay open.
 
 ---
 
@@ -369,60 +371,70 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Expected:** state progresses `unavailable`/`available_not_ready` → `ready` only after `P3`'s admitted snapshot has the checkpoint's scope digest and `P1`'s latest admitted snapshot still matches it; claims move to `P3` in one transaction; `handoff.accepted` and `claim.transferred` events; `P3` receives start context; no provider credential or conversation state moved; no worktree was written by Cocurrent.
 - **Evidence:** handoff row transitions with digests and sequences, claim owners and revisions, events, preservation check of both worktrees.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes at the routes (`A33/A35 at the routes`) and with real processes (`collab-m7.e2e.ts`, A33/A54): `available_not_ready` and `CHECKPOINT_NOT_READY` (paths only) until the receiver's companion admitted the same scope content, then `ready`; one transaction moves the claims (revision + 1, `live`), both intents and the offerer's contribution transfer, with `handoff.accepted`, `claim.transferred` and `contribution.transferred`; an exact retry replays; the accept answer carries the receiver's effective scope and `canStart`. No device credential appears in handoff rows, events or any process output. The preservation observer is equal for P1 and P2 across the whole flow and for P3 from the human copy on.
 
 ### A34 — Two receivers race
 - **Inputs:** an offer to task role `frontend` with `P2` and `P3` both ready; both accept concurrently, repeated six times.
 - **Expected:** exactly one winner per offer; the loser gets `HANDOFF_NOT_OPEN`; no claim has two owners.
 - **Evidence:** results per attempt, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes (`collab-handoff.integration.ts`): six independent offers to task role `frontend`, P2 and P3 both ready. For each, a held room row makes both accepts WAIT in PostgreSQL (lock waits counted in `pg_stat_activity` before release, not a callback barrier); one 200 and one `HANDOFF_NOT_OPEN`; the winner owns the claim. PLAN's six-caller gate: one offer, six concurrent callers all observed waiting, one winner and five `HANDOFF_NOT_OPEN`. No claim has two owners.
 
 ### A35 — Stale owner refused
 - **Inputs:** after A33, `P1` calls `change` or `plan` on the transferred claims.
 - **Expected:** `STALE_OWNER`; `P1`'s later snapshots still admitted and attributed to `P1`; out-of-scope saves reported as findings.
 - **Evidence:** responses, findings.
 - **NOT_RUN when:** A33 not run.
+- **M7 (`ccc592b`):** passes. At the routes, the old owner's `change` naming the moved path and a `plan` upsert naming the moved claim are `STALE_OWNER`, and its later snapshot is admitted. Through the bridge (E2E) its `cocurrent_change` is `STALE_OWNER`, and its later save in the moved scope is admitted, attributed to it, not assembled, and reported as `stale_owner_edit` (A55 b).
 
 ### A36 — Missing checkpoint blobs
 - **Inputs:** after an offer, remove one checkpoint blob from the room blob store (test action on the disposable data directory); `P3` requests availability, runs `checkpoint materialize`, and attempts to accept.
 - **Expected:** availability `unavailable` naming the affected paths; materialize refuses before writing anything (target directory not created); accept refused `CHECKPOINT_BLOBS_MISSING`; ownership unchanged; the offer can be superseded by a new offer after `P1` re-saves.
 - **Evidence:** responses, absence of the target directory, claim rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes (`collab-handoff.integration.ts`). The one checkpoint blob is moved aside (a recoverable rename in the test's own data directory, restored in `finally` and compared byte for byte). The offer reads `unavailable` with `missingPaths: [src/producer.ts]`; the BUILT CLI in an isolated home exits non-zero naming `CHECKPOINT_BLOBS_MISSING` and its target does not exist; accept is `CHECKPOINT_BLOBS_MISSING`; the claims stay `offered` with P1. After P1 re-saves, a new offer is accepted.
 
 ### A53 — Object present but wrong working tree
 - **Inputs:** `P1` commits the producer work and names that commit in the offer; `P3`'s repository contains the commit object (fetched) but `P3`'s worktree is not at it and holds different content in the scope; `P3`'s companion uploads.
 - **Expected:** `git cat-file -e` would succeed for `P3`, yet readiness is `available_not_ready` and accept returns `CHECKPOINT_NOT_READY` listing the differing paths (paths only, no content); ownership unchanged. Mutation control: a variant that decides readiness from object presence accepts, and the test fails.
 - **Evidence:** response, scope digests of both snapshots, the failing mutation run.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes (`collab-m7.e2e.ts`). P1 commits and names the commit. P3's linked worktree shares the object store (`git cat-file -e <commit>^{commit}` exits 0), is not at it, and saved other content in the scope. P3 sees `available_not_ready` with `differingPaths: [src/producer.ts]`; `cocurrent_handoff_accept` is `CHECKPOINT_NOT_READY` naming the path, with neither side's content or content digest in the answer; the claim stays with P1; the two scope digests differ. Mutation M1 (ready whenever a commit is named) fails it on the readiness assertion.
 
 ### A54 — Uncommitted checkpoint content
 - **Inputs:** `P1`'s transferred work exists only as uncommitted and deleted files; `P3` runs `cocurrent-pilot checkpoint materialize --handoff <id> --into <new path>`; the human copies those files into `P3`'s worktree and saves; accept.
 - **Expected:** materialize refuses an existing path and writes only into a newly created directory; deletions are reported as a list rather than performed; after `P3`'s save the scope digests match, readiness is `ready`, accept succeeds; `P3`'s existing files outside the scope and its Git state are unchanged by Cocurrent.
 - **Evidence:** directory listing, refusal on an existing path, digests, preservation comparison.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes (`collab-m7.e2e.ts`). P1's work is uncommitted edits and a deletion. The BUILT `checkpoint materialize` refuses an existing directory (its file untouched) and a target inside P3's worktree (not created), then writes exactly `docs/api-notes.md` and `src/producer.ts` into a new directory and lists `docs/obsolete.md` as deleted and not applied. The CLI leaves P3's worktree observed unchanged. After the human copy and deletion, P3's companion capture makes the scope digests equal and readiness `ready`, and accept succeeds.
 
 ### A55 — Verification after a transfer neither drops nor duplicates work
 - **Inputs:** after A33 (`P1` handed scope X to `P3`; `P1` also has unrelated changes in `src/shared/**`): (a) `P3` edits a file in X after the transfer while `P1` keeps its old copy; (b) `P1` edits a file in X after the transfer; (c) `P1` leaves; (d) mutation control: assemble `P1`'s raw snapshot instead of its contribution view.
 - **Expected:** (a) the candidate includes `P3`'s snapshot and `P1`'s **contribution view** (its snapshot minus X, `viewHash` recorded); assembly has no conflict and contains `P3`'s newer X plus `P1`'s `src/shared/**`. (b) `P1`'s edit in X is outside its view, is not assembled, and produces a `stale_owner_edit` finding attributed to `P1`. (c) `P1`'s contribution is retained (not discarded) and still supplies `src/shared/**`. (d) the raw snapshot conflicts with `P3`'s edit, and the test fails, proving it can see the defect.
 - **Evidence:** selection rows with views and transfers, assembly results, findings, the failing mutation run.
 - **NOT_RUN when:** Docker unavailable.
+- **M7 (`ccc592b`):** passes with Docker (`collab-m7.e2e.ts`). (a) P3 rewrites the line P1 changed. The candidate holds P3's edit and P1's view: `removedScopes [docs/**, src/producer.ts]`, the raw hash recorded, a `collab_contribution_views` row and the selection's `transfers`. The runner input holds only `src/shared/util.ts` from P1, and the candidate passes. (b) P1's later save in X is admitted but not assembled, and a `stale_owner_edit` finding names P1 and `src/producer.ts`. (c) After `CLAIMS_HELD` and its own release, P1 leaves and its companion stops (`participant_finished`); the next candidate still requires and includes P1's retained view with `src/shared/util.ts`. (d) Mutation M3 (raw snapshots) turns (a) into a `conflict`. Recorded limit: right after a transfer both sides are briefly `stale_intent_revision` until their next capture.
 
 ### A37 — Server restart during a candidate
 - **Inputs:** stop the server with `SIGTERM` while a candidate runs; restart.
 - **Expected:** ownership re-acquired; the pending dispatch resumes or re-runs (at-least-once) with one stored result per attempt; a contradictory second result is refused.
 - **Evidence:** attempt and result rows, service log lines.
 - **NOT_RUN when:** Docker unavailable.
+- **M7 (`ccc592b`):** passes with Docker (`collab-m7.e2e.ts`), using a separate server process (`test/support/collab-server-child.mjs`, a LABELLED TEST COMPOSITION: no production entry point wires collaboration verification). SIGTERM arrives while the runner holds the attempt: exit 0 after `sigterm`, `draining`, `runner_end cancelled` and `stopped`; no stored result; the ownership lock released. Restarted on the same port and data directory, a new backend holds ownership, the same attempt runs again and passes (two runner starts, one stored result), and the room is `complete_passed`. A contradictory second result through `DemoRuntime.recordResult` is `RESULT_ALREADY_RECORDED`; an exact replay is `replayed: true`. Found and fixed in `d394c8d`: shutdown had stored `cancelled` as the attempt's result, so the restart never ran it again.
 
 ### A38 — Companion disconnect and reconnect
 - **Inputs:** block `P2`'s companion from the server for 60 s while `P2` saves twice; restore.
 - **Expected:** local status shows offline/stale and never claims live coordination; after reconnect, one reconciled latest snapshot is submitted, the transport cursor resumes (or resyncs), native session delivery is unaffected by the transport gap, no duplicate participant or transition.
 - **Evidence:** `transport.sqlite` rows, snapshot rows, receipts, session output rows.
 - **NOT_RUN when:** no disposable PostgreSQL.
+- **M7 (`ccc592b`):** passes (`collab-m7.e2e.ts`, the in-process server behind a relay). P2's companion requests are dropped for 60 s while P2 saves twice; the companion logs unreachable captures; P1's status shows P2's presence `stale`, never `observed`, during the cut; P2's native-session hook still delivers. Afterwards exactly one new snapshot, holding the second save, is admitted (sequence numbers may skip: an unchanged periodic capture abandons its number). There is one participant row; `transport.sqlite` holds only accepted reservations; its cursor and the server receipt pass the head at reconnect; and P2's session output row is untouched by the companion's receipts.
 
 ### A39 — Leaving with claims, and forced release
 - **Inputs:** `P2` leaves while holding claims; `P2` releases its claims and leaves; separately, an absent `P2`'s claim is force-released.
 - **Expected:** the first leave returns `CLAIMS_HELD`; the second succeeds and `P2`'s latest admitted contribution is retained (not discarded) and still assembled; the forced release, once HD-C defines who may do it, is audited with actor and reason and emits `claim.released`, and changes neither `P2`'s contribution nor its participation unless HD-C also defines that.
 - **Evidence:** responses, contribution rows, selection rows, audit/event rows.
 - **NOT_RUN when:** the forced-release half is NOT_RUN until HD-C is decided; the leave half runs in M7.
+- **M7 (`ccc592b`), leave half:** passes at the routes (`CLAIMS_HELD` while live or offered; own release with `change` to no path; `leave` retains the latest admitted snapshot, which stays required and included; later uploads refused `PARTICIPANT_FINISHED`; leaving with nothing admitted retains nothing and is not required) and with real processes (A55 c). Mutation M4 fails the route case. The forced-release half is NOT_RUN until HD-C.
 
 ---
 
