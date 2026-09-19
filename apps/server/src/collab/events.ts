@@ -96,6 +96,12 @@ export async function readEventPage(
      * are. Applied inside the same statement, so a filtered event never becomes a skipped one.
      */
     allTypes?: readonly string[] | null;
+    /**
+     * Full-state delivery (M6): when given, the page carries no `message.resolved` notice and only
+     * the `message.posted` notices of these message ids — the open messages addressed to the reader
+     * that its stable state does NOT list. Every other message notice is subsumed by that state.
+     */
+    unlistedMessageIds?: readonly string[] | null;
   },
 ): Promise<EventPage> {
   const { roomId, reader, after, limit } = input;
@@ -126,11 +132,22 @@ export async function readEventPage(
           AND ((e.audience = 'all' AND ($6::text[] IS NULL OR e.type = ANY ($6::text[])))
                OR (e.audience = 'participants' AND $3::uuid = ANY (e.audience_participant_ids))
                OR (e.audience = 'lead' AND $4::boolean))
+          AND ($7::text[] IS NULL
+               OR (e.type <> 'message.resolved'
+                   AND (e.type <> 'message.posted' OR e.payload->>'messageId' = ANY ($7::text[]))))
         ORDER BY e.seq
         LIMIT $5
      )
      SELECT room.head, room.floor, page.* FROM room LEFT JOIN page ON true ORDER BY page.seq`,
-    [roomId, after, reader.participantId, reader.isLead, limit, input.allTypes ?? null],
+    [
+      roomId,
+      after,
+      reader.participantId,
+      reader.isLead,
+      limit,
+      input.allTypes ?? null,
+      input.unlistedMessageIds ?? null,
+    ],
   );
   const first = res.rows[0];
   if (first === undefined) throw new Error("no such room");

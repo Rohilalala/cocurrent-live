@@ -21,14 +21,16 @@ import {
   type OperationOutcome,
 } from "./participants.js";
 import { finishParticipant, type CollabVerification } from "./verification.js";
+import { ackOperation, messageOperation, readMessages } from "./messages.js";
+import { planOperation } from "./plan.js";
 
 /**
- * POST /pilot/v1/operations/:op — the registry operations M3 implements, in registry
+ * POST /pilot/v1/operations/:op — the registry operations M3-M6 implement, in registry
  * `Input_<op>`/`Result_<op>` envelopes (docs/mcp-collaboration/PLAN.md §8.2).
  *
  * Every answer is a schema-valid registry envelope, including refusals and framework failures, and
  * a success is validated against its Result schema before it is sent. Identity comes from the
- * device credential only; request selectors are compared with it. Operations outside M3 answer
+ * device credential only; request selectors are compared with it. Operations not served here answer
  * CAPABILITY_MISSING, so nothing later is advertised as implemented, and there is no approval
  * operation here at all.
  */
@@ -56,6 +58,10 @@ const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
   define: ({ pool }, actor, input) => declareIntent(pool, actor, input, "define"),
   change: ({ pool }, actor, input) => declareIntent(pool, actor, input, "change"),
   context: ({ pool }, actor, input) => readContext(pool, actor, input),
+  message: ({ pool }, actor, input) => messageOperation(pool, actor, input),
+  messages: ({ pool }, actor, input) => readMessages(pool, actor, input),
+  plan: ({ pool }, actor, input) => planOperation(pool, actor, input),
+  ack: ({ pool }, actor, input) => ackOperation(pool, actor, input),
   status: ({ pool, verification }, actor, input) =>
     roomStatus(pool, actor, input, verification?.runnerReady() ?? false),
   finish: async ({ pool, verification }, actor, input) => {

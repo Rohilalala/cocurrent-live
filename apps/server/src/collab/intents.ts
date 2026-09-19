@@ -49,6 +49,8 @@ import {
 } from "./scope.js";
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
 import { deliveryFacts } from "./delivery.js";
+import { isLeadOf, messagesSummary } from "./messages.js";
+import { planSteps } from "./plan.js";
 import { roomVerificationView } from "./verification.js";
 
 /**
@@ -100,7 +102,7 @@ interface PinnedSpec {
 }
 
 /** The approved revision the room pins, re-hashed on read (M2). */
-async function pinnedSpec(db: Queryable, room: RoomRow): Promise<PinnedSpec> {
+export async function pinnedSpec(db: Queryable, room: RoomRow): Promise<PinnedSpec> {
   if (room.spec_revision === null) {
     throw new CollabRefusal(
       "SETUP_REQUIRED",
@@ -793,6 +795,13 @@ export async function roomStatus(
         coverage: view.coverage,
         verification: view.verification,
         delivery: await deliveryFacts(db, actor.deviceId, participant.id),
+        messages: await messagesSummary(
+          db,
+          room,
+          participant.id,
+          await isLeadOf(db, room, actor.userId),
+        ),
+        planSteps: await planSteps(db, room.id),
         eventCursor: toSeq(room.last_event_seq),
         room: {
           roomId: room.project_id,

@@ -13,6 +13,7 @@ export type ErrorCode =
   | "STALE_CONTEXT"
   | "CONFLICT"
   | "REQUEST_ID_REUSED"
+  | "STALE_OWNER"
   | "CAPABILITY_MISSING"
   | "SETUP_REQUIRED"
   | "RATE_LIMITED"
@@ -36,6 +37,7 @@ const STATUS_BY_CODE: Readonly<Record<ErrorCode, number>> = Object.freeze({
   STALE_CONTEXT: 409,
   CONFLICT: 409,
   REQUEST_ID_REUSED: 409,
+  STALE_OWNER: 409,
   CAPABILITY_MISSING: 501,
   SETUP_REQUIRED: 503,
   RATE_LIMITED: 429,
