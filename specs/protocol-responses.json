@@ -211,7 +211,8 @@
       "schemaRef": "protocol.schema.json#/$defs/Result_plan",
       "requiredData": [
         "step",
-        "eventSeq"
+        "eventSeq",
+        "notice"
       ]
     },
     "ack": {

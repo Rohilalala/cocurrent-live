@@ -380,6 +380,12 @@ describe("M5 delivery facts in status stay labelled as what they are", () => {
   });
 });
 
+/** Data_status validation issues as "path keyword" strings. */
+const statusIssues = (value: unknown) => {
+  const checked = validateDef("Data_status", value);
+  return checked.ok ? [] : checked.issues.map((i) => `${i.path} ${i.keyword}`);
+};
+
 /** An M6 operation envelope with the given args. */
 const m6Envelope = (args: Record<string, unknown>) => ({
   protocolVersion: "0.2.0",
@@ -495,8 +501,18 @@ describe("M6 messages, plan steps and acknowledgements", () => {
       ).ok,
     ).toBe(false);
     expect(validateDef("PlanStep", step)).toEqual({ ok: true });
-    expect(validateDef("Data_plan", { step, eventSeq: 3, replayed: false, current: null })).toEqual(
-      { ok: true },
+    expect(
+      validateDef("Data_plan", {
+        step,
+        eventSeq: 3,
+        notice: "teammate data",
+        replayed: false,
+        current: null,
+      }),
+    ).toEqual({ ok: true });
+    // The label is part of the contract: a plan answer without it is refused (M6 correction).
+    expect(validateDef("Data_plan", { step, eventSeq: 3, replayed: false, current: null }).ok).toBe(
+      false,
     );
     expect(
       validateDef("Error", {
@@ -520,6 +536,22 @@ describe("M6 messages, plan steps and acknowledgements", () => {
         }),
       ).toEqual({ ok: true });
     }
+  });
+
+  it("lets status carry the teammate-data label for plan titles", () => {
+    const base = {
+      binding: null,
+      taskIds: [],
+      candidate: null,
+      findings: [],
+      participants: [],
+      coverage: { covered: [], uncovered: [] },
+      eventCursor: 0,
+    };
+    // Adding the label introduces no issue of its own (the old schema refused it as additional).
+    expect(statusIssues({ ...base, notice: "Plan step titles are task-scoped data." })).toEqual(
+      statusIssues(base),
+    );
   });
 
   it("keeps an acknowledgement and message facts separate in status", () => {
