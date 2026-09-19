@@ -539,7 +539,12 @@ Structured records, not prose streams. Plan steps: owner-only state changes with
 - **Two ack routes.** The registry `ack` (the bridge's `cocurrent_ack`) is room-bound and ledgered; a keyed ack is fenced by the bridge's pinned session. `POST /pilot/v1/collab/acks` is the older, unledgered route; it also accepts a pilot-only device with no participant. Neither resolves a message or moves a cursor.
 - **Room-wide vector.** Every send, resolution and plan change bumps the room revision, so every participant's vector moves. That exposes that room activity happened, not which operation, its parties or any content. A29's guarantee is body and event filtering, not traffic-analysis resistance; the vector is not redesigned here.
 - **Ledger response copies (for the A48 storage audit).** Exact replay stores each send and resolve answer, message body included, in `collab_request_ledger` for its 7-day retention. That is intended; there is no withdrawal, erasure or retention policy for messages or their ledger copies. Any such policy needs its own reviewed decision.
-- **Context budget.** Open messages, then plan steps, are fitted into what the mandatory context (knowledge, task context, room core) leaves inside the connector's 10,000-character budget after a 1,800-character reserve: in full, as references, or counted. A genuine mandatory overflow is still refused.
+- **Context budget.** The mandatory context (knowledge, task context, room core) is never cut. The collaboration section gets `10,000 − 1,800 − mandatory − 2` characters, measured whole as rendered: headings, the teammate-data label, items, overflow lines and separators all count.
+  - **Fitting.** Open messages, then plan steps, are added in full, else as references, while the whole section still fits. The rest are counted.
+  - **Nothing listed.** A section with nothing listed is one count line naming its retrieval tool: `Open messages addressed to you: N, not listed here; read them with cocurrent_messages.` and `Plan steps: N, not listed here; read them with status.` A small or negative allowance therefore costs at most those two lines (about 150 characters), never headings or paragraphs.
+  - **Reserve.** The 1,800 characters are for the connector: its header, with a repeat or reset line, and one update notice with its heading and "more" line. The connector halves its page down to one notice.
+  - **Least output.** Mandatory context, the count lines, the connector header and one notice. If that exceeds 10,000 characters the connector refuses with `CONTEXT_TOO_LARGE`, as it does for a mandatory context that is itself too large.
+  - **Progress.** Unlisted messages stay unsubsumed: their notices are paged, and progress never passes them.
 
 ### 7.10 Activity, required contributions and availability for assembly (R2 separates activity from contribution)
 
@@ -767,7 +772,8 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
     - Plan and status answers carry the teammate-data label.
     - Teammate previews are budgeted together with the mandatory context.
     - A keyed ack is fenced to the bridge's pinned session.
-  - **Deliberate differences:** no `withdraw` action, no reply-driven `answered` state, and no message retention or deletion policy (messages are kept). A lead who is not a participant has no read surface. After retention prunes their notices, open messages beyond the bounded list survive only as the explicit "N more … not listed" line, not as individual notices.
+  - **Corrected after review 16** (evidence in STATE.md "M6 budget correction"): the collaboration section is measured whole, and a section with nothing listed is one count line, so near-limit approved context is delivered with one small question.
+  - **Deliberate differences:** no `withdraw` action, no reply-driven `answered` state, and no message retention or deletion policy (messages are kept). A lead who is not a participant has no read surface. After retention prunes their notices, open messages beyond the bounded list survive only as the explicit "N more … not listed" line (or the one-line count when none is listed), not as individual notices.
 
 ### M7 — Handoff and recovery
 - Paths: `apps/server/src/collab/handoff.ts`, `scopeDigest` use, checkpoint routes, `cocurrent-pilot checkpoint materialize`, pause/resume/leave paths, server and companion restart recovery.
