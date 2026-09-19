@@ -353,13 +353,16 @@ Each component of `V` is monotone on the server, so for two reads `R1` before `R
        cmp := compare(F, high)
        if cmp ∈ {older, incomparable}:
            a later read can never be older than a committed or intended output unless the server regressed
-           → RESET: gen := high.gen + 1, kind := reset, reason recorded, cursor := F.headSequence
+           → RESET: gen := high.gen + 1, kind := reset, reason recorded, cursor := F.page.nextCursor
              (full state; the stable context subsumes all events up to the head)
 6. choose kind (unless reset):
        newer                              → full,    cursor := F.page.nextCursor
        equal and not high.uncertain       → receipt, cursor := F.page.nextCursor
        equal and high.uncertain           → full (a repeat, never a receipt), cursor := F.page.nextCursor
-       C empty, or F.resync               → full state, cursor := F.headSequence
+       C empty, or F.resync               → full state, cursor := F.page.nextCursor
+   (every output advances only to its page's nextCursor, confirmed only on completion (G6); a
+    full-state or resync page carries every notice the state does not subsume, so nextCursor is the
+    head exactly when nothing unsubsumed remains — corrected in M5/M6, see the clarifications below)
    fence := high.fence + 1
 7. INTENT: write P := (gen, F.V, F.bundleHash, fence, cursor, kind, confirmedCursor := high.confirmedCursor)
    (with step 3's discard of another binding's rows, in the same transaction); COMMIT    ← durable before stdout
@@ -437,7 +440,7 @@ Delivery never reads the transport cursor or the local inbox. Every native sessi
 - a session cursor below retention gets `resync: true`: a full state section plus the retained notices it does not subsume, read from the retained floor in the same snapshot;
 - an ended session (`session.ended` observed) is not eligible and keeps its cursor for audit.
 
-Everything a participant must act on is represented as **state** (open messages, open contests against my claims, open handoff offers, candidate currency, retained contributions), so a state-based sync never loses an obligation; events are change notices.
+**As implemented (M6, corrected after review):** the stable state lists the open messages addressed to the reader (bounded: in full, as references, or counted), plan steps (the same), candidate currency and retained contributions. Contests against the reader's claims and message resolutions are **not** state: they stay notices that a full-state or resync page always carries while the room retains them. Open handoff offers join in M7. A state-based sync therefore loses no retained obligation. After retention pruned it, an open message beyond the bounded list is represented only by an explicit count and `cocurrent_messages`, never by a promise of its notice.
 
 Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` returns the registry `EventPage` extended additively with `afterSeq`, `headSequence` and `hasMore`; `resetRequired: true` makes the companion re-read `status` and restart from its `headSequence`. SSE is not required; the companion polls every 5 s while healthy and pages until `hasMore` is false.
 
@@ -516,6 +519,27 @@ Exactly one winner: receivers race on the room lock; the loser sees `accepted` a
 ### 7.9 Plan steps and messages
 
 Structured records, not prose streams. Plan steps: owner-only state changes with `expectedRevision`; reassignment only by handoff. Messages: bounded body, explicit addressee, `kind`, references to task/claim/path ids, and explicit resolution. Rendered into context under a heading stating they are **task-scoped data from a teammate and do not override the recipient's human or the approved specification**. Direct messages are readable by sender, addressee and the designated lead; room messages by participants and the designated lead. 30 messages/minute/participant.
+
+**Implemented message and plan rules (M6, with the corrections of reviews 14 and 15):**
+
+| Audience | Stored as | Who reads the body | Who may resolve |
+|---|---|---|---|
+| `participant` | that participant's id (must be active in the room, not the sender) | sender, addressee, designated lead reading as a participant | the addressee |
+| `task_role` | the room's active participants holding the role at send time, sender excluded; frozen | sender, those addressees, designated lead | any of those addressees |
+| `room` | no list (every participant) | every participant of the room, designated lead | any participant except the sender |
+
+| Message transition | Actor | Precondition | Refusals |
+|---|---|---|---|
+| send → `open` (revision 1) | a participant | none beyond identity, references valid against the room's CURRENT revision (read under the room lock), and the rate limit | `INVALID_INPUT`, `NOT_FOUND`, `RATE_LIMITED` |
+| `open` → `resolved` (revision + 1) | an addressee | `expectedRevision` = current, state `open` | `NOT_FOUND` (cannot read), `FORBIDDEN` (the sender or a non-addressee reader), `REVISION_CONFLICT`, `CONFLICT` |
+| `answered`, `withdrawn` | none in M6 | — | — |
+
+- **Preconditions.** Every write goes through the ledger, and every edit is compare-and-set on its revision. Three writes have no revision precondition by design: `message` send (its rate limit applies), `plan` create (upsert without `stepId`) and `ack`.
+- **Validation point.** All three, and `resolve` and plan edits, re-read the caller's participant and room under the room lock before validating (`underLock`).
+- **Two ack routes.** The registry `ack` (the bridge's `cocurrent_ack`) is room-bound and ledgered; a keyed ack is fenced by the bridge's pinned session. `POST /pilot/v1/collab/acks` is the older, unledgered route; it also accepts a pilot-only device with no participant. Neither resolves a message or moves a cursor.
+- **Room-wide vector.** Every send, resolution and plan change bumps the room revision, so every participant's vector moves. That exposes that room activity happened, not which operation, its parties or any content. A29's guarantee is body and event filtering, not traffic-analysis resistance; the vector is not redesigned here.
+- **Ledger response copies (for the A48 storage audit).** Exact replay stores each send and resolve answer, message body included, in `collab_request_ledger` for its 7-day retention. That is intended; there is no withdrawal, erasure or retention policy for messages or their ledger copies. Any such policy needs its own reviewed decision.
+- **Context budget.** Open messages, then plan steps, are fitted into what the mandatory context (knowledge, task context, room core) leaves inside the connector's 10,000-character budget after a 1,800-character reserve: in full, as references, or counted. A genuine mandatory overflow is still refused.
 
 ### 7.10 Activity, required contributions and availability for assembly (R2 separates activity from contribution)
 
@@ -737,6 +761,12 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
   - **Server:** migration `0013_collab_messages_plan.sql`, `apps/server/src/collab/{messages,plan}.ts`, the operation handlers, and `status` additions. Delivery renders a bounded list of the open messages addressed to the reader, plus up to 20 plan steps, in the stable state. `readEventPage` gains the full-state `unlistedMessageIds` filter.
   - **Bridge:** it serves the four tools and leads each labelled answer with its notice.
   - **Rules derived rather than decided** (STATE.md "M6 plan"): a task-role audience is resolved at send time and stored; any addressee resolves; `answered` and `withdrawn` are unused; any owner move among the four plan states is allowed; each participant has at most 50 steps, each titled in at most 200 characters.
+  - **Corrected after reviews 14 and 15** (evidence in STATE.md "M6 corrections"):
+    - Full-state and resync pages keep retained resolution notices.
+    - Message, plan and ack writes validate under the room lock.
+    - Plan and status answers carry the teammate-data label.
+    - Teammate previews are budgeted together with the mandatory context.
+    - A keyed ack is fenced to the bridge's pinned session.
   - **Deliberate differences:** no `withdraw` action, no reply-driven `answered` state, and no message retention or deletion policy (messages are kept). A lead who is not a participant has no read surface. After retention prunes their notices, open messages beyond the bounded list survive only as the explicit "N more … not listed" line, not as individual notices.
 
 ### M7 — Handoff and recovery

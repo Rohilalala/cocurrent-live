@@ -2,7 +2,7 @@
 
 Companion to [PLAN.md](PLAN.md). Every scenario states its inputs, the observations that must hold, the evidence to record in [STATE.md](STATE.md), and when it is `NOT_RUN`. A scenario passes only with recorded evidence against an exact source SHA. Unit tests with fakes may support a scenario but never satisfy it.
 
-Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`, and the M3 fixture-mechanism evidence for A03-A06, A08, A14, A15, part of A07 at `f1bc7f6`, with A16 at operation level (every case, including expiry and the bypass backstop), A57's concurrent schedule and the labelled join replay at `e297e0a`/`8ea0930`, and the M4 real-process evidence (two companion processes, real routes, the real Docker runner, status through the built bridge) for A09-A13, A19, A56 ((a), (d) and the companion-returns transition), A60, A07's presence and A20's companion half at `c9ab59b`, with the stale-context correction (a stale effective intent is neither admitted nor selected after a spec advance, and re-resolution restores it) at `e87437c`/`f24cd1b`, and the M5 real-process mechanism evidence (built hook binaries with documented Claude and Codex payloads, gated delivery children, a real companion and the built bridge against a real server and disposable PostgreSQL) for A21-A26, A28 (three of its four facts), A49-A52, A58, A59, A62 and D4 at `317f1b6`, with A27 carried by M4's A56 scenario, and the M5 corrections' A63 and A64 (each red against the `7614c53` store) at `002de40`/`4477e9f`/`dce4ddc`, and the M6 operation and process evidence (real authenticated routes, the built bridge and hooks) for A20, A29-A31, all four A28 facts and the real-message parts of A25/A51/A52 at `f2fb0f0`-`65a4577`** (see STATE.md "M3", "M3 corrections", "M4", "M4 correction", "M5", "M5 corrections" and "M6"). A01, A02's surface rows, A03's production join policy (HD-B), A56 (b) through a real `pause` operation (M7), A32 (depends on M7's pause and resume), and every native-client and human-surface part stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62. The M5 independent review (`12-M5-INDEPENDENT-REVIEW.md`, at `7614c53`) added A63 and A64; they pass since the M5 corrections, and M5 awaits re-review.
+Status: every scenario is NOT_RUN unless STATE.md records evidence for it. **Passing: A17, A18, A61 (at `38cd22d`), the module-level halves of A16 (with the cross-room correction) and A20, the M2 domain half of A02 at `6fc0e0e`, corrected at `f9c89f8`, and the M3 fixture-mechanism evidence for A03-A06, A08, A14, A15, part of A07 at `f1bc7f6`, with A16 at operation level (every case, including expiry and the bypass backstop), A57's concurrent schedule and the labelled join replay at `e297e0a`/`8ea0930`, and the M4 real-process evidence (two companion processes, real routes, the real Docker runner, status through the built bridge) for A09-A13, A19, A56 ((a), (d) and the companion-returns transition), A60, A07's presence and A20's companion half at `c9ab59b`, with the stale-context correction (a stale effective intent is neither admitted nor selected after a spec advance, and re-resolution restores it) at `e87437c`/`f24cd1b`, and the M5 real-process mechanism evidence (built hook binaries with documented Claude and Codex payloads, gated delivery children, a real companion and the built bridge against a real server and disposable PostgreSQL) for A21-A26, A28 (three of its four facts), A49-A52, A58, A59, A62 and D4 at `317f1b6`, with A27 carried by M4's A56 scenario, and the M5 corrections' A63 and A64 (each red against the `7614c53` store) at `002de40`/`4477e9f`/`dce4ddc`, and the M6 operation and process evidence (real authenticated routes, the built bridge and hooks) for A20, A29-A31, all four A28 facts and the real-message parts of A25/A51/A52 at `f2fb0f0`-`65a4577`** (see STATE.md "M3", "M3 corrections", "M4", "M4 correction", "M5", "M5 corrections" and "M6"). A01, A02's surface rows, A03's production join policy (HD-B), A56 (b) through a real `pause` operation (M7), A32 (depends on M7's pause and resume), and every native-client and human-surface part stay NOT_RUN. R1 (architecture review) changed A01, A02, A08, A21-A23, A27, A28, A33, A36, A39 and added A49-A57. R2 (second review) changed A39, A49, A55, A56 and added A58-A62. The M5 independent review (`12-M5-INDEPENDENT-REVIEW.md`, at `7614c53`) added A63 and A64; they pass since the M5 corrections. The M6 review and audit (`14-M6-INDEPENDENT-REVIEW.md`, `15-M6-AUDIT-RECONCILIATION.md`, at `1d53db8`) added A65-A69, which pass since the M6 corrections; M6 awaits re-review.
 
 ## Shared setup
 
@@ -228,6 +228,36 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Evidence:** A's stdout, `state.sqlite` identity and rows before and after, A's outcome (`refetched` ≥ 1), and a failing mutation that trusts the prefetched identity.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
+### A65 — Resolution notices survive full-state and resync delivery (added after the M6 review)
+- **Inputs:** a real P1 → P2 question; P1's session completes past it; P2 resolves it. Then P1's same session runs SessionStart; a session behind a retention floor that keeps the resolution resyncs; a new session starts; 21 resolutions span pages; a full-state output is killed after its intent; P3 starts a session.
+- **Expected:** each full-state, resync, new-session and recovery output renders `#N message.resolved (addressed to you): A message was resolved [msg.…]` before its cursor passes N. Pages are bounded and deliver all 21. P3 never sees the id.
+- **Evidence:** rendered lines, confirmed cursors, a failing mutation that drops resolutions from full-state pages.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A66 — Collaboration writes validate at the serialization point (added after the M6 review)
+- **Inputs:** a real additive spec revision approved while a message and a plan step referencing its new task wait behind it on the room lock; the reverse order.
+- **Expected:** queued behind the approval, both are admitted against the new revision. Serialized before it, both are refused `INVALID_INPUT` with nothing written, and the same calls are admitted afterwards. All lock waits are observed.
+- **Evidence:** `pg_stat_activity` waits, answers, row counts, a failing mutation that validates against the pre-lock room.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A67 — Teammate plan text is labelled on every tool answer (added after the M6 review)
+- **Inputs:** a plan title that reads like instructions, through the built bridge: plan create, another participant's status, and a replayed plan answer (the first answer lost, the same request id retried).
+- **Expected:** each answer's first line is the teammate-data label; the title, owner and revision are intact in the data.
+- **Evidence:** bridge text, a failing mutation that drops the status label.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A68 — Collaboration previews are budgeted with the mandatory context (added after the M6 audit)
+- **Inputs:** five 2,000-character messages to one addressee, 20 plan steps with 200-character titles (escaped text), a 2,500-character approved note; fresh, resumed and incremental outputs; then approved context genuinely larger than the budget.
+- **Expected:** every output fits the 10,000-character budget. Every message and step is shown in full, as a reference or counted; unlisted message notices are paged; `messages` and `status` return every body and title intact. A genuine mandatory overflow is refused (exit 2), with guidance about the approved context.
+- **Evidence:** outputs and lengths, retrieval answers, the refusal text, a failing mutation that ignores the mandatory size.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
+### A69 — A keyed acknowledgement stays in its native session (added after the M6 audit)
+- **Inputs:** one built bridge process: context with key A, then acks keyed B, keyed A, and unkeyed; a lost answer retried; a fresh bridge whose first keyed call is an ack; six concurrent calls sharing one request id.
+- **Expected:** the B ack is refused with `SESSION_KEY_MISMATCH` and writes no ack and no ledger row. The A and unkeyed acks are stored, and the retry replays as one row. An ack before any context pins its own key, so a later different key is refused. The six concurrent calls store one row, with five replays.
+- **Evidence:** bridge text, ack and ledger counts, a failing mutation that lets keyed acks bypass the fence.
+- **NOT_RUN when:** no disposable PostgreSQL.
+
 ### A23 — Concurrent hooks with the same vector
 - **Inputs:** six hook processes for one native session released together from a gate after a publish, all fetching the same vector V5.
 - **Expected:** exactly one full V5 bundle and five `unchanged` receipts; fences strictly increasing in commit order; one full-output row on the server.
@@ -236,7 +266,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A49 — An incomparable vector forces refetch and a labelled reset in a new generation, never a false receipt
 - **Inputs:** stored session output `(gen 1, V (1, 5, 2, 7), fence 4)`; regress `contextRevision` in the disposable database to simulate a restore, so the server returns `(1, 4, 2, 8)`; then publish normally; then deliver a late server report from the old generation.
-- **Expected:** the hook issues a second server read while holding the lease (two requests observed); still incomparable → it emits the full context with the **reset** header and reason, commits `gen 2`, cursor at the snapshot head, and never emits "newer context already delivered"; the server records the report as a reset in `collab_session_resets` and `status` shows it as a reset, not an ordinary delivery; the next publish is delivered normally within `gen 2`; the late `gen 1` report is ignored.
+- **Expected:** the hook issues a second server read while holding the lease (two requests observed); still incomparable → it emits the full context with the **reset** header and reason, commits `gen 2` with its cursor at the page's `nextCursor` (here the head, because nothing unsubsumed follows; a reset never jumps past an undelivered notice), and never emits "newer context already delivered"; the server records the report as a reset in `collab_session_resets` and `status` shows it as a reset, not an ordinary delivery; the next publish is delivered normally within `gen 2`; the late `gen 1` report is ignored.
 - **Evidence:** server request log (two reads), stdout, `state.sqlite` rows, session output and reset rows, status wording.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
@@ -254,7 +284,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A52 — Per-session resync and new sessions
 - **Inputs:** force retention below S1's cursor; open a brand-new session S4; `ack` from S2 only.
-- **Expected:** S1 receives `resync` → full state bundle and cursor = `throughSeq`; S4 starts with a full state bundle (current claims and open messages addressed to `P1`) without replaying older events; S2's acknowledgement row exists and moves no output cursor.
+- **Expected:** S1 receives `resync` → a full state bundle plus the retained notices the state does not subsume, answered from the retained floor, and advances only to that page's `nextCursor`. S4 starts with a full state bundle (current claims, and the open messages addressed to `P1` in full, as references or counted) without replaying subsumed events; contests and resolutions are notices, not state, and are still paged while retained. S2's acknowledgement row exists and moves no output cursor.
 - **Evidence:** outputs, cursors, ack row.
 - **NOT_RUN when:** no disposable PostgreSQL.
 
@@ -312,7 +342,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 
 ### A32 — Pause, resume and a spec change mid-work
 - **Inputs:** `P2` pauses; `L` approves spec revision 2; `P1`'s companion submits a snapshot declaring revision 1; `P1` resumes with `expectedSpecRevision = 2`; `P2` resumes.
-- **Expected:** pause releases `P2`'s exclusive claims and `P2` stays expected (room incomplete while paused); `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused as `SPEC_REVISION_MISMATCH`; resumes re-admit under lock and may be rejected.
+- **Expected:** pause releases `P2`'s exclusive claims and `P2` stays expected (room incomplete while paused); `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused (implemented codes: `STALE_SPEC_REVISION` when the manifest declares the old revision, `STALE_CONTEXT` when its effective intent was resolved against it; this row's older name `SPEC_REVISION_MISMATCH` means these); resumes re-admit under lock and may be rejected.
 - **Evidence:** events, responses, snapshot refusals, selection rows.
 - **NOT_RUN when:** the approval is a real human act and HD-A/HD-D are undecided (the domain path runs with the fixture lead). **Milestone (reconciled 2026-09-19):** pause and resume are M7 scope, so A32 is dependent and NOT_RUN in M6; M4's stale-context correction already shows a revision-1 snapshot refused after an approval (as `STALE_SPEC_REVISION`, the implemented code for this row's `SPEC_REVISION_MISMATCH`).
 
