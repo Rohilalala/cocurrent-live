@@ -2638,7 +2638,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
   }, 90_000);
 
   // Last of project B: its note goes to the whole project.
-  test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path", async () => {
+  test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path, crash recovery included", async () => {
     const [p1b, p2b] = (await roomB("nl", [
       ["p1", "backend", "task.api", "src/review.ts"],
       ["p2", "frontend", "task.ui", "src/review-ui.ts"],
@@ -2654,6 +2654,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const approved = must(parse(start.stdout)).text.length; // 9,672 in the review
     expect(approved).toBeGreaterThan(9_500);
     expect((await hook(p2b, "SessionStart", resumedSession)).code).toBe(0);
+    const crashed = `nl-crash-${randomUUID()}`;
+    expect((await hook(p2b, "SessionStart", crashed)).code).toBe(0);
     const sent = await sendMsg(p1b, p2b, "one small question");
     const stable = (await deliveryOf(p2b)).stable.renderedContext.length;
     const section = `${messagesCounted(1)}\n\nPlan steps: none.`;
@@ -2665,15 +2667,49 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(out.text, where).not.toContain("one small question");
     };
     const fresh = `nl-new-${randomUUID()}`;
+    let freshText = "";
     for (const session of [existing, fresh]) {
       const run = await hook(p2b, "UserPromptSubmit", session);
       expect(
         run.code,
         `${session}: approved ${String(approved)}, stable ${String(stable)}; ${run.stderr}`,
       ).toBe(0);
-      check(must(parse(run.stdout)), session);
+      const out = must(parse(run.stdout));
+      check(out, session);
+      freshText = out.text;
       expect(confirmedOf(p2b, session)).toBeGreaterThanOrEqual(sent.eventSeq);
     }
+    // The whole notice line, as the fresh session rendered it.
+    const postedLine = freshText.split("\n").find((l) => l.startsWith(notice)) ?? "";
+    expect(postedLine.endsWith(`[${sent.message.messageId}]`), postedLine).toBe(true);
+
+    // Review 17: the same state after a crash on an initialized session (confirmed before the
+    // notice). The child is killed after its durable intent, before stdout; actual prompt hooks on
+    // the SAME native session must then deliver the notice, not refuse on every retry.
+    const safe = confirmedOf(p2b, crashed);
+    expect(safe).toBeLessThan(sent.eventSeq);
+    const killed = child(p2b, "UserPromptSubmit", crashed, ["intent-committed"]);
+    await killed.c.reached("intent-committed");
+    expect(local(p2b, crashed).pending).toMatchObject({
+      cursor: sent.eventSeq,
+      confirmedCursor: safe,
+    });
+    killed.c.signal("SIGKILL");
+    await killed.done;
+    expect(killed.c.stdout()).toBe("");
+    const recovery = await hook(p2b, "UserPromptSubmit", crashed);
+    expect(
+      [recovery.code, confirmedOf(p2b, crashed)],
+      `fresh ${String(freshText.length)}; stored ${JSON.stringify(local(p2b, crashed).committed)}; ${recovery.stderr}`,
+    ).toEqual([0, sent.eventSeq]);
+    const repeated = must(parse(recovery.stdout));
+    expect(repeated.repeat).toBe(true);
+    check(repeated, "crash recovery");
+    expect(repeated.text).toContain(postedLine);
+    // Completed: the next prompt is an ordinary receipt with nothing left to deliver.
+    const after = await hook(p2b, "UserPromptSubmit", crashed);
+    expect(after.code, after.stderr).toBe(0);
+    expect(must(parse(after.stdout))).toMatchObject({ kind: "receipt", repeat: false, events: [] });
     // Resumed full state: a session whose progress is before the message gets its notice; one
     // that already confirmed it gets the same counted state and no second copy.
     const resumed = await hook(p2b, "SessionStart", resumedSession);
