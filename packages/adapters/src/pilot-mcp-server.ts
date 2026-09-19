@@ -141,6 +141,40 @@ const SENT = Symbol("sent");
  */
 let sessionKeyOfThisBridge: string | null = null;
 
+/**
+ * The first keyed call (context or ack) pins this bridge to that session key, taken only from the
+ * call's own argument; any other key is refused BEFORE a request is sent, so nothing is written for
+ * another native session (M6 correction). Calls without a key stay participant-scoped.
+ */
+function pinnedSessionRefusal(sessionKey: string): unknown {
+  sessionKeyOfThisBridge ??= sessionKey;
+  if (sessionKey === sessionKeyOfThisBridge) return null;
+  return textResult(
+    "COCURRENT REFUSED (SESSION_KEY_MISMATCH): this connector serves another native session; use the sessionKey from this session's own Cocurrent header.",
+    true,
+  );
+}
+
+/** A keyed ack: validated, then fenced by the pinned session, then sent. */
+async function sessionAck(args: Record<string, unknown>): Promise<unknown> {
+  const input = validateOperationInput("ack", {
+    protocolVersion: PROTOCOL_VERSION,
+    requestId: "rq.session-ack",
+    projectId: null,
+    sessionId: null,
+    args,
+  });
+  if (!input.ok) {
+    return textResult(
+      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(input.issues).join("; ")}`,
+      true,
+    );
+  }
+  const refusal = pinnedSessionRefusal(args.sessionKey as string);
+  if (refusal !== null) return refusal;
+  return registryResult(await callOperation(bound().http, "ack", args));
+}
+
 async function sessionContext(id: unknown, args: Record<string, unknown>): Promise<unknown> {
   const input = validateOperationInput("context", {
     protocolVersion: PROTOCOL_VERSION,
@@ -156,13 +190,8 @@ async function sessionContext(id: unknown, args: Record<string, unknown>): Promi
     );
   }
   const sessionKey = args.sessionKey as string;
-  sessionKeyOfThisBridge ??= sessionKey;
-  if (sessionKey !== sessionKeyOfThisBridge) {
-    return textResult(
-      "COCURRENT REFUSED (SESSION_KEY_MISMATCH): this connector serves another native session; use the sessionKey from this session's own Cocurrent header.",
-      true,
-    );
-  }
+  const refusal = pinnedSessionRefusal(sessionKey);
+  if (refusal !== null) return refusal;
   const context = bound();
   let written = false;
   const delivered = deliverToSession({
@@ -330,6 +359,9 @@ async function callTool(
     const registry = REGISTRY_TOOLS.find((tool) => tool.name === name);
     if (registry?.operation === "context" && args.sessionKey !== undefined) {
       return await sessionContext(id, args);
+    }
+    if (registry?.operation === "ack" && typeof args.sessionKey === "string") {
+      return await sessionAck(args);
     }
     const context = bound();
     if (registry !== undefined) {

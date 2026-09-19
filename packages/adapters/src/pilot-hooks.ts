@@ -229,8 +229,10 @@ export function blockingMessage(refusal: PilotRefusal, origin: string): string {
     );
   } else if (refusal.code === "CONTEXT_TOO_LARGE") {
     lines.push(
-      "  The project's mandatory context exceeds the render budget. A PM must reduce it in the",
-      "  dashboard; this is a project data problem, not a client fault.",
+      "  The approved context (project knowledge, your task context and the room state) is larger",
+      "  than the render budget, with teammate messages and plan steps already shortened to references.",
+      "  A PM must reduce the project knowledge in the dashboard, or the task be narrowed; this is",
+      "  project data, not a client fault. Teammate text is read with cocurrent_messages and status.",
     );
   } else {
     lines.push("  Diagnose with: cocurrent-pilot status");
