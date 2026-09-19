@@ -1123,6 +1123,126 @@ All M5 cases (A21-A26, A49-A52, A58-A64, D4) pass unchanged in the same run.
 - **Room-wide vector.** It still moves for every participant on private traffic; this is documented, not redesigned.
 - **NOT_RUN:** A32 (M7), native Claude/Codex sessions, human surfaces and production gates.
 
-## Next step: independent re-review of the M6 corrections, then M7
+## M6 budget correction (2026-09-19) — review 16 at `f2b7319`
 
-Stopped for independent re-review of `c913b59` through this evidence commit. M7 has not started. Native-client runs stay unauthorized and NOT_RUN.
+`16-M6-BUDGET-REVIEW.md` closed findings 1, 2, 3 and 5 and found finding 4 (A68) only partly fixed: with approved context near the limit, one small question blocked every prompt. Only that was changed. The four closed fixes, HD-A to HD-D and U1-U3 are untouched, and M7 has not started.
+
+**Cause.** `fitCollaboration` subtracted worst-case heading and overflow sizes from an allowance that could already be negative. `renderCollaboration` printed the message heading, the teammate-data label and the overflow paragraph whenever anything was open, listed or not. With one unlisted question, that section was 420 characters; 86 carry the same facts.
+
+**Fix** (`82f86fd`).
+- The collaboration section is measured whole as rendered: every heading, label, item, overflow line and separator.
+- Items are added in full, else as references, only while the whole section still fits.
+- A section with nothing listed is one count line naming its retrieval tool.
+- Unchanged: the 10,000 cap, the 1,800 reserve, the mandatory records, the stable hash and the unlisted-notice rule.
+- The `CONTEXT_TOO_LARGE` guidance now names the least output.
+- The accounting is in PLAN §7.9, "Context budget".
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `82f86fd` | Product (`apps/server/src/collab/delivery.ts`, and the refusal guidance in `packages/adapters/src/pilot-hooks.ts`) with its tests |
+| `06cce6c` | PLAN §7.9 budget accounting, ACCEPTANCE A68, collab guide |
+| this commit | STATE evidence |
+
+**The review's schedule, measured** (project B; the `82f86fd` column comes from a temporary probe, run alone and then reverted, `m6c/probe-16.log`):
+
+| Output | `f2b7319` | `82f86fd` |
+|---|---|---|
+| SessionStart before the question | 9,672 alone, 9,674 in the file (the review: 9,672) | the same |
+| P2's stable context after one small question | 9,575 (the review: 9,575) | 9,241 |
+| UserPromptSubmit, initialized and fresh | exit 2, empty stdout, `CONTEXT_TOO_LARGE` | exit 0, 9,938 characters each |
+| Resumed SessionStart, progress before the question | not reached (the case failed first) | 9,938, with the notice |
+| Resumed SessionStart, notice already confirmed | not reached | 9,721: the counted state, no second copy |
+| Keyed MCP `cocurrent_context` | not reached | 9,938 |
+
+**Tests** (`apps/server/test/collab-delivery.integration.ts`). Each case has its own room in the fixture's second project and calibrates against its own measured state. Notes go to a task role only the case's addressee holds; the last case notes the whole project. Its room, PM and join policy are labelled fixtures.
+
+- **The review's near-limit schedule.**
+  - Setup: three joined and defined participants, a project note of `9,200 − B − 160` characters, and one small question from P1 to P2.
+  - Delivered on four paths: UserPromptSubmit on an initialized and on a fresh session, SessionStart resuming a session from before the question and one that already confirmed its notice, and the keyed MCP context.
+  - The count section follows the room core exactly. The notice is rendered where the progress is before it, and `confirmedCursor` passes it only there.
+  - The stable text and `bundleHash` are identical for limit 1, limit 20 and `afterSeq` at the question.
+  - `messages` returns the body.
+- **Plan steps only, at the limit.**
+  - Three titles; role notes sized to a 9,960-character output (the probe measured 9,960).
+  - No title fits, so the plan section is one count line. The retained resolution is the one notice.
+  - `status` returns every title.
+- **Messages and plan steps near the limit.**
+  - Five messages, three steps and one retained resolution: six notices at about 9,600 characters.
+  - The section is the two count lines.
+  - Paging: the first output is halved to one notice with "more"; the rest follow in order. `confirmedCursor` equals the last delivered notice each time.
+  - Recovery: a delivery child killed after its intent, before stdout, is repeated (`full`, repeat) and the rest drained.
+  - Every body and title is retrievable.
+- **A least output that cannot fit.**
+  - Control: a participant with the same approved context and nothing addressed is served within 10,000.
+  - The addressee needs a count line and one notice more, and is refused. Hook-specific behaviour, recorded:
+
+    | Path | Exit | Behaviour |
+    |---|---|---|
+    | UserPromptSubmit, initialized and fresh | 2 | The new guidance |
+    | SessionStart | 1 | "cocurrent-pilot: the rendered context exceeds the client budget" |
+    | PreToolUse | 0 | "cocurrent: update deferred (CONTEXT_TOO_LARGE)" |
+    | Keyed MCP context | — | A refusal result |
+
+  - Nothing consumed: `confirmedCursor` unchanged, no pending intent, the message retrievable.
+- **The server-side mandatory overflow** (the existing last case, extended):
+
+  | Path | Exit | Behaviour |
+  |---|---|---|
+  | UserPromptSubmit | 2 | The new guidance |
+  | SessionStart | 0 | The refusal on stderr, because the server refuses before anything is rendered |
+  | PreToolUse | 0 | "update deferred (CONTEXT_TOO_LARGE)" |
+
+- **Five long messages and 20 long titles** (existing): still green, and its explicit-count check accepts the count line (harness mistake 7).
+
+**Red on the `f2b7319` product, then green.** Every red is a product assertion.
+
+| Run | Log | Result |
+|---|---|---|
+| Before any product edit: the test file only, product at `f2b7319` | `m6c/red-16-alone-f2b7319.log` | 5 failed |
+| Committed tests against the `f2b7319` product (`m6c/red-16b.sh`: checked out, built, run, restored, rebuilt) | `m6c/red-16b-f2b7319.log` | Alone: 5 failed, 1 passed. Full file: 5 failed, 41 passed |
+| Green at `82f86fd` | `m6c/green-16-file.log` | Alone: 6/6. Full file: 46/46, 42.1 s |
+
+At `f2b7319`:
+- The near-limit, plan-only and combined cases failed on UserPromptSubmit exit 2 ("approved 9674, stable 9575").
+- The least-output and server-overflow cases failed on the old guidance, which lacks "does not fit".
+- The five-message case passed. It is a regression guard.
+
+**Mutation control** (`m6c/mutation-16.sh`, `m6c/mutation-16.log`).
+- **Mutant:** reinstate the unconditional wrappers. `renderCollaboration` shows the heading, label and overflow paragraph whenever anything is open, even with nothing listed. Two conditions change; the mutant builds.
+- **Alone:** the near-limit case failed on UserPromptSubmit exit 2 (approved 9,672, stable 9,575).
+- **Full file:** the near-limit, plan-only and combined cases failed on exit 2; 43 passed.
+- **Restore:** `cmp` equal, product paths equal HEAD, rebuilt.
+
+**Gates** (the full set at `06cce6c`, whose product source equals `82f86fd`; `m6c/gates16.sh`, logs in `m6c/gates16/`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | lint and the touched package's unit tests also gated each commit |
+| contracts / context / analysis / adapters / server unit | 0 each | 383 / 117 / 167 / 173 / 171 |
+| `corepack pnpm test:integration` | 0 | **314/314** in 17 files, 57.2 s (310 before plus the 4 new cases) |
+| `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker, the six M4 regressions) | 0 | 6/6, 141.6 s |
+| `corepack pnpm format:check` | 1 | the identical 108-file set (`cmp` of the sorted lists against the previous pass) |
+| `git diff --check f2b7319` | 0 | clean |
+| `python3 scripts/validate_pack.py` | 1 | pre-existing `Missing top-level guide website` only |
+
+**Harness mistakes, counted separately** (`m6c/harness-errors.txt` 6-9):
+6. **Resumed-session expectation.** The first green run expected the notice again on a resumed SessionStart of a session that had already confirmed it. M5 pages a resumed full state from `confirmedCursor`, so no second copy is correct. The case now resumes a session from before the question, and checks the confirmed one for the counted state only.
+7. **Old wording.** The five-message case assumed the old wording: with no step listed, its "N more plan steps" pattern found 0 of 20. It was widened to accept the count line, with the same intent.
+8. **Tooling.** A BSD `sed` word-boundary rename did nothing, and a Python line-range patch overran the file. Both were rerun and verified.
+9. **Probe restore check.** After the size probe, `git checkout` restored the test file, but the chained `git diff --quiet HEAD` returned 1 because the docs were already edited. The code paths were then verified equal to HEAD.
+
+**Limitations and NOT_RUN:**
+- **A crash repeat at the near limit (observed, not fixed).** Nothing is guaranteed once the mandatory context exceeds `10,000 − 1,800 − 2` = 8,198 characters: the connector's header and one notice then live in the reserve's slack. The review's case is there. Temporary probes, reverted, measured it:
+  - **Worst case** (`m6c/probe-16-crash2.log`): a session initialized before the question, and a delivery child killed after an intent whose page held the notice. The repeat adds its label, about 105 characters, to the 9,938 output. Both following UserPromptSubmit runs exit 2 with `CONTEXT_TOO_LARGE`, and `confirmedCursor` stays at 9, before notice 10. Progress stays safe and the refusal is honest, but that session stays blocked until the approved context changes.
+  - **Easier case** (`m6c/probe-16-crash.log`): when the notice was already confirmed, the repeat fits at 9,825.
+  - **Possible fix, not built:** let the connector drop to a zero-notice page without moving the cursor, so the stable context goes first and the notice follows in the next receipt. That changes M5 paging (A63-A65), so it needs its own decision and review.
+- **SessionStart on the connector path.** It exits 1 with the generic client error, while its documented contract says every failure exits 0. This is recorded and not changed; the server-side refusal path exits 0.
+- **Unchanged from the previous pass:** the pinned-key and room-wide-vector limitations.
+- **NOT_RUN:** A32 (M7), native Claude/Codex sessions, human surfaces and production gates.
+
+## Next step: independent re-review of the M6 budget correction, then M7
+
+Stopped for independent re-review of `82f86fd` through this evidence commit. M7 has not started. Native-client runs stay unauthorized and NOT_RUN. Nothing is pushed.
