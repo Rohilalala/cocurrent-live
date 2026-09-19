@@ -22,6 +22,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M6 code | `5b21d1a` (contracts; amended from `4e2e024` to fix a lint warning in its contract test), `f2fb0f0` (server), `62b9b88` (bridge), `9dcd679` and `7c2f49c` (proof), `65a4577` (served-operation guard), then the evidence commit | `git log` (see "M6" below) |
 | M6 corrections | `c913b59` and `74d5fd9` (contracts), `d0ed9e4` and `12bf44d` (server, bridge, hooks), `cfb49ec`, `f789827`, `cac587f`, `7a4d12b`, `a6bc90f` (proof), `3908657` (docs), then the evidence commit | `git log` (see "M6 corrections" below) |
 | M7 code | `66eab16` and `c8b1224` (contracts), `ce4c615` (bridge, CLI), `88285a0` (server), `e86bbe3` (delivery proof), `d394c8d` (A37 fix), `1a8c53b` and `ccc592b` (real-process proof), `e825fb5` (docs), then the evidence commit | `git log` (see "M7" below) |
+| M7 review-19 corrections | `d586102` (rules), `e6cd18c` (red regressions), `46a90b8` (contract), `9733507` (fix), `7da3d46` (guide), then the evidence commit | `git log` (see "M7 review-19 corrections" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -1516,7 +1517,7 @@ Auto-mode classifier outages delayed a few commands; nothing ran partially.
 
 **Limitations and NOT_RUN:**
 - **Transient `incomplete` after a transfer.** Both intents move, so each side's earlier snapshot is `stale_intent_revision` until its companion's next capture (at most one 30 s sweep). The room is honestly `incomplete` meanwhile; nothing is assembled from a stale intent.
-- **`superseded` is derived, not stored.** Status and accept derive it; the row stays `offered` until the offerer offers again, which marks it `superseded`.
+- **`superseded` is derived, not stored.** Status and accept derive it; the row stays `offered` until the offerer offers again, which marks it `superseded`. **Corrected after review 19** (below): an accept that observes it now makes it durable.
 - **Readiness is not in the stable context.** A snapshot changes it without a vector change, so the listing says "readiness: call status".
 - **Handoff notices are not subsumed.** In full state and resync, an addressed `handoff.*` notice is paged even when the offer is listed: delivery is at least once.
 - **No production verification entry point.** A37 is proven with a test composition of the real routes, verification and runner.
@@ -1574,6 +1575,94 @@ Auto-mode classifier outages delayed a few commands; nothing ran partially.
    Each is restored byte for byte and rebuilt.
 5. Full gates, including M4/M7 Docker and the M5/M6 delivery regressions, then docs and a stop for re-review.
 
-## Next step: M7 review-19 corrections, then independent re-review before M8
+## M7 review-19 corrections (2026-09-20) — return transfer and durable supersession
 
-In progress on this branch. Nothing is pushed. M8 has not started.
+`19-M7-INDEPENDENT-REVIEW.md` at `b4579e9` reproduced two handoff defects through the real routes and PostgreSQL. Only those two are fixed, under the rules recorded above ("M7 review-19 corrections plan", `d586102`). Everything is fixture evidence. M8 has not started, and no HD-A to HD-D or U1-U3 policy was chosen.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `d586102` | Rules recorded before code (STATE plan, PLAN §7.8) |
+| `e6cd18c` | Regressions, committed red against the `b4579e9` product |
+| `46a90b8` | Contract: optional `ContributionTransfer.roomRevision` and its case (red on the previous schema) |
+| `9733507` | Fix: effective views and findings; durable supersession at accept; the old offered-scope case's claim expectation |
+| `7da3d46` | Collab guide landmines |
+| this commit | ACCEPTANCE, PLAN note and STATE evidence |
+
+**P1, return transfer** (`verification.ts`, `handoff.ts`):
+- Each accepted transfer record also carries the room revision its accept produced. History is never rewritten.
+- `withEffectiveTransfers` narrows each contributor's transfers to the patterns not handed back since. `viewOf` and `staleOwnerFindings` use that narrowed set; `RoomSelection.transfers` and `collab_candidate_selections.transfers` still record the full history.
+- Dispatched views resolve from their recorded `removed_scopes`, unchanged.
+- `movedAway` (the change, plan and resume stale-owner checks) already compared against the current owner, so it was not changed.
+
+**P2, durable supersession** (`handoff.ts`):
+- `decide` returns a `CommittedRefusal` from `supersedeOnAccept` instead of throwing. In the SAME ledgered transaction it:
+  - makes the offer `superseded` (revision + 1, `decided_at` set, `decided_by` null);
+  - returns its offered claims to `live` with the offerer;
+  - bumps the room revision once and appends one `handoff.superseded` (`reason: offerer_scope_changed`, `observedBy`);
+  - stores the refusal as the request's ledger outcome.
+- `decideHandoff` throws `CHECKPOINT_SUPERSEDED` only after `withRoomLock` has committed; a replay throws the stored refusal.
+- Every other refusal still rolls back and is not ledgered.
+
+**Red, then green:**
+
+| Run | Log | Result |
+|---|---|---|
+| Integration regressions against the `b4579e9` product | `m7r/red-int-b4579e9.keep.log` | 2/2 failed on product assertions. **P1:** `supplied.get("src/producer.ts")` was `undefined` after `excluded = []` and all three included. **P2:** the row stayed `{state: 'offered', revision: 1}` right after the 409 `CHECKPOINT_SUPERSEDED` |
+| Docker return case against the `b4579e9` product | `m7r/red-e2e-b4579e9.keep.log` | Failed on the verdict: `['complete_failed','failed']`. Every earlier step passed: offers, accepts, the leave, the masked dispatched view, the saves |
+| New contract case against the previous schema | `m7r/red-contract.keep.log` | Failed: the closed object refused `roomRevision` |
+| Green on the fix | `m7r/green-int-3.log`, `m7r/green-e2e-1.log` | Handoff file 11/11 (3.6 s); M7 Docker file 6/6 (210.6 s). The Docker evidence: the producer supplied once by P1 (`b5081879…`), findings `[P3, src/producer.ts]` and `[P1, docs/api-notes.md]` |
+
+One existing case changed its expectation. The M7 offered-scope case had pinned the defect: the claim stayed `offered` after `CHECKPOINT_SUPERSEDED`. It now expects the claim `live` with the offerer and the offer `superseded`, which is the recorded rule.
+
+**Mutation controls** (`m7r/mutation.sh`, `m7r/mutate.py`, logs in `m7r/mut/`). Each control was run against its intended test alone and in its whole file. Afterwards the source was restored with `cmp` equal to the saved original and equal to HEAD, then rebuilt. Every counted failure is a behavioural assertion.
+
+| # | Mutation | Alone | Whole file |
+|---|---|---|---|
+| MR1 | Every historical transfer masks | P1: `undefined` supplier of the returned producer. Docker return: `['complete_failed','failed']` | 1 failed, 10 passed |
+| MR2 | Transfers ignored; only withdrawals leave a view (the non-return guard) | P1: the producer supplied twice. Docker: A55 `['incomplete','conflict']` | 1 failed, 10 passed |
+| MR3 | `stale_owner_edit` over the whole history | P1: A's finding also lists the returned producer | 1 failed, 10 passed |
+| MR4 | Any transfer back restores, whatever the order | P1: the producer supplied twice (A and B) | 1 failed, 10 passed |
+| MS1 | Refused without persisting (the old behaviour) | P2: `{state: 'offered', revision: 1}` | 2 failed (P2 and offered-scope), 9 passed |
+| MS2 | The offer's revision moves but it is not made terminal | P2: `{state: 'offered', revision: 2}` | 2 failed, 9 passed |
+| MS3 | The offered claims are left `offered` | P2: the claim row is not `live` | 2 failed, 9 passed |
+| MS4 | The committed refusal is not kept in the ledger | P2: the retry answered `HANDOFF_NOT_OPEN`, not the replayed `CHECKPOINT_SUPERSEDED` | 1 failed, 10 passed |
+
+Not counted: under MR2 the Docker return case timed out waiting for a masked view, which is expected when transfers are ignored. A55 is that control's Docker case. The first mutation run was stopped mid-way (harness R1) and redone in full.
+
+**Gates** (`m7r/gates19.sh` at `7da3d46`, tree clean; logs in `m7r/gates19/`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | Lint and the touched packages' unit tests also gated each commit |
+| contracts / context / analysis / adapters / server unit | 0 each | 391 / 117 / 172 / 175 / 171 |
+| `corepack pnpm test:integration` | 0 | **327/327** in 18 files, 66.9 s. This includes the M5/M6 delivery, cursor, budget and recovery regressions and the M7 delivery case |
+| `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker: M4's 6 and M7's 6) | 0 | **12/12** in 2 files, 354.5 s |
+| Formatting of the 5 files changed since `b4579e9` (format scope) | 0 | All Prettier-clean |
+| Formatting of the 28 non-baseline files changed since `bd2258e` | 0 | All Prettier-clean |
+| `git diff --check b4579e9` | 0 | clean |
+| `corepack pnpm format:check` | 1 | BASELINE, not a pass: the identical 108-file set (`cmp` against `m6c/fmt-17.txt`) |
+| `packages/analysis/src/index.ts` alone | 1 | See the paragraph below |
+| `python3 scripts/validate_pack.py` | 1 | BASELINE: `Missing top-level guide website` only |
+
+**Formatting, reconciled.** M7 changed one baseline file: `packages/analysis/src/index.ts` (+2 export lines in `66eab16`). It fails the formatter at `bd2258e` and at HEAD for the same two reasons: single quotes throughout, where the repository config says double, and two export lines over the width. Prettier's output for it differs from the file only in quote style plus those two long lines, at both revisions. M7's two lines follow the file's own single-quote convention and are otherwise formatter-conformant. Not every file changed in M7 passes the repository formatter: this one does not, before or after. It was not reformatted, because it is a baseline file of the analysis package.
+
+**Harness mistakes and slips** (review 19; no product change):
+- **R1.** The mutation runner copied each run's log under the test path, not the project name. I stopped it during MR1's whole-file run and restored `verification.ts` from the saved clean copy (`cmp` equal to HEAD). Then I rebuilt, fixed the copy and reran everything.
+- **R2.** Lint flagged a capture-free `order` helper in the first form of the fix; it was hoisted to module scope as `transferOrder` before commit.
+
+**Limitations and NOT_RUN:**
+- **Legacy transfer records.** Records without `roomRevision` exist only in test databases (M7 is unreleased) and are ordered oldest. If both an A→B and a B→A record of the same pattern predate the fix, both copies count as returned. Not migrated.
+- **Supersession needs a trigger.** It becomes durable only when a target's accept observes it or the offerer offers again, as PLAN §7.8 specifies. Until then status derives `superseded`, and the still-open offer keeps blocking the offerer's pause. There is no offerer-withdraw operation; adding one would be new scope.
+- **Carried from M7:**
+  - the brief `stale_intent_revision` window after a transfer;
+  - no production verification entry point;
+  - forced release NOT_RUN (HD-C);
+  - no native sessions or client installation;
+  - SessionStart connector overflow exits 1.
+
+## Next step: independent re-review of the review-19 corrections, then M8
+
+The corrections are complete at `7da3d46` plus this evidence commit. Nothing is pushed, merged or deployed. M8 has not started.
