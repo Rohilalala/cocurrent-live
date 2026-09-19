@@ -1,13 +1,6 @@
-import {
-  spawn,
-  execFileSync,
-  type ChildProcess,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,7 +12,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -30,20 +23,10 @@ import {
   type RunnerJob,
 } from "@cocurrent/contracts";
 import { runDemoCandidate } from "../../runner/src/demo-runner.ts";
-// @ts-expect-error -- plain ESM helper without declarations (the preservation observer).
-import { observeParticipantState } from "../../companion/proof/lib/preserve.mjs";
-// @ts-expect-error -- plain ESM helper without declarations.
-import { resolveWorktree } from "../../companion/proof/lib/worktree.mjs";
 import { createPool } from "../src/pool.js";
-import {
-  CollabVerification,
-  readCollabRunnerConfig,
-  type CollabRunnerConfig,
-  type RoomRunner,
-} from "../src/collab/verification.js";
+import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import {
   DEMO_PROFILE,
-  ROOT,
   approveSpecRevision2,
   call,
   fixtureRoom,
@@ -55,6 +38,27 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import {
+  BRIDGE,
+  buildOperator,
+  companionEvent,
+  CLI,
+  CONSUMER_OK,
+  dataOf,
+  git,
+  GIT_ENV,
+  observe,
+  PRODUCER_MISSING,
+  PRODUCER_OK,
+  sha,
+  startBridge,
+  status,
+  until,
+  write,
+  type Bridge,
+  type Companion,
+  type Operator,
+} from "./support/e2e-harness.js";
 
 /**
  * M4's real-process proof (ACCEPTANCE A09-A13, A19, A56, A60; A07 and A20's companion half).
@@ -72,94 +76,12 @@ import {
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
-const CLI = join(ROOT, "packages/adapters/dist/pilot-cli.js");
-const BRIDGE = join(ROOT, "packages/adapters/dist/pilot-mcp-server.js");
-const FIXTURES = join(ROOT, "packages/analysis/fixtures");
-const CANDIDATES = join(FIXTURES, "trusted-check/candidates");
-const PRODUCER_MISSING = readFileSync(join(CANDIDATES, "missing-email/src/producer.ts"), "utf8");
-const PRODUCER_OK = readFileSync(join(CANDIDATES, "compatible/src/producer.ts"), "utf8");
-const CONSUMER_OK = readFileSync(join(CANDIDATES, "compatible/src/consumer.ts"), "utf8");
-
-const GIT_ENV = {
-  PATH: process.env["PATH"] ?? "",
-  HOME: process.env["HOME"] ?? "",
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_TERMINAL_PROMPT: "0",
-};
-const git = (cwd: string, args: string[]): string =>
-  execFileSync("git", ["-c", "user.name=M4 Fixture", "-c", "user.email=m4@localhost", ...args], {
-    cwd,
-    env: GIT_ENV,
-    encoding: "utf8",
-  }).trim();
-const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-interface Operator {
-  readonly baseline: string;
-  readonly base: string;
-  readonly config: CollabRunnerConfig;
-}
 
 interface Repo {
   readonly root: string;
   readonly base: string;
   readonly api: string;
   readonly ui: string;
-}
-
-/**
- * The operator's side: the trusted harness, the baseline repository and the runner configuration
- * (read back through `readCollabRunnerConfig`). `note` makes an unrelated baseline with other
- * content, so its commit cannot coincide with the real one.
- */
-function buildOperator(note = ""): Operator {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "cc-m4-operator-")));
-  const trustedRoot = join(root, "trusted");
-  const trustedInventory = [];
-  for (const path of [
-    "account/contract.ts",
-    "account/scenario.ts",
-    "trusted-check/harness/run-check.mjs",
-  ]) {
-    const target = join(trustedRoot, path);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(FIXTURES, path), target);
-    chmodSync(target, 0o444);
-    trustedInventory.push({ path, sha256: sha(readFileSync(target)) });
-  }
-  const baseline = join(root, "baseline");
-  mkdirSync(join(baseline, "src"), { recursive: true });
-  mkdirSync(join(baseline, "docs"), { recursive: true });
-  // The baseline account contract has no `email` in the producer's response.
-  writeFileSync(join(baseline, "src/producer.ts"), PRODUCER_MISSING);
-  writeFileSync(join(baseline, "src/consumer.ts"), CONSUMER_OK);
-  writeFileSync(join(baseline, "docs/producer-notes.md"), "# Producer notes\n");
-  writeFileSync(join(baseline, "docs/obsolete.md"), "# Obsolete\n");
-  if (note !== "") writeFileSync(join(baseline, "docs/operator-note.md"), `${note}\n`);
-  writeFileSync(
-    join(baseline, "package.json"),
-    '{ "name": "m4-fixture", "private": true, "type": "module" }\n',
-  );
-  writeFileSync(join(baseline, ".gitignore"), ".cocurrent-local/\n");
-  git(baseline, ["init", "--initial-branch=main"]);
-  git(baseline, ["add", "."]);
-  git(baseline, ["commit", "-m", "M4 fixture baseline"]);
-  const base = git(baseline, ["rev-parse", "HEAD"]);
-  const configFile = join(root, "runner-config.json");
-  writeFileSync(
-    configFile,
-    JSON.stringify({
-      baselineRepository: baseline,
-      trustedRoot,
-      trustedInventory,
-      privateRoot: join(root, "private"),
-      imageRef: `node@${String(DEMO_PROFILE.runnerImageDigest)}`,
-      profile: DEMO_PROFILE,
-    }),
-  );
-  return { baseline, base, config: readCollabRunnerConfig(configFile) };
 }
 
 /**
@@ -175,79 +97,6 @@ function buildRepo(tag: string, operator: Operator): Repo {
   git(participants, ["worktree", "add", "--quiet", "-b", "m4/api", api, operator.base]);
   git(participants, ["worktree", "add", "--quiet", "-b", "m4/ui", ui, operator.base]);
   return { root, base: operator.base, api, ui };
-}
-
-/** The participant's observed HEAD, refs, private index bytes and files (preserve.mjs). */
-const observe = (worktree: string): unknown =>
-  observeParticipantState(resolveWorktree(worktree, "m4"));
-
-interface Bridge {
-  readonly child: ChildProcessWithoutNullStreams;
-  stdout(): string;
-  call(method: string, params?: unknown): Promise<Record<string, any>>;
-  tool(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string }>;
-  stop(): Promise<void>;
-}
-
-function startBridge(env: NodeJS.ProcessEnv): Bridge {
-  const child = spawn(process.execPath, [BRIDGE], { env, stdio: ["pipe", "pipe", "pipe"] });
-  let out = "";
-  let pending = "";
-  let nextId = 1;
-  const waiters = new Map<number, (message: Record<string, any>) => void>();
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    out += chunk;
-    pending += chunk;
-    for (;;) {
-      const newline = pending.indexOf("\n");
-      if (newline === -1) break;
-      const message = JSON.parse(pending.slice(0, newline)) as Record<string, any>;
-      pending = pending.slice(newline + 1);
-      waiters.get(message.id as number)?.(message);
-    }
-  });
-  const rpc = (method: string, params?: unknown) =>
-    new Promise<Record<string, any>>((resolve, reject) => {
-      const id = nextId++;
-      const timer = setTimeout(() => reject(new Error(`no reply to ${method}`)), 30_000);
-      waiters.set(id, (message) => {
-        clearTimeout(timer);
-        resolve(message);
-      });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
-  return {
-    child,
-    stdout: () => out,
-    call: rpc,
-    async tool(name, args) {
-      const reply = await rpc("tools/call", { name, arguments: args });
-      const result = reply.result as { isError: boolean; content: { text: string }[] };
-      return { isError: result.isError, text: result.content[0]?.text ?? "" };
-    },
-    stop: () =>
-      new Promise<void>((resolve) => {
-        if (child.exitCode !== null || child.signalCode !== null) return resolve();
-        child.once("exit", () => resolve());
-        child.kill("SIGTERM");
-      }),
-  };
-}
-
-/** A registry tool answer's data (the JSON after `---`). */
-function dataOf(text: string): Record<string, any> {
-  const marker = text.indexOf("\n---\n");
-  if (marker < 0) throw new Error(`not an answer: ${text.slice(0, 300)}`);
-  return JSON.parse(text.slice(marker + 5)) as Record<string, any>;
-}
-
-interface Companion {
-  readonly child: ChildProcess;
-  readonly events: Record<string, any>[];
-  stdout(): string;
-  exited(): Promise<number | null>;
-  stop(signal?: NodeJS.Signals): Promise<void>;
 }
 
 /** A loopback relay that can lose ONE snapshot answer after the server committed it (A19). */
@@ -308,11 +157,6 @@ function startRelay(target: string): Promise<Relay> {
     });
   });
 }
-
-const write = (worktree: string, path: string, content: string) => {
-  mkdirSync(dirname(join(worktree, path)), { recursive: true });
-  writeFileSync(join(worktree, path), content);
-};
 
 describe.skipIf(DATABASE_URL === "")(
   "M4 real processes: companions, routes, Docker runner, MCP",
@@ -432,48 +276,6 @@ describe.skipIf(DATABASE_URL === "")(
       p.companion = companion;
       cleanup.push(() => companion.stop("SIGKILL"));
       return companion;
-    }
-
-    async function status(p: Participant): Promise<Record<string, any>> {
-      const answer = await p.bridge.tool("cocurrent_status", {});
-      if (answer.isError) throw new Error(answer.text);
-      return dataOf(answer.text);
-    }
-
-    /** Poll status through the bridge until `accept` holds; every sample is kept. */
-    async function until(
-      p: Participant,
-      accept: (s: Record<string, any>) => boolean,
-      label: string,
-      timeoutMs = 120_000,
-      samples?: { at: number; s: Record<string, any> }[],
-    ): Promise<Record<string, any>> {
-      const deadline = Date.now() + timeoutMs;
-      let last: Record<string, any> = {};
-      while (Date.now() < deadline) {
-        last = await status(p);
-        samples?.push({ at: Date.now(), s: last });
-        if (accept(last)) return last;
-        await sleep(400);
-      }
-      throw new Error(
-        `${label}: timed out; last verification ${JSON.stringify(last["verification"]).slice(0, 1500)}`,
-      );
-    }
-
-    async function companionEvent(
-      c: Companion,
-      accept: (e: Record<string, any>) => boolean,
-      label: string,
-      timeoutMs = 60_000,
-    ): Promise<Record<string, any>> {
-      const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
-        const found = c.events.find(accept);
-        if (found !== undefined) return found;
-        await sleep(100);
-      }
-      throw new Error(`${label}: no companion event; saw ${JSON.stringify(c.events.slice(-8))}`);
     }
 
     /** One scenario: its own repository, room, two members, bridges, joins and intents. */
