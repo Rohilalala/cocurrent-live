@@ -30,7 +30,11 @@ export type OperationResult =
   | ResultHandoff
   | ResultFinish
   | ResultDoctor
-  | ResultProjectConfigure;
+  | ResultProjectConfigure
+  | ResultMessage
+  | ResultMessages
+  | ResultPlan
+  | ResultAck;
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Result_project_create".
@@ -493,6 +497,90 @@ export type ResultProjectConfigure =
       data: {};
       error: Error;
     };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_message".
+ */
+export type ResultMessage =
+  | {
+      operation: "message";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataMessage;
+      error: null;
+    }
+  | {
+      operation: "message";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_messages".
+ */
+export type ResultMessages =
+  | {
+      operation: "messages";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataMessages;
+      error: null;
+    }
+  | {
+      operation: "messages";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_plan".
+ */
+export type ResultPlan =
+  | {
+      operation: "plan";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataPlan;
+      error: null;
+    }
+  | {
+      operation: "plan";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Result_ack".
+ */
+export type ResultAck =
+  | {
+      operation: "ack";
+      requestId: string;
+      ok: true;
+      revision: number;
+      data: DataAck;
+      error: null;
+    }
+  | {
+      operation: "ack";
+      requestId: string;
+      ok: false;
+      revision: number;
+      data: {};
+      error: Error;
+    };
 
 export interface CocurrentWireDefinitionsV02 {
   [k: string]: unknown;
@@ -517,7 +605,8 @@ export interface Error {
     | "OFFLINE"
     | "INTERNAL"
     | "CONFLICT"
-    | "REQUEST_ID_REUSED";
+    | "REQUEST_ID_REUSED"
+    | "STALE_OWNER";
   message: string;
   retryable: boolean;
   details: string[];
@@ -607,7 +696,9 @@ export interface Event {
     | "claim.contested"
     | "claim.released"
     | "contribution.retained"
-    | "message.posted";
+    | "message.posted"
+    | "message.resolved"
+    | "plan.updated";
   subjectId: string;
   revision: number;
   createdAt: string;
@@ -1516,6 +1607,11 @@ export interface DataStatus {
   room?: RoomState;
   verification?: RoomVerification;
   delivery?: DeliveryFacts;
+  messages?: MessagesSummary;
+  /**
+   * Every plan step of the room, visible to every participant.
+   */
+  planSteps?: PlanStep[];
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -1700,6 +1796,48 @@ export interface DeliveryFacts {
   };
 }
 /**
+ * The caller's message facts. A resolution records that an addressee closed a message; it is not an acknowledgement and not proof of understanding or correctness.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "MessagesSummary".
+ */
+export interface MessagesSummary {
+  openAddressedToYou: number;
+  openSentByYou: number;
+  /**
+   * @maxItems 50
+   */
+  resolutions: {
+    messageId: string;
+    resolvedBy: string;
+    resolvedAt: string;
+  }[];
+  meaning: string;
+}
+/**
+ * A participant-owned plan step. Only its owner changes it; ownership moves only by handoff (M7).
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "PlanStep".
+ */
+export interface PlanStep {
+  stepId: string;
+  owner: string;
+  title: string;
+  /**
+   * @maxItems 32
+   */
+  taskIds: string[];
+  /**
+   * @maxItems 32
+   */
+  claimIds: string[];
+  state: "todo" | "doing" | "blocked" | "done";
+  ordinal: number;
+  revision: number;
+  updatedAt: string;
+}
+/**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Data_pause".
  */
@@ -1765,6 +1903,132 @@ export interface DataProjectConfigure {
   profileDigest: string;
   baselineCommit: string;
   eventCursor: number;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_message".
+ */
+export interface DataMessage {
+  message: Message;
+  eventSeq: number;
+  notice: string;
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
+  replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the message as it is now, or null when the caller can no longer read it.
+   */
+  current?: null | {
+    message: null | Message;
+  };
+}
+/**
+ * A task-scoped message between participants. The body is teammate DATA: it never overrides the recipient's human or the approved specification and is never an approval.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Message".
+ */
+export interface Message {
+  messageId: string;
+  from: string;
+  to: MessageTo;
+  kind: "question" | "info" | "request_change" | "blocker";
+  body: string;
+  refs: MessageRefs;
+  inReplyTo: null | string;
+  state: "open" | "answered" | "resolved" | "withdrawn";
+  revision: number;
+  /**
+   * The room event sequence of its message.posted event.
+   */
+  seq: number;
+  createdAt: string;
+  resolvedBy: null | string;
+  resolvedAt: null | string;
+}
+/**
+ * Who a message is addressed to. participant: one participant of the room. task_role: the participants of the room holding that task role when the message is sent (resolved by the server, fixed at send). room: every participant of the room.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "MessageTo".
+ */
+export interface MessageTo {
+  kind: "participant" | "task_role" | "room";
+  participantId?: string;
+  taskRole?: string;
+}
+/**
+ * References to records of the room's approved revision, the room's claims, or path patterns. At most 32 of each; validated by the server.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "MessageRefs".
+ */
+export interface MessageRefs {
+  /**
+   * @maxItems 32
+   */
+  taskIds?: string[];
+  /**
+   * @maxItems 32
+   */
+  requirementIds?: string[];
+  /**
+   * @maxItems 32
+   */
+  contractIds?: string[];
+  /**
+   * @maxItems 32
+   */
+  claimIds?: string[];
+  /**
+   * @maxItems 32
+   */
+  paths?: string[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_messages".
+ */
+export interface DataMessages {
+  /**
+   * @maxItems 50
+   */
+  messages: Message[];
+  nextAfter: number;
+  hasMore: boolean;
+  notice: string;
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_plan".
+ */
+export interface DataPlan {
+  step: PlanStep;
+  eventSeq: number;
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
+  replayed?: boolean;
+  /**
+   * Null on a first answer. On a replay: the step as it is now.
+   */
+  current?: null | {
+    step: null | PlanStep;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Data_ack".
+ */
+export interface DataAck {
+  ackId: string;
+  recordedAt: string;
+  meaning: string;
+  /**
+   * True when this answer is the stored result of an earlier request with the same request id. Everything else in the answer is then history; `current` holds state read now.
+   */
+  replayed?: boolean;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
@@ -2173,4 +2437,92 @@ export interface AckRecord {
    * @maxItems 50
    */
   messageIds: string[];
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_message".
+ */
+export interface InputMessage {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  /**
+   * send: to, kind and body are required, refs and inReplyTo optional. resolve: messageId and expectedRevision are required; only an addressee may resolve. Fields of the other action are refused.
+   */
+  args: {
+    action: "send" | "resolve";
+    to?: MessageTo;
+    kind?: "question" | "info" | "request_change" | "blocker";
+    body?: string;
+    refs?: MessageRefs;
+    inReplyTo?: null | string;
+    messageId?: string;
+    expectedRevision?: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_messages".
+ */
+export interface InputMessages {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  args: {
+    state?: "open" | "resolved" | "all";
+    after?: number;
+    limit?: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_plan".
+ */
+export interface InputPlan {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  /**
+   * upsert without stepId creates a step owned by the caller (title required, state defaults to todo). upsert with stepId replaces title, taskIds and claimIds (expectedRevision required). set_state needs stepId, state and expectedRevision. Only the owner may change a step.
+   */
+  args: {
+    action: "upsert" | "set_state";
+    stepId?: string;
+    title?: string;
+    state?: "todo" | "doing" | "blocked" | "done";
+    /**
+     * @maxItems 32
+     */
+    taskIds?: string[];
+    /**
+     * @maxItems 32
+     */
+    claimIds?: string[];
+    expectedRevision?: number;
+  };
+}
+/**
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "Input_ack".
+ */
+export interface InputAck {
+  protocolVersion: "0.2.0";
+  requestId: string;
+  projectId: string | null;
+  sessionId: string | null;
+  /**
+   * An assertion that the agent saw these updates. Stored as its own fact: it resolves nothing and moves no delivery or transport cursor.
+   */
+  args: {
+    sessionKey?: null | string;
+    throughSeq?: null | number;
+    bundleHash?: null | string;
+    /**
+     * @maxItems 50
+     */
+    messageIds?: string[];
+  };
 }

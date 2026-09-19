@@ -426,15 +426,15 @@ Three cursors, never conflated:
 | Cursor | Scope | Advanced to | Consumed by |
 |---|---|---|---|
 | Transport | participant (one companion) | the page's `nextCursor`, after the companion persisted the page in `transport.sqlite`; reported via `POST .../receipts` | Companion health; "received on the participant's machine" display |
-| Session output | one native session | incremental delivery: the page's `nextCursor`; state-based sync (new session, `resync`, reset): the snapshot's `headSequence`, because the state section subsumes every event up to it | The next delivery read for that session (`afterSeq`) |
+| Session output | one native session | the delivered page's `nextCursor`, confirmed only when the output completes (§7.4 G6). State-based sync (new session, `resync`, reset) pages only the events its state does not subsume, so it reaches the head only when nothing unsubsumed lies before it (§7.4 "Clarifications as built in M5"; this row's older "the snapshot's `headSequence`" wording is superseded) | The next delivery read for that session (`afterSeq` = `confirmedCursor`) |
 | Acknowledgement | one native session (or participant when no key) | the agent's `ack` call | Display only |
 
 Delivery never reads the transport cursor or the local inbox. Every native session asks the server with its **own** output cursor, so:
 - a companion restart, a lost inbox or an offline companion cannot hide an update from a session;
 - advancing session S1 never changes what S2 is shown; each eligible session receives each relevant event through its own output;
 - a delivery with `hasMore: true` states how many relevant updates remain unread ("more updates pending; they arrive at the next checkpoint or through `status`"), and the next delivery continues from `nextCursor`;
-- a **new** native session starts with a full state section and its cursor at the snapshot's `headSequence`; earlier events are represented by that state, not replayed;
-- a session cursor below retention gets `resync: true`: a full state section and a cursor at `headSequence`;
+- a **new** native session starts with a full state section; earlier events that the state subsumes are not replayed, and a notice the state does not show (an addressed contest, or a message not listed in a bounded state list) is still paged, so the cursor reaches `headSequence` only when nothing unsubsumed lies before it;
+- a session cursor below retention gets `resync: true`: a full state section plus the retained notices it does not subsume, read from the retained floor in the same snapshot;
 - an ended session (`session.ended` observed) is not eligible and keeps its cursor for audit.
 
 Everything a participant must act on is represented as **state** (open messages, open contests against my claims, open handoff offers, candidate currency, retained contributions), so a state-based sync never loses an obligation; events are change notices.
@@ -731,7 +731,7 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 ### M6 — Messages, plan steps, acknowledgements, scope change
 - Paths: `apps/server/src/collab/{messages,plan}.ts`, new registry operations, bridge tools, rendering with the data-not-instructions label.
 - Tests: audience privacy, rate limit, resolve by addressee only, plan owner-only transitions, `change` shrinking/expanding against concurrent peers, `ack` stored as its own fact, event audience and replay with a direct message.
-- Exit: A20 and A29-A32 pass.
+- Exit: A20 and A29-A31 pass. **A32 depends on M7's pause and resume** (reconciled 2026-09-19): it stays NOT_RUN in M6, and its requirements are unchanged and carried to M7.
 
 ### M7 — Handoff and recovery
 - Paths: `apps/server/src/collab/handoff.ts`, `scopeDigest` use, checkpoint routes, `cocurrent-pilot checkpoint materialize`, pause/resume/leave paths, server and companion restart recovery.

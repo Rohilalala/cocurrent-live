@@ -379,3 +379,176 @@ describe("M5 delivery facts in status stay labelled as what they are", () => {
     ).toBe(false);
   });
 });
+
+/** An M6 operation envelope with the given args. */
+const m6Envelope = (args: Record<string, unknown>) => ({
+  protocolVersion: "0.2.0",
+  requestId: "rq.m6-1",
+  projectId: null,
+  sessionId: null,
+  args,
+});
+
+describe("M6 messages, plan steps and acknowledgements", () => {
+  const message = {
+    messageId: "msg.1",
+    from: "pt.1",
+    to: { kind: "participant", participantId: "pt.2" },
+    kind: "question",
+    body: "Does ctr.account keep the email field?",
+    refs: { contractIds: ["ctr.account"] },
+    inReplyTo: null,
+    state: "open",
+    revision: 1,
+    seq: 12,
+    createdAt: "2026-09-19T00:00:00.000Z",
+    resolvedBy: null,
+    resolvedAt: null,
+  };
+  const step = {
+    stepId: "ps.1",
+    owner: "pt.1",
+    title: "Add the email field",
+    taskIds: ["task.api"],
+    claimIds: [],
+    state: "doing",
+    ordinal: 1,
+    revision: 2,
+    updatedAt: "2026-09-19T00:00:00.000Z",
+  };
+
+  it("accepts a send and a resolve and bounds the body at 2,000 characters", () => {
+    expect(
+      validateOperationInput(
+        "message",
+        m6Envelope({ action: "send", to: message.to, kind: "question", body: "a".repeat(2000) }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput(
+        "message",
+        m6Envelope({ action: "send", to: message.to, kind: "question", body: "a".repeat(2001) }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateOperationInput(
+        "message",
+        m6Envelope({ action: "resolve", messageId: "msg.1", expectedRevision: 1 }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput("message", m6Envelope({ action: "approve", messageId: "msg.1" })).ok,
+    ).toBe(false);
+    expect(
+      validateOperationInput(
+        "message",
+        m6Envelope({ action: "send", to: { kind: "everyone" }, kind: "info", body: "x" }),
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateOperationInput(
+        "message",
+        m6Envelope({ action: "send", to: message.to, kind: "info", body: "x", approved: true }),
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("carries a message as labelled data with a labelled replay", () => {
+    const data = { message, eventSeq: 12, notice: "teammate data", replayed: false, current: null };
+    expect(validateDef("Data_message", data)).toEqual({ ok: true });
+    expect(
+      validateDef("Data_message", { ...data, replayed: true, current: { message: null } }),
+    ).toEqual({ ok: true });
+    expect(validateDef("Message", { ...message, state: "approved" }).ok).toBe(false);
+    expect(
+      validateDef("Data_messages", {
+        messages: [message],
+        nextAfter: 12,
+        hasMore: false,
+        notice: "n",
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("accepts owner plan steps, the STALE_OWNER error and plan and message events", () => {
+    expect(
+      validateOperationInput(
+        "plan",
+        m6Envelope({ action: "upsert", title: "Add the email field" }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput(
+        "plan",
+        m6Envelope({ action: "set_state", stepId: "ps.1", state: "doing", expectedRevision: 1 }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput(
+        "plan",
+        m6Envelope({
+          action: "set_state",
+          stepId: "ps.1",
+          state: "cancelled",
+          expectedRevision: 1,
+        }),
+      ).ok,
+    ).toBe(false);
+    expect(validateDef("PlanStep", step)).toEqual({ ok: true });
+    expect(validateDef("Data_plan", { step, eventSeq: 3, replayed: false, current: null })).toEqual(
+      { ok: true },
+    );
+    expect(
+      validateDef("Error", {
+        code: "STALE_OWNER",
+        message: "only the owner changes a plan step",
+        retryable: false,
+        details: [],
+      }),
+    ).toEqual({ ok: true });
+    for (const type of ["message.posted", "message.resolved", "plan.updated"]) {
+      expect(
+        validateDef("Event", {
+          protocolVersion: "0.2.0",
+          projectId: "ws.1",
+          sequence: 4,
+          type,
+          subjectId: "msg.1",
+          revision: 2,
+          createdAt: "2026-09-19T00:00:00.000Z",
+          summary: "a change notice",
+        }),
+      ).toEqual({ ok: true });
+    }
+  });
+
+  it("keeps an acknowledgement and message facts separate in status", () => {
+    expect(
+      validateOperationInput(
+        "ack",
+        m6Envelope({ sessionKey: null, throughSeq: 4, bundleHash: null, messageIds: ["msg.1"] }),
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      validateOperationInput("ack", m6Envelope({ messageIds: ["msg.1"], resolve: true })).ok,
+    ).toBe(false);
+    expect(
+      validateDef("Data_ack", {
+        ackId: "ack.1",
+        recordedAt: "2026-09-19T00:00:00.000Z",
+        meaning: "an assertion; resolves nothing",
+        replayed: false,
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateDef("MessagesSummary", {
+        openAddressedToYou: 1,
+        openSentByYou: 0,
+        resolutions: [
+          { messageId: "msg.1", resolvedBy: "pt.2", resolvedAt: "2026-09-19T00:00:00.000Z" },
+        ],
+        meaning: "a resolution is a domain transition, not an acknowledgement",
+      }),
+    ).toEqual({ ok: true });
+  });
+});

@@ -189,6 +189,38 @@
         "baselineCommit",
         "eventCursor"
       ]
+    },
+    "message": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_message",
+      "requiredData": [
+        "message",
+        "eventSeq",
+        "notice"
+      ]
+    },
+    "messages": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_messages",
+      "requiredData": [
+        "messages",
+        "nextAfter",
+        "hasMore",
+        "notice"
+      ]
+    },
+    "plan": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_plan",
+      "requiredData": [
+        "step",
+        "eventSeq"
+      ]
+    },
+    "ack": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_ack",
+      "requiredData": [
+        "ackId",
+        "recordedAt",
+        "meaning"
+      ]
     }
   }
 }

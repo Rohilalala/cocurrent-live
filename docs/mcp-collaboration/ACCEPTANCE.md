@@ -314,7 +314,7 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
 - **Inputs:** `P2` pauses; `L` approves spec revision 2; `P1`'s companion submits a snapshot declaring revision 1; `P1` resumes with `expectedSpecRevision = 2`; `P2` resumes.
 - **Expected:** pause releases `P2`'s exclusive claims and `P2` stays expected (room incomplete while paused); `spec.approved` + `context.stale` events; `P1`'s revision-1 snapshot refused as `SPEC_REVISION_MISMATCH`; resumes re-admit under lock and may be rejected.
 - **Evidence:** events, responses, snapshot refusals, selection rows.
-- **NOT_RUN when:** the approval is a real human act and HD-A/HD-D are undecided (the domain path runs with the fixture lead).
+- **NOT_RUN when:** the approval is a real human act and HD-A/HD-D are undecided (the domain path runs with the fixture lead). **Milestone (reconciled 2026-09-19):** pause and resume are M7 scope, so A32 is dependent and NOT_RUN in M6; M4's stale-context correction already shows a revision-1 snapshot refused after an approval (as `STALE_SPEC_REVISION`, the implemented code for this row's `SPEC_REVISION_MISMATCH`).
 
 ---
 

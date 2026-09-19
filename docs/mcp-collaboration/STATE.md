@@ -924,6 +924,44 @@ Role-change fencing (A24), labelled server-regression resets (A49), re-pair (A24
 - **Unreleased records.** Records written by the `7614c53` build carry no `confirmedCursor`. They are read as progress 0, which is safe but replays notices. None exist outside test directories.
 - **Unchanged from M5:** no real messages or resolution (M6) and no native Claude or Codex run (M8, unauthorized). The addressed notices are real contests, and the room, lead, join policy, the relay failure and the generation bump are labelled fixtures.
 
-## Next step: independent re-review of the M5 corrections, then M6
+## M6 plan (2026-09-19, recorded before server and bridge code)
 
-Stopped for independent re-review of `a79db25` through this evidence commit. M6 has not started. It may proceed only after sign-off and only for work that does not depend on HD-A to HD-D. Native-client runs stay unauthorized and NOT_RUN.
+Prompt `13-M5-SIGNOFF-AND-M6.md`: M5's fixture scope and its corrections are signed off at `c5d05dd`. M6 covers only scoped messages, participant-owned plan steps, explicit acknowledgements and concurrent scope change. It stops before M7.
+
+**Exit reconciled.** A20 and A29-A31 are in scope. A32 needs M7's pause and resume, so it stays dependent and NOT_RUN; its requirements are unchanged in ACCEPTANCE and carried to M7. Nothing here implements pause/resume, handoff, leave, forced release, withdrawal or a human approval surface. HD-A to HD-D and U1-U3 stay untouched, production joins stay closed, production room verification stays unwired, and leads and rooms stay labelled fixtures.
+
+**Contracts** (`specs/commands.json`, `protocol.schema.json`, `openapi.json`, `protocol-responses.json`, regenerated types; the registry's generation path, no parallel protocol). Every write goes through the room lock, the ledger-key lock and the request ledger.
+
+| Operation (tool) | Effect | Args (flat object; the server refuses fields of the other action) | Data | Typed refusals |
+|---|---|---|---|---|
+| `message` (`cocurrent_message`) | write | `action` = `send`: `to` {`kind` participant \| task_role \| room, `participantId` or `taskRole`}, `kind` question/info/request_change/blocker, `body` 1-2000, optional `refs` {taskIds, requirementIds, contractIds, claimIds, paths; ≤ 32 each}, optional `inReplyTo`. `action` = `resolve`: `messageId`, `expectedRevision` | `message` (a `Message`), `eventSeq`, `notice` (data-not-instructions label), `replayed`, `current` | `INVALID_INPUT` (bounds, unknown refs, fields of the wrong action); `NOT_FOUND` (addressee, message or reply target the caller may not see); `FORBIDDEN` (a sender resolving its own message); `REVISION_CONFLICT` (stale expected revision); `CONFLICT` (message not open); `RATE_LIMITED` (the 31st send in 60 s); `REQUEST_ID_REUSED` |
+| `messages` (`cocurrent_messages`) | read | `state` open/resolved/all, `after` (message seq), `limit` ≤ 50 | `messages`, `nextAfter`, `hasMore`, `notice` | none beyond identity |
+| `plan` (`cocurrent_plan`) | write | `action` = `upsert` (no `stepId` → create, `title` required; with `stepId` → replace title/taskIds/claimIds, `expectedRevision` required) or `set_state` (`stepId`, `state`, `expectedRevision`) | `step` (a `PlanStep`), `eventSeq`, `replayed`, `current` | `STALE_OWNER` (another participant's step), `REVISION_CONFLICT`, `NOT_FOUND`, `INVALID_INPUT` |
+| `ack` (`cocurrent_ack`) | write | `sessionKey`, `throughSeq`, `bundleHash`, `messageIds` ≤ 50 (all nullable/optional) | `ackId`, `recordedAt`, `meaning`, `replayed` | `NOT_FOUND` (a message the caller may not read) |
+| `status` (extended) | read | — | adds `messages` (`MessagesSummary`: open to you, open sent by you, the last resolutions, meaning) and `planSteps` (every step of the room) | — |
+
+`Error.code` gains `STALE_OWNER` (409). `Event.type` gains `message.resolved` and `plan.updated`. Events carry ids, kinds and revisions, never a body or a title. Contract tests were red against the `c5d05dd` schemas (4 of 14 failed) and are green after (382).
+
+**Rules derived from the approved contracts** (PLAN §6, §7.5, §7.9; flagged for review, not new policy):
+- **Visibility.** A body is readable by its sender, its addressees and the designated lead (when the lead reads as a participant of the room). A room message is readable by every participant of the room and the lead.
+- **Task-role audience.** The server resolves it at send time: the room's active participants whose membership holds that role, excluding the sender. The audience is stored with the message and its event, exactly like participant-audience events. So a later role change neither reveals nor hides a message, and a role change never moves a reader's stable context.
+- **Resolution** is by an addressee only (a room message: any participant other than its sender). The data model has one state per message, so the first addressee to resolve closes it for all. The sender gets `FORBIDDEN`; a participant who cannot read the message gets `NOT_FOUND`, which discloses nothing.
+- **Unused states.** `answered` has no specified trigger and `withdrawn` no requested operation. M6 produces neither; the states stay in the enum.
+- **Plan steps.** The contract fixes only the four states, owner-only change and `expectedRevision`, so any owner move among them is allowed. Setting the current state again changes nothing. Steps are visible to every participant; a title is at most 200 characters, and each participant may have at most 50 steps.
+- **Rate limit.** 30 admitted sends per participant in any 60 s, counted under the room lock with the database clock. A refused send is not ledgered and not counted. An exact retry replays from the ledger and is never charged. Resolutions are not sends.
+
+**Storage:** migration `0013_collab_messages_plan.sql` adds `collab_messages` and `collab_plan_steps`. Acknowledgements reuse `collab_acks`.
+
+**Delivery** (PLAN §7.4, §7.5, G6/G7):
+- **Open messages in the stable state.** Every open message addressed to the reader, oldest first, is rendered under the teammate-data label: at most 10, within a 3,000-character section, each body shown up to 400 characters with an explicit "N more characters" pointer to `cocurrent_messages`. Anything not listed gets an explicit overflow line.
+- **Plan steps in the stable state:** at most 20 steps, with an explicit overflow line.
+- **Revision bumps.** A send, a resolution and a plan change each bump the room revision in their own transaction.
+- **Subsumption.** Only a RENDERED message's `message.posted` notice is subsumed. Full-state and resync pages exclude exactly those ids, and every other notice of an unlisted open message is still paged, so a truncated list never subsumes an omitted message. §7.5's older "state-based sync advances to `headSequence`" wording is reconciled with the M5 clarifications and G6/G7.
+
+**Proof and mutations.**
+- **Real processes and routes:** real PostgreSQL, authenticated operation routes, the built bridge and the built hook binary.
+- **New process cases:** A20, A29-A31, all four A28 facts, the real-message parts of A25/A51/A52, and crash recovery with real messages.
+- **Unchanged cases:** A21-A26, A49-A52, A58-A64 and the six M4 Docker scenarios stay as they are.
+- **Mutations:** message privacy, plan owner authorization, atomic scope admission and message delivery progress.
+
+## Next step: M6 implementation, then independent review before M7
