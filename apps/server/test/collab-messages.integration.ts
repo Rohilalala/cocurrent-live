@@ -219,13 +219,13 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       messageId: message.messageId,
       expectedRevision: 1,
     });
-    expect([byP3.status, byP3.json.error.code]).toEqual([404, "NOT_FOUND"]);
+    expect([byP3.status, byP3.json.error?.code]).toEqual([404, "NOT_FOUND"]);
     const bySender = await op(p1, "message", {
       action: "resolve",
       messageId: message.messageId,
       expectedRevision: 1,
     });
-    expect([bySender.status, bySender.json.error.code]).toEqual([403, "FORBIDDEN"]);
+    expect([bySender.status, bySender.json.error?.code]).toEqual([403, "FORBIDDEN"]);
     expect(await messageRow(message.messageId)).toEqual({
       state: "open",
       revision: 1,
@@ -265,16 +265,16 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       await count("SELECT count(*) AS n FROM collab_events WHERE room_id = $1", [room.id]),
     ).toBe(eventsAfter);
     const stale = await resolve(1);
-    expect([stale.status, stale.json.error.code]).toEqual([409, "REVISION_CONFLICT"]);
+    expect([stale.status, stale.json.error?.code]).toEqual([409, "REVISION_CONFLICT"]);
     const notOpen = await resolve(2);
-    expect([notOpen.status, notOpen.json.error.code]).toEqual([409, "CONFLICT"]);
+    expect([notOpen.status, notOpen.json.error?.code]).toEqual([409, "CONFLICT"]);
     const reused = await op(
       p2,
       "message",
       { action: "resolve", messageId, expectedRevision: 2 },
       "rq.m6.resolve",
     );
-    expect(reused.json.error.code).toBe("REQUEST_ID_REUSED");
+    expect(reused.json.error?.code).toBe("REQUEST_ID_REUSED");
     // The sender sees the resolution in status, labelled as what it is.
     const status = (await op(p1, "status", {})).json.data.messages;
     expect(status.resolutions.map((r: { messageId: string }) => r.messageId)).toContain(messageId);
@@ -303,7 +303,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     const winners = answers.filter((a) => a.status === 200);
     const losers = answers.filter((a) => a.status !== 200);
     expect(winners).toHaveLength(1);
-    expect(losers.map((a) => a.json.error.code)).toEqual(["REVISION_CONFLICT"]);
+    expect(losers.map((a) => a.json.error?.code)).toEqual(["REVISION_CONFLICT"]);
     const row = await messageRow(messageId);
     expect(row.state).toBe("resolved");
     expect([p2.id, p3.id]).toContain(row.resolved_by);
@@ -341,7 +341,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       [p3.device.userId, fx.project],
     );
     const nobody = await send(p2, { kind: "task_role", taskRole: "designer" }, "anyone?");
-    expect([nobody.status, nobody.json.error.code]).toEqual([404, "NOT_FOUND"]);
+    expect([nobody.status, nobody.json.error?.code]).toEqual([404, "NOT_FOUND"]);
 
     const roomMessage = await send(p3, { kind: "room" }, "Standup notes are in docs.", {
       kind: "info",
@@ -358,7 +358,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       messageId: roomMessage.json.data.message.messageId,
       expectedRevision: 1,
     });
-    expect(bySender.json.error.code).toBe("FORBIDDEN");
+    expect(bySender.json.error?.code).toBe("FORBIDDEN");
     const byP1 = await op(p1, "message", {
       action: "resolve",
       messageId: roomMessage.json.data.message.messageId,
@@ -371,27 +371,27 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     const astral = "\u{1F600}".repeat(2000);
     expect((await send(p1, toP(p2), astral)).status).toBe(200); // 2,000 code points
     const tooLong = await send(p1, toP(p2), "a".repeat(2001));
-    expect([tooLong.status, tooLong.json.error.code]).toEqual([400, "INVALID_INPUT"]);
+    expect([tooLong.status, tooLong.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
     const badRefs = await send(p1, toP(p2), "see these", {
       refs: { contractIds: ["ctr.nope"], claimIds: [`cl.${randomUUID()}`], paths: ["../escape"] },
     });
-    expect([badRefs.status, badRefs.json.error.code]).toEqual([400, "INVALID_INPUT"]);
-    expect(badRefs.json.error.details).toEqual(expect.arrayContaining(["ctr.nope", "../escape"]));
+    expect([badRefs.status, badRefs.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
+    expect(badRefs.json.error?.details).toEqual(expect.arrayContaining(["ctr.nope", "../escape"]));
     const self = await send(p1, toP(p1), "note to self");
-    expect(self.json.error.code).toBe("INVALID_INPUT");
+    expect(self.json.error?.code).toBe("INVALID_INPUT");
     const stranger = await send(
       p1,
       { kind: "participant", participantId: `pt.${randomUUID()}` },
       "hi",
     );
-    expect([stranger.status, stranger.json.error.code]).toEqual([404, "NOT_FOUND"]);
+    expect([stranger.status, stranger.json.error?.code]).toEqual([404, "NOT_FOUND"]);
     const mixed = await op(p1, "message", {
       action: "resolve",
       messageId: `msg.${randomUUID()}`,
       expectedRevision: 1,
       body: "resolve with a body",
     });
-    expect(mixed.json.error.code).toBe("INVALID_INPUT");
+    expect(mixed.json.error?.code).toBe("INVALID_INPUT");
     const approved = await op(p1, "message", {
       action: "send",
       to: toP(p2),
@@ -399,7 +399,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       body: "approved",
       approved: true,
     });
-    expect([approved.status, approved.json.error.code]).toEqual([400, "INVALID_INPUT"]);
+    expect([approved.status, approved.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
   });
 
   test("A29 rate limit: the 31st send in a minute is refused; a retry is free; concurrent sends stop at 30", async () => {
@@ -412,8 +412,8 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     const thirtyFirst = await send(r1, toP(p2), "r1 #31");
     expect([
       thirtyFirst.status,
-      thirtyFirst.json.error.code,
-      thirtyFirst.json.error.retryable,
+      thirtyFirst.json.error?.code,
+      thirtyFirst.json.error?.retryable,
     ]).toEqual([429, "RATE_LIMITED", true]);
     // An exact retry of an admitted send replays: no refusal, no new row, no charge.
     const retry = await send(r1, toP(p2), "r1 #5", {}, "rq.m6.rate.5");
@@ -459,21 +459,21 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       state: "done",
       expectedRevision: 2,
     });
-    expect([byP2.status, byP2.json.error.code]).toEqual([409, "STALE_OWNER"]);
+    expect([byP2.status, byP2.json.error?.code]).toEqual([409, "STALE_OWNER"]);
     const editByP2 = await op(p2, "plan", {
       action: "upsert",
       stepId,
       title: "mine now",
       expectedRevision: 2,
     });
-    expect(editByP2.json.error.code).toBe("STALE_OWNER");
+    expect(editByP2.json.error?.code).toBe("STALE_OWNER");
     const stale = await op(p1, "plan", {
       action: "set_state",
       stepId,
       state: "blocked",
       expectedRevision: 1,
     });
-    expect([stale.status, stale.json.error.code]).toEqual([409, "REVISION_CONFLICT"]);
+    expect([stale.status, stale.json.error?.code]).toEqual([409, "REVISION_CONFLICT"]);
     const row = (
       await pool.query("SELECT state, revision, title FROM collab_plan_steps WHERE id = $1", [
         stepId.slice(3),
@@ -500,7 +500,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
       ),
     ).toBe(0);
     const badTask = await op(p1, "plan", { action: "upsert", title: "x", taskIds: ["task.nope"] });
-    expect(badTask.json.error.code).toBe("INVALID_INPUT");
+    expect(badTask.json.error?.code).toBe("INVALID_INPUT");
   });
 
   test("A30: two concurrent moves of one step with the same revision: exactly one wins", async () => {
@@ -643,7 +643,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     ).toBe(1);
     const privateOne = await send(p1, toP(p2), "private to p2");
     const peek = await op(p3, "ack", { messageIds: [privateOne.json.data.message.messageId] });
-    expect([peek.status, peek.json.error.code]).toEqual([404, "NOT_FOUND"]);
+    expect([peek.status, peek.json.error?.code]).toEqual([404, "NOT_FOUND"]);
   });
 
   test("A20: concurrent writers are gap-free; a direct message never reaches P1's page; replay and resync", async () => {
