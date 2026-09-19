@@ -483,6 +483,49 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
   };
 
   /** One tool call through the BUILT stdio bridge bound to `p`'s workspace; its text. */
+  /** One BUILT stdio bridge process for several calls: the same native session throughout. */
+  const openBridge = (p: Party) => {
+    const proc = spawn(process.execPath, [BRIDGE], {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: process.env["HOME"] ?? "",
+        COCURRENT_PILOT_HOME: home,
+        COCURRENT_PILOT_WORKSPACE: p.workspace,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const out: Buffer[] = [];
+    proc.stdout.on("data", (c: Buffer) => out.push(c));
+    let next = 0;
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      next += 1;
+      const id = next;
+      proc.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
+      );
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const line = Buffer.concat(out)
+          .toString("utf8")
+          .split("\n")
+          .find((l) => l.includes(`"id":${String(id)},`));
+        if (line !== undefined) {
+          const result = (
+            JSON.parse(line) as {
+              result: { isError: boolean; content: { text: string }[] };
+            }
+          ).result;
+          const text = result.content[0]?.text ?? "";
+          transcript.push(text);
+          return { isError: result.isError, text };
+        }
+        await sleep(20);
+      }
+      throw new Error(`the bridge did not answer ${name}`);
+    };
+    return { tool, stop: () => proc.kill("SIGTERM") };
+  };
+
   const bridgeTool = (p: Party, name: string, args: Record<string, unknown>) =>
     new Promise<string>((resolve, reject) => {
       const proc = spawn(process.execPath, [BRIDGE], {
@@ -2042,6 +2085,186 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     });
   });
 
+  /* ---------------------------------- M6 audit corrections (review 15 at 1d53db8) */
+
+  test("M6 correction: five 2,000-character messages plus 20 long plan titles fit the budget; nothing unrendered is skipped", async () => {
+    const sender = await roomParty("b4s");
+    const owner = await roomParty("b4o");
+    const q5 = await roomParty("q5");
+    const resumed = `m6b-res-${randomUUID()}`;
+    const incremental = `m6b-inc-${randomUUID()}`;
+    for (const s of [resumed, incremental])
+      expect((await hook(q5, "SessionStart", s)).code).toBe(0);
+    const escaped = 'quote " backslash \\ tab \t end\nsecond line \u2713 \u65e5\u672c';
+    const bodies = Array.from({ length: 5 }, (_, n) =>
+      `${escaped} Q5-${String(n)} ${"y".repeat(2000)}`.slice(0, 2000),
+    );
+    const sent: { id: string; seq: number }[] = [];
+    for (const body of bodies) {
+      const d = await sendMsg(sender, q5, body);
+      sent.push({ id: d.message.messageId, seq: d.eventSeq });
+    }
+    // The five messages alone already fit.
+    expect((await hook(q5, "UserPromptSubmit", incremental)).code).toBe(0);
+    const titles = Array.from({ length: 20 }, (_, n) =>
+      `T${String(n)} ${escaped} ${"z".repeat(300)}`.slice(0, 200),
+    );
+    for (const title of titles) {
+      const created = await operation(relay.origin, owner.device, "plan", {
+        action: "upsert",
+        title,
+      });
+      expect(created.status, JSON.stringify(created.json)).toBe(200);
+    }
+    const totalSteps = Number(
+      (
+        await pool.query<{ n: string }>(
+          "SELECT count(*)::text AS n FROM collab_plan_steps WHERE room_id = $1",
+          [room.id],
+        )
+      ).rows[0]?.n,
+    );
+    const fresh = `m6b-new-${randomUUID()}`;
+    for (const [event, session] of [
+      ["SessionStart", fresh],
+      ["SessionStart", resumed],
+      ["UserPromptSubmit", incremental],
+    ] as const) {
+      const run = await hook(q5, event, session);
+      expect([event, run.code], run.stderr).toEqual([event, 0]);
+      const out = must(parse(run.stdout));
+      expect(out.text.length).toBeLessThanOrEqual(10_000);
+      // Every message is listed (in full or as a reference) or explicitly counted and paged.
+      const listed = sent.filter((m) => out.text.includes(`- ${m.id} (revision 1)`));
+      const unlisted = sent.filter((m) => !listed.includes(m));
+      if (unlisted.length > 0) {
+        expect(out.text).toContain(
+          `${String(unlisted.length)} more open messages addressed to you are not listed here`,
+        );
+      }
+      if (event === "SessionStart") {
+        for (const m of unlisted) expect(out.events).toContain(m.seq); // never skipped
+      }
+      // Every plan step is listed or explicitly counted.
+      const stepLines = out.text.split("\n").filter((l) => l.startsWith("- ps.")).length;
+      const more = /(\d+) more plan steps are not listed here/.exec(out.text);
+      expect(stepLines + Number(more?.[1] ?? 0)).toBe(totalSteps);
+      // The budget path ran: not every 200-character title fits in full.
+      expect(out.text).toMatch(
+        /title \d+ characters: read it with status|more plan steps are not listed here/,
+      );
+      // Escaped text survives rendering as quoted teammate data.
+      if (listed.length > 0) expect(out.text).toContain(`  | ${escaped.split("\n")[0]}`);
+    }
+    // Complete retrieval through the explicit tools.
+    const read = (
+      await operation(relay.origin, q5.device, "messages", { state: "open", limit: 50 })
+    ).json.data as { messages: { messageId: string; body: string }[] };
+    for (const [n, m] of sent.entries()) {
+      expect(read.messages.find((r) => r.messageId === m.id)?.body).toBe(bodies[n]);
+    }
+    const status = (await operation(relay.origin, q5.device, "status", {})).json.data as {
+      planSteps: { title: string }[];
+    };
+    for (const title of titles) expect(status.planSteps.map((s) => s.title)).toContain(title);
+  }, 60_000);
+
+  test("M6 correction: one bridge process refuses a keyed ack for another native session before any write", async () => {
+    const sA = `m6k-a-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", sA)).code).toBe(0);
+    const keyA = sessionKeyFor(sA);
+    const keyB = sessionKeyFor(`m6k-b-${randomUUID()}`);
+    const acks = async (key: string | null) =>
+      Number(
+        (
+          await pool.query<{ n: string }>(
+            `SELECT count(*)::text AS n FROM collab_acks
+              WHERE device_id = $1 AND session_key IS NOT DISTINCT FROM $2`,
+            [p1.device.id, key],
+          )
+        ).rows[0]?.n,
+      );
+    const ledger = async () =>
+      Number(
+        (
+          await pool.query<{ n: string }>(
+            "SELECT count(*)::text AS n FROM collab_request_ledger WHERE actor_device_id = $1 AND operation = 'ack'",
+            [p1.device.id],
+          )
+        ).rows[0]?.n,
+      );
+    const bridge = openBridge(p1);
+    try {
+      const context = await bridge.tool("cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: keyA,
+      });
+      expect(context.isError, context.text).toBe(false);
+      const [beforeB, beforeLedger] = [await acks(keyB), await ledger()];
+      const other = await bridge.tool("cocurrent_ack", { sessionKey: keyB, messageIds: [] });
+      expect([other.isError, other.text]).toEqual([
+        true,
+        expect.stringContaining("SESSION_KEY_MISMATCH"),
+      ]);
+      expect([await acks(keyB), await ledger()]).toEqual([beforeB, beforeLedger]);
+      // The pinned key is accepted, and so is a participant-scoped ack with no key.
+      const beforeA = await acks(keyA);
+      expect(
+        (await bridge.tool("cocurrent_ack", { sessionKey: keyA, messageIds: [] })).isError,
+      ).toBe(false);
+      expect(await acks(keyA)).toBe(beforeA + 1);
+      const beforeNone = await acks(null);
+      expect((await bridge.tool("cocurrent_ack", { messageIds: [] })).isError).toBe(false);
+      expect(await acks(null)).toBe(beforeNone + 1);
+      // A lost answer: the bridge retries the same request id; the server replays, one row.
+      relay.loseNextAnswer("/pilot/v1/operations/ack");
+      const retried = await bridge.tool("cocurrent_ack", {
+        sessionKey: keyA,
+        throughSeq: 1,
+        messageIds: [],
+      });
+      expect(retried.text).toContain('"replayed":true');
+      expect(await acks(keyA)).toBe(beforeA + 2);
+    } finally {
+      bridge.stop();
+    }
+    // A keyed ack BEFORE any context call pins the bridge to that key (its own argument, nothing
+    // read from another session or from ambient state); a later call for another key is refused.
+    const keyC = sessionKeyFor(`m6k-c-${randomUUID()}`);
+    const fresh = openBridge(p1);
+    try {
+      expect(
+        (await fresh.tool("cocurrent_ack", { sessionKey: keyC, messageIds: [] })).isError,
+      ).toBe(false);
+      const otherContext = await fresh.tool("cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: keyA,
+      });
+      expect(otherContext.text).toContain("SESSION_KEY_MISMATCH");
+      const otherAck = await fresh.tool("cocurrent_ack", { sessionKey: keyB, messageIds: [] });
+      expect(otherAck.text).toContain("SESSION_KEY_MISMATCH");
+    } finally {
+      fresh.stop();
+    }
+    // Six concurrent calls with one request id: one row, one first answer and five replays.
+    const before = await acks(keyA);
+    const six = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        operation(
+          relay.origin,
+          p1.device,
+          "ack",
+          { sessionKey: keyA, throughSeq: 2, bundleHash: null, messageIds: [] },
+          { requestId: `rq.m6k.six.${sA}` },
+        ),
+      ),
+    );
+    expect(six.map((a) => a.status)).toEqual(Array(6).fill(200));
+    expect(six.filter((a) => a.json.data.replayed === true)).toHaveLength(5);
+    expect(new Set(six.map((a) => a.json.data.ackId)).size).toBe(1);
+    expect(await acks(keyA)).toBe(before + 1);
+  }, 60_000);
+
   test("output bytes: multi-byte text arrives intact as one JSON document per hook", async () => {
     const session = `bytes-${randomUUID()}`;
     expect((await hook(p1, "SessionStart", session)).code).toBe(0);
@@ -2088,5 +2311,17 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     for (const { row } of rows.rows) {
       for (const secret of secrets) expect(row).not.toContain(secret);
     }
+  });
+
+  test("M6 correction: a genuine mandatory-context overflow is still refused, with guidance about the approved context", async () => {
+    // LAST on purpose: two 8,000-character notes make the approved project context too large.
+    await publish("oversize-1", `oversize ${"k".repeat(7_900)}`);
+    await publish("oversize-2", `oversize ${"m".repeat(7_900)}`);
+    const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
+    expect(run.code).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(run.stderr).toContain("approved context");
+    expect(run.stderr).toContain("already shortened to references");
   });
 });
