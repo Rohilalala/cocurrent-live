@@ -12,6 +12,7 @@ import {
   approveSpecProposal,
   proposeCheckProfile,
   proposeSpec,
+  readApprovedSpec,
   specProjectId,
 } from "../../src/collab/spec.js";
 import type { JoinPolicy } from "../../src/collab/participants.js";
@@ -122,6 +123,59 @@ export async function approveSpecRevision2(
       proposalId: proposal.proposalId,
       expectedProposalDigest: proposal.proposalDigest,
       expectedRevision: 1,
+    },
+  );
+  return approved.revision;
+}
+
+/**
+ * An ADDITIVE update proposed through the REAL M2 path: the approved graph at `baseRevision` plus
+ * one new task cloned from task.ui (same mappings, same source provenance). The caller approves it
+ * with `approveProposal`, so a test can schedule the approval against other room-lock holders.
+ */
+export async function proposeAddedTask(
+  pool: Pool,
+  lead: string,
+  project: string,
+  baseRevision: number,
+  taskId: string,
+): Promise<{ proposalId: string; proposalDigest: string }> {
+  const base = await readApprovedSpec(pool, project, baseRevision);
+  const graph = structuredClone(base.graph) as unknown as Record<string, any>;
+  graph.baseRevision = baseRevision;
+  const template = (graph.nodes as Record<string, any>[]).find((n) => n.id === "task.ui");
+  if (template === undefined) throw new Error("the account graph has no task.ui");
+  graph.nodes.push({ ...structuredClone(template), id: taskId, title: `Added task ${taskId}` });
+  for (const edge of (graph.edges as Record<string, any>[]).filter((e) => e.from === "task.ui")) {
+    graph.edges.push({ ...structuredClone(edge), from: taskId });
+  }
+  const proposal = await proposeSpec(
+    pool,
+    { kind: "user", userId: lead },
+    { pilotProjectId: project, graph, sourceManifest: accountSourceManifest() },
+  );
+  if (!proposal.approvable) {
+    throw new Error(`additive update not approvable: ${proposal.diagnostics.join("; ")}`);
+  }
+  return { proposalId: proposal.proposalId, proposalDigest: proposal.proposalDigest };
+}
+
+/** Approve a proposal as the designated fixture lead through the REAL M2 transaction. */
+export async function approveProposal(
+  pool: Pool,
+  lead: string,
+  project: string,
+  proposal: { proposalId: string; proposalDigest: string },
+  expectedRevision: number,
+): Promise<number> {
+  const approved = await approveSpecProposal(
+    pool,
+    { kind: "user", userId: lead },
+    {
+      pilotProjectId: project,
+      proposalId: proposal.proposalId,
+      expectedProposalDigest: proposal.proposalDigest,
+      expectedRevision,
     },
   );
   return approved.revision;

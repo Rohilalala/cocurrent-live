@@ -6,8 +6,10 @@ import { withRoomLock } from "../src/collab/rooms.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
 import {
+  approveProposal,
   call,
   fixtureRoom,
+  proposeAddedTask,
   intentFor,
   member,
   operation,
@@ -120,6 +122,21 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
         [text],
       );
       if (n > 0) return true;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return false;
+  };
+  /** True once at least `n` backends WAIT on a lock while running a statement containing `text`. */
+  const observeWaiters = async (text: string, n: number, timeoutMs = 5_000): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const waiting = await count(
+        `SELECT count(*) AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND state = 'active'
+            AND wait_event_type = 'Lock' AND position($1 in query) > 0`,
+        [text],
+      );
+      if (waiting >= n) return true;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return false;
@@ -679,5 +696,77 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     expect(status.planSteps.length).toBeGreaterThan(0);
     const resumed = await eventsFor(p1, reset.headSequence);
     expect([resumed.resetRequired, resumed.items]).toEqual([false, []]);
+  });
+
+  /* ----------------- M6 correction: references are validated at the serialization point */
+
+  test("M6 correction: message and plan writes queued behind a spec approval validate against the approved revision", async () => {
+    // A real additive revision 2 (one new task), approved by the LABELLED FIXTURE lead.
+    const added = "task.review_added";
+    const proposal = await proposeAddedTask(pool, fx.lead, fx.project, 1, added);
+    const holder: PoolClient = await pool.connect();
+    let approving: Promise<number> | undefined;
+    let queued: Promise<Answer[]> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [room.id]);
+      approving = approveProposal(pool, fx.lead, fx.project, proposal, 1);
+      expect(await observeWaiters("FROM collab_rooms", 1)).toBe(true); // the approval waits first
+      queued = Promise.all([
+        send(p1, toP(p2), "Who reviews the added task?", { refs: { taskIds: [added] } }),
+        op(p1, "plan", { action: "upsert", title: "Review the added task", taskIds: [added] }),
+      ]);
+      expect(await observeWaiters("FROM collab_rooms", 3)).toBe(true); // then both requests
+      await holder.query("COMMIT");
+    } finally {
+      holder.release();
+    }
+    expect(await approving).toBe(2);
+    const [message, step] = (await queued) as Answer[];
+    expect([message?.status, message?.json.error?.code]).toEqual([200, undefined]);
+    expect(message?.json.data.message.refs).toEqual({ taskIds: [added] });
+    expect([step?.status, step?.json.error?.code]).toEqual([200, undefined]);
+    expect(step?.json.data.step.taskIds).toEqual([added]);
+  });
+
+  test("M6 correction: message and plan writes serialized before an approval validate against the earlier revision", async () => {
+    const later = "task.later_added";
+    const proposal = await proposeAddedTask(pool, fx.lead, fx.project, 2, later);
+    const holder: PoolClient = await pool.connect();
+    let queued: Promise<Answer[]> | undefined;
+    let approving: Promise<number> | undefined;
+    const messagesBefore = await count("SELECT count(*) AS n FROM collab_messages");
+    const stepsBefore = await count("SELECT count(*) AS n FROM collab_plan_steps");
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [room.id]);
+      queued = Promise.all([
+        send(p1, toP(p2), "Who owns the later task?", { refs: { taskIds: [later] } }),
+        op(p1, "plan", { action: "upsert", title: "Plan the later task", taskIds: [later] }),
+      ]);
+      expect(await observeWaiters("FROM collab_rooms", 2)).toBe(true); // both requests first
+      approving = approveProposal(pool, fx.lead, fx.project, proposal, 2);
+      expect(await observeWaiters("FROM collab_rooms", 3)).toBe(true); // then the approval
+      await holder.query("COMMIT");
+    } finally {
+      holder.release();
+    }
+    const [message, step] = (await queued) as Answer[];
+    expect(await approving).toBe(3);
+    // Validated against revision 2, which does not hold the later task: refused, nothing written.
+    for (const answer of [message, step]) {
+      expect([answer?.status, answer?.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
+      expect(answer?.json.error?.details).toContain(later);
+    }
+    expect(await count("SELECT count(*) AS n FROM collab_messages")).toBe(messagesBefore);
+    expect(await count("SELECT count(*) AS n FROM collab_plan_steps")).toBe(stepsBefore);
+    // The same calls after the approval are admitted against revision 3.
+    expect(
+      (await send(p1, toP(p2), "Who owns the later task?", { refs: { taskIds: [later] } })).status,
+    ).toBe(200);
+    expect(
+      (await op(p1, "plan", { action: "upsert", title: "Plan the later task", taskIds: [later] }))
+        .status,
+    ).toBe(200);
   });
 });
