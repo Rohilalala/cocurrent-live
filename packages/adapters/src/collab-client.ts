@@ -38,6 +38,10 @@ export const COLLAB_OPERATIONS: readonly string[] = Object.freeze([
   "context",
   "status",
   "finish",
+  "message",
+  "messages",
+  "plan",
+  "ack",
 ]);
 
 /** One more attempt after the first, at most two, for a request that got no answer. */

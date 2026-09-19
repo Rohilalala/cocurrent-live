@@ -12,8 +12,9 @@
  *  - no role granting and no token retrieval — the credential never leaves this process, and no
  *    tool returns it, echoes it or reports its value;
  *  - no transcript access of any kind;
- *  - no approval of any kind — the collaboration tools below are the registry operations M3
- *    implements (join, inspect, tasks, define/change, context, status); none approves a spec.
+ *  - no approval of any kind — the collaboration tools below are the registry operations M3-M6
+ *    implement (join, inspect, tasks, define/change, context, status, finish, message, messages,
+ *    plan, ack); none approves a spec, and a teammate's message is data, never an approval.
  *
  * Every tool result is bounded, and every refusal states the server's own authorization answer
  * rather than a guess.
@@ -308,7 +309,9 @@ function registryResult(envelope: OperationEnvelope): unknown {
       true,
     );
   }
-  const text = `${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
+  // Teammate words travel under their label: the notice leads the tool text (M6).
+  const notice = (envelope.data as { notice?: unknown } | null)?.notice;
+  const text = `${typeof notice === "string" ? `${notice}\n` : ""}${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
   if (text.length > MAX_REGISTRY_TEXT_CHARS) {
     return textResult(
       "COCURRENT REFUSED (OVERSIZED_REPLY): the answer is larger than this connector returns; it was not truncated.",
