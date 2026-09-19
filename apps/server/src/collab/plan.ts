@@ -4,6 +4,7 @@ import type { DataPlan, PlanStep } from "@cocurrent/contracts";
 import type { DeviceActor } from "../pilot/auth.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
+import { movedAway } from "./handoff.js";
 import { checkRefs, fromWire, onlyFields, underLock } from "./messages.js";
 import {
   CollabRefusal,
@@ -104,6 +105,21 @@ async function mutate(
 ): Promise<DataPlan> {
   const taskIds = args.taskIds as string[] | undefined;
   const claimIds = args.claimIds as string[] | undefined;
+  // M7: a claim an accepted handoff moved away from the caller is not the caller's to plan on.
+  if ((claimIds ?? []).length > 0) {
+    const moved = await movedAway(db, participant.id);
+    const stale = (claimIds ?? []).filter((id) => {
+      const raw = fromWire("cl", id);
+      return raw !== null && moved.has(raw);
+    });
+    if (stale.length > 0) {
+      throw new CollabRefusal(
+        "STALE_OWNER",
+        "an accepted handoff moved these claims to another participant",
+        stale,
+      );
+    }
+  }
   if (args.action === "upsert" && args.stepId === undefined) {
     onlyFields(args, ["action", "title", "state", "taskIds", "claimIds"]);
     if (typeof args.title !== "string") {

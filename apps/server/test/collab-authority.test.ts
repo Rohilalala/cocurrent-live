@@ -47,25 +47,32 @@ describe("room join policy stays undecided in production (HD-B)", () => {
     expect(allowing.map((f) => f.path)).toEqual([]);
   });
 
-  it("the collaboration surface serves exactly M3's operations, M4's finish and M6's message, messages, plan and ack, and no approval", async () => {
+  it("the collaboration surface serves exactly M3's operations, M4's finish, M6's message, messages, plan and ack, and M7's handoff and lifecycle operations, and no approval", async () => {
     const { SERVED_OPERATIONS } = await import("../src/collab/operations.js");
     expect(SERVED_OPERATIONS).toEqual([
       "ack",
       "change",
       "context",
+      "contribution.withdraw",
       "define",
       "finish",
+      "handoff",
+      "handoff.accept",
       "message",
       "messages",
+      "pause",
       "plan",
       "project.inspect",
       "project.join",
+      "project.leave",
+      "resume",
       "status",
       "tasks.inspect",
       "tasks.list",
     ]);
+    // No approval, spec, forced-release or removal operation (HD-A, HD-C, HD-D).
     expect(
-      SERVED_OPERATIONS.filter((op) => /approve|reject|spec\.|pause|resume|handoff|leave/.test(op)),
+      SERVED_OPERATIONS.filter((op) => /approve|reject|spec\.|release|remove|configure/.test(op)),
     ).toEqual([]);
   });
 });

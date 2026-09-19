@@ -9,6 +9,7 @@ import {
   type CurrentIntent,
   type DataContext,
   type DataDefine,
+  type DataResume,
   type DataStatus,
   type DataTasksInspect,
   type DataTasksList,
@@ -52,6 +53,8 @@ import { deliveryFacts } from "./delivery.js";
 import { isLeadOf, messagesSummary } from "./messages.js";
 import { PLAN_NOTICE, planSteps } from "./plan.js";
 import { roomVerificationView } from "./verification.js";
+import { HANDOFF_NOTICE, movedAway, offersFor } from "./handoff.js";
+import { contributionsOf } from "./lifecycle.js";
 
 /**
  * Intents and claims (docs/mcp-collaboration/PLAN.md §7.3). A participant's EFFECTIVE ownership is
@@ -383,7 +386,7 @@ async function admit(
   roomId: string,
   intent: Intent,
   declared: DeclaredScope,
-  kind: "define" | "change",
+  kind: "define" | "change" | "resume",
   requestId: string,
 ): Promise<DataDefine> {
   const locked = await db.query<ParticipantRow>(
@@ -393,7 +396,7 @@ async function admit(
   const participant = locked.rows[0];
   if (
     participant === undefined ||
-    participant.state !== "active" ||
+    !(participant.state === "active" || (kind === "resume" && participant.state === "paused")) ||
     participant.device_id !== actor.deviceId
   ) {
     throw new CollabRefusal("NOT_FOUND", "no such participant in a room of this project");
@@ -441,6 +444,16 @@ async function admit(
   );
   const findings = conflicts.map(toFinding);
   const blocking = conflicts.filter((c) => c.severity === "blocking");
+  // M7: scope an accepted handoff moved away from the caller is not the caller's to take back.
+  const moved = await movedAway(db, participantId);
+  const stale = blocking.filter((c) => moved.has(c.claimId));
+  if (stale.length > 0) {
+    throw new CollabRefusal(
+      "STALE_OWNER",
+      "an accepted handoff moved this scope to another participant",
+      stale.map((c) => `${c.mine} is now owned by ${wireId.participant(c.participantId)}`),
+    );
+  }
   const requestRowId = randomUUID();
   const eventRevision = blocking.length > 0 ? current : current + 1;
 
@@ -631,6 +644,19 @@ async function admit(
       payload: { claimIds: released.map((c) => wireId.claim(c.id)) },
     });
   }
+  if (kind === "resume" && participant.state === "paused") {
+    await db.query("UPDATE collab_participants SET state = 'active' WHERE id = $1", [
+      participantId,
+    ]);
+    await appendEvent(db, roomId, {
+      type: "participant.resumed",
+      audience: { kind: "all" },
+      subjectRef: `participant:${wireId.participant(participantId)}`,
+      revision: eventRevision,
+      summary: "A paused participant resumed; its declaration was re-admitted",
+      payload: { participantId: wireId.participant(participantId), intentRevision: eventRevision },
+    });
+  }
   // Last on purpose: every write above rolls back with it (the M3 failure-injection test).
   await db.query("UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1", [roomId]);
 
@@ -659,6 +685,106 @@ async function admit(
     replayed: false,
     current: null,
   };
+}
+
+/**
+ * resume (M7, PLAN §8.2): re-admit the caller's stored intent WHOLE against the room's current
+ * approved revision, under the room lock, like a change to the same scope. A paused participant gets
+ * its claims back and becomes active; an active one re-resolves a stale context. A rejection (a
+ * teammate took the scope meanwhile) is recorded and changes nothing.
+ */
+export async function resumeIntent(
+  pool: Pool,
+  actor: DeviceActor,
+  input: OperationInput,
+): Promise<OperationOutcome<DataResume>> {
+  const { participant, room } = await resolveParticipant(pool, actor, input);
+  return withRoomLock(pool, room.id, async (db) => {
+    const { replayed, response } = await runLedgered(
+      db,
+      {
+        actorDeviceId: actor.deviceId,
+        operation: "resume",
+        requestId: input.requestId,
+        roomId: room.id,
+      },
+      input,
+      async () => {
+        const stored = await intentOf(db, participant.id, true);
+        if (stored === undefined) {
+          throw new CollabRefusal(
+            "AMBIGUOUS_INTENT",
+            "nothing to resume: declare the task you are working on with define",
+          );
+        }
+        const intent: Intent = {
+          taskIds: stored.task_ids,
+          requirementIds: stored.requirement_ids,
+          contractIds: stored.contract_ids,
+          consumesContractIds: stored.consumes_contract_ids,
+          plannedPaths: stored.planned_paths,
+          interfaces: stored.interfaces,
+          summary: stored.summary,
+          expectedSpecRevision: input.args.expectedSpecRevision as number,
+          expectedIntentRevision: stored.revision,
+        } as Intent;
+        return admit(
+          db,
+          actor,
+          participant.id,
+          room.id,
+          intent,
+          parseDeclared(intent),
+          "resume",
+          input.requestId,
+        );
+      },
+    );
+    const now = await freshRoom(db, room.id);
+    if (!replayed) return { data: response, revision: toSeq(now.revision) };
+    const currentIntent = await intentOf(db, participant.id);
+    const claims = await activeClaims(db, participant.id);
+    const liveIds = new Set(claims.map((c) => wireId.claim(c.id)));
+    const current: CurrentIntent = {
+      ...effectiveOf(currentIntent, claims),
+      grantStillHeld:
+        response.requestOutcome === "admitted" &&
+        (response.effective?.claims ?? []).every((c) => liveIds.has(c.claimId)) &&
+        currentIntent?.revision === response.intentRevision,
+      roomRevision: toSeq(now.revision),
+    };
+    return { data: { ...response, replayed: true, current }, revision: toSeq(now.revision) };
+  });
+}
+
+/** The caller's effective intent and the server's canStart over it (handoff answers, M7). */
+export async function effectiveStart(
+  db: Queryable,
+  participantId: string,
+  room: RoomRow,
+): Promise<{ effective: EffectiveIntent; canStart: boolean }> {
+  const intent = await intentOf(db, participantId);
+  const claims = await activeClaims(db, participantId);
+  if (intent === undefined || room.spec_revision === null) {
+    return { effective: { ...effectiveOf(intent, claims), canStart: false }, canStart: false };
+  }
+  const pinned = await pinnedSpec(db, room);
+  const context = contextFor(
+    pinned,
+    scopeOfRow(intent),
+    participantId,
+    intent.revision,
+    toSeq(room.last_event_seq),
+  );
+  const { canStart } = decide(
+    context,
+    pinned.ref,
+    intent.spec_revision,
+    intent.revision,
+    "granted",
+    [],
+  );
+  return { effective: { ...effectiveOf(intent, claims), canStart }, canStart };
 }
 
 /** context: the effective intent's approved task bundle, one consistency point. */
@@ -754,6 +880,7 @@ export async function roomStatus(
       [room.id],
     );
     const lastRequest = new Map(latest.rows.map((row) => [row.participant_id, row] as const));
+    const contributions = await contributionsOf(db, room.id);
     const participants: RoomState["participants"] = [];
     for (const member of members.rows) {
       const intent = await intentOf(db, member.id);
@@ -763,7 +890,13 @@ export async function roomStatus(
       participants.push({
         sessionId,
         companion: view.presence.get(sessionId) ?? { presence: "absent", lastHeartbeatAt: null },
-        contribution: { state: "required", retained: view.retained.get(sessionId) ?? null },
+        contribution: contributions.get(member.id) ?? {
+          state: "required",
+          retained: null,
+          revision: 0,
+          transfers: [],
+          withdrawals: [],
+        },
         memberId: wireId.member(member.member_id),
         username: member.username,
         taskRole: member.task_role,
@@ -803,6 +936,8 @@ export async function roomStatus(
         ),
         planSteps: await planSteps(db, room.id),
         notice: PLAN_NOTICE,
+        handoffs: await offersFor(db, room, participant.id),
+        handoffNotice: HANDOFF_NOTICE,
         eventCursor: toSeq(room.last_event_seq),
         room: {
           roomId: room.project_id,

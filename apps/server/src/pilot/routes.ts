@@ -38,6 +38,7 @@ import { registerCollabOperations } from "../collab/operations.js";
 import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
+import { registerCheckpointRoutes } from "../collab/handoff.js";
 import type { CollabVerification } from "../collab/verification.js";
 
 export interface PilotDeps {
@@ -175,6 +176,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         blobRoot: join(deps.config.dataDir, "collab"),
         verification: deps.collab?.verification,
       });
+      registerCheckpointRoutes(scope, deps.pool);
     },
     { prefix: "/pilot/v1" },
   );

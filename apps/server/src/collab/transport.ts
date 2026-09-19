@@ -58,14 +58,16 @@ export function roomBlobDir(blobRoot: string, roomProjectId: string): string {
 
 /**
  * The device's participant in the room named by `selector` (its registry id), in any state but
- * `left`. Another project's room, a room the device never joined and an absent room all answer
- * the same NOT_FOUND.
+ * `left` unless `includeLeft` (M7: a write from a participant that left is refused explicitly).
+ * Another project's room, a room the device never joined and an absent room all answer the same
+ * NOT_FOUND.
  */
 async function roomParticipant(
   db: { query: Pool["query"] },
   actor: DeviceActor,
   selector: string,
   lock = false,
+  includeLeft = false,
 ): Promise<{ participant: ParticipantRow; room: RoomRow }> {
   const res = await db.query<
     { participant_id: string; participant_state: string; participant_member_id: string } & RoomRow
@@ -74,9 +76,9 @@ async function roomParticipant(
             p.member_id AS participant_member_id, ${ROOM_COLUMNS}
        FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
       WHERE r.project_id = $1 AND r.pilot_project_id = $2 AND p.device_id = $3
-        AND p.state <> 'left'
+        AND ($4::boolean OR p.state <> 'left')
       ORDER BY p.joined_at DESC, p.id DESC LIMIT 1${lock ? " FOR UPDATE OF p" : ""}`,
-    [selector, actor.projectId, actor.deviceId],
+    [selector, actor.projectId, actor.deviceId, includeLeft],
   );
   const row = res.rows[0];
   if (row === undefined) throw notFound("no such participant in a room of this project");
@@ -97,8 +99,9 @@ const finishedRefusal = () =>
   refuse(
     "CONFLICT",
     "PARTICIPANT_FINISHED",
-    "this participant finished; its retained contribution is fixed and no later source is admitted",
+    "this participant finished or left; its retained contribution is fixed and no later source is admitted",
   );
+const ended = (state: string) => state === "finished" || state === "left";
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
 async function storeBlob(
@@ -186,9 +189,9 @@ export async function admitSnapshot(
     throw refuse("PAYLOAD_TOO_LARGE", "OVERLAY_TOO_LARGE", "the overlay exceeds 20 MiB");
   }
 
-  const located = await roomParticipant(pool, actor, selector);
+  const located = await roomParticipant(pool, actor, selector, false, true);
   return withRoomLock(pool, located.room.id, async (db) => {
-    const { participant, room } = await roomParticipant(db, actor, selector, true);
+    const { participant, room } = await roomParticipant(db, actor, selector, true, true);
     const sessionId = wireId.participant(participant.id);
     if (m.projectId !== room.project_id) {
       throw refuse("INVALID_INPUT", "PROJECT_MISMATCH", "the manifest names another room");
@@ -212,7 +215,7 @@ export async function admitSnapshot(
     if (decided !== "new") {
       throw refuse("CONFLICT", decided.code, decided.detail);
     }
-    if (participant.state === "finished") throw finishedRefusal();
+    if (ended(participant.state)) throw finishedRefusal();
     if (room.epoch_id === null || room.base_commit === null || room.spec_revision === null) {
       throw refuse(
         "CONFLICT",
@@ -339,8 +342,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         if (!SHA256.test(sha256)) throw invalid("the blob name must be a lowercase hex sha256");
         const body: unknown = req.body;
         if (!Buffer.isBuffer(body)) throw invalid("a blob is an application/octet-stream body");
-        const { participant, room } = await roomParticipant(pool, actor, roomId);
-        if (participant.state === "finished") throw finishedRefusal();
+        const { participant, room } = await roomParticipant(pool, actor, roomId, false, true);
+        if (ended(participant.state)) throw finishedRefusal();
         if (createHash("sha256").update(body).digest("hex") !== sha256) {
           throw refuse(
             "INVALID_INPUT",
@@ -377,7 +380,13 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       async (req, reply) => {
         const actor = await requireDevice(pool, req);
         const data = await inSnapshot(pool, async (db) => {
-          const { participant, room } = await roomParticipant(db, actor, req.params.roomId);
+          const { participant, room } = await roomParticipant(
+            db,
+            actor,
+            req.params.roomId,
+            false,
+            true,
+          );
           const sessionId = wireId.participant(participant.id);
           const latest = await db.query<{ sequence: string; manifest_hash: string }>(
             `SELECT sequence::text, manifest_hash FROM session_snapshots
@@ -415,11 +424,11 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       const shape = validateDef("Heartbeat", body);
       if (!shape.ok) throw invalid("not a valid heartbeat", describeIssues(shape.issues, 5));
       const beat = body as { projectId: string; sessionId: string };
-      const { participant, room } = await roomParticipant(pool, actor, beat.projectId);
+      const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
         throw notFound("no such participant in a room of this project");
       }
-      if (participant.state === "finished") throw finishedRefusal();
+      if (ended(participant.state)) throw finishedRefusal();
       const res = await pool.query<{ observed_at: Date }>(
         `UPDATE collab_participants SET last_heartbeat_at = now() WHERE id = $1
          RETURNING last_heartbeat_at AS observed_at`,

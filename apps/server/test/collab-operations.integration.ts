@@ -1271,20 +1271,28 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
   });
 
   describe("surface bounds", () => {
-    test("only M3 operations and M4's finish are served; there is no approval operation", async () => {
+    test("only the implemented operations are served; there is no approval operation", async () => {
       await joinAs("d1", room.R1);
       const approve = await op("d1", "spec.approve", { proposalId: "sp.x", expectedRevision: 0 });
       expect(approve.status).toBe(501);
       expect(approve.body.error?.code).toBe("CAPABILITY_MISSING");
-      // finish is served since M4 (verification.ts); pause, handoff and leave are later scope.
-      for (const later of ["pause", "handoff", "project.leave", "spec.propose"]) {
+      // finish is served since M4 (verification.ts); pause, resume, handoff, handoff.accept,
+      // project.leave and contribution.withdraw since M7, so they validate their input.
+      for (const [name, status] of [
+        ["spec.propose", 501],
+        ["project.configure", 501],
+        ["pause", 400],
+        ["handoff", 400],
+        ["project.leave", 400],
+        ["contribution.withdraw", 400],
+      ] as const) {
         const res = await app.inject({
           method: "POST",
-          url: `/pilot/v1/operations/${later}`,
+          url: `/pilot/v1/operations/${name}`,
           headers: { authorization: `Bearer ${cred.d1}` },
           payload: {},
         });
-        expect(res.statusCode, later).toBe(501);
+        expect(res.statusCode, name).toBe(status);
       }
       const unknown = await app.inject({
         method: "POST",

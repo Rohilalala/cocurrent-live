@@ -434,7 +434,7 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
     await pool?.end();
   });
 
-  test("initialize and tools/list: M3 tools are present, pilot tools unchanged, no approval tool", async () => {
+  test("initialize and tools/list: collaboration tools are present, pilot tools unchanged, no approval tool", async () => {
     const b = bridge("p1");
     const init = await initialize(b);
     expect(init.result.serverInfo.name).toBe("cocurrent-pilot");
@@ -450,6 +450,12 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
       "cocurrent_context",
       "cocurrent_status",
       "cocurrent_finish",
+      "cocurrent_pause",
+      "cocurrent_resume",
+      "cocurrent_project_leave",
+      "cocurrent_handoff",
+      "cocurrent_handoff_accept",
+      "cocurrent_contribution_withdraw",
       "cocurrent_pilot_identity",
       "cocurrent_pilot_context",
       "cocurrent_pilot_files",
@@ -458,8 +464,11 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
     ]) {
       expect(names).toContain(name);
     }
-    // finish is served since M4; pause, leave and handoff are later scope.
-    expect(names.filter((n) => /approve|spec_|leave|pause|handoff/.test(n))).toEqual([]);
+    // M7 serves pause, resume, leave, handoff and own withdrawal; approval, spec edits, room
+    // configuration, forced release and removal stay unserved (HD-A, HD-C).
+    expect(names.filter((n) => /approve|reject|spec_|configure|release|remove/.test(n))).toEqual(
+      [],
+    );
     await b.stop();
   });
 

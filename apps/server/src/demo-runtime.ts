@@ -228,6 +228,14 @@ export interface SelectionSource {
   ): Promise<readonly BoundaryProblem[]>;
   /** The selection identity an attempt was prepared under, or null. */
   identityOf(attemptId: string): Promise<string | null>;
+  /**
+   * Room mode (M7): the runner input for a job participant that names a contribution VIEW rather
+   * than the stored snapshot. Returns the view manifest only when it hashes to the dispatched hash.
+   */
+  viewOf?(
+    participant: RunnerJobParticipant,
+    raw: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null>;
   /** Inside the result's insert transaction, before the insert (room lock, revision, event). */
   recording?(
     client: PoolClient,
@@ -937,6 +945,15 @@ export class DemoRuntime {
         continue;
       }
       if (String(row["manifest_hash"]) !== p.manifestHash) {
+        // A contribution view (M7) is its stored snapshot with recorded scopes removed, re-hashed.
+        const view = await this.options.selection?.viewOf?.(
+          p,
+          row["manifest"] as Record<string, unknown>,
+        );
+        if (view !== undefined && view !== null) {
+          snapshots.push({ manifest: view, blobsDir: String(row["blobs_dir"]) });
+          continue;
+        }
         problems.push(
           problem(
             "DISPATCHED_SNAPSHOT_MISMATCH",

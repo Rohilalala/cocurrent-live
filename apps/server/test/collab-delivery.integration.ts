@@ -2450,7 +2450,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       )
     ).json.data as SessionDelivery;
   /** The last line of the mandatory room core: the collaboration section follows it. */
-  const CORE_END = "Open handoff offers are not available before M7.";
+  const CORE_END = "Contests against your claims arrive as update notices.";
   const mandatoryOf = (d: SessionDelivery) =>
     d.stable.renderedContext.indexOf(CORE_END) + CORE_END.length;
   /**

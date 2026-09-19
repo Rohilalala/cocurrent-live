@@ -17,8 +17,15 @@ import {
   type RoomCandidate,
   type RoomVerification,
   type RunnerJob,
+  type SignedSnapshotManifest,
+  type SnapshotFile,
 } from "@cocurrent/contracts";
-import { demoExecutionEvidence, projectDemoStatus } from "@cocurrent/analysis";
+import {
+  contributionView,
+  demoExecutionEvidence,
+  projectDemoStatus,
+  scopeDifference,
+} from "@cocurrent/analysis";
 import type { PersistedAttempt } from "../attempts.js";
 import {
   createDemoRuntime,
@@ -93,10 +100,14 @@ interface ParticipantFacts {
   readonly retained: {
     readonly sequence: number;
     readonly manifestHash: string;
-    readonly attemptId: string;
+    /** Null for a snapshot retained by leave (no candidate needed). */
+    readonly attemptId: string | null;
     readonly epochId: string;
     readonly baseCommit: string;
   } | null;
+  /** Scopes this contributor handed away, and paths it withdrew: removed from its view (M7). */
+  readonly transfers: readonly TransferFact[];
+  readonly withdrawn: readonly string[];
   readonly latest: {
     readonly sequence: number;
     readonly manifestHash: string;
@@ -107,11 +118,22 @@ interface ParticipantFacts {
   } | null;
 }
 
+export interface TransferFact {
+  readonly handoffId: string;
+  readonly to: string;
+  readonly scopePaths: readonly string[];
+  readonly checkpointSequence: number;
+}
+
 export interface Contribution {
   readonly sessionId: string;
   readonly sequence: number;
+  /** What is assembled: the snapshot's manifest hash, or its contribution view's (M7). */
   readonly manifestHash: string;
   readonly retained: boolean;
+  /** Present only for a view: the snapshot's own hash and the scopes taken out of it. */
+  readonly rawManifestHash?: string;
+  readonly removedScopes?: readonly string[];
 }
 
 export interface RoomSelection {
@@ -124,6 +146,8 @@ export interface RoomSelection {
   /** Covers pins, required, included tuples and exclusions. Not whether a snapshot is retained. */
   readonly digest: string;
   readonly facts: readonly ParticipantFacts[];
+  /** Every accepted transfer the views were built from. */
+  readonly transfers: readonly (TransferFact & { readonly from: string })[];
 }
 
 const setupProblem = (detail: string): BoundaryProblem => ({ code: "SETUP_REQUIRED", detail });
@@ -163,6 +187,8 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     final_sequence: string | null;
     final_manifest_hash: string | null;
     final_attempt_id: string | null;
+    transfers: TransferFact[] | null;
+    withdrawals: { paths: string[] }[] | null;
     f_epoch: string | null;
     f_base: string | null;
     sequence: string | null;
@@ -176,6 +202,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
+            c.transfers, c.withdrawals,
             f.epoch_id AS f_epoch, f.base_commit AS f_base,
             s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
             s.intent_revision AS s_intent
@@ -208,10 +235,12 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
         : {
             sequence: toSeq(r.final_sequence),
             manifestHash: String(r.final_manifest_hash),
-            attemptId: String(r.final_attempt_id),
+            attemptId: r.final_attempt_id,
             epochId: String(r.f_epoch),
             baseCommit: String(r.f_base),
           },
+    transfers: r.transfers ?? [],
+    withdrawn: (r.withdrawals ?? []).flatMap((w) => w.paths),
     latest:
       r.sequence === null
         ? null
@@ -264,10 +293,19 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   for (const p of facts) {
     if (p.retained !== null) {
       if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
-        included.push({ ...p.retained, sessionId: p.sessionId, retained: true });
+        included.push(
+          await viewOf(db, room, p, {
+            sessionId: p.sessionId,
+            sequence: p.retained.sequence,
+            manifestHash: p.retained.manifestHash,
+            retained: true,
+          }),
+        );
       } else exclude(p.sessionId, "retained_epoch_mismatch");
       continue;
     }
+    // A participant that left with no admitted snapshot has no contribution to require.
+    if (p.state === "left") continue;
     const s = p.latest;
     if (p.state === "paused") exclude(p.sessionId, "paused");
     else if (p.state !== "active" || s === null) exclude(p.sessionId, "no_snapshot");
@@ -280,15 +318,19 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     else if (p.intentSpecRevision !== room.spec_revision) exclude(p.sessionId, "stale_context");
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
     else {
-      included.push({
-        sessionId: p.sessionId,
-        sequence: s.sequence,
-        manifestHash: s.manifestHash,
-        retained: false,
-      });
+      included.push(
+        await viewOf(db, room, p, {
+          sessionId: p.sessionId,
+          sequence: s.sequence,
+          manifestHash: s.manifestHash,
+          retained: false,
+        }),
+      );
     }
   }
-  const required = facts.map((p) => p.sessionId);
+  const required = facts
+    .filter((p) => p.retained !== null || p.state !== "left")
+    .map((p) => p.sessionId);
   const digest = canonicalHash({
     pins,
     required,
@@ -299,7 +341,96 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     })),
     excluded,
   } as never);
-  return { pins, setup, required, included, excluded, digest, facts };
+  const transfers = facts.flatMap((p) => p.transfers.map((t) => ({ ...t, from: p.sessionId })));
+  return { pins, setup, required, included, excluded, digest, facts, transfers };
+}
+
+async function manifestAt(
+  db: Queryable,
+  room: RoomRow,
+  sessionId: string,
+  sequence: number,
+): Promise<SignedSnapshotManifest | null> {
+  const res = await db.query<{ manifest: SignedSnapshotManifest }>(
+    "SELECT manifest FROM session_snapshots WHERE project_id = $1 AND session_id = $2 AND sequence = $3",
+    [room.project_id, sessionId, String(sequence)],
+  );
+  return res.rows[0]?.manifest ?? null;
+}
+
+/**
+ * A contribution through its VIEW (PLAN §7.8, §7.10): its snapshot with every handed-away scope
+ * and withdrawn path removed, re-hashed so the runner re-verifies it like any manifest. The view
+ * hash is what the candidate assembles; the raw hash and the removed scopes are recorded with it.
+ * With nothing removed from its content the contribution is its snapshot, unchanged.
+ */
+async function viewOf(
+  db: Queryable,
+  room: RoomRow,
+  p: ParticipantFacts,
+  raw: Contribution,
+): Promise<Contribution> {
+  const removed = [
+    ...new Set([...p.transfers.flatMap((t) => t.scopePaths), ...p.withdrawn]),
+  ].toSorted();
+  if (removed.length === 0) return raw;
+  const manifest = await manifestAt(db, room, raw.sessionId, raw.sequence);
+  if (manifest === null) return raw;
+  const view = contributionView(manifest, removed);
+  if (view.manifestHash === raw.manifestHash) return raw;
+  return {
+    ...raw,
+    manifestHash: view.manifestHash,
+    rawManifestHash: raw.manifestHash,
+    removedScopes: removed,
+  };
+}
+
+/**
+ * Old-owner edits after a transfer (PLAN §7.8): the offerer's latest admitted snapshot differs from
+ * its checkpoint inside a scope it handed away. Such an edit is outside its view, is not assembled,
+ * and is reported attributed to it, for the humans to decide.
+ */
+async function staleOwnerFindings(
+  db: Queryable,
+  room: RoomRow,
+  facts: readonly ParticipantFacts[],
+  candidateId: string | null,
+): Promise<Finding[]> {
+  const findings: Finding[] = [];
+  for (const p of facts) {
+    if (p.transfers.length === 0 || p.latest === null) continue;
+    const latest = await manifestAt(db, room, p.sessionId, p.latest.sequence);
+    if (latest === null) continue;
+    for (const t of p.transfers) {
+      const checkpoint = await manifestAt(db, room, p.sessionId, t.checkpointSequence);
+      if (checkpoint === null) continue;
+      const paths = scopeDifference(
+        checkpoint.files as SnapshotFile[],
+        latest.files as SnapshotFile[],
+        t.scopePaths,
+      );
+      if (paths.length === 0) continue;
+      findings.push({
+        id: `so.${t.handoffId.slice(3, 35)}.${String(p.latest.sequence)}`,
+        code: "stale_owner_edit",
+        category: "scope",
+        severity: "warning",
+        summary:
+          `${p.sessionId} saved changes in scope it handed to ${t.to} (${t.handoffId}); they are outside its contribution view and are not assembled`.slice(
+            0,
+            480,
+          ),
+        affectedIds: [p.sessionId, t.to, t.handoffId],
+        paths: paths.slice(0, 64),
+        candidateId,
+        revision: p.latest.sequence,
+        evidenceRefs: [],
+        state: "open",
+      });
+    }
+  }
+  return findings;
 }
 
 /** Declared scopes of the job's participants, for the analysis projection. */
@@ -369,13 +500,24 @@ export class RoomSelectionSource implements SelectionSource {
         chosen.included.map((c) => String(c.sequence)),
       ],
     );
-    const selected: SelectedSnapshot[] = rows.rows.map((r) => ({
-      sessionId: r.session_id,
-      sequence: toSeq(r.sequence),
-      manifestHash: r.manifest_hash,
-      manifest: r.manifest,
-      blobsDir: r.blobs_dir,
-    }));
+    const views = new Map(chosen.included.map((c) => [c.sessionId, c] as const));
+    const selected: SelectedSnapshot[] = rows.rows.map((r) => {
+      const chosenView = views.get(r.session_id);
+      const manifest =
+        chosenView?.removedScopes === undefined
+          ? r.manifest
+          : (contributionView(
+              r.manifest as unknown as SignedSnapshotManifest,
+              chosenView.removedScopes,
+            ) as unknown as Record<string, unknown>);
+      return {
+        sessionId: r.session_id,
+        sequence: toSeq(r.sequence),
+        manifestHash: chosenView?.manifestHash ?? r.manifest_hash,
+        manifest,
+        blobsDir: r.blobs_dir,
+      };
+    });
     return {
       ok: true,
       selection: { rows: selected, pins: chosen.pins, identity: chosen.digest },
@@ -403,8 +545,8 @@ export class RoomSelectionSource implements SelectionSource {
     }
     await client.query(
       `INSERT INTO collab_candidate_selections
-         (attempt_id, room_id, selection_digest, required, included, excluded)
-       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb)`,
+         (attempt_id, room_id, selection_digest, required, included, excluded, transfers)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb)`,
       [
         attempt.attemptId,
         room.id,
@@ -412,8 +554,25 @@ export class RoomSelectionSource implements SelectionSource {
         JSON.stringify(again.required),
         JSON.stringify(again.included),
         JSON.stringify(again.excluded),
+        JSON.stringify(again.transfers),
       ],
     );
+    for (const c of again.included) {
+      if (c.removedScopes === undefined || c.rawManifestHash === undefined) continue;
+      await client.query(
+        `INSERT INTO collab_contribution_views
+           (view_hash, project_id, session_id, sequence, raw_manifest_hash, removed_scopes)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (view_hash) DO NOTHING`,
+        [
+          c.manifestHash,
+          room.project_id,
+          c.sessionId,
+          String(c.sequence),
+          c.rawManifestHash,
+          c.removedScopes,
+        ],
+      );
+    }
     // The current candidate is part of every participant's stable delivery context (M5), so
     // preparing one advances the room revision in the same transaction.
     const bumped = await client.query<{ revision: string }>(
@@ -456,6 +615,36 @@ export class RoomSelectionSource implements SelectionSource {
       summary: `A verification result was recorded for this room: ${result.status}`.slice(0, 240),
       payload: { attemptId: result.attemptId, status: result.status },
     });
+  }
+
+  /**
+   * The runner input for a job participant that is a contribution VIEW: recomputed from the stored
+   * snapshot and the recorded removed scopes, returned only when it hashes to the dispatched hash.
+   */
+  async viewOf(
+    participant: {
+      readonly sessionId: string;
+      readonly sequence: number;
+      readonly manifestHash: string;
+    },
+    raw: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null> {
+    const res = await this.pool.query<{ removed_scopes: string[] }>(
+      `SELECT removed_scopes FROM collab_contribution_views
+        WHERE view_hash = $1 AND project_id = $2 AND session_id = $3 AND sequence = $4`,
+      [
+        participant.manifestHash,
+        this.room.project_id,
+        participant.sessionId,
+        String(participant.sequence),
+      ],
+    );
+    const removed = res.rows[0]?.removed_scopes;
+    if (removed === undefined) return null;
+    const view = contributionView(raw as unknown as SignedSnapshotManifest, removed);
+    return view.manifestHash === participant.manifestHash
+      ? (view as unknown as Record<string, unknown>)
+      : null;
   }
 
   async identityOf(attemptId: string): Promise<string | null> {
@@ -1018,7 +1207,7 @@ export interface RoomVerificationView {
   readonly presence: ReadonlyMap<string, { presence: Presence; lastHeartbeatAt: string | null }>;
   readonly retained: ReadonlyMap<
     string,
-    { sequence: number; manifestHash: string; candidateId: string }
+    { sequence: number; manifestHash: string; candidateId: string | null }
   >;
 }
 
@@ -1099,11 +1288,13 @@ export async function roomVerificationView(
       baseCommit: current.job.baseCommit,
       checkProfileDigest: current.job.checkProfileDigest,
       runnerImageDigest: current.job.runnerImageDigest,
-      included: current.included.map(({ sessionId, sequence, manifestHash, retained: kept }) => ({
-        sessionId,
-        sequence,
-        manifestHash,
-        retained: kept,
+      included: current.included.map((c) => ({
+        sessionId: c.sessionId,
+        sequence: c.sequence,
+        manifestHash: c.manifestHash,
+        retained: c.retained,
+        ...(c.rawManifestHash === undefined ? {} : { rawManifestHash: c.rawManifestHash }),
+        ...(c.removedScopes === undefined ? {} : { removedScopes: [...c.removedScopes] }),
       })),
       excluded: current.excluded,
       coverageLimited: current.excluded.length > 0,
@@ -1177,15 +1368,25 @@ export async function roomVerificationView(
           ? included.retained
             ? "included (retained final snapshot)"
             : "included"
-          : (excludedNow.get(p.sessionId) ?? "not in the current candidate"),
+          : (excludedNow.get(p.sessionId) ??
+            (p.state === "left" && p.retained === null
+              ? "left with no admitted snapshot; not required"
+              : "not in the current candidate")),
       snapshotSequence: latest,
     };
   });
 
-  const findings: Finding[] =
-    candidate?.currency === "current" && Array.isArray(current?.projection?.["findings"])
+  const findings: Finding[] = [
+    ...(candidate?.currency === "current" && Array.isArray(current?.projection?.["findings"])
       ? (current.projection["findings"] as Finding[])
-      : [];
+      : []),
+    ...(await staleOwnerFindings(
+      db,
+      room,
+      fresh.facts,
+      candidate?.currency === "current" ? candidate.attemptId : null,
+    )),
+  ];
   const wireCandidate: Candidate | null =
     candidate === null
       ? null
@@ -1347,18 +1548,24 @@ async function performFinish(
     throw notCurrent("NOT_CURRENT: the candidate does not include your latest admitted snapshot");
   }
 
+  // The retained snapshot is the raw one; a view is derived from it and its recorded transfers.
+  const finalHash = self.rawManifestHash ?? self.manifestHash;
   await db.query(
     `INSERT INTO collab_contributions
        (participant_id, room_id, project_id, session_id, final_sequence, final_manifest_hash,
-        final_attempt_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        final_attempt_id, retained_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'finish')
+     ON CONFLICT (participant_id) DO UPDATE
+       SET final_sequence = EXCLUDED.final_sequence,
+           final_manifest_hash = EXCLUDED.final_manifest_hash,
+           final_attempt_id = EXCLUDED.final_attempt_id, retained_by = 'finish'`,
     [
       participant.id,
       roomId,
       room.project_id,
       self.sessionId,
       String(self.sequence),
-      self.manifestHash,
+      finalHash,
       candidateId,
     ],
   );
@@ -1386,7 +1593,7 @@ async function performFinish(
   return {
     binding: await bindingOf(db, { ...participant, state: "finished" }, finished),
     eventCursor: toSeq(finished.last_event_seq),
-    retained: { sequence: self.sequence, manifestHash: self.manifestHash, candidateId },
+    retained: { sequence: self.sequence, manifestHash: finalHash, candidateId },
     replayed: false,
     current: null,
   };

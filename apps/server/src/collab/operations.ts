@@ -10,7 +10,16 @@ import {
 } from "../errors.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
 import { PilotError } from "../pilot/errors.js";
-import { declareIntent, inspectTasks, listTasks, readContext, roomStatus } from "./intents.js";
+import {
+  declareIntent,
+  inspectTasks,
+  listTasks,
+  readContext,
+  resumeIntent,
+  roomStatus,
+} from "./intents.js";
+import { decideHandoff, offerHandoff } from "./handoff.js";
+import { leaveRoom, pauseParticipant, withdrawContribution } from "./lifecycle.js";
 import { RequestIdReused } from "./ledger.js";
 import {
   CollabRefusal,
@@ -71,7 +80,39 @@ const HANDLERS: Readonly<Record<string, Handler>> = Object.freeze({
     }
     return outcome;
   },
+  // M7: each changes what a candidate requires or includes, so verification re-selects.
+  pause: (deps, actor, input) =>
+    poked(deps, actor, "pause", pauseParticipant(deps.pool, actor, input)),
+  resume: (deps, actor, input) =>
+    poked(deps, actor, "resume", resumeIntent(deps.pool, actor, input)),
+  "project.leave": (deps, actor, input) =>
+    poked(deps, actor, "leave", leaveRoom(deps.pool, actor, input)),
+  handoff: ({ pool }, actor, input) => offerHandoff(pool, actor, input),
+  "handoff.accept": (deps, actor, input) =>
+    poked(deps, actor, "handoff", decideHandoff(deps.pool, actor, input)),
+  "contribution.withdraw": (deps, actor, input) =>
+    poked(deps, actor, "withdraw", withdrawContribution(deps.pool, actor, input)),
 });
+
+/** After a lifecycle change, ask the room's verification (if any) to re-select. */
+async function poked<T>(
+  deps: OperationDeps,
+  actor: DeviceActor,
+  reason: string,
+  pending: Promise<OperationOutcome<T>>,
+): Promise<OperationOutcome<T>> {
+  const outcome = await pending;
+  if (deps.verification !== undefined) {
+    const room = await deps.pool.query<{ room_id: string }>(
+      `SELECT p.room_id FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
+        WHERE p.device_id = $1 AND r.pilot_project_id = $2 ORDER BY p.joined_at DESC LIMIT 1`,
+      [actor.deviceId, actor.projectId],
+    );
+    const roomId = room.rows[0]?.room_id;
+    if (roomId !== undefined) deps.verification.poke(roomId, reason);
+  }
+  return outcome;
+}
 
 export const SERVED_OPERATIONS: readonly string[] = Object.freeze(Object.keys(HANDLERS).toSorted());
 

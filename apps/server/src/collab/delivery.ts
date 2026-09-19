@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
+  type HandoffOffer,
   type Message,
   type PlanStep,
   canonicalHash,
@@ -20,6 +21,7 @@ import { deliveryTaskAndRoom } from "./intents.js";
 import { MESSAGE_NOTICE, openMessagesAddressedTo, recordAck } from "./messages.js";
 import { CollabRefusal, activeParticipant, bindingOf, inSnapshot, wireId } from "./participants.js";
 import { planSteps } from "./plan.js";
+import { HANDOFF_NOTICE, openOffersFor } from "./handoff.js";
 import { toSeq } from "./rooms.js";
 
 /**
@@ -60,6 +62,7 @@ export const RELEVANT_ALL_TYPES: readonly string[] = Object.freeze([
   "candidate.updated",
   "claim.granted",
   "claim.released",
+  "claim.transferred",
   "context.stale",
   "contribution.retained",
   "intent.changed",
@@ -67,6 +70,9 @@ export const RELEVANT_ALL_TYPES: readonly string[] = Object.freeze([
   "message.resolved",
   "participant.finished",
   "participant.joined",
+  "participant.left",
+  "participant.paused",
+  "participant.resumed",
   "spec.approved",
 ]);
 
@@ -161,6 +167,28 @@ function renderListedStep(step: ListedStep): string {
     : `${head}: ${step.title}`;
 }
 
+/** An open handoff offer to or by the reader, as listed (M7): its summary quoted, or a reference. */
+interface ListedOffer {
+  readonly handoffId: string;
+  readonly revision: number;
+  readonly heading: string;
+  readonly summary: string | null;
+  readonly summaryChars: number;
+}
+
+function renderListedOffer(o: ListedOffer): string[] {
+  const head = `- ${o.handoffId} (revision ${String(o.revision)}) ${o.heading}`;
+  if (o.summary === null) {
+    return [`${head}; summary ${String(o.summaryChars)} characters: read it with status`];
+  }
+  return [head, ...o.summary.split("\n").map((line) => `  | ${line}`)];
+}
+
+const offersOverflow = (n: number) =>
+  `${String(n)} more open handoff offers are not listed here; read them with status.`;
+const offersCounted = (n: number) =>
+  `Open handoff offers: ${String(n)}, not listed here; read them with status.`;
+
 const MESSAGES_HEADER = [
   "## Open messages addressed to you",
   `${MESSAGE_NOTICE} Quoted lines are the teammate's words.`,
@@ -184,17 +212,22 @@ const planCounted = (n: number) =>
  * allowance. Deterministic for one state.
  */
 function fitCollaboration(
+  offers: readonly HandoffOffer[],
+  readerId: string,
   open: readonly Message[],
   steps: readonly PlanStep[],
   allowance: number,
 ): {
+  offers: { listed: ListedOffer[]; unlisted: number };
   messages: { listed: ListedMessage[]; unlisted: string[] };
   plan: { listed: ListedStep[]; unlisted: number };
 } {
+  const listedOffers: ListedOffer[] = [];
   const listed: ListedMessage[] = [];
   const listedSteps: ListedStep[] = [];
   const fits = () =>
     renderCollaboration(
+      { listed: listedOffers, unlisted: offers.length - listedOffers.length },
       { listed, unlisted: open.length - listed.length },
       { listed: listedSteps, unlisted: steps.length - listedSteps.length },
     ).length <= allowance;
@@ -207,6 +240,26 @@ function fitCollaboration(
     }
     return false;
   };
+  // Offers first: each asks the reader (or its targets) for a decision (M7).
+  for (const offer of offers.slice(0, LISTED_MESSAGES.maxItems)) {
+    const summary = [...offer.summary];
+    const heading = `${
+      offer.from === readerId
+        ? `by you to ${offer.to.kind === "participant" ? String(offer.to.participantId) : `task role ${String(offer.to.taskRole)}`}`
+        : `from ${offer.from} to you`
+    }; scope ${offer.scopePaths.join(", ") || "(no paths)"}; ${String(offer.claimIds.length)} claim(s); checkpoint sequence ${String(offer.checkpoint.sequence)}; readiness: call status`;
+    const base = {
+      handoffId: offer.handoffId,
+      revision: offer.revision,
+      heading,
+      summaryChars: summary.length,
+    };
+    const full: ListedOffer = {
+      ...base,
+      summary: summary.slice(0, LISTED_MESSAGES.bodyChars).join(""),
+    };
+    if (!add(listedOffers, full, { ...base, summary: null })) break;
+  }
   for (const message of open.slice(0, LISTED_MESSAGES.maxItems)) {
     const body = [...message.body];
     const base = {
@@ -242,6 +295,7 @@ function fitCollaboration(
     if (!add(listedSteps, { ...base, title: step.title }, { ...base, title: null })) break;
   }
   return {
+    offers: { listed: listedOffers, unlisted: offers.length - listedOffers.length },
     messages: { listed, unlisted: open.slice(listed.length).map((m) => m.messageId) },
     plan: { listed: listedSteps, unlisted: steps.length - listedSteps.length },
   };
@@ -364,7 +418,11 @@ export async function readDelivery(
     const mandatory = [pilot.renderedContext, taskText(task), coreText]
       .filter((text) => text !== "")
       .join("\n\n").length;
+    // M7: open offers to or by the reader change only through handoff writes, which bump it too.
+    const offers = await openOffersFor(db, room.id, participant.id);
     const fitted = fitCollaboration(
+      [...offers.incoming, ...offers.outgoing],
+      wireId.participant(participant.id),
       await openMessagesAddressedTo(db, room.id, participant.id),
       await planSteps(db, room.id),
       DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - mandatory - 2,
@@ -372,11 +430,14 @@ export async function readDelivery(
     const messageList = fitted.messages;
     const state = {
       ...core,
+      ...(fitted.offers.listed.length + fitted.offers.unlisted > 0
+        ? { offers: fitted.offers }
+        : {}),
       messages: { listed: messageList.listed, unlisted: messageList.unlisted.length },
       plan: fitted.plan,
     };
     roomSection = { roomRevision: toSeq(room.revision), stateHash: canonicalHash(state as never) };
-    roomText = `${coreText}\n\n${renderCollaboration(state.messages, state.plan)}`;
+    roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
 
     const lead = await db.query<{ lead: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM collab_project_leads
@@ -524,18 +585,31 @@ function renderRoomCore(state: {
       `Retained contributions: ${state.retained.map((r) => `${r.sessionId} sequence ${String(r.sequence)}`).join(", ")}.`,
     );
   }
-  lines.push(
-    "Contests against your claims arrive as update notices. Open handoff offers are not available before M7.",
-  );
+  lines.push("Contests against your claims arrive as update notices.");
   return lines.join("\n");
 }
 
-/** Teammate messages and plan steps, as fitted: in full, as references, or counted. */
+/**
+ * Open handoff offers (only when there are any), teammate messages and plan steps, as fitted: in
+ * full, as references, or counted.
+ */
 function renderCollaboration(
+  offers: { listed: ListedOffer[]; unlisted: number },
   messages: { listed: ListedMessage[]; unlisted: number },
   plan: { listed: ListedStep[]; unlisted: number },
 ): string {
   const lines: string[] = [];
+  if (offers.listed.length > 0) {
+    lines.push(
+      "## Open handoff offers",
+      `${HANDOFF_NOTICE} Quoted lines are the offerer's summary.`,
+      ...offers.listed.flatMap(renderListedOffer),
+    );
+    if (offers.unlisted > 0) lines.push(offersOverflow(offers.unlisted));
+    lines.push("");
+  } else if (offers.unlisted > 0) {
+    lines.push(offersCounted(offers.unlisted), "");
+  }
   if (messages.listed.length === 0) {
     lines.push(
       messages.unlisted === 0

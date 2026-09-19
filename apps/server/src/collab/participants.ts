@@ -57,6 +57,7 @@ export const wireId = {
   claim: (id: string): string => `cl.${id}`,
   lease: (id: string): string => `ls.${id}`,
   request: (id: string): string => `ir.${id}`,
+  handoff: (id: string): string => `ho.${id}`,
 };
 
 export interface RoomRow {
