@@ -10,6 +10,7 @@
  * module returns it to a caller.
  */
 
+import { createHash } from "node:crypto";
 import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
 import {
   validateDef,
@@ -401,4 +402,84 @@ export async function postAck(
   ack: AckRecord,
 ): Promise<{ ackId: string }> {
   return pilotRequest(options, "POST", "/pilot/v1/collab/acks", ack);
+}
+
+/* ------------------------------------------------ M7 checkpoint materialize */
+
+export interface CheckpointFile {
+  readonly path: string;
+  readonly operation: "upsert";
+  readonly sha256: string;
+  readonly size: number;
+  readonly mode: "100644" | "100755";
+}
+
+export interface CheckpointListing {
+  readonly handoffId: string;
+  readonly revision: number;
+  readonly availability: "unavailable" | "available_not_ready" | "ready" | "superseded";
+  readonly missingPaths: readonly string[];
+  readonly scopePaths: readonly string[];
+  readonly scopeDigest: string;
+  readonly files: readonly CheckpointFile[];
+  readonly deletions: readonly string[];
+}
+
+/** The in-scope checkpoint of an open offer made to this device's participant (PLAN §8.3). */
+export async function fetchCheckpoint(
+  options: PilotHttpOptions,
+  room: string,
+  handoffId: string,
+): Promise<CheckpointListing> {
+  return pilotRequest<CheckpointListing>(
+    options,
+    "GET",
+    `/pilot/v1/rooms/${encodeURIComponent(room)}/handoffs/${encodeURIComponent(handoffId)}/checkpoint`,
+  );
+}
+
+/** One checkpoint blob, capped at its declared size and refused unless it hashes to its name. */
+export async function fetchCheckpointBlob(
+  options: PilotHttpOptions,
+  room: string,
+  handoffId: string,
+  file: CheckpointFile,
+): Promise<Buffer> {
+  const origin = canonicalLoopbackOrigin(options.origin);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await (options.fetchImpl ?? fetch)(
+      new URL(
+        `${origin}/pilot/v1/rooms/${encodeURIComponent(room)}/handoffs/${encodeURIComponent(handoffId)}/checkpoint/blobs/${file.sha256}`,
+      ),
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${String(options.credential)}` },
+        redirect: "error",
+        signal: controller.signal,
+      },
+    );
+  } catch {
+    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `the server did not return ${file.path}`, [
+      file.path,
+    ]);
+  }
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (
+    bytes.byteLength !== file.size ||
+    createHash("sha256").update(bytes).digest("hex") !== file.sha256
+  ) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} does not match its digest`, [
+      file.path,
+    ]);
+  }
+  return bytes;
 }

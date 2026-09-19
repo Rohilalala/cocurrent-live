@@ -42,6 +42,12 @@ export const COLLAB_OPERATIONS: readonly string[] = Object.freeze([
   "messages",
   "plan",
   "ack",
+  "pause",
+  "resume",
+  "project.leave",
+  "handoff",
+  "handoff.accept",
+  "contribution.withdraw",
 ]);
 
 /** One more attempt after the first, at most two, for a request that got no answer. */

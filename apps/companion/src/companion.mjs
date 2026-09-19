@@ -67,8 +67,8 @@ export async function runCompanion({
   }
 
   const pins = await readPins();
-  if (pins.participantState === 'finished') {
-    throw new CompanionRefusal('PARTICIPANT_FINISHED', 'this participant finished; nothing is captured');
+  if (pins.participantState === 'finished' || pins.participantState === 'left') {
+    throw new CompanionRefusal('PARTICIPANT_FINISHED', 'this participant finished or left; nothing is captured');
   }
   if (pins.epochId === null || pins.baseCommit === null) {
     throw new CompanionRefusal('ROOM_NOT_CONFIGURED', 'the room pins no epoch and baseline');

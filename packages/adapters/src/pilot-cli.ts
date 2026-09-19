@@ -54,6 +54,8 @@ import {
 } from "./pilot-commands.js";
 import {
   createDevicePairing,
+  fetchCheckpoint,
+  fetchCheckpointBlob,
   fetchCurrentContext,
   fetchDelivery,
   readDevicePairing,
@@ -1138,6 +1140,122 @@ async function commandCompanion(argv: readonly string[]): Promise<number> {
   return EXIT_OK;
 }
 
+/**
+ * `checkpoint materialize --handoff <ho.id> --into <new directory>` (PLAN §7.8, ACCEPTANCE A36,
+ * A54): copies an open offer's in-scope checkpoint content into a directory that must NOT exist
+ * yet, and lists its deletions. Every blob is downloaded and verified before the directory is
+ * created, so a missing or corrupt blob leaves nothing behind. It never writes into the bound
+ * worktree, never runs Git and never applies a deletion: the human brings the content into their
+ * worktree, and only the receiver's next admitted capture makes the offer ready.
+ */
+async function commandCheckpoint(argv: readonly string[]): Promise<number> {
+  const handoffId = flag(argv, "handoff");
+  const into = flag(argv, "into");
+  if (argv[1] !== "materialize" || handoffId === undefined || into === undefined) {
+    err("usage: cocurrent-pilot checkpoint materialize --handoff <ho.id> --into <new directory>");
+    return EXIT_ERROR;
+  }
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) {
+    err("this workspace is not bound; run `cocurrent-pilot pair` first");
+    return EXIT_ERROR;
+  }
+  const target = path.resolve(into);
+  // An existing path is refused before anything is read or written.
+  if (fs.existsSync(target) || isSymlink(target)) {
+    err(`refused: ${target} already exists; materialize writes only into a new directory`);
+    return EXIT_ERROR;
+  }
+  let parent: string;
+  try {
+    parent = fs.realpathSync(path.dirname(target));
+  } catch {
+    err(`refused: the parent of ${target} does not exist`);
+    return EXIT_ERROR;
+  }
+  const workspace = fs.realpathSync(binding.workspaceRoot);
+  const within = (root: string) => parent === root || parent.startsWith(`${root}${path.sep}`);
+  if (within(workspace) || parent.split(path.sep).includes(".git")) {
+    err("refused: the target must be outside your bound worktree and any Git directory");
+    return EXIT_ERROR;
+  }
+  const http = { origin: binding.origin, credential: readSecretFile(binding.credentialFile).value };
+  try {
+    let room = flag(argv, "room");
+    if (room === undefined) {
+      const inspected = await callOperation(http, "project.inspect", {});
+      const bound = inspected.ok
+        ? (inspected.data as { binding: { projectId: string } | null }).binding
+        : null;
+      if (bound === null) {
+        err("this device has no room binding");
+        return EXIT_ERROR;
+      }
+      room = bound.projectId;
+    }
+    const listing = await fetchCheckpoint(http, room, handoffId);
+    if (listing.availability === "unavailable") {
+      err(`refused: CHECKPOINT_BLOBS_MISSING: ${listing.missingPaths.join(", ")}`);
+      return EXIT_ERROR;
+    }
+    // Paths are relative, safe and inside the target, or nothing is written.
+    const safe = (relative: string) =>
+      relative !== "" &&
+      !path.isAbsolute(relative) &&
+      !relative.split("/").some((part) => part === "" || part === "." || part === "..") &&
+      !relative.includes("\\") &&
+      path.resolve(target, relative).startsWith(`${target}${path.sep}`);
+    const unsafe = [...listing.files.map((f) => f.path), ...listing.deletions].filter(
+      (p) => !safe(p),
+    );
+    if (unsafe.length > 0) {
+      err(`refused: unsafe checkpoint paths: ${unsafe.slice(0, 5).join(", ")}`);
+      return EXIT_ERROR;
+    }
+    const blobs: Buffer[] = [];
+    for (const file of listing.files)
+      blobs.push(await fetchCheckpointBlob(http, room, handoffId, file));
+    // Exclusive create: a directory that appeared meanwhile is refused, never merged into.
+    fs.mkdirSync(target, { mode: 0o755 });
+    for (const [index, file] of listing.files.entries()) {
+      const destination = path.join(target, file.path);
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
+      fs.writeFileSync(destination, blobs[index] as Buffer, {
+        flag: "wx",
+        mode: file.mode === "100755" ? 0o755 : 0o644,
+      });
+    }
+    out(`materialized ${String(listing.files.length)} file(s) of ${handoffId} into ${target}`);
+    out(`scope: ${listing.scopePaths.join(", ")}`);
+    out(`availability for you now: ${listing.availability}`);
+    if (listing.deletions.length > 0) {
+      out("deleted in the checkpoint (not applied; decide in your own worktree):");
+      for (const deleted of listing.deletions) out(`  ${deleted}`);
+    }
+    out(
+      "Nothing was written to your worktree or Git. Bring these files into your worktree yourself; the offer becomes ready only after your companion's next admitted capture holds the same content.",
+    );
+    return EXIT_OK;
+  } catch (cause) {
+    if (cause instanceof PilotRefusal) {
+      err(
+        `refused: ${cause.code}: ${cause.message}${cause.details.length > 0 ? ` (${cause.details.slice(0, 5).join(", ")})` : ""}`,
+      );
+      return EXIT_ERROR;
+    }
+    throw cause;
+  }
+}
+
+function isSymlink(target: string): boolean {
+  try {
+    return fs.lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /* ----------------------------------------------------------------- dispatch */
 
 async function main(): Promise<number> {
@@ -1182,6 +1300,8 @@ async function main(): Promise<number> {
       return commandSmoke(argv);
     case "companion":
       return commandCompanion(argv);
+    case "checkpoint":
+      return commandCheckpoint(argv);
     case "logout":
     case "disconnect":
       return commandLogout(argv);
@@ -1792,6 +1912,8 @@ Write  (the server enforces authority; PM/Admin where required)
 Local
   draft <path> [--validate knowledge]    Write a draft from stdin; never overwrites
   companion [--room <ws.id>]             Capture and upload this worktree's saved source (runs until stopped)
+  checkpoint materialize --handoff <ho.id> --into <new dir>
+                                         Copy an open offer's checkpoint scope into a NEW directory (lists deletions)
   smoke                                  End-to-end client check; invokes no model
 
 Not available from a device credential (browser only, by contract):

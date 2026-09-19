@@ -338,9 +338,12 @@ function registryResult(envelope: OperationEnvelope): unknown {
       true,
     );
   }
-  // Teammate words travel under their label: the notice leads the tool text (M6).
-  const notice = (envelope.data as { notice?: unknown } | null)?.notice;
-  const text = `${typeof notice === "string" ? `${notice}\n` : ""}${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
+  // Teammate words travel under their labels: every notice leads the tool text (M6, M7).
+  const data = envelope.data as { notice?: unknown; handoffNotice?: unknown } | null;
+  const notices = [data?.notice, data?.handoffNotice].filter(
+    (n): n is string => typeof n === "string",
+  );
+  const text = `${notices.map((n) => `${n}\n`).join("")}${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
   if (text.length > MAX_REGISTRY_TEXT_CHARS) {
     return textResult(
       "COCURRENT REFUSED (OVERSIZED_REPLY): the answer is larger than this connector returns; it was not truncated.",
