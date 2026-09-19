@@ -97,9 +97,10 @@ export async function readEventPage(
      */
     allTypes?: readonly string[] | null;
     /**
-     * Full-state delivery (M6): when given, the page carries no `message.resolved` notice and only
-     * the `message.posted` notices of these message ids — the open messages addressed to the reader
-     * that its stable state does NOT list. Every other message notice is subsumed by that state.
+     * Full-state delivery (M6): when given, the page carries only the `message.posted` notices of
+     * these message ids — the open messages addressed to the reader that its stable state does NOT
+     * list. A listed message's notice is subsumed by that state. Resolution notices are always kept:
+     * no stable state shows a resolution (M6 correction).
      */
     unlistedMessageIds?: readonly string[] | null;
   },
@@ -133,8 +134,7 @@ export async function readEventPage(
                OR (e.audience = 'participants' AND $3::uuid = ANY (e.audience_participant_ids))
                OR (e.audience = 'lead' AND $4::boolean))
           AND ($7::text[] IS NULL
-               OR (e.type <> 'message.resolved'
-                   AND (e.type <> 'message.posted' OR e.payload->>'messageId' = ANY ($7::text[]))))
+               OR e.type <> 'message.posted' OR e.payload->>'messageId' = ANY ($7::text[]))
         ORDER BY e.seq
         LIMIT $5
      )

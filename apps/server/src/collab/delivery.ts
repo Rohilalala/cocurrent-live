@@ -70,11 +70,15 @@ export const RELEVANT_ALL_TYPES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * `all`-audience types a full-state page may carry: room messages. Which of their notices it
- * actually carries is decided per message (`unlistedMessageIds`): only the open messages addressed
- * to the reader that the bounded list could not show.
+ * `all`-audience types a full-state page may carry: room messages and their resolutions. Which
+ * posting notices it carries is decided per message (`unlistedMessageIds`): only the open messages
+ * addressed to the reader that the bounded list could not show. Every retained resolution the
+ * reader may see is carried: the stable state lists open messages only, so it subsumes none.
  */
-export const FULL_STATE_ALL_TYPES: readonly string[] = Object.freeze(["message.posted"]);
+export const FULL_STATE_ALL_TYPES: readonly string[] = Object.freeze([
+  "message.posted",
+  "message.resolved",
+]);
 
 /**
  * Stable-context bounds (M6). Mandatory context is never cut silently: every omission is stated,
@@ -438,7 +442,7 @@ function renderRoomState(state: {
     );
     if (state.messages.unlisted > 0) {
       lines.push(
-        `${String(state.messages.unlisted)} more open messages addressed to you are not listed here; each arrives as an update notice and through cocurrent_messages.`,
+        `${String(state.messages.unlisted)} more open messages addressed to you are not listed here. Read them with cocurrent_messages; an update notice for one arrives only while the room still retains its event.`,
       );
     }
   }

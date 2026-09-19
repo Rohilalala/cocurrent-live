@@ -124,6 +124,25 @@ export function toWire(row: MessageRow): Message {
   };
 }
 
+/**
+ * The caller's participant and room as they are NOW, read under the room lock inside the ledgered
+ * perform (M6 correction). The locator read before the lock only picks the room to lock: a spec
+ * approval or finish that committed while this request waited must be seen, never the older room
+ * object. An exact replay returns before this runs, so history stays history.
+ */
+export async function underLock(
+  db: Queryable,
+  actor: DeviceActor,
+  input: OperationInput,
+  lockedRoomId: string,
+): Promise<{ participant: ParticipantRow; room: RoomRow }> {
+  const now = await resolveParticipant(db, actor, input);
+  if (now.room.id !== lockedRoomId) {
+    throw new CollabRefusal("NOT_FOUND", "no such participant in a room of this project");
+  }
+  return now; // the participant and room at the serialization point
+}
+
 /** Whether the caller's user is the designated lead of the room's project (HD-A: a fixture row). */
 export async function isLeadOf(db: Queryable, room: RoomRow, userId: string): Promise<boolean> {
   const lead = await db.query<{ lead: boolean }>(
@@ -434,10 +453,12 @@ export async function messageOperation(
         roomId: room.id,
       },
       input,
-      () =>
-        input.args.action === "send"
-          ? sendMessage(db, participant, room, lead, input.args)
-          : resolveMessage(db, participant, room, lead, input.args),
+      async () => {
+        const now = await underLock(db, actor, input, room.id);
+        return input.args.action === "send"
+          ? sendMessage(db, now.participant, now.room, lead, input.args)
+          : resolveMessage(db, now.participant, now.room, lead, input.args);
+      },
     );
     const revision = toSeq(
       (
@@ -630,8 +651,8 @@ export async function ackOperation(
         roomId: found.room.id,
       },
       input,
-      () =>
-        recordAck(db, actor, found, {
+      async () =>
+        recordAck(db, actor, await underLock(db, actor, input, found.room.id), {
           sessionKey: args.sessionKey ?? null,
           throughSeq: args.throughSeq ?? null,
           bundleHash: args.bundleHash ?? null,

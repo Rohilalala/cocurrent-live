@@ -50,7 +50,7 @@ import {
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
 import { deliveryFacts } from "./delivery.js";
 import { isLeadOf, messagesSummary } from "./messages.js";
-import { planSteps } from "./plan.js";
+import { PLAN_NOTICE, planSteps } from "./plan.js";
 import { roomVerificationView } from "./verification.js";
 
 /**
@@ -802,6 +802,7 @@ export async function roomStatus(
           await isLeadOf(db, room, actor.userId),
         ),
         planSteps: await planSteps(db, room.id),
+        notice: PLAN_NOTICE,
         eventCursor: toSeq(room.last_event_seq),
         room: {
           roomId: room.project_id,
