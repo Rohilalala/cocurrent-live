@@ -831,6 +831,48 @@ describe("M7 handoff, readiness, pause, resume, leave and own withdrawal", () =>
     ).toEqual({ ok: true });
   });
 
+  it("shows a rejected resume as requested, not owned", () => {
+    const participant = {
+      sessionId: "pt.2",
+      memberId: "mem.2",
+      username: "p2",
+      taskRole: "frontend",
+      state: "paused",
+      effective: null,
+      requested: {
+        requestId: "ir.1",
+        kind: "resume",
+        outcome: "rejected",
+        label: "requested, not owned",
+        scope: {
+          taskIds: ["task.ui"],
+          requirementIds: [],
+          contractIds: [],
+          consumesContractIds: [],
+          plannedPaths: ["src/consumer.ts"],
+          interfaces: [],
+          summary: "work on task.ui",
+          specRevision: 1,
+        },
+        conflicts: [],
+        basedOnRevision: 1,
+        createdAt: "2026-09-19T00:00:00.000Z",
+      },
+      companion: { presence: "absent", lastHeartbeatAt: null },
+      contribution: { state: "required", retained: null },
+    };
+    expect(
+      issuesOf("RoomState", {
+        roomId: "ws.1",
+        title: "t",
+        specRevision: 1,
+        roomRevision: 1,
+        eventCursor: 0,
+        participants: [participant],
+      }),
+    ).toEqual([]);
+  });
+
   it("lets status carry open offers, their label and contributions with views", () => {
     const base = {
       binding: null,

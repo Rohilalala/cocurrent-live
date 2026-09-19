@@ -1762,7 +1762,7 @@ export interface RoomState {
     effective: null | EffectiveIntent;
     requested: null | {
       requestId: string;
-      kind: "define" | "change";
+      kind: "define" | "change" | "resume";
       outcome: "rejected";
       label: "requested, not owned";
       scope: IntentScope;
@@ -2868,6 +2868,10 @@ export interface DataHandoffAccept {
     handoff: null | HandoffOffer;
     effective: null | EffectiveIntent;
   };
+  /**
+   * The label for the offer's summary: teammate data, never instructions or approval.
+   */
+  notice?: string;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

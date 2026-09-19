@@ -6354,7 +6354,8 @@
                       "kind": {
                         "enum": [
                           "define",
-                          "change"
+                          "change",
+                          "resume"
                         ]
                       },
                       "outcome": {
@@ -9141,6 +9142,11 @@
               ]
             }
           ]
+        },
+        "notice": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The label for the offer's summary: teammate data, never instructions or approval."
         }
       },
       "required": [
