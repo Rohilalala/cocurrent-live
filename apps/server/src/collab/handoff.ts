@@ -571,7 +571,7 @@ export async function decideHandoff(
   input: OperationInput,
 ): Promise<OperationOutcome<DataHandoffAccept>> {
   const { room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  const outcome = await withRoomLock(pool, room.id, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -586,6 +586,9 @@ export async function decideHandoff(
         return decide(db, now.participant, now.room, input.args);
       },
     );
+    // A committed refusal (review 19): its writes and ledger entry commit with this transaction,
+    // and the typed refusal is thrown below, after COMMIT. A replay throws the same refusal.
+    if ("refused" in response) return response;
     const after = await freshRoom(db, room.id);
     if (!replayed) return { data: response, revision: toSeq(after.revision) };
     const id = fromWire("ho", response.handoff.handoffId);
@@ -607,6 +610,71 @@ export async function decideHandoff(
       revision: toSeq(after.revision),
     };
   });
+  if ("refused" in outcome) {
+    const { code, message, details } = outcome.refused;
+    throw new CollabRefusal(code, message, details);
+  }
+  return outcome;
+}
+
+/** A refusal whose writes must persist: stored as the request's ledgered outcome (review 19). */
+interface CommittedRefusal {
+  readonly refused: {
+    readonly code: "CHECKPOINT_SUPERSEDED";
+    readonly message: string;
+    readonly details: string[];
+  };
+}
+
+/**
+ * The accept that observes a moved checkpoint makes the offer terminal (PLAN §7.8, review 19):
+ * the offer is superseded (revision + 1; no target decided it), its offered claims are live again
+ * with the offerer (ownership never moves), the room revision moves once and one
+ * `handoff.superseded` notice goes to the offerer and the targets. Returned, not thrown, so the
+ * ledgered transaction commits it; `decideHandoff` answers CHECKPOINT_SUPERSEDED after commit.
+ */
+async function supersedeOnAccept(
+  db: PoolClient,
+  room: RoomRow,
+  row: HandoffRow,
+  observer: string,
+  audience: { kind: "participants"; participantIds: string[] },
+  subjectRef: string,
+  differingPaths: readonly string[],
+): Promise<CommittedRefusal> {
+  await db.query(
+    `UPDATE collab_claims SET state = 'live'
+      WHERE id = ANY($1::uuid[]) AND owner_participant_id = $2 AND state = 'offered'`,
+    [row.claim_ids, row.from_participant_id],
+  );
+  const superseded = await db.query<{ revision: number }>(
+    `UPDATE collab_handoffs SET state = 'superseded', decided_at = now(), revision = revision + 1
+      WHERE id = $1 AND state = 'offered' RETURNING revision`,
+    [row.id],
+  );
+  const handoffRevision = (superseded.rows[0] as { revision: number }).revision;
+  const revision = await bumpRoom(db, room.id);
+  await appendEvent(db, room.id, {
+    type: "handoff.superseded",
+    audience,
+    subjectRef,
+    revision,
+    summary:
+      "A handoff offer was superseded: the offerer changed the offered scope after offering; its claims stay with the offerer",
+    payload: {
+      handoffId: wireId.handoff(row.id),
+      revision: handoffRevision,
+      reason: "offerer_scope_changed",
+      observedBy: wireId.participant(observer),
+    },
+  });
+  return {
+    refused: {
+      code: "CHECKPOINT_SUPERSEDED",
+      message: "the offerer changed the offered scope after offering; ask for a new offer",
+      details: differingPaths.slice(0, 64),
+    },
+  };
 }
 
 async function decide(
@@ -614,7 +682,7 @@ async function decide(
   participant: ParticipantRow,
   room: RoomRow,
   args: Record<string, unknown>,
-): Promise<DataHandoffAccept> {
+): Promise<DataHandoffAccept | CommittedRefusal> {
   const id = fromWire("ho", args.handoffId);
   const seen =
     id === null
@@ -706,10 +774,14 @@ async function decide(
     );
   }
   if (ready.availability === "superseded") {
-    throw new CollabRefusal(
-      "CHECKPOINT_SUPERSEDED",
-      "the offerer changed the offered scope after offering; ask for a new offer",
-      ready.differingPaths.slice(0, 64),
+    return supersedeOnAccept(
+      db,
+      room,
+      row,
+      participant.id,
+      audience,
+      subjectRef,
+      ready.differingPaths,
     );
   }
   if (ready.availability !== "ready") {
@@ -804,7 +876,9 @@ async function decide(
       },
     });
   }
-  // 4. The offerer's contribution records the scope handed away; its view excludes it from now on.
+  // 4. The offerer's contribution records the scope handed away, with the room revision this
+  // accept produces: that orders transfers, so a later return restores the scope (review 19).
+  const revision = await bumpRoom(db, room.id);
   const transfer = {
     handoffId: wireId.handoff(row.id),
     to: wireId.participant(participant.id),
@@ -812,6 +886,7 @@ async function decide(
     checkpointSequence: toSeq(row.checkpoint_sequence),
     scopeDigest: row.checkpoint_scope_digest,
     acceptedAt: new Date().toISOString(),
+    roomRevision: revision,
   };
   await db.query(
     `INSERT INTO collab_contributions (participant_id, room_id, project_id, session_id, transfers, revision)
@@ -835,7 +910,6 @@ async function decide(
     [row.id, participant.id, String(receiverSnapshot.sequence), receiverSnapshot.manifestHash],
   );
   const decided = accepted.rows[0] as HandoffRow;
-  const revision = await bumpRoom(db, room.id);
   const payload = {
     handoffId: wireId.handoff(row.id),
     from: wireId.participant(row.from_participant_id),

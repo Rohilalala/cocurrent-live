@@ -353,7 +353,15 @@ describe.skipIf(DATABASE_URL === "")(
       );
       const refused = await decide(p3, h);
       expect([refused.status, codeOf(refused)]).toEqual([409, "CHECKPOINT_SUPERSEDED"]);
-      expect(await claimRow(claim)).toMatchObject({ owner: p1.pt, state: "offered" });
+      // Review 19: the observing accept made the offer terminal; the claim is the offerer's, live.
+      expect(await claimRow(claim)).toMatchObject({ owner: p1.pt, state: "live" });
+      expect(
+        (
+          await pool.query("SELECT state FROM collab_handoffs WHERE id = $1", [
+            h.handoffId.slice(3),
+          ])
+        ).rows[0],
+      ).toEqual({ state: "superseded" });
       // A change OUTSIDE the offered scope does not supersede it.
       const p5 = await party(room, "backend", "task.api", ["src/five.ts", "docs/**"]);
       await save(p5, room, [["src/five.ts", "5\n"]]);

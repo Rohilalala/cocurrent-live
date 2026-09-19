@@ -105,8 +105,13 @@ interface ParticipantFacts {
     readonly epochId: string;
     readonly baseCommit: string;
   } | null;
-  /** Scopes this contributor handed away, and paths it withdrew: removed from its view (M7). */
+  /** Every scope this contributor handed away, as recorded (history; never rewritten). */
   readonly transfers: readonly TransferFact[];
+  /**
+   * The same transfers narrowed to the patterns still out of its view: not handed back to it
+   * since (review 19). These and its withdrawals are what its view removes.
+   */
+  readonly effective: readonly TransferFact[];
   readonly withdrawn: readonly string[];
   readonly latest: {
     readonly sequence: number;
@@ -123,6 +128,8 @@ export interface TransferFact {
   readonly to: string;
   readonly scopePaths: readonly string[];
   readonly checkpointSequence: number;
+  /** The room revision the accept produced; absent on records written before review 19. */
+  readonly roomRevision?: number;
 }
 
 export interface Contribution {
@@ -221,7 +228,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
       ORDER BY p.id`,
     [room.id, room.project_id],
   );
-  return res.rows.map((r) => ({
+  const facts = res.rows.map((r) => ({
     participantId: r.id,
     sessionId: wireId.participant(r.id),
     state: r.state,
@@ -252,6 +259,42 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             specRevision: Number(r.spec_revision),
             intentRevision: Number(r.s_intent),
           },
+  }));
+  return withEffectiveTransfers(facts);
+}
+
+/** A transfer's place in its room: the room revision its accept produced; unrecorded is oldest. */
+const transferOrder = (t: TransferFact) => t.roomRevision ?? 0;
+
+/**
+ * What each contributor's transfers still take out of its view (PLAN §7.8, review 19). Transfer
+ * records are history; a transferred pattern stays out of P's view only while P's latest transfer
+ * of it is later than every transfer of that exact pattern back to P, ordered by the room revision
+ * each accept produced (a record without one is the oldest). A→B→A restores it to A's view and
+ * keeps it out of B's; A→B→C keeps it out of A's and B's.
+ */
+function withEffectiveTransfers(
+  facts: readonly Omit<ParticipantFacts, "effective">[],
+): ParticipantFacts[] {
+  const handedBack = new Map<string, number>();
+  for (const p of facts) {
+    for (const t of p.transfers) {
+      for (const pattern of t.scopePaths) {
+        const key = `${t.to}\0${pattern}`;
+        handedBack.set(key, Math.max(handedBack.get(key) ?? -1, transferOrder(t)));
+      }
+    }
+  }
+  return facts.map((p) => ({
+    ...p,
+    effective: p.transfers
+      .map((t) => ({
+        ...t,
+        scopePaths: t.scopePaths.filter(
+          (pattern) => transferOrder(t) > (handedBack.get(`${p.sessionId}\0${pattern}`) ?? -1),
+        ),
+      }))
+      .filter((t) => t.scopePaths.length > 0),
   }));
 }
 
@@ -371,7 +414,7 @@ async function viewOf(
   raw: Contribution,
 ): Promise<Contribution> {
   const removed = [
-    ...new Set([...p.transfers.flatMap((t) => t.scopePaths), ...p.withdrawn]),
+    ...new Set([...p.effective.flatMap((t) => t.scopePaths), ...p.withdrawn]),
   ].toSorted();
   if (removed.length === 0) return raw;
   const manifest = await manifestAt(db, room, raw.sessionId, raw.sequence);
@@ -399,10 +442,10 @@ async function staleOwnerFindings(
 ): Promise<Finding[]> {
   const findings: Finding[] = [];
   for (const p of facts) {
-    if (p.transfers.length === 0 || p.latest === null) continue;
+    if (p.effective.length === 0 || p.latest === null) continue;
     const latest = await manifestAt(db, room, p.sessionId, p.latest.sequence);
     if (latest === null) continue;
-    for (const t of p.transfers) {
+    for (const t of p.effective) {
       const checkpoint = await manifestAt(db, room, p.sessionId, t.checkpointSequence);
       if (checkpoint === null) continue;
       const paths = scopeDifference(
