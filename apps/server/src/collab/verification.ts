@@ -1013,7 +1013,14 @@ export class CollabVerification {
       }),
     );
     this.lane = turn.catch(() => undefined);
-    return (await turn) as DemoRunnerResult;
+    const result = (await turn) as DemoRunnerResult;
+    // A run this process aborted because it is shutting down is not the candidate's result:
+    // stored, it would make the attempt terminal and the next owner would never run it (A37).
+    // Thrown instead, the scheduler ends quietly and the dispatch stays pending for the restart.
+    if (this.closed && result.status === "cancelled") {
+      throw new Error("the run was cancelled by shutdown; the dispatch stays pending");
+    }
+    return result;
   }
 }
 
