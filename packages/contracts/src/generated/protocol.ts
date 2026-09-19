@@ -2115,16 +2115,16 @@ export interface DeliveryPage {
    */
   afterSeq: number;
   /**
-   * Everything up to here was returned or examined. The only cursor an incremental delivery may advance to.
+   * Everything up to here was returned or examined. Every delivery (incremental, full state, resync or reset) advances only to here, and it becomes the session's confirmed cursor only when that output completes.
    */
   nextCursor: number;
   /**
-   * The room head in the same snapshot. Only a full-state delivery (new session, resync, reset) may advance to it.
+   * The room head in the same snapshot. Display only: never a session's cursor, not even for full state, resync or reset.
    */
   headSequence: number;
   hasMore: boolean;
   /**
-   * The cursor is below retention or ahead of the head: deliver full state and restart at headSequence.
+   * The cursor is below retention or ahead of the head: the server answers in the same snapshot from the retained floor with only the notices the stable state does not subsume; the session still advances only to nextCursor.
    */
   resync: boolean;
   pageDigest: string;
