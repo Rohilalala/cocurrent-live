@@ -7,12 +7,19 @@
  *                 write lock is held for the whole critical section and released by the operating
  *                 system however the holder exits. Elapsed time never permits a takeover.
  *   state.sqlite  the committed output C and at most one pending output INTENT P, each
- *                 (gen, V, bundleHash, fence, cursor, kind, uncertain), plus the binding identity.
+ *                 (gen, V, bundleHash, fence, cursor, kind, uncertain, confirmedCursor), plus the
+ *                 binding identity.
  *
  * Critical section, under the lease: recover a pending intent (its output may already have
  * happened, so it is promoted to C with `uncertain`), compare the prefetched delivery and refetch
  * when it is older, incomparable or at a stale cursor, record the intent durably, write ALL stdout
  * bytes, record completion. The fenced server report is best effort and comes after the lease.
+ *
+ * Two safety rules came out of the M5 review (PLAN §7.4 G6, G7):
+ *  - Event progress (`confirmedCursor`) advances only with a COMPLETED output. An uncertain output
+ *    raises the context high-water mark but never the progress, so its notices are re-read.
+ *  - A prefetched reply's binding identity never erases durable state; a differing identity is
+ *    decided by a fresh read under the lease, and a discard commits only with the next intent.
  *
  * The guarantee is at-least-once, non-regressing CONNECTOR output within one recovery generation.
  * It is not exactly-once delivery and never proof that the client injected the text or that a
@@ -31,10 +38,17 @@ export interface OutputRecord {
   readonly vector: DeliveryVector;
   readonly bundleHash: string;
   readonly fence: number;
+  /** This output's page end: its intended event progress, and what the server report carries. */
   readonly cursor: number;
   readonly kind: OutputKind;
   readonly uncertain: boolean;
   readonly reason: string | null;
+  /**
+   * Event progress confirmed by the last COMPLETED output: every relevant event up to it was
+   * written by a finished output (or subsumed by its full state). Null when nothing completed yet.
+   * Reads start here, never at an uncertain output's cursor.
+   */
+  readonly confirmedCursor: number | null;
 }
 
 /** Gate names of the M0 process harness. Production passes no checkpoint. */
@@ -90,7 +104,12 @@ function cursorOf(delivery: SessionDelivery): number {
   return delivery.page.nextCursor;
 }
 
-/** The binding identity a session's state belongs to; any difference discards that state. */
+/** Where a session's next read starts: a full-state read when nothing is confirmed (or SessionStart). */
+function startsFull(record: OutputRecord | null, fullState: boolean | undefined): boolean {
+  return record === null || record.confirmedCursor === null || fullState === true;
+}
+
+/** The binding identity a session's state belongs to (a genuine change discards that state). */
 export function identityOf(origin: string, delivery: SessionDelivery): string {
   return JSON.stringify({ origin, ...delivery.binding });
 }
@@ -264,11 +283,13 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
     if (checkpoint !== undefined) await checkpoint(name);
   };
 
-  // 1. Prefetch at the cursor read without the lease. It may be stale; step 5 corrects it. A
-  //    session with no recorded output, or SessionStart, reads full state.
+  // 1. Prefetch at the confirmed progress read without the lease. It may be stale; step 5
+  //    corrects it. With nothing confirmed, or for SessionStart, it is a full-state read.
   const unlocked = readSessionOutput(stateDir);
-  let fullRead = unlocked.committed === null || options.fullState === true;
-  let delivery = await options.fetch(unlocked.committed?.cursor ?? 0, { fullState: fullRead });
+  let fullRead = startsFull(unlocked.committed, options.fullState);
+  let delivery = await options.fetch(unlocked.committed?.confirmedCursor ?? 0, {
+    fullState: fullRead,
+  });
   await at("prefetched");
 
   // 2. The lease. Busy past the bound is a fallback, never a takeover.
@@ -280,32 +301,41 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   try {
     await at("lease-acquired");
 
-    // 3. State of another binding is not this session's history.
-    const identity = identityOf(origin, delivery);
-    if (readIdentity(state) !== identity) {
-      state.exec("BEGIN IMMEDIATE");
-      state.prepare("DELETE FROM output").run();
-      state
-        .prepare(
-          "INSERT INTO meta (key, value) VALUES ('identity', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        )
-        .run(identity);
-      state.exec("COMMIT");
+    // 3. State of another binding is not this session's history, but only an AUTHORITATIVE read
+    //    decides that (G7): the prefetched reply may predate another holder's newer binding.
+    const storedIdentity = readIdentity(state);
+    let identity = identityOf(origin, delivery);
+    if (storedIdentity !== null && storedIdentity !== identity) {
+      const prefetchedIdentity = identity;
+      const stored = readSlot(state, "committed") ?? readSlot(state, "pending");
+      fullRead = startsFull(stored, options.fullState);
+      delivery = await options.fetch(stored?.confirmedCursor ?? 0, { fullState: fullRead });
+      refetched += 1;
+      identity = identityOf(origin, delivery);
+      if (identity !== storedIdentity && identity !== prefetchedIdentity) {
+        throw new Error("the binding changed again during delivery; nothing was discarded; retry");
+      }
     }
+    // A confirmed change (or a first output): the old rows are ignored now and deleted only in the
+    // same transaction as the next intent, so any failure before it leaves them intact.
+    const discard = storedIdentity !== identity;
 
-    // 4. A pending intent is an output that may already have happened: promote it, durably.
-    const pending = readSlot(state, "pending");
-    if (pending !== null) {
-      state.exec("BEGIN IMMEDIATE");
-      state
-        .prepare(
-          "INSERT INTO output (slot, record) VALUES ('committed', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
-        )
-        .run(JSON.stringify({ ...pending, uncertain: true }));
-      state.prepare("DELETE FROM output WHERE slot = 'pending'").run();
-      state.exec("COMMIT");
+    // 4. A pending intent is an output that may already have happened: promote it, durably. It
+    //    carries the last confirmed progress, so promotion never advances progress (G6).
+    if (!discard) {
+      const pending = readSlot(state, "pending");
+      if (pending !== null) {
+        state.exec("BEGIN IMMEDIATE");
+        state
+          .prepare(
+            "INSERT INTO output (slot, record) VALUES ('committed', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
+          )
+          .run(JSON.stringify({ ...pending, uncertain: true }));
+        state.prepare("DELETE FROM output WHERE slot = 'pending'").run();
+        state.exec("COMMIT");
+      }
     }
-    const high = readSlot(state, "committed");
+    const high = discard ? null : readSlot(state, "committed");
 
     // 5. Compare; refetch under the lease when the prefetch is older, incomparable, at a stale
     //    cursor or of the wrong page kind (a full-state page skips subsumed notices). Only a
@@ -316,11 +346,11 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       high !== null &&
       (order === "older" ||
         order === "incomparable" ||
-        delivery.page.afterSeq !== high.cursor ||
-        fullRead !== (options.fullState === true))
+        delivery.page.afterSeq !== (high.confirmedCursor ?? 0) ||
+        fullRead !== startsFull(high, options.fullState))
     ) {
-      fullRead = options.fullState === true;
-      delivery = await options.fetch(high.cursor, { fullState: fullRead });
+      fullRead = startsFull(high, options.fullState);
+      delivery = await options.fetch(high.confirmedCursor ?? 0, { fullState: fullRead });
       refetched += 1;
       if (identityOf(origin, delivery) !== identity) {
         throw new Error("the binding changed while the output lease was held; retry");
@@ -342,7 +372,11 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       }
     }
     const fullState =
-      reset !== null || high === null || delivery.page.resync || options.fullState === true;
+      reset !== null ||
+      high === null ||
+      high.confirmedCursor === null ||
+      delivery.page.resync ||
+      options.fullState === true;
     let kind: OutputKind;
     if (reset !== null) kind = "reset";
     else if (fullState) kind = "full";
@@ -366,6 +400,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       kind,
       uncertain: false,
       reason: reset,
+      confirmedCursor: high?.confirmedCursor ?? null,
     });
     const renderNow = () =>
       options.render({
@@ -410,6 +445,14 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
 
     const commitIntent = () => {
       state.exec("BEGIN IMMEDIATE");
+      if (discard) {
+        state.prepare("DELETE FROM output").run();
+        state
+          .prepare(
+            "INSERT INTO meta (key, value) VALUES ('identity', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          )
+          .run(identity);
+      }
       state
         .prepare(
           "INSERT INTO output (slot, record) VALUES ('pending', ?) ON CONFLICT (slot) DO UPDATE SET record = excluded.record",
@@ -422,6 +465,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       const done: OutputRecord = {
         ...intent,
         uncertain: intent.kind === "receipt" ? (high?.uncertain ?? false) : false,
+        confirmedCursor: intent.cursor,
       };
       state
         .prepare(
