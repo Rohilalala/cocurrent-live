@@ -1345,5 +1345,211 @@ describe.skipIf(DATABASE_URL === "")(
       });
       for (const p of [p1, p2]) await p.companion?.stop();
     });
+
+    /* ------------------------------------------------------ review 19: return transfer in Docker */
+
+    test("review 19 (P1): after A→B→A the returned owner's later save is assembled exactly once through Docker; the non-return scope, retained work and dispatched views stay; findings follow the effective owner", async () => {
+      const repo = buildRepo("return", operator, ["p1", "p2", "p3", "p4"]);
+      const room = await fixtureRoom(pool, fx.project, {
+        epochId: "epoch.return",
+        baseCommit: repo.base,
+        profileId: fx.profileId,
+      });
+      const p1 = await party("return", "p1", "backend", repo.worktrees.p1!, relay.origin);
+      const p2 = await party("return", "p2", "frontend", repo.worktrees.p2!, relay.origin);
+      const p3 = await party("return", "p3", "backend", repo.worktrees.p3!, relay.origin);
+      const p4 = await party("return", "p4", "frontend", repo.worktrees.p4!, relay.origin);
+      await joinAs(p1, room, "task.api", ["src/producer.ts", "docs/**", "src/shared/**"]);
+      await joinAs(p2, room, "task.ui", ["src/consumer.ts"]);
+      await joinAs(p3, room, "task.api", ["src/receiver/**"]);
+      await joinAs(p4, room, "task.ui", ["src/p4/**"]);
+      const notes = "# API notes\n";
+      const shared = "export const shared = 1;\n";
+      const p4Work = "export const p4 = 'retained after leaving';\n";
+      // P1's work, and P3 holding the same scope content (obtained by the humans).
+      for (const p of [p1, p3]) {
+        write(p.worktree, "src/producer.ts", PRODUCER_OK);
+        write(p.worktree, "docs/api-notes.md", notes);
+      }
+      write(p1.worktree, "src/shared/util.ts", shared);
+      write(p3.worktree, "src/receiver/keep.ts", "export const mine = 1;\n");
+      write(p4.worktree, "src/p4/work.ts", p4Work);
+      for (const p of [p1, p2, p3, p4]) startCompanion(p, room.ws);
+      await admitted(room, p1, (f) => f["src/producer.ts"] === hash(PRODUCER_OK), "P1 saved");
+      await admitted(room, p3, (f) => f["src/producer.ts"] === hash(PRODUCER_OK), "P3 saved");
+      await admitted(room, p4, (f) => f["src/p4/work.ts"] === hash(p4Work), "P4 saved");
+
+      // A → B: the producer and the docs.
+      const producer = await claimOf(p1, "src/producer.ts");
+      const docs = await claimOf(p1, "docs/**");
+      const out = dataOf(
+        (
+          await tool(p1, "cocurrent_handoff", {
+            summary: "Producer and docs to P3.",
+            nextTaskIds: [],
+            to: { kind: "participant", participantId: p3.sessionId },
+            claimIds: [producer, docs],
+          })
+        ).text,
+      ).handoff;
+      await until(
+        p3,
+        (s) =>
+          (s.handoffs as Record<string, any>[]).find((h) => h.handoffId === out.handoffId)
+            ?.availability === "ready",
+        "the first offer ready for P3",
+      );
+      const first = await tool(p3, "cocurrent_handoff_accept", {
+        handoffId: out.handoffId,
+        expectedRevision: out.revision,
+        decision: "accept",
+      });
+      expect(first.isError, first.text).toBe(false);
+
+      // A candidate dispatched while the producer is P3's: its recorded view of P1 masks it.
+      const before = await until(
+        p2,
+        (s) =>
+          s.verification?.state === "complete_passed" &&
+          s.verification.candidate.included.some(
+            (c: Record<string, any>) =>
+              c.sessionId === p1.sessionId && c.removedScopes?.includes("src/producer.ts"),
+          ),
+        "a candidate with P1's masked view",
+      );
+      const dispatchedView = before.verification.candidate.included.find(
+        (c: Record<string, any>) => c.sessionId === p1.sessionId,
+      );
+      const recordedView = async () =>
+        (
+          await pool.query<{ removed_scopes: string[]; raw_manifest_hash: string }>(
+            "SELECT removed_scopes, raw_manifest_hash FROM collab_contribution_views WHERE view_hash = $1",
+            [dispatchedView.manifestHash],
+          )
+        ).rows[0];
+      const viewRow = await recordedView();
+      expect(viewRow?.removed_scopes).toEqual(["docs/**", "src/producer.ts"]);
+
+      // B → A: the producer comes back; the docs stay with P3.
+      const back = dataOf(
+        (
+          await tool(p3, "cocurrent_handoff", {
+            summary: "Producer back to P1.",
+            nextTaskIds: [],
+            to: { kind: "participant", participantId: p1.sessionId },
+            claimIds: [producer],
+          })
+        ).text,
+      ).handoff;
+      await until(
+        p1,
+        (s) =>
+          (s.handoffs as Record<string, any>[]).find((h) => h.handoffId === back.handoffId)
+            ?.availability === "ready",
+        "the return offer ready for P1",
+      );
+      const returned = await tool(p1, "cocurrent_handoff_accept", {
+        handoffId: back.handoffId,
+        expectedRevision: back.revision,
+        decision: "accept",
+      });
+      expect(returned.isError, returned.text).toBe(false);
+      expect(
+        (
+          await pool.query(
+            "SELECT 'pt.' || owner_participant_id AS owner FROM collab_claims WHERE id = $1",
+            [producer.slice(3)],
+          )
+        ).rows[0],
+      ).toEqual({ owner: p1.sessionId });
+
+      // P4 leaves with unrelated retained work.
+      expect(
+        dataOf(
+          (
+            await tool(p4, "cocurrent_change", {
+              intent: intentFor("task.ui", [], await intentRevision(p4)),
+            })
+          ).text,
+        ).requestOutcome,
+      ).toBe("admitted");
+      expect((await tool(p4, "cocurrent_project_leave", {})).isError).toBe(false);
+
+      // Further saves: P1 edits the producer it owns again and, stale, the docs it handed away;
+      // P3 edits the producer after handing it back.
+      const newer = PRODUCER_OK.replace("email: request.email }", "email: String(request.email) }");
+      const staleDocs = "# API notes, edited by P1 after the handoff\n";
+      write(p1.worktree, "src/producer.ts", newer);
+      write(p1.worktree, "docs/api-notes.md", staleDocs);
+      const theirs = `${PRODUCER_OK}// P3 after handing it back\n`;
+      write(p3.worktree, "src/producer.ts", theirs);
+      const p1Latest = await admitted(
+        room,
+        p1,
+        (f) => f["src/producer.ts"] === hash(newer) && f["docs/api-notes.md"] === hash(staleDocs),
+        "P1's further save",
+      );
+      const p3Latest = await admitted(
+        room,
+        p3,
+        (f) => f["src/producer.ts"] === hash(theirs),
+        "P3's save after the return",
+      );
+      const verdict = await until(
+        p2,
+        (s) =>
+          ["complete_passed", "complete_failed", "incomplete"].includes(s.verification?.state) &&
+          [
+            [p1, p1Latest],
+            [p3, p3Latest],
+          ].every(([p, row]) =>
+            s.verification.candidate?.included.some(
+              (c: Record<string, any>) =>
+                c.sessionId === (p as Participant).sessionId &&
+                c.sequence === Number((row as { sequence: string }).sequence),
+            ),
+          ),
+        "a verdict for the candidate after the return",
+      );
+      const c = verdict.verification.candidate;
+      // The returned owner's content is in the assembly exactly once, and the room passes.
+      expect([verdict.verification.state, c.status]).toEqual(["complete_passed", "passed"]);
+      const ran = runs.find((r) => r.attemptId === c.attemptId)!;
+      const producerEntries = ran.inputs.flatMap((i) =>
+        i.files.filter((f) => f.split(" ")[1] === "src/producer.ts").map((f) => [i.sessionId, f]),
+      );
+      expect(producerEntries).toEqual([[p1.sessionId, `upsert src/producer.ts ${hash(newer)}`]]);
+      // The non-return scope: P3 supplies the docs; P1's stale docs are not assembled.
+      expect(inputOf(ran, p3)).toContain(`upsert docs/api-notes.md ${hash(notes)}`);
+      expect(inputOf(ran, p1).filter((f) => f.includes(" docs/"))).toEqual([]);
+      expect(inputOf(ran, p1)).toContain(`upsert src/shared/util.ts ${hash(shared)}`);
+      // P4's retained, unrelated work is still required and assembled.
+      expect(verdict.verification.required).toContain(p4.sessionId);
+      expect(inputOf(ran, p4)).toEqual([`upsert src/p4/work.ts ${hash(p4Work)}`]);
+      // The view recorded for the earlier candidate is unchanged.
+      expect(await recordedView()).toEqual(viewRow);
+      // Findings follow the effective owner.
+      const findings = (verdict.findings as Record<string, any>[]).filter(
+        (f) => f.code === "stale_owner_edit",
+      );
+      const attributed = findings.map((f) => [f.affectedIds[0], f.paths]);
+      expect(attributed).toContainEqual([p3.sessionId, ["src/producer.ts"]]);
+      expect(attributed).toContainEqual([p1.sessionId, ["docs/api-notes.md"]]);
+      expect(
+        attributed.filter(
+          ([who, paths]) => who === p1.sessionId && (paths as string[]).includes("src/producer.ts"),
+        ),
+      ).toEqual([]);
+      evidence.push({
+        scenario: "review 19 return transfer",
+        handoffs: [out.handoffId, back.handoffId],
+        dispatchedBefore: before.verification.candidate.attemptId,
+        after: c.attemptId,
+        producerEntries,
+        findings: attributed,
+      });
+      for (const p of [p1, p2, p3]) await p.companion?.stop();
+      await p4.companion?.stop();
+    });
   },
 );

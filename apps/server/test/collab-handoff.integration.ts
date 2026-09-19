@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { scopeDigest } from "@cocurrent/analysis";
+import { contributionView, scopeDigest } from "@cocurrent/analysis";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
 import { createPool } from "../src/pool.js";
@@ -708,6 +708,259 @@ describe.skipIf(DATABASE_URL === "")(
         "define:admitted",
         "resume:admitted",
       ]);
+    });
+
+    /* ------------------------------------------------ review 19: return transfer, durable supersession */
+
+    /** A real heartbeat for `p` at its current intent and latest admitted sequence. */
+    async function beat(p: Party, room: { ws: string }) {
+      const latest = (
+        await call(server.origin, p.device, "GET", `/rooms/${room.ws}/snapshots/latest`)
+      ).json.data as Record<string, any>;
+      const answer = await call(server.origin, p.device, "POST", "/participants/heartbeat", {
+        projectId: room.ws,
+        sessionId: p.pt,
+        epochId: EPOCH,
+        specRevision: latest.intentSpecRevision ?? latest.specRevision,
+        intentRevision: latest.intentRevision,
+        lastSnapshotSequence: latest.sequence ?? 0,
+      });
+      expect(answer.status, JSON.stringify(answer.json)).toBe(200);
+    }
+    /**
+     * What each included contribution would put in the assembly: its stored snapshot through the
+     * recorded removed scopes, checked against the selected hash. `path → [supplier, sha256]`.
+     */
+    async function assembled(room: { id: string; ws: string }) {
+      const selection = await selectRoom(pool, await freshRoom(pool, room.id));
+      const supplied = new Map<string, [string, string | null][]>();
+      for (const c of selection.included) {
+        const raw = (
+          await pool.query<{ manifest: Record<string, any> }>(
+            `SELECT manifest FROM session_snapshots
+              WHERE project_id = $1 AND session_id = $2 AND sequence = $3`,
+            [room.ws, c.sessionId, String(c.sequence)],
+          )
+        ).rows[0]!.manifest;
+        const view = contributionView(raw as never, c.removedScopes ?? []);
+        expect(view.manifestHash, `${c.sessionId}'s view is the selected one`).toBe(c.manifestHash);
+        for (const f of view.files) {
+          supplied.set(f.path, [
+            ...(supplied.get(f.path) ?? []),
+            [c.sessionId, f.operation === "delete" ? null : f.sha256],
+          ]);
+        }
+      }
+      return { selection, supplied };
+    }
+    const findingsOf = async (p: Party) =>
+      ((await op(p, "status", {})).json.data?.findings ?? []) as Record<string, any>[];
+
+    test("review 19 (P1): A→B→A restores the returned scope to A's view exactly once; A→B→C still masks; stale_owner_edit follows the effective owner", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const a = await party(room, "backend", "task.api", [
+        "src/producer.ts",
+        "src/other.ts",
+        "src/a-own.ts",
+      ]);
+      const b = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
+      const c = await party(room, "frontend", "task.ui", ["src/c.ts"]);
+      const v1 = "export const producer = 'v1';\n";
+      const o1 = "export const other = 'o1';\n";
+      await save(a, room, [
+        ["src/a-own.ts", "a1\n"],
+        ["src/other.ts", o1],
+        ["src/producer.ts", v1],
+      ]);
+      await save(b, room, [
+        ["src/other.ts", o1],
+        ["src/producer.ts", v1],
+        ["src/ui.ts", "u1\n"],
+      ]);
+      // A → B: the producer and the other file.
+      const producer = await claimId(a, "src/producer.ts");
+      const other = await claimId(a, "src/other.ts");
+      const out = (await offer(a, toParticipant(b), [producer, other])).json.data.handoff;
+      expect((await decide(b, out)).status).toBe(200);
+      // Fresh intent-aligned saves; then B → A returns the producer and B → C passes the other on.
+      await save(a, room, [
+        ["src/a-own.ts", "a1\n"],
+        ["src/other.ts", o1],
+        ["src/producer.ts", v1],
+      ]);
+      await save(b, room, [
+        ["src/other.ts", o1],
+        ["src/producer.ts", v1],
+        ["src/ui.ts", "u1\n"],
+      ]);
+      await save(c, room, [
+        ["src/c.ts", "c1\n"],
+        ["src/other.ts", o1],
+      ]);
+      const back = (await offer(b, toParticipant(a), [producer])).json.data.handoff;
+      const on = (await offer(b, toParticipant(c), [other])).json.data.handoff;
+      expect((await decide(a, back)).status).toBe(200);
+      expect((await decide(c, on)).status).toBe(200);
+      expect(await claimRow(producer)).toMatchObject({ owner: a.pt, state: "live" });
+      expect(await claimRow(other)).toMatchObject({ owner: c.pt, state: "live" });
+
+      // Further saves: A edits the producer it owns again; B keeps an old copy and then edits it
+      // after handing it back; C edits the other file; A keeps a stale copy of the other file.
+      const v2 = "export const producer = 'v2 by the returned owner';\n";
+      const o2 = "export const other = 'o2 by C';\n";
+      await save(a, room, [
+        ["src/a-own.ts", "a1\n"],
+        ["src/other.ts", "export const other = 'stale edit by A';\n"],
+        ["src/producer.ts", v2],
+      ]);
+      await save(b, room, [
+        ["src/other.ts", o1],
+        ["src/producer.ts", "export const producer = 'B after handing it back';\n"],
+        ["src/ui.ts", "u1\n"],
+      ]);
+      await save(c, room, [
+        ["src/c.ts", "c1\n"],
+        ["src/other.ts", o2],
+      ]);
+      for (const p of [a, b, c]) await beat(p, room);
+
+      const { selection, supplied } = await assembled(room);
+      expect(selection.excluded).toEqual([]);
+      expect(selection.included.map((x) => x.sessionId).toSorted()).toEqual(
+        [a.pt, b.pt, c.pt].toSorted(),
+      );
+      // The returned scope: exactly once, from its current owner's latest save.
+      expect(supplied.get("src/producer.ts")).toEqual([[a.pt, sha(v2)]]);
+      // The non-return transfer still masks A's and B's copies; C alone supplies it.
+      expect(supplied.get("src/other.ts")).toEqual([[c.pt, sha(o2)]]);
+      // A's unrelated work stays in its view.
+      expect(supplied.get("src/a-own.ts")).toEqual([[a.pt, sha("a1\n")]]);
+      const viewOfA = selection.included.find((x) => x.sessionId === a.pt)!;
+      expect(viewOfA.removedScopes).toEqual(["src/other.ts"]);
+      const viewOfB = selection.included.find((x) => x.sessionId === b.pt)!;
+      expect(viewOfB.removedScopes).toEqual(["src/other.ts", "src/producer.ts"]);
+
+      // Findings follow the effective owner: B's edit after handing the producer back and A's stale
+      // copy of the other file are old-owner edits; A's own producer save is not.
+      const findings = (await findingsOf(a)).filter((f) => f.code === "stale_owner_edit");
+      const byAttribution = findings.map((f) => [f.affectedIds[0], f.paths]);
+      expect(byAttribution).toContainEqual([b.pt, ["src/producer.ts"]]);
+      expect(byAttribution).toContainEqual([a.pt, ["src/other.ts"]]);
+      expect(
+        findings.filter((f) => f.affectedIds[0] === a.pt && f.paths.includes("src/producer.ts")),
+      ).toEqual([]);
+
+      // History is intact: every accepted transfer is still recorded, in order.
+      const history = await pool.query<{ pt: string; transfers: Record<string, any>[] }>(
+        `SELECT 'pt.' || participant_id AS pt, transfers FROM collab_contributions
+          WHERE room_id = $1 ORDER BY participant_id`,
+        [room.id],
+      );
+      const recorded = history.rows.flatMap((r) =>
+        r.transfers.map((t) => [r.pt, t.to, t.scopePaths.toSorted().join(",")]),
+      );
+      expect(recorded.toSorted()).toEqual(
+        [
+          [a.pt, b.pt, "src/other.ts,src/producer.ts"],
+          [b.pt, a.pt, "src/producer.ts"],
+          [b.pt, c.pt, "src/other.ts"],
+        ].toSorted(),
+      );
+    });
+
+    test("review 19 (P2): an accept that observes a moved checkpoint durably supersedes the offer; reverted bytes never revive it; a new offer works", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const x = await party(room, "backend", "task.api", ["src/producer.ts"]);
+      const y = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
+      const v1 = "export const producer = 'checkpoint';\n";
+      await save(x, room, [["src/producer.ts", v1]]);
+      await save(y, room, [
+        ["src/producer.ts", v1],
+        ["src/ui.ts", "ui\n"],
+      ]);
+      const claim = await claimId(x, "src/producer.ts");
+      const before = await claimRow(claim);
+      const h = (await offer(x, toParticipant(y), [claim])).json.data.handoff;
+      // X changes the offered scope. A status read derives `superseded` and writes nothing.
+      await save(x, room, [["src/producer.ts", "export const producer = 'changed';\n"]]);
+      const rowOf = async () =>
+        (
+          await pool.query<{
+            state: string;
+            revision: number;
+            decided_at: Date | null;
+            decided_by: string | null;
+          }>("SELECT state, revision, decided_at, decided_by FROM collab_handoffs WHERE id = $1", [
+            h.handoffId.slice(3),
+          ])
+        ).rows[0];
+      const roomRevision = async () => Number((await freshRoom(pool, room.id)).revision);
+      const quiet = { cursor: await head(room.id), revision: await roomRevision() };
+      expect((await offersSeenBy(y)).find((o) => o.handoffId === h.handoffId)?.availability).toBe(
+        "superseded",
+      );
+      expect(await rowOf()).toMatchObject({ state: "offered", revision: 1 });
+      expect([await head(room.id), await roomRevision()]).toEqual([quiet.cursor, quiet.revision]);
+
+      // The accept that observes it: a typed refusal, and the terminal transition COMMITTED.
+      const refused = await decide(y, h, "accept", "rq.r19.supersede");
+      expect([refused.status, codeOf(refused)]).toEqual([409, "CHECKPOINT_SUPERSEDED"]);
+      expect(refused.json.error.details).toEqual(["src/producer.ts"]);
+      const terminal = await rowOf();
+      expect(terminal).toMatchObject({ state: "superseded", revision: 2, decided_by: null });
+      expect(terminal?.decided_at).not.toBeNull();
+      // No ownership moved: the claim is the offerer's, live again, at its revision.
+      expect(await claimRow(claim)).toEqual({ ...before, state: "live" });
+      expect(await intentOf(y)).toMatchObject({ planned_paths: ["src/ui.ts"] });
+      const events = await pool.query<{ type: string; payload: Record<string, any> }>(
+        "SELECT type, payload FROM collab_events WHERE room_id = $1 AND seq > $2 ORDER BY seq",
+        [room.id, quiet.cursor],
+      );
+      expect(events.rows).toEqual([
+        {
+          type: "handoff.superseded",
+          payload: {
+            handoffId: h.handoffId,
+            revision: 2,
+            reason: "offerer_scope_changed",
+            observedBy: y.pt,
+          },
+        },
+      ]);
+      expect(await roomRevision()).toBe(quiet.revision + 1);
+      const settled = { cursor: await head(room.id), revision: await roomRevision() };
+
+      // An exact retry replays the stored refusal: no second transition, event or revision.
+      const retry = await decide(y, h, "accept", "rq.r19.supersede");
+      expect([retry.status, codeOf(retry)]).toEqual([409, "CHECKPOINT_SUPERSEDED"]);
+      expect(await rowOf()).toMatchObject({ state: "superseded", revision: 2 });
+      expect([await head(room.id), await roomRevision()]).toEqual([
+        settled.cursor,
+        settled.revision,
+      ]);
+
+      // The dead offer no longer holds the offerer's lifecycle open.
+      const paused = await op(x, "pause", { reason: "the offer was superseded" });
+      expect(paused.status, JSON.stringify(paused.json)).toBe(200);
+      const resumed = await op(x, "resume", { expectedSpecRevision: 1 });
+      expect(resumed.json.data?.requestOutcome, JSON.stringify(resumed.json)).toBe("admitted");
+
+      // X restores the checkpoint bytes: the SAME offer stays unusable, at either revision.
+      await save(x, room, [["src/producer.ts", v1]]);
+      for (const revision of [h.revision, terminal!.revision]) {
+        const again = await decide(y, { ...h, revision });
+        expect(codeOf(again)).toBe("HANDOFF_NOT_OPEN");
+      }
+      const live = await claimId(x, "src/producer.ts");
+      expect(await claimRow(live)).toMatchObject({ owner: x.pt, state: "live" });
+      expect(await eventTypes(room.id, settled.cursor)).not.toContain("claim.transferred");
+      // A deliberately new offer over the same content is accepted.
+      const fresh = (await offer(x, toParticipant(y), [live])).json.data.handoff;
+      expect(fresh.handoffId).not.toBe(h.handoffId);
+      const accepted = await decide(y, fresh);
+      expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+      expect(await claimRow(live)).toMatchObject({ owner: y.pt, state: "live" });
+      expect(await rowOf()).toMatchObject({ state: "superseded", revision: 2 });
     });
   },
 );
