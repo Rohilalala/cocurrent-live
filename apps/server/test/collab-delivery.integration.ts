@@ -121,13 +121,13 @@ function parse(stdout: string): Output | null {
       : text.startsWith("# Cocurrent context receipt")
         ? "receipt"
         : "full",
-    repeat: text.includes("This repeats the latest context"),
+    repeat: text.startsWith("# Cocurrent approved project context (REPEAT)"),
     gen: n(1),
     fence: n(2),
     vector: [n(3), n(4), n(5), n(6)],
     bundleHash: /bundleHash: ([a-f0-9]{64})/.exec(text)?.[1] ?? "",
     events: [...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])),
-    hasMore: text.includes("More updates are pending"),
+    hasMore: text.includes("more pending: next checkpoint or status"),
     text,
   };
 }
@@ -308,6 +308,13 @@ const wrapperOf = (d: SessionDelivery) =>
     repeat: false,
     sessionKey: sessionKeyFor("wrapper"),
   }).length - d.stable.renderedContext.length;
+/** The rendered page lines of an output's notices, in its order. */
+const linesOf = (out: Output) =>
+  out.events.map(
+    (seq) => out.text.split("\n").find((l) => l.startsWith(`- #${String(seq)} `)) ?? "",
+  );
+const rcSession = (name: string) => `rc-${name}-${randomUUID()}`;
+
 interface Party {
   readonly name: string;
   device: Device;
@@ -2449,15 +2456,21 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
   /**
    * Grow `p`'s approved context with notes to its own task role (the real PM route) until a first
    * full output whose collaboration section is `section` would be `total` characters, with the
-   * connector's wrapper measured on the one-item page `p` reads now.
+   * connector's wrapper measured on the one-item page `page` reads (by default `p`'s full state).
    */
-  const sizeTo = async (p: Party, role: string, section: string, total: number) => {
+  const sizeTo = async (
+    p: Party,
+    role: string,
+    section: string,
+    total: number,
+    page = () => deliveryOf(p, 1),
+  ) => {
     const note = (n: number, body: string) =>
       publishB(`${role}-${String(n)}`, body, { kind: "roles", roleKeys: [role] });
     await note(1, "first"); // the notes heading exists from here on
     const m1 = mandatoryOf(await deliveryOf(p));
     await note(2, "b".repeat(100));
-    const d = await deliveryOf(p, 1);
+    const d = await page();
     const m2 = mandatoryOf(d);
     const perNote = m2 - m1 - 100;
     await note(3, "c".repeat(total - wrapperOf(d) - 2 - section.length - m2 - perNote));
@@ -2497,6 +2510,22 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(out.text).toContain(resolvedLine(resolution, asked.message.messageId));
     expect(out.events).toEqual([resolution]);
     expect(confirmedOf(q, session)).toBe(resolution);
+    // Review 17: the same limit after a crash before stdout on a session that never completed an
+    // output. The retry is a labelled repeat that fits and carries the resolution.
+    const crashed = `po-crash-${randomUUID()}`;
+    const killed = child(q, "UserPromptSubmit", crashed, ["intent-committed"]);
+    await killed.c.reached("intent-committed");
+    killed.c.signal("SIGKILL");
+    await killed.done;
+    expect([killed.c.stdout(), confirmedOf(q, crashed)]).toEqual(["", null]);
+    const retry = await hook(q, "UserPromptSubmit", crashed);
+    expect(retry.code, retry.stderr).toBe(0);
+    const repeated = must(parse(retry.stdout));
+    expect([repeated.repeat, repeated.events]).toEqual([true, [resolution]]);
+    expect(repeated.text.length).toBeLessThanOrEqual(10_000);
+    expect(repeated.text).toContain(`${CORE_END}\n\n${section}`);
+    expect(repeated.text).toContain(resolvedLine(resolution, asked.message.messageId));
+    expect(confirmedOf(q, crashed)).toBe(resolution);
     // Complete retrieval of every omitted title.
     const status = (await operation(relay.origin, q.device, "status", {})).json.data as {
       planSteps: { title: string }[];
@@ -2637,6 +2666,163 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(read.messages.map((m) => m.body)).toEqual(["OV: one small question"]);
   }, 90_000);
 
+  test("M6 recovery: at the limit, crashes before stdout, after stdout and during recovery recover on the same session; notices drain in order", async () => {
+    const [sender, q] = (await roomB("rc", [
+      ["sender", "backend"],
+      ["q", "nearcrash", "task.ui", "src/near-crash.ts"],
+    ])) as [Party, Party];
+    const [before, afterOut, twice, resumed, keyed, over] = [
+      "before",
+      "after",
+      "twice",
+      "resumed",
+      "keyed",
+      "over",
+    ].map(rcSession) as [string, string, string, string, string, string];
+    for (const s of [before, afterOut, twice, resumed, keyed, over]) {
+      expect((await hook(q, "SessionStart", s)).code).toBe(0);
+    }
+    const safe = confirmedOf(q, before) as number;
+    const sent = [
+      await sendMsg(sender, q, "RC: first question"),
+      await sendMsg(sender, q, "RC: second question"),
+    ];
+    const notices = sent.map((m) => m.eventSeq);
+    const section = `${messagesCounted(2)}\n\nPlan steps: none.`;
+    // The plain first output (one notice, more pending) is sized to 9,995 characters.
+    await sizeTo(
+      q,
+      "nearcrash",
+      section,
+      9_995,
+      async () =>
+        (
+          await call(
+            relay.origin,
+            q.device,
+            "GET",
+            `/collab/context?afterSeq=${String(safe)}&limit=1`,
+          )
+        ).json.data as SessionDelivery,
+    );
+
+    const lines = new Map<number, string>();
+    const prompt = async (session: string) => {
+      const run = await hook(q, "UserPromptSubmit", session);
+      expect(run.code, run.stderr).toBe(0);
+      return must(parse(run.stdout));
+    };
+    /** From `first`, prompt until nothing is pending: every output fits, every line is exact. */
+    const drainFrom = async (session: string, first: Output): Promise<number[]> => {
+      const seen: number[] = [];
+      let out = first;
+      for (let n = 0; n < 6; n += 1) {
+        expect(out.text.length).toBeLessThanOrEqual(10_000);
+        expect(linesOf(out)).toEqual(out.events.map((seq) => lines.get(seq)));
+        seen.push(...out.events);
+        expect(confirmedOf(q, session)).toBe(seen.at(-1));
+        if (!out.hasMore) break;
+        out = await prompt(session);
+      }
+      return seen;
+    };
+    /** Kill `session`'s delivery child at `gate`; its stdout at that point. */
+    const crash = async (session: string, gate: "intent-committed" | "stdout-written") => {
+      const k = child(q, "UserPromptSubmit", session, [gate]);
+      await k.c.reached(gate);
+      const written = k.c.stdout();
+      k.c.signal("SIGKILL");
+      await k.done;
+      return written;
+    };
+    /** A recovery output: a labelled repeat of the first pending notice, within the limit. */
+    const recovered = (out: Output) => {
+      expect([out.kind, out.repeat, out.events]).toEqual(["full", true, [notices[0]]]);
+      expect(out.text).toContain(`${CORE_END}\n\n${section}`);
+    };
+
+    // Control: a fresh session delivers the same state at the limit, then drains.
+    const control = rcSession("control");
+    let first = await prompt(control);
+    expect(first.text.length).toBeGreaterThan(9_985);
+    expect([first.events, first.hasMore]).toEqual([[notices[0]], true]);
+    for (let out = first, n = 0; n < 4; n += 1) {
+      for (const [i, seq] of out.events.entries()) lines.set(seq, linesOf(out)[i] ?? "");
+      if (!out.hasMore) break;
+      out = await prompt(control);
+    }
+    expect([...lines.keys()]).toEqual(notices);
+
+    // 1. Killed after its durable intent, before stdout: nothing confirmed until the retry.
+    expect(await crash(before, "intent-committed")).toBe("");
+    expect(confirmedOf(q, before)).toBe(safe);
+    first = await prompt(before);
+    recovered(first);
+    expect(await drainFrom(before, first)).toEqual(notices);
+
+    // 2. Killed after stdout, before completion: a duplicate is allowed, a skip is not.
+    const written = must(parse(await crash(afterOut, "stdout-written")));
+    expect(written.events).toEqual([notices[0]]);
+    expect(confirmedOf(q, afterOut)).toBe(safe);
+    first = await prompt(afterOut);
+    recovered(first);
+    expect(await drainFrom(afterOut, first)).toEqual(notices);
+
+    // 3. Killed again during recovery: progress stays at the last confirmed point.
+    expect(await crash(twice, "intent-committed")).toBe("");
+    expect(await crash(twice, "intent-committed")).toBe("");
+    expect(local(q, twice).committed).toMatchObject({ uncertain: true, confirmedCursor: safe });
+    first = await prompt(twice);
+    recovered(first);
+    expect(await drainFrom(twice, first)).toEqual(notices);
+
+    // 4. A session that never completed an output.
+    const unconfirmed = rcSession("new");
+    expect(await crash(unconfirmed, "intent-committed")).toBe("");
+    expect(confirmedOf(q, unconfirmed)).toBeNull();
+    first = await prompt(unconfirmed);
+    recovered(first);
+    expect(await drainFrom(unconfirmed, first)).toEqual(notices);
+
+    // 5. Resumed full delivery recovers the crashed output.
+    expect(await crash(resumed, "intent-committed")).toBe("");
+    const start = await hook(q, "SessionStart", resumed);
+    expect(start.code, start.stderr).toBe(0);
+    first = must(parse(start.stdout));
+    recovered(first);
+    expect(await drainFrom(resumed, first)).toEqual(notices);
+
+    // 6. The keyed MCP context recovers the same native session's crashed output.
+    expect(await crash(keyed, "intent-committed")).toBe("");
+    const bridge = openBridge(q);
+    try {
+      const answer = await bridge.tool("cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: sessionKeyFor(keyed),
+      });
+      expect(answer.isError, answer.text.slice(0, 400)).toBe(false);
+      first = asOutput(answer.text);
+    } finally {
+      bridge.stop();
+    }
+    recovered(first);
+    expect(await drainFrom(keyed, first)).toEqual(notices);
+
+    // 7. A genuinely unavoidable overflow after a crash: the approved context then grows past the
+    //    limit. Refused, and nothing completes: progress and uncertainty are kept.
+    expect(await crash(over, "intent-committed")).toBe("");
+    await publishB("nearcrash-4", "d".repeat(300), { kind: "roles", roleKeys: ["nearcrash"] });
+    const refused = await hook(q, "UserPromptSubmit", over);
+    expect([refused.code, refused.stdout]).toEqual([2, ""]);
+    expect(refused.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(local(q, over).committed).toMatchObject({
+      uncertain: true,
+      cursor: notices[0],
+      confirmedCursor: safe,
+    });
+    expect(local(q, over).pending ?? null).toBeNull();
+  }, 120_000);
+
   // Last of project B: its note goes to the whole project.
   test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path, crash recovery included", async () => {
     const [p1b, p2b] = (await roomB("nl", [
@@ -2752,6 +2938,24 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(read.messages.find((m) => m.messageId === sent.message.messageId)?.body).toBe(
       "one small question",
     );
+    // Two notices at the same limit: the first is delivered with "more pending", then the second.
+    const second = await sendMsg(p1b, p2b, "another small question");
+    const two = `nl-two-${randomUUID()}`;
+    const firstRun = await hook(p2b, "UserPromptSubmit", two);
+    expect(firstRun.code, firstRun.stderr).toBe(0);
+    const firstOut = must(parse(firstRun.stdout));
+    expect([firstOut.events, firstOut.hasMore]).toEqual([[sent.eventSeq], true]);
+    expect(firstOut.text.length).toBeLessThanOrEqual(10_000);
+    expect(firstOut.text).toContain(postedLine);
+    expect(confirmedOf(p2b, two)).toBe(sent.eventSeq);
+    const secondRun = await hook(p2b, "UserPromptSubmit", two);
+    expect(secondRun.code, secondRun.stderr).toBe(0);
+    expect(must(parse(secondRun.stdout))).toMatchObject({
+      kind: "receipt",
+      events: [second.eventSeq],
+      hasMore: false,
+    });
+    expect(confirmedOf(p2b, two)).toBe(second.eventSeq);
   }, 90_000);
 
   test("M6 correction: a genuine mandatory-context overflow is still refused, with guidance about the approved context", async () => {
