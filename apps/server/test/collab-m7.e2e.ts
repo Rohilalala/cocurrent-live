@@ -920,7 +920,10 @@ describe.skipIf(DATABASE_URL === "")(
 
       // A55 (a): P3 edits the handed-over file; P1 keeps its old copy. P1's contribution view
       // (its snapshot minus the transferred scope) and P3's snapshot assemble without conflict.
-      const newer = `${PRODUCER_OK}// P3 after the transfer\n`;
+      // P3 rewrites the very line P1 changed, so P1's frozen copy and P3's edit overlap: only the
+      // view assembles; P1's raw snapshot would conflict (the A55 (d) mutation control).
+      const newer = PRODUCER_OK.replace("email: request.email }", "email: String(request.email) }");
+      expect(newer).not.toBe(PRODUCER_OK);
       write(p3.worktree, "src/producer.ts", newer);
       const afterEdit = await admitted(
         room,
