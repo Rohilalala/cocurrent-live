@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { signManifest } from "@cocurrent/contracts";
 import { scopeDigest } from "@cocurrent/analysis";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
@@ -26,6 +25,7 @@ import {
   intentFor,
   member,
   operation,
+  saveSnapshot,
   seedM4,
   startServer,
   type Device,
@@ -98,52 +98,15 @@ describe.skipIf(DATABASE_URL === "")(
 
     /** `p`'s next snapshot through the real routes: blobs first, pins and revisions from the server. */
     async function save(p: Party, room: { ws: string }, files: Files, expectOk = true) {
-      const latest = (
-        await call(server.origin, p.device, "GET", `/rooms/${room.ws}/snapshots/latest`)
-      ).json.data as Record<string, any>;
-      for (const [, content] of files) {
-        if (content === null) continue;
-        const put = await call(
-          server.origin,
-          p.device,
-          "PUT",
-          `/rooms/${room.ws}/blobs/${sha(content)}`,
-          Buffer.from(content),
-        );
-        expect(put.status, JSON.stringify(put.json)).toBe(200);
-      }
-      const manifest = signManifest({
-        protocolVersion: "0.2.0",
-        projectId: room.ws,
-        sessionId: latest.sessionId,
-        epochId: EPOCH,
-        baseCommit: BASE,
-        sequence: (latest.sequence ?? 0) + 1,
-        specRevision: latest.intentSpecRevision ?? latest.specRevision,
-        intentRevision: latest.intentRevision,
-        files: files
-          .toSorted(([a], [b]) => (a < b ? -1 : 1))
-          .map(([path, content]) =>
-            content === null
-              ? { path, operation: "delete", sha256: null, size: 0, mode: "100644" }
-              : {
-                  path,
-                  operation: "upsert",
-                  sha256: sha(content),
-                  size: Buffer.byteLength(content),
-                  mode: "100644",
-                },
-          ),
-      } as never) as unknown as Record<string, any>;
-      const posted = await call(
+      const saved = await saveSnapshot(
         server.origin,
         p.device,
-        "POST",
-        `/rooms/${room.ws}/snapshots`,
-        manifest,
+        room.ws,
+        { epochId: EPOCH, baseCommit: BASE },
+        files,
       );
-      if (expectOk) expect(posted.status, JSON.stringify(posted.json)).toBe(200);
-      return { manifest, posted };
+      if (expectOk) expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+      return saved;
     }
 
     const claimId = async (p: Party, value: string) =>

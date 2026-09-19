@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
+import { signManifest } from "@cocurrent/contracts";
 import { migrate } from "../../src/migrate.js";
 import { credentialDigest, hashPassword } from "../../src/pilot/crypto.js";
 import { registerPilot } from "../../src/pilot/routes.js";
@@ -369,6 +370,60 @@ export async function call(
   };
   const res = await fetch(`${origin}/pilot/v1${path}`, init);
   return { status: res.status, json: (await res.json()) as Record<string, any> };
+}
+
+const sha256Of = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/**
+ * `who`'s next snapshot in room `ws` through the real blob and snapshot routes (M7): blobs first,
+ * the session, sequence and revisions from the server's latest; `null` content is a deletion.
+ * The caller asserts on `posted`.
+ */
+export async function saveSnapshot(
+  origin: string,
+  who: Device,
+  ws: string,
+  pins: { readonly epochId: string; readonly baseCommit: string },
+  files: readonly (readonly [path: string, content: string | null])[],
+) {
+  const latest = (await call(origin, who, "GET", `/rooms/${ws}/snapshots/latest`)).json
+    .data as Record<string, any>;
+  for (const [, content] of files) {
+    if (content === null) continue;
+    const put = await call(
+      origin,
+      who,
+      "PUT",
+      `/rooms/${ws}/blobs/${sha256Of(content)}`,
+      Buffer.from(content),
+    );
+    if (put.status !== 200) throw new Error(`blob refused: ${JSON.stringify(put.json)}`);
+  }
+  const manifest = signManifest({
+    protocolVersion: "0.2.0",
+    projectId: ws,
+    sessionId: latest.sessionId,
+    epochId: pins.epochId,
+    baseCommit: pins.baseCommit,
+    sequence: (latest.sequence ?? 0) + 1,
+    specRevision: latest.intentSpecRevision ?? latest.specRevision,
+    intentRevision: latest.intentRevision,
+    files: files
+      .toSorted(([a], [b]) => (a < b ? -1 : 1))
+      .map(([path, content]) =>
+        content === null
+          ? { path, operation: "delete", sha256: null, size: 0, mode: "100644" }
+          : {
+              path,
+              operation: "upsert",
+              sha256: sha256Of(content),
+              size: Buffer.byteLength(content),
+              mode: "100644",
+            },
+      ),
+  } as never) as unknown as Record<string, any>;
+  const posted = await call(origin, who, "POST", `/rooms/${ws}/snapshots`, manifest);
+  return { manifest, posted };
 }
 
 let requestCounter = 0;
