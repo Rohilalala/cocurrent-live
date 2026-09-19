@@ -16,8 +16,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
+import type { SessionDelivery } from "@cocurrent/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
+import { renderDelivery } from "../../../packages/adapters/dist/pilot-hooks.js";
 import {
   readSessionOutput,
   sessionStateDir,
@@ -282,11 +284,37 @@ const resolvedLine = (seq: number, id: string) =>
 const dataOf = (text: string) =>
   JSON.parse(text.slice(text.indexOf("\n---\n") + 5)) as Record<string, any>;
 
+/** The one-line forms of a collaboration section when no preview fits (the corrected budget). */
+const messagesCounted = (n: number) =>
+  `Open messages addressed to you: ${String(n)}, not listed here; read them with cocurrent_messages.`;
+const stepsCounted = (n: number) =>
+  `Plan steps: ${String(n)}, not listed here; read them with status.`;
+/** What the BUILT connector renders around `d`'s stable context in a first full output. */
+const wrapperOf = (d: SessionDelivery) =>
+  renderDelivery({
+    delivery: d,
+    record: {
+      gen: 1,
+      vector: d.vector,
+      bundleHash: d.bundleHash,
+      fence: 1,
+      cursor: 0,
+      kind: "full",
+      uncertain: false,
+      reason: null,
+      confirmedCursor: null,
+    },
+    full: true,
+    repeat: false,
+    sessionKey: sessionKeyFor("wrapper"),
+  }).length - d.stable.renderedContext.length;
 interface Party {
   readonly name: string;
   device: Device;
   readonly workspace: string;
   participantId: string;
+  /** The pilot project, when not the fixture's first one. */
+  readonly project?: string;
 }
 
 describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", () => {
@@ -310,7 +338,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
 
   const bindingOf = (p: Party) => ({
     origin: relay.origin,
-    projectId: fx.project,
+    projectId: p.project ?? fx.project,
     deviceId: p.device.id,
     workspaceRoot: p.workspace,
   });
@@ -324,7 +352,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const entry = {
       workspaceRoot: p.workspace,
       origin: relay.origin,
-      projectId: fx.project,
+      projectId: p.project ?? fx.project,
       deviceId: p.device.id,
       deviceName: `${p.name}-device`,
       credentialFile,
@@ -2294,7 +2322,9 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       const unlisted = sent.filter((m) => !listed.includes(m));
       if (unlisted.length > 0) {
         expect(out.text).toContain(
-          `${String(unlisted.length)} more open messages addressed to you are not listed here`,
+          listed.length === 0
+            ? messagesCounted(unlisted.length)
+            : `${String(unlisted.length)} more open messages addressed to you are not listed here`,
         );
       }
       if (event === "SessionStart") {
@@ -2302,11 +2332,14 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       }
       // Every plan step is listed or explicitly counted.
       const stepLines = out.text.split("\n").filter((l) => l.startsWith("- ps.")).length;
-      const more = /(\d+) more plan steps are not listed here/.exec(out.text);
-      expect(stepLines + Number(more?.[1] ?? 0)).toBe(totalSteps);
+      const more =
+        /(\d+) more plan steps are not listed here|Plan steps: (\d+), not listed here/.exec(
+          out.text,
+        );
+      expect(stepLines + Number(more?.[1] ?? more?.[2] ?? 0)).toBe(totalSteps);
       // The budget path ran: not every 200-character title fits in full.
       expect(out.text).toMatch(
-        /title \d+ characters: read it with status|more plan steps are not listed here/,
+        /title \d+ characters: read it with status|plan steps are not listed here|Plan steps: \d+, not listed here/,
       );
       // Escaped text survives rendering as quoted teammate data wherever a full preview is shown.
       if (out.text.includes("\n  | ")) {
@@ -2326,8 +2359,369 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     for (const title of titles) expect(status.planSteps.map((s) => s.title)).toContain(title);
   }, 60_000);
 
+  /* ------------------------------------- M6 budget re-review (review of f2b7319): project B */
+
+  // Project B (the fixture's second project) holds no other case's data: each case below has its
+  // own room and calibrates against its own measured state, alone or in the whole file. The PM,
+  // rooms and join policy are LABELLED FIXTURES, as above. Only the last of them publishes to the
+  // whole project; the others publish to a task role only their addressee holds.
+  let projectB: Promise<{ pm: Device; base: string }> | null = null;
+  const onProjectB = () =>
+    (projectB ??= (async () => {
+      const pmB = await member(pool, fx.otherProject, "backend", "m6b-pm");
+      await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+        pmB.userId,
+      ]);
+      names.set(pmB.secret, "pm-b");
+      const pinned = await pool.query<{ base_commit: string }>(
+        "SELECT base_commit FROM collab_rooms WHERE id = $1",
+        [room.id],
+      );
+      return { pm: pmB, base: pinned.rows[0]?.base_commit as string };
+    })());
+  /** A new room of project B; its parties join in order, and one given a task also defines it. */
+  const roomB = async (
+    tag: string,
+    parties: readonly (readonly [name: string, role: string, task?: string, path?: string])[],
+  ): Promise<Party[]> => {
+    const { base } = await onProjectB();
+    const r = await fixtureRoom(pool, fx.otherProject, {
+      epochId: `epoch.${tag}`,
+      baseCommit: base,
+      profileId: fx.otherProfileId,
+    });
+    const joined: Party[] = [];
+    for (const [name, role, task, path] of parties) {
+      const p: Party = {
+        name: `${tag}-${name}`,
+        device: await member(pool, fx.otherProject, role, `m6b-${tag}-${name}`),
+        workspace: realpathSync(mkdtempSync(join(tmpdir(), `m6b-${tag}-${name}-`))),
+        participantId: "",
+        project: fx.otherProject,
+      };
+      bind(p);
+      const j = await operation(relay.origin, p.device, "project.join", { projectId: r.ws });
+      expect(j.status, JSON.stringify(j.json)).toBe(200);
+      if (task !== undefined) {
+        const d = await operation(relay.origin, p.device, "define", {
+          intent: intentFor(task, [path ?? ""]),
+        });
+        expect(d.json.data?.requestOutcome, JSON.stringify(d.json)).toBe("admitted");
+      }
+      p.participantId = (
+        await pool.query<{ id: string }>(
+          "SELECT id FROM collab_participants WHERE device_id = $1",
+          [p.device.id],
+        )
+      ).rows[0]?.id as string;
+      joined.push(p);
+    }
+    return joined;
+  };
+  /** A note by project B's PM through the real route: the pilot context revision moves. */
+  const publishB = async (
+    title: string,
+    body: string,
+    audience: Record<string, unknown> = { kind: "project" },
+  ) => {
+    const { pm: pmB } = await onProjectB();
+    const res = await fetch(`${relay.origin}/pilot/v1/projects/${fx.otherProject}/notes`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${pmB.secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ title, body, audience }),
+    });
+    expect(res.status, await res.text()).toBe(201);
+  };
+  /** `p`'s full-state delivery through the real route, as a new native session reads it. */
+  const deliveryOf = async (p: Party, limit = 20): Promise<SessionDelivery> =>
+    (
+      await call(
+        relay.origin,
+        p.device,
+        "GET",
+        `/collab/context?afterSeq=0&state=full&limit=${String(limit)}`,
+      )
+    ).json.data as SessionDelivery;
+  /** The last line of the mandatory room core: the collaboration section follows it. */
+  const CORE_END = "Open handoff offers are not available before M7.";
+  const mandatoryOf = (d: SessionDelivery) =>
+    d.stable.renderedContext.indexOf(CORE_END) + CORE_END.length;
+  /**
+   * Grow `p`'s approved context with notes to its own task role (the real PM route) until a first
+   * full output whose collaboration section is `section` would be `total` characters, with the
+   * connector's wrapper measured on the one-item page `p` reads now.
+   */
+  const sizeTo = async (p: Party, role: string, section: string, total: number) => {
+    const note = (n: number, body: string) =>
+      publishB(`${role}-${String(n)}`, body, { kind: "roles", roleKeys: [role] });
+    await note(1, "first"); // the notes heading exists from here on
+    const m1 = mandatoryOf(await deliveryOf(p));
+    await note(2, "b".repeat(100));
+    const d = await deliveryOf(p, 1);
+    const m2 = mandatoryOf(d);
+    const perNote = m2 - m1 - 100;
+    await note(3, "c".repeat(total - wrapperOf(d) - 2 - section.length - m2 - perNote));
+  };
+  const asOutput = (text: string) =>
+    must(parse(JSON.stringify({ hookSpecificOutput: { additionalContext: text } })));
+  const createSteps = async (owner: Party, titles: readonly string[]) => {
+    for (const title of titles) {
+      const created = await operation(relay.origin, owner.device, "plan", {
+        action: "upsert",
+        title,
+      });
+      expect(created.status, JSON.stringify(created.json)).toBe(200);
+    }
+  };
+
+  test("M6 budget: plan steps only, at the limit: no title fits, a count line and the retained resolution do", async () => {
+    const [owner, q] = (await roomB("po", [
+      ["owner", "backend"],
+      ["q", "nearplan", "task.ui", "src/near-plan.ts"],
+    ])) as [Party, Party];
+    const titles = [1, 2, 3].map((n) => `PO-${String(n)} ${"t".repeat(80)}`);
+    await createSteps(owner, titles);
+    const asked = await sendMsg(q, owner, "PO: which step first?");
+    const resolution = await resolveMsg(owner, asked.message.messageId);
+    const section = `Open messages addressed to you: none.\n\n${stepsCounted(3)}`;
+    await sizeTo(q, "nearplan", section, 9_960);
+    const session = `po-${randomUUID()}`;
+    const run = await hook(q, "UserPromptSubmit", session);
+    expect(run.code, run.stderr).toBe(0);
+    const out = must(parse(run.stdout));
+    // At the limit: the plan heading and overflow wording (about 100 more characters) did not fit.
+    expect(out.text.length).toBeGreaterThan(9_900);
+    expect(out.text.length).toBeLessThanOrEqual(10_000);
+    expect(out.text).toContain(`${CORE_END}\n\n${section}`);
+    expect(out.text).not.toMatch(/^- ps\./m);
+    expect(out.text).toContain(resolvedLine(resolution, asked.message.messageId));
+    expect(out.events).toEqual([resolution]);
+    expect(confirmedOf(q, session)).toBe(resolution);
+    // Complete retrieval of every omitted title.
+    const status = (await operation(relay.origin, q.device, "status", {})).json.data as {
+      planSteps: { title: string }[];
+    };
+    expect(status.planSteps.map((s) => s.title)).toEqual(titles);
+  }, 60_000);
+
+  test("M6 budget: messages and plan steps near the limit: counts, every notice paged in order, a crash repeats, full retrieval", async () => {
+    const [sender, owner, q] = (await roomB("cb", [
+      ["sender", "backend"],
+      ["owner", "backend"],
+      ["q", "nearboth", "task.ui", "src/near-both.ts"],
+    ])) as [Party, Party, Party];
+    const titles = [1, 2, 3].map((n) => `CB-${String(n)} ${"t".repeat(80)}`);
+    await createSteps(owner, titles);
+    const bodies = [1, 2, 3, 4, 5].map((n) => `CB-${String(n)} ${"q".repeat(100)}`);
+    const sent: { id: string; seq: number }[] = [];
+    for (const body of bodies) {
+      const d = await sendMsg(sender, q, body);
+      sent.push({ id: d.message.messageId, seq: d.eventSeq });
+    }
+    const asked = await sendMsg(q, owner, "CB: which step first?");
+    const resolution = await resolveMsg(owner, asked.message.messageId);
+    const notices = [...sent.map((m) => m.seq), resolution];
+    const section = `${messagesCounted(5)}\n\n${stepsCounted(3)}`;
+    // Six notices cannot all fit beside this context; the connector halves its page.
+    await sizeTo(q, "nearboth", section, 9_600);
+    const atLimit = (out: Output) => {
+      expect(out.text.length).toBeLessThanOrEqual(10_000);
+      expect(out.kind === "receipt" || out.text.includes(`${CORE_END}\n\n${section}`)).toBe(true);
+      expect(out.text).not.toMatch(/^- (msg|ps)\./m);
+    };
+
+    // Paging: every notice arrives, in order, once; progress never passes an unrendered one.
+    const paged = `cb-page-${randomUUID()}`;
+    const delivered: number[] = [];
+    for (let n = 0; n < 6 && delivered.length < notices.length; n += 1) {
+      const run = await hook(q, "UserPromptSubmit", paged);
+      expect(run.code, run.stderr).toBe(0);
+      const out = must(parse(run.stdout));
+      atLimit(out);
+      if (n === 0) expect(out.hasMore).toBe(true);
+      delivered.push(...out.events);
+      expect(confirmedOf(q, paged)).toBe(delivered.at(-1));
+    }
+    expect(delivered).toEqual(notices);
+
+    // Recovery: an output killed after its intent, before stdout, is repeated with its notices.
+    const crashed = `cb-crash-${randomUUID()}`;
+    const a = child(q, "UserPromptSubmit", crashed, ["intent-committed"]);
+    await a.c.reached("intent-committed");
+    expect(local(q, crashed).pending?.cursor).toBeGreaterThanOrEqual(notices[0] as number);
+    a.c.signal("SIGKILL");
+    await a.done;
+    expect(a.c.stdout()).toBe("");
+    const recovered: number[] = [];
+    for (let n = 0; n < 6 && recovered.length < notices.length; n += 1) {
+      const run = await hook(q, "UserPromptSubmit", crashed);
+      expect(run.code, run.stderr).toBe(0);
+      const out = must(parse(run.stdout));
+      atLimit(out);
+      if (n === 0) expect([out.kind, out.repeat]).toEqual(["full", true]);
+      recovered.push(...out.events);
+      expect(confirmedOf(q, crashed)).toBe(recovered.at(-1));
+    }
+    expect(recovered).toEqual(notices);
+
+    // Complete retrieval of every omitted body and title.
+    const read = (await operation(relay.origin, q.device, "messages", { state: "open" })).json
+      .data as { messages: { messageId: string; body: string }[] };
+    for (const [n, m] of sent.entries()) {
+      expect(read.messages.find((r) => r.messageId === m.id)?.body).toBe(bodies[n]);
+    }
+    const status = (await operation(relay.origin, q.device, "status", {})).json.data as {
+      planSteps: { title: string }[];
+    };
+    expect(status.planSteps.map((s) => s.title)).toEqual(titles);
+  }, 90_000);
+
+  test("M6 budget: when even the counts and one notice cannot fit, each hook refuses in its own way and nothing is consumed", async () => {
+    const [sender, q, control] = (await roomB("ov", [
+      ["sender", "backend"],
+      ["q", "nearover", "task.ui", "src/near-over.ts"],
+      ["control", "nearover", "task.ui", "src/near-ctl.ts"],
+    ])) as [Party, Party, Party];
+    const settled = `ov-init-${randomUUID()}`;
+    expect((await hook(q, "SessionStart", settled)).code).toBe(0);
+    const safe = confirmedOf(q, settled);
+    const sent = await sendMsg(sender, q, "OV: one small question");
+    // The same approved context alone fits: the control, with nothing addressed to it, is served.
+    await sizeTo(
+      control,
+      "nearover",
+      "Open messages addressed to you: none.\n\nPlan steps: none.",
+      9_900,
+    );
+    const served = await hook(control, "UserPromptSubmit", `ov-ctl-${randomUUID()}`);
+    expect(served.code, served.stderr).toBe(0);
+    expect(must(parse(served.stdout)).text.length).toBeLessThanOrEqual(10_000);
+
+    // Q's least output adds a one-line count and the message's notice: refused, honestly.
+    for (const session of [settled, `ov-new-${randomUUID()}`]) {
+      const prompt = await hook(q, "UserPromptSubmit", session);
+      expect([prompt.code, prompt.stdout]).toEqual([2, ""]);
+      expect(prompt.stderr).toContain("CONTEXT_TOO_LARGE");
+      expect(prompt.stderr).toContain("approved context");
+      expect(prompt.stderr).toContain("does not fit");
+      expect(prompt.stderr).toContain("one update notice");
+    }
+    // Hook-specific, recorded as found: SessionStart reports the client error and exits 1.
+    const start = await hook(q, "SessionStart", `ov-start-${randomUUID()}`);
+    expect([start.code, start.stdout]).toEqual([1, ""]);
+    expect(start.stderr).toContain("the rendered context exceeds the client budget");
+    // PreToolUse never blocks a tool: exit 0, nothing written, a deferral note.
+    const tool = await hook(q, "PreToolUse", settled);
+    expect([tool.code, tool.stdout]).toEqual([0, ""]);
+    expect(tool.stderr).toContain("update deferred (CONTEXT_TOO_LARGE)");
+    // The keyed MCP context answers with a refusal.
+    const bridge = openBridge(q);
+    try {
+      const keyed = await bridge.tool("cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: sessionKeyFor(`ov-mcp-${randomUUID()}`),
+      });
+      expect([keyed.isError, keyed.text]).toEqual([
+        true,
+        expect.stringContaining("CONTEXT_TOO_LARGE"),
+      ]);
+    } finally {
+      bridge.stop();
+    }
+    // Nothing consumed: progress and pending state as before; the message is retrievable.
+    expect(confirmedOf(q, settled)).toBe(safe);
+    expect(safe).toBeLessThan(sent.eventSeq);
+    expect(local(q, settled).pending ?? null).toBeNull();
+    const read = (await operation(relay.origin, q.device, "messages", { state: "open" })).json
+      .data as { messages: { messageId: string; body: string }[] };
+    expect(read.messages.map((m) => m.body)).toEqual(["OV: one small question"]);
+  }, 90_000);
+
+  // Last of project B: its note goes to the whole project.
+  test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path", async () => {
+    const [p1b, p2b] = (await roomB("nl", [
+      ["p1", "backend", "task.api", "src/review.ts"],
+      ["p2", "frontend", "task.ui", "src/review-ui.ts"],
+      ["p3", "frontend", "task.ui", "src/review-p3.ts"],
+    ])) as [Party, Party, Party];
+    // The review's note, sized from P2's initial stable context.
+    const initial = (await deliveryOf(p2b)).stable.renderedContext.length;
+    await publishB("BOUNDARY", "n".repeat(9_200 - initial - 160));
+    const existing = `nl-old-${randomUUID()}`;
+    const resumedSession = `nl-res-${randomUUID()}`;
+    const start = await hook(p2b, "SessionStart", existing);
+    expect(start.code, start.stderr).toBe(0);
+    const approved = must(parse(start.stdout)).text.length; // 9,672 in the review
+    expect(approved).toBeGreaterThan(9_500);
+    expect((await hook(p2b, "SessionStart", resumedSession)).code).toBe(0);
+    const sent = await sendMsg(p1b, p2b, "one small question");
+    const stable = (await deliveryOf(p2b)).stable.renderedContext.length;
+    const section = `${messagesCounted(1)}\n\nPlan steps: none.`;
+    const notice = `- #${String(sent.eventSeq)} message.posted (addressed to you): `;
+    const check = (out: Output, where: string, withNotice = true) => {
+      expect(out.text.length, where).toBeLessThanOrEqual(10_000);
+      expect(out.text, where).toContain(`${CORE_END}\n\n${section}`);
+      expect(out.text.includes(notice), where).toBe(withNotice);
+      expect(out.text, where).not.toContain("one small question");
+    };
+    const fresh = `nl-new-${randomUUID()}`;
+    for (const session of [existing, fresh]) {
+      const run = await hook(p2b, "UserPromptSubmit", session);
+      expect(
+        run.code,
+        `${session}: approved ${String(approved)}, stable ${String(stable)}; ${run.stderr}`,
+      ).toBe(0);
+      check(must(parse(run.stdout)), session);
+      expect(confirmedOf(p2b, session)).toBeGreaterThanOrEqual(sent.eventSeq);
+    }
+    // Resumed full state: a session whose progress is before the message gets its notice; one
+    // that already confirmed it gets the same counted state and no second copy.
+    const resumed = await hook(p2b, "SessionStart", resumedSession);
+    expect(resumed.code, resumed.stderr).toBe(0);
+    check(must(parse(resumed.stdout)), "resumed");
+    expect(confirmedOf(p2b, resumedSession)).toBeGreaterThanOrEqual(sent.eventSeq);
+    const again = await hook(p2b, "SessionStart", existing);
+    expect(again.code, again.stderr).toBe(0);
+    check(must(parse(again.stdout)), "resumed after its notice", false);
+    // The same case through the keyed MCP context.
+    const bridge = openBridge(p2b);
+    try {
+      const keyed = await bridge.tool("cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: sessionKeyFor(`nl-mcp-${randomUUID()}`),
+      });
+      expect(keyed.isError, keyed.text.slice(0, 400)).toBe(false);
+      check(asOutput(keyed.text), "keyed MCP context");
+    } finally {
+      bridge.stop();
+    }
+    // The stable context and its hash do not depend on the page cursor or size.
+    const pages = [
+      await deliveryOf(p2b, 1),
+      await deliveryOf(p2b, 20),
+      (
+        await call(
+          relay.origin,
+          p2b.device,
+          "GET",
+          `/collab/context?afterSeq=${String(sent.eventSeq)}`,
+        )
+      ).json.data as SessionDelivery,
+    ];
+    expect(new Set(pages.map((d) => d.bundleHash)).size).toBe(1);
+    expect(new Set(pages.map((d) => d.stable.renderedContext)).size).toBe(1);
+    // Complete retrieval of the omitted text.
+    const read = (await operation(relay.origin, p2b.device, "messages", { state: "open" })).json
+      .data as { messages: { messageId: string; body: string }[] };
+    expect(read.messages.find((m) => m.messageId === sent.message.messageId)?.body).toBe(
+      "one small question",
+    );
+  }, 90_000);
+
   test("M6 correction: a genuine mandatory-context overflow is still refused, with guidance about the approved context", async () => {
     // LAST on purpose: two 8,000-character notes make the approved project context too large.
+    const settled = `m6-over-init-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", settled)).code).toBe(0);
     await publish("oversize-1", `oversize ${"k".repeat(7_900)}`);
     await publish("oversize-2", `oversize ${"m".repeat(7_900)}`);
     const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
@@ -2335,6 +2729,14 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(run.stdout).toBe("");
     expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
     expect(run.stderr).toContain("approved context");
-    expect(run.stderr).toContain("already shortened to references");
+    expect(run.stderr).toContain("does not fit");
+    // Hook-specific, recorded: the server refuses before anything is rendered, so SessionStart
+    // reports the refusal and exits 0, and PreToolUse defers without blocking the tool.
+    const start = await hook(p1, "SessionStart", `m6-over-start-${randomUUID()}`);
+    expect([start.code, start.stdout]).toEqual([0, ""]);
+    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+    const tool = await hook(p1, "PreToolUse", settled);
+    expect([tool.code, tool.stdout]).toEqual([0, ""]);
+    expect(tool.stderr).toContain("update deferred (CONTEXT_TOO_LARGE)");
   });
 });

@@ -229,8 +229,9 @@ export function blockingMessage(refusal: PilotRefusal, origin: string): string {
     );
   } else if (refusal.code === "CONTEXT_TOO_LARGE") {
     lines.push(
-      "  The approved context (project knowledge, your task context and the room state) is larger",
-      "  than the render budget, with teammate messages and plan steps already shortened to references.",
+      "  The approved context (project knowledge, your task context and the room state) does not fit",
+      "  the render budget with the least that must go with it: the connector header, a one-line count",
+      "  of teammate messages and of plan steps, and one update notice.",
       "  A PM must reduce the project knowledge in the dashboard, or the task be narrowed; this is",
       "  project data, not a client fault. Teammate text is read with cocurrent_messages and status.",
     );
