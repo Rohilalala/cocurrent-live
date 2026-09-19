@@ -732,6 +732,12 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 - Paths: `apps/server/src/collab/{messages,plan}.ts`, new registry operations, bridge tools, rendering with the data-not-instructions label.
 - Tests: audience privacy, rate limit, resolve by addressee only, plan owner-only transitions, `change` shrinking/expanding against concurrent peers, `ack` stored as its own fact, event audience and replay with a direct message.
 - Exit: A20 and A29-A31 pass. **A32 depends on M7's pause and resume** (reconciled 2026-09-19): it stays NOT_RUN in M6, and its requirements are unchanged and carried to M7.
+- As built (2026-09-19; evidence in STATE.md "M6"):
+  - **Contracts first:** `message` (send/resolve), `messages`, `plan` (upsert/set_state) and `ack` in the registry; `Message`, `MessageTo`, `MessageRefs`, `PlanStep`, `MessagesSummary`; `status.messages` and `status.planSteps`; `STALE_OWNER`; `message.resolved` and `plan.updated`. Args are flat objects with an `action` enum and server-checked per-action fields, because a top-level `oneOf` is risky in a native client's tool schema.
+  - **Server:** migration `0013_collab_messages_plan.sql`, `apps/server/src/collab/{messages,plan}.ts`, the operation handlers, and `status` additions. Delivery renders a bounded list of the open messages addressed to the reader, plus up to 20 plan steps, in the stable state. `readEventPage` gains the full-state `unlistedMessageIds` filter.
+  - **Bridge:** it serves the four tools and leads each labelled answer with its notice.
+  - **Rules derived rather than decided** (STATE.md "M6 plan"): a task-role audience is resolved at send time and stored; any addressee resolves; `answered` and `withdrawn` are unused; any owner move among the four plan states is allowed; each participant has at most 50 steps, each titled in at most 200 characters.
+  - **Deliberate differences:** no `withdraw` action, no reply-driven `answered` state, and no message retention or deletion policy (messages are kept). A lead who is not a participant has no read surface. After retention prunes their notices, open messages beyond the bounded list survive only as the explicit "N more … not listed" line, not as individual notices.
 
 ### M7 — Handoff and recovery
 - Paths: `apps/server/src/collab/handoff.ts`, `scopeDigest` use, checkpoint routes, `cocurrent-pilot checkpoint materialize`, pause/resume/leave paths, server and companion restart recovery.

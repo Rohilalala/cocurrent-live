@@ -61,6 +61,9 @@ prefetch, the lease wait and a refetch, so a client never kills a hook inside it
 `$CODEX_HOME/config.toml` (default `~/.codex`) to report trust.
 Delivery facts stay separate: the companion's transport receipt, this store's session output, and an
 agent's acknowledgement never stand in for one another.
+M6: the bridge also serves `message`, `messages`, `plan` and `ack`. When an answer's data carries a
+`notice` (teammate-data label), the tool text leads with it; never strip or reorder it, so a message
+body always arrives labelled as data, not instructions or approval.
 
 # Last updated
 2026-09-18
