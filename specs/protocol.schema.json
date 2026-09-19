@@ -8882,6 +8882,11 @@
         "acceptedAt": {
           "type": "string",
           "format": "date-time"
+        },
+        "roomRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The room revision this transfer's accept produced; it orders transfers within a room. Absent on records written before review 19."
         }
       },
       "required": [

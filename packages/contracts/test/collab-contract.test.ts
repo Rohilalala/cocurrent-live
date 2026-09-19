@@ -831,6 +831,25 @@ describe("M7 handoff, readiness, pause, resume, leave and own withdrawal", () =>
     ).toEqual({ ok: true });
   });
 
+  it("orders a transfer by the room revision its accept produced (review 19)", () => {
+    const transfer = {
+      handoffId: "ho.1",
+      to: "pt.3",
+      scopePaths: ["src/producer.ts"],
+      checkpointSequence: 3,
+      scopeDigest: "b".repeat(64),
+      acceptedAt: "2026-09-19T00:00:00.000Z",
+    };
+    expect(validateDef("ContributionTransfer", { ...transfer, roomRevision: 7 })).toEqual({
+      ok: true,
+    });
+    // Records written before review 19 carry no order.
+    expect(validateDef("ContributionTransfer", transfer)).toEqual({ ok: true });
+    for (const roomRevision of [0, "7", 1.5]) {
+      expect(validateDef("ContributionTransfer", { ...transfer, roomRevision }).ok).toBe(false);
+    }
+  });
+
   it("shows a rejected resume as requested, not owned", () => {
     const participant = {
       sessionId: "pt.2",

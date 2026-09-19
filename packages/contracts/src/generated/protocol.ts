@@ -1813,6 +1813,10 @@ export interface ContributionTransfer {
   checkpointSequence: number;
   scopeDigest: string;
   acceptedAt: string;
+  /**
+   * The room revision this transfer's accept produced; it orders transfers within a room. Absent on records written before review 19.
+   */
+  roomRevision?: number;
 }
 /**
  * Paths the contributor itself withdrew from its contribution view, with its reason.
