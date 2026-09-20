@@ -1146,7 +1146,7 @@ All M5 cases (A21-A26, A49-A52, A58-A64, D4) pass unchanged in the same run.
 |---|---|
 | `82f86fd` | Product (`apps/server/src/collab/delivery.ts`, and the refusal guidance in `packages/adapters/src/pilot-hooks.ts`) with its tests |
 | `06cce6c` | PLAN §7.9 budget accounting, ACCEPTANCE A68, collab guide |
-| this commit | STATE evidence |
+| this commit | The gate rerun at `76ee45b` (docs only) |
 
 **The review's schedule, measured** (project B; the `82f86fd` column comes from a temporary probe, run alone and then reverted, `m6c/probe-16.log`):
 
@@ -1820,6 +1820,7 @@ A fixture-enabled server, an isolated trust fixture and a hook binary fed simula
 | `a2d99dd` | The capacity harness's own corrections |
 | `185ccdb` | The A47 harness formatted (the gate's touched-file check found my own violation) |
 | `cc897e2` | The A47 global-file check made attributable |
+| `76ee45b` | STATE evidence |
 | this commit | STATE evidence |
 
 ### 1. SessionStart on a local overflow
@@ -1892,7 +1893,7 @@ Positive controls: a planted marker for every category is found by the file, tre
 
 ### 7. Gates
 
-Rerun on the committed tree at `185ccdb` (`m8/gates/`), same toolchain, same disposable PostgreSQL, Docker running:
+Rerun on the clean committed tree at `76ee45b` (`m8/gates/`), same toolchain, same disposable PostgreSQL, Docker running. Only this section and the commit table changed afterwards, in a docs-only commit:
 
 | Gate | Result |
 |---|---|
@@ -1903,7 +1904,7 @@ Rerun on the committed tree at `185ccdb` (`m8/gates/`), same toolchain, same dis
 | runner | 266 / 266 |
 | `test:e2e` (M4, M7, A48 leakage) | 3 files, **15** passing (14 plus A48) |
 | `git diff --check 11a1315..HEAD` | clean |
-| touched-file formatting | clean after `185ccdb` |
+| touched-file formatting | clean (7 touched files, none in the baseline) |
 
 `test:capacity` is a separate 15-minute project and is not part of the ordinary gate run; its result is section 4 above.
 
