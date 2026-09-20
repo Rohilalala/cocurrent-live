@@ -7,11 +7,14 @@ Aditya (MCP collaboration milestone M8). Read the root AGENTS.md, scripts/AGENTS
 # Run / test
 With the pinned toolchain (Node 24.20.0, pnpm 10.11.0) and a disposable PostgreSQL:
 `COCURRENT_TEST_DATABASE_URL=… node scripts/m8/a47-clean-clone.mjs --sha <commit> --out <dir>`
-`COCURRENT_TEST_DATABASE_URL=… node scripts/m8/a46-capacity.mjs --minutes 15 --out <dir>` (needs Docker running and a built workspace)
-A48 runs as an e2e test instead: `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/collab-m8-leakage.e2e.ts`
+A46 is a Vitest project, not a script (`apps/server/test/collab-m8-capacity.capacity.ts`); it needs Docker running, a built workspace and a database of ITS OWN, because other suites reset the shared schema and would invalidate the measurement:
+`COCURRENT_TEST_DATABASE_URL=… COCURRENT_A46_MINUTES=15 COCURRENT_A46_EVIDENCE=<file> corepack pnpm --filter @cocurrent/server test:capacity`
+(`COCURRENT_A46_EVIDENCE` is a file; the raw samples are written first, beside it, as `<file>.samples.json`.)
+A48 is an e2e test: `COCURRENT_TEST_DATABASE_URL=… COCURRENT_A48_EVIDENCE=<file> COCURRENT_A48_CONTAINER=<postgres container, default cc-mcp-collab-postgres-1> corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/collab-m8-leakage.e2e.ts`
+Without `COCURRENT_TEST_DATABASE_URL` both suites SKIP rather than pass.
 
 # Debug
-Each harness prints `PASS`/`FAIL` per check and writes `<out>/*-evidence.json`. A failure names the check; the raw command output stays in that directory. Keep credentials, absolute home paths and native transcripts out of anything committed.
+`a47-clean-clone.mjs` prints `PASS`/`FAIL` per check and writes `<out>/a47-evidence.json`; a failure names the check and the raw command output stays in that directory. A46 and A48 report through Vitest and write evidence only when their own `COCURRENT_A4x_EVIDENCE` file is set. Keep credentials, absolute home paths and native transcripts out of anything committed.
 
 # Landmines
 - These harnesses create their own databases and temporary directories. They never drop a database they did not create, never delete a worktree and never touch the user's real `~/.claude`, `~/.codex` or `~/.config`. Every CLI process A47 starts has HOME inside its own directory; the real client files are inventoried before and after, their unrelated byte changes are recorded (the operator's own client session writes `~/.claude.json` continuously, so byte equality there is not attributable), and the assertion is that no Cocurrent content appeared in any of them.
@@ -20,4 +23,4 @@ Each harness prints `PASS`/`FAIL` per check and writes `<out>/*-evidence.json`. 
 - Capacity numbers are only comparable with their recorded hardware, SHA and workload; copy those fields with any number you quote.
 
 # Last updated
-2026-09-20
+2026-09-20 (review 22: the capacity invocation is a Vitest project, and it needs its own database)

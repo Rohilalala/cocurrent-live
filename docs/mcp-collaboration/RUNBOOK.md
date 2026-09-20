@@ -1,6 +1,6 @@
 # Native acceptance runbook (A40–A45, sentinels S1–S5)
 
-Status: **NOT_RUN.** Nothing in this file has been executed. It is the procedure to follow once the authorisation in the last section exists. Running it costs model tokens, needs two real clients and changes a real client's project configuration.
+Status: **NOT_RUN.** Nothing in this file has been executed. Every command below was checked against the built CLI and the bridge's own tool list in review 22; the commands it used to carry (`/co-current join`, `cocurrent-pilot message send`, a capacity script) do not exist. It is the procedure to follow once the authorisation in the last section exists. Running it costs model tokens, needs two real clients and changes a real client's project configuration.
 
 Everything M8 could prove without a model is already recorded in STATE.md under "M8 readiness": the SessionStart correction, packaging and `doctor`, the clean-clone installation proof (A47), the five-participant capacity run (A46) and the leakage audit (A48).
 
@@ -9,7 +9,7 @@ Everything M8 could prove without a model is already recorded in STATE.md under 
 | Counts | Does not count |
 |---|---|
 | An interactive `claude` or `codex` session that a human starts, where the model itself produces the observed behaviour | A hook binary fed simulated stdin, however realistic |
-| The client's own transcript or `--output-format stream-json` / `--json` event stream from that session | A bridge tool call made by a test, a script or `curl` |
+| What the operator themself observes in that session and hands over: a supported event stream they chose to run, or an excerpt they copied out | Anything read out of a transcript file the operator did not hand over; no transcript is scraped, and this connector never reads one |
 | The model's own words naming the nonce | The connector's rendered text alone: that is what was offered to the model, not what it consumed |
 | A refusal the model reports back, with the server's code | A refusal seen only in the server log |
 | Print or exec mode (`claude -p`, `codex exec`), recorded explicitly as **non-interactive** | Print/exec mode described as an interactive pass |
@@ -21,16 +21,19 @@ A row is native-passed only when a human started an interactive session and the 
 1. **Authorisation** from the operator for billable model runs, with a token or cost ceiling, and naming which accounts and models may be used.
 2. **Clients installed** and their versions recorded on the day of the run: `claude --version`, `codex --version`. The capability table in PLAN §9 was probed on 2026-09-18 against Claude Code 2.1.274 and Codex CLI 0.153.0; a rehearsal re-probes rather than trusting that row.
 3. **A server the operator accepts for the rehearsal**, with the room, lead and join policy set up by whoever is allowed to do that. HD-A, HD-B and HD-D are open: the rehearsal uses a labelled fixture room, and the approval half of S5 needs a designated lead who is a real human.
-4. **Two worktrees** of the same repository, each paired and installed:
+4. **Two worktrees** of the same repository, each paired and installed. There is no globally installed `cocurrent-pilot` binary in this repository; the built CLI is a file, so every command below runs it directly:
    ```
-   cocurrent-pilot pair --project <projectId> --origin <origin> --workspace <worktree>
-   cocurrent-pilot install --client claude --workspace <worktree>      # or --client codex
-   cocurrent-pilot doctor  --workspace <worktree>
+   CLI=packages/adapters/dist/pilot-cli.js          # built by `corepack pnpm build`
+   node "$CLI" pair    --project <projectId> --origin <origin> --workspace <worktree>
+   node "$CLI" install --client claude --workspace <worktree>      # or --client codex
+   node "$CLI" doctor  --workspace <worktree>
    ```
-   `doctor` must report `pairing OK`, `server OK`, `room OK`, the client's install `OK` and, for Codex, `codex trust OK`. Anything else is a stop: fix it before spending tokens.
-5. **A companion per worktree**, started explicitly and left running:
+   **Before S1 (post-install, pre-join)** `doctor` must report `pairing OK`, `credential OK`, `server OK`, the client's install `OK` and, for Codex, `codex trust OK`. At this point `room` is **MISSING** ("this device is in no room"), `companion` is **UNKNOWN** ("no room binding, so no presence to report"), no `room setup` line is printed at all, and `doctor` therefore exits non-zero. That is the expected cold start: S1 *is* the first join, so `room OK` cannot be a precondition for it. Anything else — a failed pairing, an unreachable server, a missing install — is a stop: fix it before spending tokens.
+
+   **After S1 (post-join)**, run `doctor` again in the same worktree and require `room OK` and `room setup OK`; require `companion OK` only once the companion below is running. `doctor` without `--client` checks BOTH clients, so the one you did not install is reported missing; pass `--client claude` or `--client codex` to ask about one.
+5. **A companion per worktree, started after that worktree has joined** (it refuses before a join, and refuses again if the room pins no epoch and baseline), and left running:
    ```
-   cocurrent-pilot companion --room <ws.id>
+   node "$CLI" companion --room <ws.id>
    ```
 6. **Docker running** if the rehearsal is to reach a verification verdict.
 7. **A fresh nonce per sentinel**, generated at the start and never reused: `python3 -c "import secrets;print(secrets.token_hex(4))"`.
@@ -41,7 +44,7 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
 
 ### S1 — deliberate command reaches the server (A40, A43)
 
-- **Claude:** in worktree 1, `claude`, then `/co-current join <ws.id>`.
+- **Claude:** in worktree 1, `claude`, then ask it to join the Cocurrent room `<ws.id>` with the `cocurrent_project_join` tool. The installed `/co-current` skill has no `join` argument (its arguments are help, status, context, changes, files, upload, share, publish, propose, explain, convert, check, handoff), so a `/co-current join …` line runs its help text and produces no tool use.
 - **Codex:** in worktree 1, `codex`, then ask it to run the Cocurrent join for `<ws.id>` (the skill or an explicit `cocurrent_project_join` tool request).
 - **Expected:** a tool use naming `cocurrent_project_join`, and a matching row in `collab_request_ledger` for that request id.
 - **Record:** the transcript excerpt, the ledger row (id, operation, created_at), the wall-clock gap between them.
@@ -55,11 +58,17 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
 
 ### S3 — a teammate's change reaches a running session (A41, A44)
 
-- While session 1 is inside a tool-heavy task, from worktree 2 post `M-<nonce>`:
-  ```
-  # through the second session, or directly:
-  cocurrent-pilot ... message send --to <pt.id> --body "M-<nonce>"
-  ```
+- While session 1 is inside a tool-heavy task, post `M-<nonce>` from worktree 2. There is no `message` subcommand on the CLI (`node "$CLI" help` prints its whole surface); the message goes through the registry tool, either way:
+  - **Preferred, and the only native form:** in worktree 2's own session, ask it to send `M-<nonce>` to `<pt.id>`. It calls `cocurrent_message` with `{"action":"send","to":{"kind":"participant","participantId":"<pt.id>"},"kind":"info","body":"M-<nonce>"}`.
+  - **Operator-driven stimulus, recorded as NOT native evidence** (it is a scripted tool call): run the built bridge in worktree 2 —
+    ```
+    cd <worktree 2>
+    node packages/adapters/dist/pilot-mcp-server.js <<'EOF'
+    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rehearsal","version":"0"}}}
+    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"cocurrent_message","arguments":{"action":"send","to":{"kind":"participant","participantId":"<pt.id>"},"kind":"info","body":"M-<nonce>"}}}
+    EOF
+    ```
+    The bridge binds the workspace from `COCURRENT_PILOT_WORKSPACE`, falling back to the current directory. `<pt.id>` comes from session 1's own `cocurrent_project_join` answer (`binding.sessionId`) or from a `cocurrent_status` call's `room.participants[].sessionId`.
 - **Expected, Claude:** delivery at the next `PreToolUse` checkpoint; if that version does not carry `additionalContext`, delivery at the next prompt, recorded as the fallback.
 - **Expected, Codex:** with the project trusted, delivery at its `PreToolUse`/`UserPromptSubmit`; untrusted, only on an explicit tool call, recorded as "not session delivery".
 - **Record four timestamps:** the server event, the transport receipt, the session output (with its fence) and the model's first mention of the nonce. No parity between clients is claimed unless both were measured the same way.
@@ -80,9 +89,16 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
 ## Safe stop and recovery
 
 - Stop a rehearsal at any point: end the client session, then `Ctrl-C` each companion. Nothing in the connector needs a shutdown step.
-- The connector never writes to a participant's worktree, index or branch; a rehearsal that ends badly leaves the repository as it was. Verify with `git status` in each worktree.
-- To undo the installation in a worktree: remove the Cocurrent entries from `.claude/settings.local.json`, `.mcp.json` or `.codex/{hooks.json,config.toml}`; the installer left a timestamped backup of each file beside it. `cocurrent-pilot logout --workspace <dir>` forgets the pairing and deletes the stored credential.
-- If a session behaves oddly, `cocurrent-pilot doctor` first; it changes nothing.
+- **What is proven:** the connector's own capture never writes a participant's worktree files, index, HEAD or branches. **What a rehearsal nevertheless leaves behind**, by design, so do not expect an untouched repository:
+  - in each worktree: `.claude/settings.local.json`, `.mcp.json`, `.claude/skills/co-current/SKILL.md` (Codex: `.codex/hooks.json`, `.codex/config.toml`), plus one `*.cocurrent-backup-<stamp>` beside every file that already existed. None of these is git-ignored, so `git status` shows them as untracked or modified;
+  - whatever the session itself edited — S2 asks the model to change a file on purpose;
+  - outside the worktrees: the connector's private home (`bindings.json`, `credentials/<deviceId>.credential`, `state/<digest>/`, `sessions/`);
+  - on the server: the fixture room's participant, intent, message, event, snapshot and ledger rows.
+- **Inspect before deciding anything:** `git status` and `git diff` in each worktree, `ls -la` of the two client directories, and `node "$CLI" doctor --workspace <dir>` (which changes nothing). Recovery is the operator's own act; nothing here deletes or restores automatically:
+  - to undo an installation, remove the Cocurrent entries from `.claude/settings.local.json`, `.mcp.json` or `.codex/{hooks.json,config.toml}`, or restore the backup written beside each of them, then delete the backups you no longer want;
+  - `node "$CLI" logout --workspace <dir>` forgets that workspace's pairing and deletes its stored credential;
+  - the server's fixture rows stay until whoever runs that server removes them. Retained data is a decision, not a cleanup step (U1-U3).
+- If a session behaves oddly, run `doctor` first; it reads only.
 
 ## What is still NOT_RUN, and the authorisation needed
 
@@ -98,4 +114,4 @@ Concretely, an authorisation that unblocks A40-A45 states: the accounts and mode
 
 ## After a rehearsal
 
-Write the evidence into ACCEPTANCE.md rows A40-A45 with the client versions, timings and fallbacks, and into STATE.md as a dated section. Keep raw transcripts out of the repository: store them beside the evidence directory and reference their path and hash. Redact credentials, pairing codes and absolute home paths.
+Write the evidence into ACCEPTANCE.md rows A40-A45 with the client versions, timings and fallbacks, and into STATE.md as a dated section. Every excerpt is one the operator chose to provide; nothing reads a transcript file on their behalf. Keep raw excerpts out of the repository: store them beside the evidence directory and reference their path and hash. Redact credentials, pairing codes and absolute home paths.
