@@ -23,6 +23,7 @@ Updated at the end of every milestone and before any interruption. When this fil
 | M6 corrections | `c913b59` and `74d5fd9` (contracts), `d0ed9e4` and `12bf44d` (server, bridge, hooks), `cfb49ec`, `f789827`, `cac587f`, `7a4d12b`, `a6bc90f` (proof), `3908657` (docs), then the evidence commit | `git log` (see "M6 corrections" below) |
 | M7 code | `66eab16` and `c8b1224` (contracts), `ce4c615` (bridge, CLI), `88285a0` (server), `e86bbe3` (delivery proof), `d394c8d` (A37 fix), `1a8c53b` and `ccc592b` (real-process proof), `e825fb5` (docs), then the evidence commit | `git log` (see "M7" below) |
 | M7 review-19 corrections | `d586102` (rules), `e6cd18c` (red regressions), `46a90b8` (contract), `9733507` (fix), `7da3d46` (guide), then the evidence commit | `git log` (see "M7 review-19 corrections" below) |
+| M7 review-20 correction | `4295e7a` (rules), `29f1c00` (red regressions), `afbbc23` (contract), `3e41914` (fix), then the evidence commit | `git log` (see "M7 review-20 correction" below) |
 | Git binary | Apple `/usr/bin/git` refuses (Xcode licence); the bundled Git 2.53.0 is used through an exec wrapper | direct run |
 
 Nothing has been pushed, merged or deployed. No global client configuration, hook or MCP server was installed; no billable native-client run was started.
@@ -1699,6 +1700,79 @@ Not counted: under MR2 the Docker return case timed out waiting for a masked vie
 4. Mutation controls: literal-pattern matching, and whole-pattern cancellation on any overlap.
 5. Full gates, docs, stop for re-review.
 
-## Next step: the review-20 correction, then independent re-review before M8
+## M7 review-20 correction (2026-09-20) — effective exclusion per covered file path
 
-In progress on this branch. Nothing is pushed. M8 has not started.
+`20-M7-RETURN-SCOPE-REVIEW.md` accepted review 19's durable supersession and the exact-path return, and reproduced one remaining defect at `74e6a71`: effectiveness was keyed by the literal pattern string, so a valid `change` that reshaped a scope before the hand-back left the returned file supplied by nobody. Only that is fixed, under the rules recorded above ("M7 review-20 correction plan", `4295e7a`). Fixture evidence throughout. M8 has not started, and no HD-A to HD-D or U1-U3 policy is chosen.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `4295e7a` | Rules recorded before code (STATE plan, PLAN §7.8) |
+| `29f1c00` | Regressions, committed red against the `74e6a71` product |
+| `afbbc23` | Contract: `removedPaths` and `removedPathCount` replace `removedScopes` |
+| `3e41914` | Fix: `coversPath` in `@cocurrent/analysis`, the per-path `transferLedger`, views recording exact entry paths, findings on the same result |
+| this commit | Guide, ACCEPTANCE, STATE, and the analysis export split |
+
+**What changed.**
+- `coversPath(patterns, path)` (new, `@cocurrent/analysis`) answers coverage with the matcher scope digests and views already use. Nothing compares pattern strings any more.
+- `transferLedger(facts)` decides per path: a path leaves P's view exactly while the latest record that moved it away from P is later than the latest record that moved it back, by `roomRevision`. `handedAwayBy` names the record that holds it away.
+- `viewOf` records the EXACT entry paths it removed, in the manifest's canonical order, deletions included. The runner rebuilds a dispatched view from the stored snapshot and that list alone. Rows written earlier hold patterns; a literal path is a pattern matching only itself, so both forms reconstruct exactly and `collab_contribution_views` needs no migration.
+- `staleOwnerFindings` filters each record's differing paths to the ones it still holds away, so a returned file is never attributed to the owner that got it back.
+- Unchanged: transfer history, the selection's recorded transfers, `movedAway`, review 19's supersession and retry rules, and the M5/M6 delivery, cursor and budget behaviour.
+
+**Red, then green:**
+
+| Run | Log | Result |
+|---|---|---|
+| Route regressions against the `74e6a71` product | `m7r20/red-int-74e6a71.keep.log` | 2/2 failed on the product assertion: `supplied.get("src/producer.ts")` was `undefined` in both schedules, after the ownership and lifecycle assertions passed |
+| Docker regressions against the `74e6a71` product | `m7r20/red-e2e-74e6a71.keep.log` | 2/2 failed on the verdict: `['complete_failed','failed']`, the assembled tree falling back to the baseline producer |
+| Green on the fix | `m7r20/green-int-1.log`, `m7r20/green-e2e-2.log` | Handoff file 13/13 (4.4 s); M7 Docker file 8/8 (210.7 s) |
+
+**Schedules proven** (both through real `change`, offer, accept, snapshot and heartbeat calls; no SQL drove the lifecycle):
+- **A, a broader scope comes back.** A's exact path goes to B; B widens its own scope to `src/**` through an admitted change and hands the subtree back. A owns the subtree claim, nothing is excluded, and the producer is supplied once by A with its newer bytes. A's contribution is its raw snapshot (nothing removed); B's view removes exactly `src/producer.ts`. `stale_owner_edit` names B, never A.
+- **B, only part of a subtree comes back.** A's `src/**` goes to B; B splits it into exact claims and returns only the producer. The producer comes from A once, the sibling from B once. A's view removes exactly `src/other.ts` (the partial exclusion), B's exactly `src/producer.ts`. The findings name A for the sibling and B for the producer, and never name A for the returned producer.
+- **Docker, both schedules**, each with a copy that conflicts if an over-broad restore unmasked it, so a wrong fix cannot pass vacuously. Attempts `att.f1db37ab…` (A) and `att.520f5f86…` (B): the producer entry appears once in the runner's input, from the returned owner (`b5081879…`), the sibling once from the other participant (`74d00d75…`), and both candidates pass.
+- **Withdrawals** keep their meaning: the withdrawal case's view now lists the entry the pattern covered (`docs/draft.md`) instead of the pattern.
+- **Deletions** are recorded like any entry: the A33 scenario's view lists `docs/api-notes.md`, `docs/obsolete.md` (a deletion) and `src/producer.ts`.
+- **Earlier dispatched views stay intact:** the review-19 Docker case still asserts that the view row recorded before a return is unchanged afterwards.
+
+**Mutation controls** (`m7r20/mutation.sh`, `m7r20/mutate.py`; logs in `m7r20/mut/`). Each ran against its intended tests alone and in its whole file, then the source was restored with `cmp` equal to the saved original and equal to HEAD, and rebuilt.
+
+| # | Mutation | Alone | Whole file | Docker |
+|---|---|---|---|---|
+| ML | Literal pattern equality instead of path coverage | Schedule A: the producer comes from B's stale copy. Schedule B: the sibling has two suppliers | 2 failed, 11 passed | Schedule A failed on the supplier |
+| MO | Any transfer back cancels the whole outgoing scope | Schedule B: the sibling has two suppliers | 2 failed (schedule B and the review-19 case), 11 passed | Schedule B became `['incomplete','conflict']` |
+
+MO's first form did not build (`path` became unused) and ran nothing; it was rewritten to keep the parameter read, and the rerun above counts.
+
+**Gates** (`m7r20/gates.sh`; logs in `m7r20/gates/`):
+
+| Gate | Exit | Result |
+|---|---|---|
+| `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | Lint and the touched packages' unit tests also gated each commit |
+| contracts / context / analysis / adapters / server unit | 0 each | 391 / 117 / **173** / 175 / 171 |
+| `corepack pnpm test:integration` | 0 | **329/329** in 18 files, 69.9 s, the M5/M6 delivery, cursor and budget regressions included |
+| `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
+| `corepack pnpm test:e2e` (Docker: M4's 6 and M7's 8) | 0 | **14/14** in 2 files, 355.9 s |
+| `git diff --check 74e6a71` | 0 | clean |
+| Formatting of the 7 files changed since `74e6a71` | 1 | 6 pass; `packages/analysis/src/index.ts` is the baseline file below |
+| `corepack pnpm format:check` | 1 | BASELINE, not a pass: the same 108 files |
+| `python3 scripts/validate_pack.py` | 1 | BASELINE: `Missing top-level guide website` only |
+
+**Formatting, reconciled.** This correction touches one baseline file, `packages/analysis/src/index.ts`, to export `coversPath`. It fails the formatter at `74e6a71` and here for the same reason: the file uses single quotes where the repository config says double. Adding the export first made that line longer than the width, so the export list is now split the way the formatter would split it, leaving only the file's own quote style; the two remaining over-long lines in it are pre-existing. Not every file changed in this range passes the repository formatter: this one does not, before or after. It was not reformatted.
+
+**Environment note.** This session started with an empty scratchpad: the pinned toolchain (Node 24.20.0 through nvm, pnpm 10.11.0) and the test database URL were rebuilt from `~/.nvm` and the running `cc-mcp-collab-postgres-1` container before any gate. No container, database or retained data was created, deleted or cleaned up.
+
+**Harness mistakes** (no product change):
+- **20-1.** The first Docker drafts gave the second participant a scope inside the subtree under test, so readiness never matched in schedule A and its `define` was rejected in schedule B. Its scope moved outside `src/`, which is also what the review's schedules describe.
+- **20-2.** The recorded-view assertions were updated from patterns to entry paths, and the review-19 Docker case briefly carried the A33 case's three-path list; that scenario holds no deletion, so its view removes two entries.
+
+**Limitations and NOT_RUN:**
+- **Legacy transfer records** without `roomRevision` are still ordered oldest, and old view rows still hold patterns. Both forms reconstruct exactly; neither is migrated. They exist only in test databases.
+- **Withdrawals** stay pattern-scoped statements by their contributor: a transfer never revives a withdrawn path.
+- **Carried from M7 and review 19:** the brief `stale_intent_revision` window after a transfer; supersession becomes durable only through an observing accept or a new offer, so an untouched open offer still blocks its offerer's pause; no production verification entry point; forced release NOT_RUN (HD-C); no native sessions, client installation or production gates.
+
+## Next step: independent re-review of the review-20 correction, then M8
+
+The correction is complete on this branch. Nothing is pushed, merged or deployed. M8 has not started.

@@ -420,6 +420,12 @@ Evidence records never include credentials, pairing codes, poll secrets, prompt 
   - **Docker** (A→B→A, then the returned owner saves again, plus a non-return docs scope, retained work from a participant who left, and a candidate dispatched before the return). The runner's input holds `src/producer.ts` exactly once, from P1. P3 supplies the docs, and P1's stale docs edit is not assembled. The retained work is required and assembled, and the earlier candidate's recorded view row is unchanged. The candidate passes.
   - **Red at `b4579e9`:** nobody supplied the returned producer, so the Docker run was `complete_failed`.
   - **Mutations:** MR1 (every historical transfer masks), MR2 (transfers ignored), MR3 (findings over all history) and MR4 (order ignored) each fail.
+- **Review 20 (`3e41914`), scope reshaped before a hand-back:** effectiveness is decided per covered file path with the shared matcher, so a valid `change` before the return no longer hides the returned file.
+  - **Routes and PostgreSQL:** schedule A (an exact path out, `src/**` back) and schedule B (a subtree out, only the producer back), each driven through real `change`, offer, accept, snapshot and heartbeat calls. Ownership moves as expected, nothing is excluded, and each file names its one supplier: the returned producer from its returned owner, and in B the sibling from the participant that kept it. A's view lists exactly `src/other.ts` in B, and the withdrawal case now lists the entry it covered rather than its pattern.
+  - **Docker:** both schedules again, each with a copy that conflicts if an over-broad restore unmasked it. The runner's input holds the producer once, from the returned owner; the sibling once, from the other participant; and the candidate passes.
+  - **Findings:** `stale_owner_edit` follows the same per-path result. In B it names A for the sibling it kept and B for the producer it handed back, and never names A for the returned producer.
+  - **Red at `74e6a71`:** nobody supplied the returned file at the routes, and both Docker runs were `complete_failed`.
+  - **Mutations:** literal pattern equality (ML) and whole-pattern cancellation on any overlap (MO) each fail their intended cases; MO turns the Docker partial return into a `conflict`.
 
 ### A37 — Server restart during a candidate
 - **Inputs:** stop the server with `SIGTERM` while a candidate runs; restart.
