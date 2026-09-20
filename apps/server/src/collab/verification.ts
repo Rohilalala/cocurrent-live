@@ -22,6 +22,7 @@ import {
 } from "@cocurrent/contracts";
 import {
   contributionView,
+  coversPath,
   demoExecutionEvidence,
   projectDemoStatus,
   scopeDifference,
@@ -107,11 +108,6 @@ interface ParticipantFacts {
   } | null;
   /** Every scope this contributor handed away, as recorded (history; never rewritten). */
   readonly transfers: readonly TransferFact[];
-  /**
-   * The same transfers narrowed to the patterns still out of its view: not handed back to it
-   * since (review 19). These and its withdrawals are what its view removes.
-   */
-  readonly effective: readonly TransferFact[];
   readonly withdrawn: readonly string[];
   readonly latest: {
     readonly sequence: number;
@@ -138,9 +134,9 @@ export interface Contribution {
   /** What is assembled: the snapshot's manifest hash, or its contribution view's (M7). */
   readonly manifestHash: string;
   readonly retained: boolean;
-  /** Present only for a view: the snapshot's own hash and the scopes taken out of it. */
+  /** Present only for a view: the snapshot's own hash and the entry paths taken out of it. */
   readonly rawManifestHash?: string;
-  readonly removedScopes?: readonly string[];
+  readonly removedPaths?: readonly string[];
 }
 
 export interface RoomSelection {
@@ -260,43 +256,53 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             intentRevision: Number(r.s_intent),
           },
   }));
-  return withEffectiveTransfers(facts);
+  return facts;
 }
 
 /** A transfer's place in its room: the room revision its accept produced; unrecorded is oldest. */
 const transferOrder = (t: TransferFact) => t.roomRevision ?? 0;
 
 /**
- * What each contributor's transfers still take out of its view (PLAN §7.8, review 19). Transfer
- * records are history; a transferred pattern stays out of P's view only while P's latest transfer
- * of it is later than every transfer of that exact pattern back to P, ordered by the room revision
- * each accept produced (a record without one is the oldest). A→B→A restores it to A's view and
- * keeps it out of B's; A→B→C keeps it out of A's and B's.
+ * Which files each contributor's transfers still take out of its view (PLAN §7.8, reviews 19 and
+ * 20). Transfer records are immutable history. Effectiveness is decided per FILE PATH with the
+ * shared path matching, never by comparing pattern strings: a path leaves P's view exactly while
+ * the latest record that moved it away from P is later than the latest record that moved it back,
+ * ordered by the room revision each accept produced (a record without one is the oldest).
+ *
+ * So a broader scope coming back (`src/**` after `src/producer.ts` went out) restores every file
+ * it covers; a partial return restores only its own files and leaves the rest of the subtree out;
+ * a file that only ever went out stays out; and A→B→C keeps it out of both earlier owners.
  */
-function withEffectiveTransfers(
-  facts: readonly Omit<ParticipantFacts, "effective">[],
-): ParticipantFacts[] {
-  const handedBack = new Map<string, number>();
-  for (const p of facts) {
-    for (const t of p.transfers) {
-      for (const pattern of t.scopePaths) {
-        const key = `${t.to}\0${pattern}`;
-        handedBack.set(key, Math.max(handedBack.get(key) ?? -1, transferOrder(t)));
+function transferLedger(facts: readonly ParticipantFacts[]) {
+  const records = facts.flatMap((p) => p.transfers.map((t) => ({ from: p.sessionId, t })));
+  const handedBack = (who: string, path: string) => {
+    let order = -1;
+    for (const r of records) {
+      if (r.t.to !== who || !coversPath(r.t.scopePaths, path)) continue;
+      order = Math.max(order, transferOrder(r.t));
+    }
+    return order;
+  };
+  /** The record that last moved `path` away from `who`, when nothing moved it back since. */
+  const handedAwayBy = (who: string, path: string): TransferFact | null => {
+    let latest: TransferFact | null = null;
+    let order = -1;
+    for (const r of records) {
+      if (r.from !== who || !coversPath(r.t.scopePaths, path)) continue;
+      if (transferOrder(r.t) >= order) {
+        order = transferOrder(r.t);
+        latest = r.t;
       }
     }
-  }
-  return facts.map((p) => ({
-    ...p,
-    effective: p.transfers
-      .map((t) => ({
-        ...t,
-        scopePaths: t.scopePaths.filter(
-          (pattern) => transferOrder(t) > (handedBack.get(`${p.sessionId}\0${pattern}`) ?? -1),
-        ),
-      }))
-      .filter((t) => t.scopePaths.length > 0),
-  }));
+    return latest !== null && order > handedBack(who, path) ? latest : null;
+  };
+  return {
+    handedAwayBy,
+    excluded: (who: string, path: string) => handedAwayBy(who, path) !== null,
+  };
 }
+
+type TransferLedger = ReturnType<typeof transferLedger>;
 
 /**
  * Required, available and excluded contributions, computed now (PLAN §7.10).
@@ -329,6 +335,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     }
   }
   const facts = await participantFacts(db, room);
+  const ledger = transferLedger(facts);
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
   const exclude = (sessionId: string, reason: ExclusionReason) =>
@@ -337,12 +344,18 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     if (p.retained !== null) {
       if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
         included.push(
-          await viewOf(db, room, p, {
-            sessionId: p.sessionId,
-            sequence: p.retained.sequence,
-            manifestHash: p.retained.manifestHash,
-            retained: true,
-          }),
+          await viewOf(
+            db,
+            room,
+            p,
+            {
+              sessionId: p.sessionId,
+              sequence: p.retained.sequence,
+              manifestHash: p.retained.manifestHash,
+              retained: true,
+            },
+            ledger,
+          ),
         );
       } else exclude(p.sessionId, "retained_epoch_mismatch");
       continue;
@@ -362,12 +375,18 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
     else {
       included.push(
-        await viewOf(db, room, p, {
-          sessionId: p.sessionId,
-          sequence: s.sequence,
-          manifestHash: s.manifestHash,
-          retained: false,
-        }),
+        await viewOf(
+          db,
+          room,
+          p,
+          {
+            sessionId: p.sessionId,
+            sequence: s.sequence,
+            manifestHash: s.manifestHash,
+            retained: false,
+          },
+          ledger,
+        ),
       );
     }
   }
@@ -412,20 +431,26 @@ async function viewOf(
   room: RoomRow,
   p: ParticipantFacts,
   raw: Contribution,
+  ledger: TransferLedger,
 ): Promise<Contribution> {
-  const removed = [
-    ...new Set([...p.effective.flatMap((t) => t.scopePaths), ...p.withdrawn]),
-  ].toSorted();
-  if (removed.length === 0) return raw;
+  if (p.transfers.length === 0 && p.withdrawn.length === 0) return raw;
   const manifest = await manifestAt(db, room, raw.sessionId, raw.sequence);
   if (manifest === null) return raw;
+  // The EXACT entries this view leaves out, in the manifest's canonical order: an entry path is
+  // out while a transfer holds it away from this contributor, or its own withdrawal covers it
+  // (review 20). Recording paths, not patterns, is what lets the runner rebuild this same view
+  // later without consulting any transfer state.
+  const removed = manifest.files
+    .map((f) => f.path)
+    .filter((path) => ledger.excluded(p.sessionId, path) || coversPath(p.withdrawn, path));
+  if (removed.length === 0) return raw;
   const view = contributionView(manifest, removed);
   if (view.manifestHash === raw.manifestHash) return raw;
   return {
     ...raw,
     manifestHash: view.manifestHash,
     rawManifestHash: raw.manifestHash,
-    removedScopes: removed,
+    removedPaths: removed,
   };
 }
 
@@ -441,18 +466,21 @@ async function staleOwnerFindings(
   candidateId: string | null,
 ): Promise<Finding[]> {
   const findings: Finding[] = [];
+  const ledger = transferLedger(facts);
   for (const p of facts) {
-    if (p.effective.length === 0 || p.latest === null) continue;
+    if (p.transfers.length === 0 || p.latest === null) continue;
     const latest = await manifestAt(db, room, p.sessionId, p.latest.sequence);
     if (latest === null) continue;
-    for (const t of p.effective) {
+    for (const t of p.transfers) {
       const checkpoint = await manifestAt(db, room, p.sessionId, t.checkpointSequence);
       if (checkpoint === null) continue;
+      // The same per-path result as the view (review 20): only paths this record still holds
+      // away from the contributor. A file it got back is its own work again.
       const paths = scopeDifference(
         checkpoint.files as SnapshotFile[],
         latest.files as SnapshotFile[],
         t.scopePaths,
-      );
+      ).filter((path) => ledger.handedAwayBy(p.sessionId, path)?.handoffId === t.handoffId);
       if (paths.length === 0) continue;
       findings.push({
         id: `so.${t.handoffId.slice(3, 35)}.${String(p.latest.sequence)}`,
@@ -547,11 +575,11 @@ export class RoomSelectionSource implements SelectionSource {
     const selected: SelectedSnapshot[] = rows.rows.map((r) => {
       const chosenView = views.get(r.session_id);
       const manifest =
-        chosenView?.removedScopes === undefined
+        chosenView?.removedPaths === undefined
           ? r.manifest
           : (contributionView(
               r.manifest as unknown as SignedSnapshotManifest,
-              chosenView.removedScopes,
+              chosenView.removedPaths,
             ) as unknown as Record<string, unknown>);
       return {
         sessionId: r.session_id,
@@ -601,7 +629,7 @@ export class RoomSelectionSource implements SelectionSource {
       ],
     );
     for (const c of again.included) {
-      if (c.removedScopes === undefined || c.rawManifestHash === undefined) continue;
+      if (c.removedPaths === undefined || c.rawManifestHash === undefined) continue;
       await client.query(
         `INSERT INTO collab_contribution_views
            (view_hash, project_id, session_id, sequence, raw_manifest_hash, removed_scopes)
@@ -612,7 +640,7 @@ export class RoomSelectionSource implements SelectionSource {
           c.sessionId,
           String(c.sequence),
           c.rawManifestHash,
-          c.removedScopes,
+          c.removedPaths,
         ],
       );
     }
@@ -1344,7 +1372,12 @@ export async function roomVerificationView(
         manifestHash: c.manifestHash,
         retained: c.retained,
         ...(c.rawManifestHash === undefined ? {} : { rawManifestHash: c.rawManifestHash }),
-        ...(c.removedScopes === undefined ? {} : { removedScopes: [...c.removedScopes] }),
+        ...(c.removedPaths === undefined
+          ? {}
+          : {
+              removedPaths: c.removedPaths.slice(0, 128),
+              removedPathCount: c.removedPaths.length,
+            }),
       })),
       excluded: current.excluded,
       coverageLimited: current.excluded.length > 0,

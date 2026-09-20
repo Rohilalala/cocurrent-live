@@ -40,6 +40,18 @@ function matcher(patterns: readonly string[]): (path: string) => boolean {
   };
 }
 
+/**
+ * Whether any of `patterns` covers `path`, under the same rules scope digests and views use
+ * (review 20). Effective exclusion is decided per file path with this, never by comparing
+ * pattern strings: `src/**` covers `src/producer.ts`, and an exact path covers only itself.
+ */
+export function coversPath(patterns: readonly string[], path: string): boolean {
+  if (patterns.length === 0) return false;
+  const file = parseFilePath(path);
+  if (!file.ok) return false;
+  return parsePatterns(patterns).some((pattern) => matchesPattern(pattern, file.value));
+}
+
 /** The manifest entries inside the scope, as `{path, sha256 | null, mode}`, in code-point order. */
 export function scopeEntries(
   files: readonly SnapshotFile[],

@@ -630,7 +630,8 @@ describe.skipIf(DATABASE_URL === "")(
       const view = selection.included.find((c) => c.sessionId === p1.pt) as Record<string, any>;
       expect(view).toMatchObject({
         rawManifestHash: saved.manifest.manifestHash,
-        removedScopes: ["docs/**"],
+        // Review 20: the view records the entry paths the withdrawal covered, not its pattern.
+        removedPaths: ["docs/draft.md"],
       });
       expect(view.manifestHash).not.toBe(saved.manifest.manifestHash);
       // The claims and the intent are untouched.
@@ -844,9 +845,9 @@ describe.skipIf(DATABASE_URL === "")(
       // A's unrelated work stays in its view.
       expect(supplied.get("src/a-own.ts")).toEqual([[a.pt, sha("a1\n")]]);
       const viewOfA = selection.included.find((x) => x.sessionId === a.pt)!;
-      expect(viewOfA.removedScopes).toEqual(["src/other.ts"]);
+      expect(viewOfA.removedPaths).toEqual(["src/other.ts"]);
       const viewOfB = selection.included.find((x) => x.sessionId === b.pt)!;
-      expect(viewOfB.removedScopes).toEqual(["src/other.ts", "src/producer.ts"]);
+      expect(viewOfB.removedPaths).toEqual(["src/other.ts", "src/producer.ts"]);
 
       // Findings follow the effective owner: B's edit after handing the producer back and A's stale
       // copy of the other file are old-owner edits; A's own producer save is not.

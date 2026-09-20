@@ -6,7 +6,13 @@ import {
   type SignedSnapshotManifest,
   type SnapshotFile,
 } from "@cocurrent/contracts";
-import { contributionView, scopeDifference, scopeDigest, scopeEntries } from "../src/scope.js";
+import {
+  contributionView,
+  coversPath,
+  scopeDifference,
+  scopeDigest,
+  scopeEntries,
+} from "../src/scope.js";
 
 /**
  * M7 (docs/mcp-collaboration/PLAN.md §7.8): the scope digest decides handoff readiness from saved
@@ -114,4 +120,17 @@ test("a contribution view drops the removed scopes and is re-hashed as a valid m
 test("refuses a pattern the pilot does not support", () => {
   assert.throws(() => scopeDigest(p1, ["src/*.ts"]), /UNSUPPORTED_PATTERN/);
   assert.throws(() => contributionView(p1, ["../x"]), /UNSAFE_PATH/);
+});
+
+test("coversPath decides per file path, not by comparing pattern strings", () => {
+  // A subtree covers the files under it; an exact pattern covers only itself (review 20).
+  assert.equal(coversPath(["src/**"], "src/producer.ts"), true);
+  assert.equal(coversPath(["src/**"], "src/deep/nested.ts"), true);
+  assert.equal(coversPath(["src/**"], "docs/ui.ts"), false);
+  assert.equal(coversPath(["src/producer.ts"], "src/producer.ts"), true);
+  assert.equal(coversPath(["src/producer.ts"], "src/other.ts"), false);
+  assert.equal(coversPath(["docs/**", "src/producer.ts"], "docs/api.md"), true);
+  assert.equal(coversPath([], "src/producer.ts"), false);
+  // An unusable path or pattern never covers anything.
+  assert.equal(coversPath(["src/**"], "../escape.ts"), false);
 });

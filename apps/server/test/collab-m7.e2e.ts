@@ -959,7 +959,13 @@ describe.skipIf(DATABASE_URL === "")(
       // With views there is nothing to conflict: the assembled tree runs and passes.
       expect([viewed.verification.state, a.status]).toEqual(["complete_passed", "passed"]);
       const p1View = a.included.find((c: Record<string, any>) => c.sessionId === p1.sessionId);
-      expect(p1View.removedScopes.toSorted()).toEqual(["docs/**", "src/producer.ts"]);
+      // Review 20: the exact entries, the deletion among them, not the patterns.
+      expect(p1View.removedPaths).toEqual([
+        "docs/api-notes.md",
+        "docs/obsolete.md",
+        "src/producer.ts",
+      ]);
+      expect(p1View.removedPathCount).toBe(3);
       expect(p1View.rawManifestHash).not.toBe(p1View.manifestHash);
       const selection = await pool.query<{ transfers: Record<string, unknown>[] }>(
         "SELECT transfers FROM collab_candidate_selections WHERE attempt_id = $1",
@@ -1421,7 +1427,7 @@ describe.skipIf(DATABASE_URL === "")(
           s.verification?.state === "complete_passed" &&
           s.verification.candidate.included.some(
             (c: Record<string, any>) =>
-              c.sessionId === p1.sessionId && c.removedScopes?.includes("src/producer.ts"),
+              c.sessionId === p1.sessionId && c.removedPaths?.includes("src/producer.ts"),
           ),
         "a candidate with P1's masked view",
       );
@@ -1436,7 +1442,8 @@ describe.skipIf(DATABASE_URL === "")(
           )
         ).rows[0];
       const viewRow = await recordedView();
-      expect(viewRow?.removed_scopes).toEqual(["docs/**", "src/producer.ts"]);
+      // The exact entries of P1's snapshot at that dispatch (review 20); it holds no deletion.
+      expect(viewRow?.removed_scopes).toEqual(["docs/api-notes.md", "src/producer.ts"]);
 
       // B → A: the producer comes back; the docs stay with P3.
       const back = dataOf(
