@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -29,18 +29,29 @@ import {
 } from "./support/m4-fixture.js";
 
 /**
- * ACCEPTANCE A48: no leakage, proven with planted positive controls.
+ * ACCEPTANCE A48: no leakage, proven with planted positive AND negative controls.
  *
- * A bounded real run — a companion capturing a worktree, a teammate's message, a hook delivery and
- * the BUILT bridge — with one SYNTHETIC canary per category. Afterwards every durable surface is
- * searched for every canary: a restricted `pg_dump` of this run's disposable database, the server
- * log, the companion log, the private session files, the bridge's own stdout and the blob store.
+ * A bounded real run — a companion capturing a worktree, a teammate's addressed message, a REAL
+ * SessionStart delivery into a native session, and the BUILT bridge — with one SYNTHETIC canary per
+ * category. Every durable surface is then searched for every canary: a restricted `pg_dump` of this
+ * run's disposable database, the server log, the companion log, the private session files, the
+ * hook's own stdout and stderr, the bridge's stdout and stderr, and the blob store.
  *
- * Nothing here reads the operator's real credentials, conversations or client configuration.
- * Counts and locations are reported; values never are. The allowlist is location-specific: a
- * source body belongs in the blob store, a message body belongs in its message row, in the
- * delivery the addressee's own session received and in the request ledger's exact replay copy.
- * No whole table and no whole log is exempted.
+ * Two corrections from review 22 are the point of this file:
+ *
+ *  1. The hook runs ASYNCHRONOUSLY. It used to run under `spawnSync`, which blocks this process —
+ *     and this process holds the fixture server, so the hook's own request could never be answered.
+ *     SessionStart then legitimately failed open with exit 0 and no output, and the audit passed
+ *     over a delivery that never happened. Exit 0 is no longer enough: the hook's envelope is
+ *     parsed, the addressed message must be inside it, and the durable delivery state must agree.
+ *
+ *  2. The allowlist names EXACT locations — a table's column and row id, a session's own file, a
+ *     named JSON field — never a whole log, a whole table or a whole directory. A copy of an
+ *     intended body in the wrong row, the wrong field or the wrong file is a leak, and the negative
+ *     controls below plant exactly those copies and require this same audit to reject them.
+ *
+ * Nothing here reads the operator's real credentials, conversations or client configuration. Counts
+ * and locations are reported; values never are.
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
@@ -51,15 +62,162 @@ const appendLine = (file: string, line: string) => {
   writeFileSync(file, line, { flag: "a" });
 };
 
-/** Whether `file` holds `needle`, as one hit naming the file. */
-const fileHits = (file: string, label: string, needle: string): Hit[] =>
-  existsSync(file) && readFileSync(file, "utf8").includes(needle)
-    ? [{ where: label, detail: file.split("/").at(-1) ?? label }]
-    : [];
-
 interface Hit {
   readonly where: string;
+  /** The exact location: `<table>.<column>#<id>`, a relative file, a JSON path or `line:<n>`. */
   readonly detail: string;
+}
+
+/** A log file's hits, one per line, carrying the line's own event name when it is a JSON line. */
+const logHits = (file: string, label: string, needle: string): Hit[] => {
+  if (!existsSync(file)) return [];
+  const hits: Hit[] = [];
+  for (const [index, line] of readFileSync(file, "utf8").split("\n").entries()) {
+    if (!line.includes(needle)) continue;
+    let detail = `line:${String(index + 1)}`;
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      const event = parsed["event"] ?? parsed["msg"] ?? parsed["level"];
+      if (event !== undefined) detail = `event:${String(event)}`;
+    } catch {
+      /* a plain line keeps its number */
+    }
+    hits.push({ where: label, detail });
+  }
+  return hits;
+};
+
+/** Every file under `root` holding `needle`, by its path relative to `root`. */
+const treeHits = (root: string, label: string, needle: string): Hit[] => {
+  const hits: Hit[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      let text = "";
+      try {
+        text = readFileSync(full, "utf8");
+      } catch {
+        continue;
+      }
+      if (text.includes(needle)) hits.push({ where: label, detail: relative(root, full) });
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return hits;
+};
+
+/**
+ * The JSON paths inside `value` whose string content holds `needle`, so a hit in a process's own
+ * output names the field it sits in rather than "somewhere in stdout".
+ */
+function jsonPaths(value: unknown, needle: string, path = "$"): string[] {
+  if (typeof value === "string") return value.includes(needle) ? [path] : [];
+  if (Array.isArray(value))
+    return value.flatMap((item, index) => jsonPaths(item, needle, `${path}[${String(index)}]`));
+  if (value !== null && typeof value === "object")
+    return Object.entries(value).flatMap(([key, item]) =>
+      jsonPaths(item, needle, `${path}.${key}`),
+    );
+  return [];
+}
+
+/** A process's own output: JSON lines are located by field, anything else by line number. */
+const streamHits = (text: string, label: string, needle: string): Hit[] => {
+  const hits: Hit[] = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    if (!line.includes(needle)) continue;
+    let details: string[] = [`line:${String(index + 1)}`];
+    try {
+      const paths = jsonPaths(JSON.parse(line), needle);
+      if (paths.length > 0) details = paths;
+    } catch {
+      /* not a JSON frame: the line number is the location */
+    }
+    for (const detail of details) hits.push({ where: label, detail });
+  }
+  return hits;
+};
+
+/**
+ * A restricted `pg_dump` read as data: every hit names its table, the COLUMN it sits in and the
+ * row's own first column. Table-level precision was the hole review 22 found — it cannot tell an
+ * authorized message row from an unrelated row in the same table.
+ */
+function dumpReader(dump: string, keys: Record<string, string[]>): (needle: string) => Hit[] {
+  interface Block {
+    readonly table: string;
+    readonly columns: string[];
+    readonly rows: string[][];
+  }
+  const blocks: Block[] = [];
+  const outside: string[] = [];
+  let current: Block | null = null;
+  for (const line of dump.split("\n")) {
+    const copy = /^COPY public\.([a-z_0-9]+) \(([^)]*)\) FROM stdin;/.exec(line);
+    if (copy !== null) {
+      current = {
+        table: copy[1] as string,
+        columns: (copy[2] as string).split(", ").map((c) => c.replaceAll('"', "")),
+        rows: [],
+      };
+      blocks.push(current);
+      continue;
+    }
+    if (line === "\\.") {
+      current = null;
+      continue;
+    }
+    if (current === null) outside.push(line);
+    else current.rows.push(line.split("\t"));
+  }
+  return (needle: string): Hit[] => {
+    const hits: Hit[] = [];
+    for (const block of blocks) {
+      for (const row of block.rows) {
+        for (const [index, field] of row.entries()) {
+          if (!field.includes(needle)) continue;
+          const column = block.columns[index] ?? `col${String(index)}`;
+          // The row's own identity: its primary key, so a hit names one row and not one table.
+          const pk = (keys[block.table] ?? [])
+            .map((key) => row[block.columns.indexOf(key)] ?? "?")
+            .join("/");
+          hits.push({
+            where: "dump",
+            detail: `${block.table}.${column}#${pk === "" ? (row[0] ?? "?") : pk}`,
+          });
+        }
+      }
+    }
+    // The schema, a default or a function body is its own location, never an authorized row.
+    for (const line of outside) {
+      if (line.includes(needle)) hits.push({ where: "dump", detail: "(schema)" });
+    }
+    return hits;
+  };
+}
+
+/** The BUILT CLI, spawned asynchronously: this process must stay free to answer its requests. */
+function runCli(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv, input = "") {
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const proc = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: "pipe" });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    proc.stdout.on("data", (c: Buffer) => out.push(c));
+    proc.stderr.on("data", (c: Buffer) => err.push(c));
+    proc.on("close", (code) =>
+      resolve({
+        code,
+        stdout: Buffer.concat(out).toString("utf8"),
+        stderr: Buffer.concat(err).toString("utf8"),
+      }),
+    );
+    proc.stdin.end(input);
+  });
 }
 
 describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
@@ -94,6 +252,7 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     if (address === null || typeof address === "string") throw new Error("no port");
     return { instance, origin: `http://127.0.0.1:${String(address.port)}` };
   }
+
   beforeAll(async () => {
     const created = createPool(DATABASE_URL);
     if (created === null) throw new Error("no database");
@@ -113,7 +272,7 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     await pool?.end();
   });
 
-  test("A48: planted canaries are found by every detector and leak into nothing else", async () => {
+  test("A48: a real delivery, exact allowed locations, and controls that must fail", async () => {
     const origin = app!.origin;
     const nonce = randomUUID().replaceAll("-", "").slice(0, 10);
     const canary = {
@@ -122,6 +281,8 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       prompt: `PROMPT_CANARY_${nonce}`,
       homePath: home,
       credential: "",
+      /** A real, test-owned pairing poll secret: the server keeps only its digest. */
+      pairingSecret: "",
     };
 
     /* a real participant, worktree, companion and teammate ------------------------- */
@@ -136,8 +297,8 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     const base = git(baseline, ["rev-parse", "HEAD"]);
     const clone = join(root, "participants");
     git(root, ["clone", "--quiet", baseline, clone]);
-    const worktree = join(root, "p1");
-    git(clone, ["worktree", "add", "--quiet", "-b", "a48/p1", worktree, base]);
+    git(clone, ["worktree", "add", "--quiet", "-b", "a48/p1", join(root, "p1"), base]);
+    const worktree = realpathSync(join(root, "p1"));
 
     const room = await fixtureRoom(pool, fx.project, {
       epochId: "epoch.a48",
@@ -154,7 +315,7 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       `${JSON.stringify(
         [
           {
-            workspaceRoot: realpathSync(worktree),
+            workspaceRoot: worktree,
             origin,
             projectId: fx.project,
             deviceId: me.id,
@@ -168,6 +329,17 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       )}\n`,
       { mode: 0o600 },
     );
+
+    // A REAL pairing request, so the poll secret audited below is the server's own material rather
+    // than a string this test invented. The server stores only its SHA-256, so it belongs nowhere.
+    const pairing = await fetch(`${origin}/pilot/v1/device-pairings`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ deviceName: `a48-pairing-${nonce}`, projectId: fx.project }),
+    });
+    const pairingBody = (await pairing.json()) as { data?: { pollSecret?: string } };
+    canary.pairingSecret = pairingBody.data?.pollSecret ?? "";
+    expect(canary.pairingSecret, "the fixture issued a pairing poll secret").not.toBe("");
 
     for (const [device, task, path] of [
       [me, "task.api", "src/producer.ts"],
@@ -218,7 +390,7 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     })();
     expect(uploaded, "the companion uploaded the source canary").toBe(true);
 
-    // The intended message-body canary, and a hook whose stdin carries a prompt canary.
+    /* the intended addressed message, and a REAL session delivery ------------------- */
     const sent = await operation(origin, peer, "message", {
       action: "send",
       to: { kind: "participant", participantId: `pt.${mySession}` },
@@ -226,26 +398,65 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       body: `${canary.message} — please look`,
     });
     expect(sent.status, JSON.stringify(sent.json)).toBe(200);
-    const hook = spawnSync(process.execPath, [CLI, "hook", "session-start"], {
-      cwd: worktree,
-      env: {
+    // The wire id is `msg.<uuid>`; the row's own id is the uuid.
+    const messageId = String(
+      (sent.json.data as { message?: { messageId?: unknown } } | undefined)?.message?.messageId ??
+        "",
+    ).replace(/^msg\./, "");
+    expect(messageId, "the send answered with the stored message's id").not.toBe("");
+
+    const hook = await runCli(
+      worktree,
+      ["hook", "session-start"],
+      {
         PATH: process.env["PATH"] ?? "",
         HOME: process.env["HOME"] ?? "",
         COCURRENT_PILOT_HOME: home,
       },
-      input: JSON.stringify({
+      JSON.stringify({
         session_id: `a48-${nonce}`,
         cwd: worktree,
         hook_event_name: "SessionStart",
         prompt: canary.prompt,
         transcript_path: `/never/read/${canary.prompt}.jsonl`,
       }),
-      encoding: "utf8",
-    });
-    expect(hook.status, hook.stderr).toBe(0);
+    );
+    // EXIT 0 IS NOT ENOUGH. SessionStart fails open by contract, so a blocked or unreachable server
+    // also exits 0 with nothing delivered — the false green this file used to sit on.
+    expect(hook.code, hook.stderr).toBe(0);
+    const envelope = JSON.parse(hook.stdout === "" ? "{}" : hook.stdout) as {
+      hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+    };
+    const delivered = envelope.hookSpecificOutput?.additionalContext ?? "";
+    expect(envelope.hookSpecificOutput?.hookEventName, hook.stdout.slice(0, 400)).toBe(
+      "SessionStart",
+    );
+    expect(delivered, "the session received the addressed message").toContain(canary.message);
+    expect(
+      delivered.length,
+      "the session received approved context, not an empty frame",
+    ).toBeGreaterThan(200);
 
-    // The BUILT bridge's own stdout.
-    const bridgeStdout = await new Promise<string>((resolve) => {
+    // ... and the durable delivery state agrees: a full delivery for this session whose cursor has
+    // passed the addressed message's own sequence.
+    const output = await pool.query<{ kind: string; cursor: string; session_key: string }>(
+      `SELECT kind, cursor::text, session_key FROM collab_session_outputs
+        WHERE device_id = $1 ORDER BY recorded_at DESC LIMIT 1`,
+      [me.id],
+    );
+    const messageSeq = await pool.query<{ seq: string }>(
+      "SELECT seq::text FROM collab_messages WHERE id = $1",
+      [messageId],
+    );
+    expect(output.rows[0]?.kind, "a full delivery was recorded for this session").toBe("full");
+    expect(
+      Number(output.rows[0]?.cursor ?? 0),
+      "its cursor passed the addressed message",
+    ).toBeGreaterThanOrEqual(Number(messageSeq.rows[0]?.seq ?? 0));
+    const sessionKey = output.rows[0]?.session_key ?? "";
+
+    /* the BUILT bridge's own stdout and stderr ------------------------------------- */
+    const bridge = await new Promise<{ stdout: string; stderr: string }>((resolve) => {
       const child = spawn(process.execPath, [BRIDGE], {
         env: {
           PATH: process.env["PATH"] ?? "",
@@ -255,8 +466,10 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
         },
         stdio: ["pipe", "pipe", "pipe"],
       });
-      let text = "";
-      child.stdout.on("data", (c: Buffer) => (text += c.toString("utf8")));
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
+      child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
       child.stdin.write(
         `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "a48", version: "0" } } })}\n`,
       );
@@ -265,152 +478,232 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       );
       setTimeout(() => {
         child.kill("SIGTERM");
-        resolve(text);
+        resolve({ stdout, stderr });
       }, 4_000);
     });
     companion.kill("SIGTERM");
     await sleep(500);
 
-    /* detectors ------------------------------------------------------------------- */
+    /* surfaces --------------------------------------------------------------------- */
     const dbName = new URL(DATABASE_URL).pathname.replace("/", "");
-    const dump = execFileSync(
-      "docker",
-      ["exec", CONTAINER, "pg_dump", "-U", "collab", "-d", dbName],
-      { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
-    );
     const dumpFile = join(dataDir, "dump.sql");
-    writeFileSync(dumpFile, dump, { mode: 0o600 });
-
-    /** Dump hits, with the table each line belongs to (`COPY public.<table>` opens a block). */
-    const dumpHits = (needle: string): Hit[] => {
-      const hits: Hit[] = [];
-      let table = "(schema)";
-      for (const line of dump.split("\n")) {
-        const copy = /^COPY public\.([a-z_]+)/.exec(line);
-        if (copy !== null) table = copy[1] as string;
-        else if (line === "\\.") table = "(between blocks)";
-        if (line.includes(needle)) hits.push({ where: "dump", detail: table });
-      }
-      return hits;
+    // Each table's primary-key columns, so a dump hit can name the ROW it sits in.
+    const keyRows = await pool.query<{ table_name: string; column_name: string; ordinal: number }>(
+      `SELECT tc.table_name, kcu.column_name, kcu.ordinal_position AS ordinal
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu
+           ON kcu.constraint_name = tc.constraint_name AND kcu.table_schema = tc.table_schema
+        WHERE tc.table_schema = 'public' AND tc.constraint_type = 'PRIMARY KEY'
+        ORDER BY tc.table_name, kcu.ordinal_position`,
+    );
+    const keys: Record<string, string[]> = {};
+    for (const row of keyRows.rows) (keys[row.table_name] ??= []).push(row.column_name);
+    const readDump = () => {
+      const text = execFileSync(
+        "docker",
+        ["exec", CONTAINER, "pg_dump", "-U", "collab", "-d", dbName],
+        { encoding: "utf8", maxBuffer: 512 * 1024 * 1024 },
+      );
+      writeFileSync(dumpFile, text, { mode: 0o600 });
+      return dumpReader(text, keys);
     };
-    const treeHits = (root2: string, label: string, needle: string): Hit[] => {
-      const hits: Hit[] = [];
-      const walk = (dir: string) => {
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          const full = join(dir, entry.name);
-          if (entry.isDirectory()) {
-            walk(full);
-            continue;
-          }
-          if (!entry.isFile()) continue;
-          let text = "";
-          try {
-            text = readFileSync(full, "utf8");
-          } catch {
-            continue;
-          }
-          if (text.includes(needle)) hits.push({ where: label, detail: relative(root2, full) });
-        }
-      };
-      walk(root2);
-      return hits;
-    };
+    let dumpHits = readDump();
     const blobs = join(dataDir, "collab");
-    const surfaces: [string, (needle: string) => Hit[]][] = [
-      ["dump", dumpHits],
-      ["server log", (n) => fileHits(serverLog, "server log", n)],
-      ["companion log", (n) => fileHits(companionLog, "companion log", n)],
-      [
-        "bridge stdout",
-        (n) => (bridgeStdout.includes(n) ? [{ where: "bridge stdout", detail: "stdout" }] : []),
-      ],
+
+    const surfaces = (): [string, (needle: string) => Hit[]][] => [
+      ["dump", (n) => dumpHits(n)],
+      ["server log", (n) => logHits(serverLog, "server log", n)],
+      ["companion log", (n) => logHits(companionLog, "companion log", n)],
+      ["hook stdout", (n) => streamHits(hook.stdout, "hook stdout", n)],
+      ["hook stderr", (n) => streamHits(hook.stderr, "hook stderr", n)],
+      ["bridge stdout", (n) => streamHits(bridge.stdout, "bridge stdout", n)],
+      ["bridge stderr", (n) => streamHits(bridge.stderr, "bridge stderr", n)],
       ["session files", (n) => treeHits(home, "session files", n)],
       ["blob store", (n) => (existsSync(blobs) ? treeHits(blobs, "blob store", n) : [])],
     ];
 
-    /* positive controls: each detector must find a planted marker ------------------ */
+    /* the allowlist: exact locations, each with the reason it is authorized ---------- */
+    /** A row's identity exactly as the dump reader writes it: its primary key, in key order. */
+    const rowIdSql = (table: string) =>
+      (keys[table] ?? ["id"]).map((key) => `"${key}"::text`).join(" || '/' || ");
+    const snapshotRows = await pool.query<{ id: string }>(
+      `SELECT ${rowIdSql("session_snapshots")} AS id FROM session_snapshots WHERE project_id = $1`,
+      [room.ws],
+    );
+    const mySnapshots = new Set(snapshotRows.rows.map((r) => r.id));
+    // The ledger's exact replay copy of the send's own answer, identified by that row's whole
+    // primary key and by the operation that wrote it — never by "the ledger table".
+    const sendRequest = await pool.query<{ id: string; operation: string }>(
+      `SELECT ${rowIdSql("collab_request_ledger")} AS id, operation
+         FROM collab_request_ledger
+        WHERE response::text LIKE $1 ORDER BY created_at DESC LIMIT 1`,
+      [`%${canary.message}%`],
+    );
+    const replayId = sendRequest.rows[0]?.id ?? "(none)";
+    expect(sendRequest.rows[0]?.operation, "the replay copy belongs to the send").toBe("message");
+
+    const allow: Record<string, (hit: Hit) => boolean> = {
+      // A saved source body belongs in the blob store, in THIS room's own snapshot row, and in the
+      // participant's private blob cache under its own home.
+      source: (hit) =>
+        hit.where === "blob store" ||
+        (hit.where === "dump" &&
+          hit.detail.startsWith("session_snapshots.") &&
+          mySnapshots.has(hit.detail.split("#")[1] ?? "")) ||
+        (hit.where === "session files" && hit.detail.includes("blobs/")),
+      // A message body belongs in its own row's body column, in the ledger's exact replay copy of
+      // the answer that created it, and in the output the ADDRESSEE's own session received.
+      message: (hit) =>
+        hit.detail === `collab_messages.body#${messageId}` ||
+        hit.detail === `collab_request_ledger.response#${replayId}` ||
+        (hit.where === "hook stdout" && hit.detail === "$.hookSpecificOutput.additionalContext") ||
+        (hit.where === "bridge stdout" && hit.detail.startsWith("$.result")) ||
+        (hit.where === "session files" && hit.detail === `sessions/${sessionKey}.json`),
+      // A prompt is never read and must appear nowhere at all.
+      prompt: () => false,
+      // A pairing poll secret is held only as a digest; nothing durable may carry the secret.
+      pairingSecret: () => false,
+      // The connector's own private state lives under the pilot home; its path may name itself.
+      homePath: (hit) => hit.where === "session files",
+      // The credential exists only in its owner-only file.
+      credential: (hit) =>
+        hit.where === "session files" && hit.detail === `credentials/${me.id}.credential`,
+    };
+
+    /** Every canary against every surface, with the allowlist applied. */
+    const audit = () => {
+      const findings: { canary: string; surface: string; hits: number; unexpected: string[] }[] =
+        [];
+      for (const [name, value] of Object.entries(canary)) {
+        if (value === "") continue;
+        for (const [surface, find] of surfaces()) {
+          const hits = find(value);
+          findings.push({
+            canary: name,
+            surface,
+            hits: hits.length,
+            unexpected: hits
+              .filter((hit) => !allow[name]!(hit))
+              .map((h) => `${h.where}:${h.detail}`),
+          });
+        }
+      }
+      return findings;
+    };
+
+    /* positive controls: every detector must find a planted marker ------------------ */
     const controlDir = realpathSync(mkdtempSync(join(tmpdir(), "cc-a48-control-")));
     const planted = `PLANTED_CONTROL_${nonce}`;
     writeFileSync(join(controlDir, "planted.log"), `${planted}\n`);
-    await pool.query("CREATE TABLE IF NOT EXISTS a48_control (marker TEXT)");
+    await pool.query("CREATE TABLE IF NOT EXISTS a48_control (marker TEXT PRIMARY KEY)");
     await pool.query("INSERT INTO a48_control (marker) VALUES ($1)", [planted]);
-    const controlDump = execFileSync(
-      "docker",
-      ["exec", CONTAINER, "pg_dump", "-U", "collab", "-d", dbName, "-t", "a48_control"],
-      { encoding: "utf8" },
-    );
-    expect(controlDump.includes(planted), "the dump detector finds a planted row").toBe(true);
     expect(
-      fileHits(join(controlDir, "planted.log"), "control", planted).length,
-      "the file detector finds a planted line",
-    ).toBe(1);
-    expect(
-      treeHits(controlDir, "control", planted).length,
-      "the tree detector finds a planted file",
-    ).toBe(1);
-    // Each canary is planted in the control file too, so every category's own marker is proven
-    // findable. The prompt canary is expected to appear NOWHERE else: that is the point of it,
-    // and without this control its absence could equally mean a blind detector.
+      readDump()(planted).some((h) => h.detail.startsWith("a48_control.marker")),
+      "the dump reader locates a planted row by table, column and id",
+    ).toBe(true);
+    expect(logHits(join(controlDir, "planted.log"), "control", planted).length).toBe(1);
+    expect(treeHits(controlDir, "control", planted).length).toBe(1);
+    expect(streamHits(`{"a":{"b":"${planted}"}}`, "control", planted)).toEqual([
+      { where: "control", detail: "$.a.b" },
+    ]);
     for (const [name, value] of Object.entries(canary)) {
+      if (value === "") continue;
       const controlFile = join(controlDir, `planted-${name}.log`);
       writeFileSync(controlFile, `${value}\n`);
       expect(
-        fileHits(controlFile, "control", value).length,
+        logHits(controlFile, "control", value).length,
         `the detector finds a planted ${name} marker`,
       ).toBe(1);
     }
-    // The categories that DO have an intended home are visible in the real surfaces.
-    for (const name of ["source", "message", "credential", "homePath"] as const) {
-      const anywhere = surfaces.flatMap(([, find]) => find(canary[name]));
-      expect(anywhere.length, `the ${name} canary is visible where it belongs`).toBeGreaterThan(0);
-    }
 
-    /* the audit, with a location-specific allowlist -------------------------------- */
-    const allow: Record<string, (hit: Hit) => boolean> = {
-      // A saved source body belongs in the blob store and in the manifest's own row.
-      source: (hit) =>
-        hit.where === "blob store" ||
-        (hit.where === "dump" && hit.detail === "session_snapshots") ||
-        (hit.where === "session files" && hit.detail.includes("blobs/")),
-      // A message body belongs in its row, in the addressee's delivered output and in the
-      // ledger's exact replay copy of the answer that created it.
-      message: (hit) =>
-        hit.where === "companion log" ||
-        (hit.where === "dump" &&
-          ["collab_messages", "collab_request_ledger", "pilot_activity"].includes(hit.detail)) ||
-        hit.where === "session files" ||
-        hit.where === "bridge stdout",
-      // A prompt is never read and must appear nowhere.
-      prompt: () => false,
-      // The connector's own private state lives under the pilot home; nothing else may name it.
-      homePath: (hit) => hit.where === "session files" || hit.where === "companion log",
-      // The credential exists only in its owner-only file.
-      credential: (hit) => hit.where === "session files" && hit.detail.startsWith("credentials/"),
-    };
-    const findings: Record<string, unknown>[] = [];
-    for (const [name, value] of Object.entries(canary)) {
-      for (const [surface, find] of surfaces) {
-        const hits = find(value);
-        const unexpected = hits.filter((hit) => !allow[name]!(hit));
-        findings.push({ canary: name, surface, hits: hits.length, unexpected: unexpected.length });
-        expect(
-          unexpected.map((h) => `${h.where}:${h.detail}`),
-          `${name} must not appear in ${surface} outside its allowlist`,
-        ).toEqual([]);
-      }
+    /* the audit itself -------------------------------------------------------------- */
+    dumpHits = readDump();
+    const findings = audit();
+    for (const finding of findings) {
+      expect(
+        finding.unexpected,
+        `${finding.canary} must not appear in ${finding.surface} outside its allowlist`,
+      ).toEqual([]);
     }
-    // The intended storage really is where it should be.
+    // The intended locations really do hold what they should, so "zero unexpected" is never the
+    // answer of an audit that found nothing anywhere.
+    const located = (name: keyof typeof canary) =>
+      surfaces().flatMap(([, find]) => find(canary[name]));
     expect(
-      treeHits(blobs, "blob store", canary.source).length,
+      located("source").some((h) => h.where === "blob store"),
       "the source body is in the blob store",
-    ).toBeGreaterThan(0);
-    expect(
-      dumpHits(canary.message).some((h) => h.detail === "collab_messages"),
-      "the message body is in its row",
     ).toBe(true);
+    expect(
+      located("message").some((h) => h.detail === `collab_messages.body#${messageId}`),
+      "the message body is in its own row",
+    ).toBe(true);
+    expect(
+      located("message").some(
+        (h) => h.where === "hook stdout" && h.detail === "$.hookSpecificOutput.additionalContext",
+      ),
+      "the addressee's own session received it",
+    ).toBe(true);
+    expect(located("prompt"), "the prompt is nowhere").toEqual([]);
+    expect(located("pairingSecret"), "the pairing secret is nowhere").toEqual([]);
 
-    // MCP stdout carries protocol frames only.
-    const frames = bridgeStdout.split("\n").filter((line) => line.trim() !== "");
+    /* negative controls: the SAME audit must reject each planted copy ---------------- */
+    const controls: { control: string; rejected: string[] }[] = [];
+    const rejects = (control: string, expected: string) => {
+      const unexpected = audit().flatMap((f) => f.unexpected);
+      expect(unexpected.join(" | "), `${control} must be rejected`).toContain(expected);
+      controls.push({ control, rejected: unexpected });
+    };
+    const dropLastLine = (file: string) =>
+      writeFileSync(file, readFileSync(file, "utf8").split("\n").slice(0, -2).join("\n"));
+
+    // 1. The reviewer's own mutation: the message body appended to the companion log.
+    appendLine(companionLog, `${canary.message} planted by an a48 control\n`);
+    rejects("the message body in the companion log", "companion log");
+    dropLastLine(companionLog);
+
+    // 2. The same body in the WRONG ROW of otherwise legitimate storage: a second message row.
+    const stray = await pool.query<{ id: string }>(
+      `INSERT INTO collab_messages
+       SELECT (jsonb_populate_record(
+                 NULL::collab_messages,
+                 to_jsonb(m) || jsonb_build_object('id', gen_random_uuid(), 'seq', m.seq + 1000)
+               )).*
+         FROM collab_messages m WHERE m.id = $1
+       RETURNING id::text AS id`,
+      [messageId],
+    );
+    dumpHits = readDump();
+    rejects("a copy in another message row", "collab_messages.body");
+    await pool.query("DELETE FROM collab_messages WHERE id = $1", [stray.rows[0]!.id]);
+
+    // 3. The same body in the WRONG FIELD of a legitimate table: an unrelated activity detail.
+    await pool.query(
+      `INSERT INTO pilot_activity
+         (id, project_id, action, actor_kind, actor_id, actor_label, subject_ref, detail)
+       VALUES (gen_random_uuid(), $1, 'a48.control', 'device', $2, 'a48', 'control', $3::jsonb)`,
+      [fx.project, me.id, JSON.stringify({ planted: canary.message })],
+    );
+    dumpHits = readDump();
+    rejects("a copy in an unrelated activity detail", "pilot_activity.detail");
+    await pool.query("DELETE FROM pilot_activity WHERE action = 'a48.control'");
+    dumpHits = readDump(); // so the next control's count is attributable to that control alone
+
+    // 4. The categories that may never appear, planted in a surface that legitimately holds others.
+    for (const name of ["prompt", "credential", "pairingSecret", "homePath"] as const) {
+      appendLine(serverLog, `${canary[name]} planted by an a48 control\n`);
+      rejects(`a ${name} copy in the server log`, "server log");
+      dropLastLine(serverLog);
+    }
+
+    // Everything planted is removed again, so the audit ends exactly where it began.
+    dumpHits = readDump();
+    expect(
+      audit().flatMap((f) => f.unexpected),
+      "the audit is clean again once every control is removed",
+    ).toEqual([]);
+
+    /* MCP stdout carries protocol frames only --------------------------------------- */
+    const frames = bridge.stdout.split("\n").filter((line) => line.trim() !== "");
     const malformed = frames.filter((line) => {
       try {
         return (JSON.parse(line) as { jsonrpc?: string }).jsonrpc !== "2.0";
@@ -429,8 +722,13 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
             scenario: "A48",
             at: new Date().toISOString(),
             database: dbName,
-            surfaces: surfaces.map(([name]) => name),
+            delivery: { sessionKey, kind: output.rows[0]?.kind, cursor: output.rows[0]?.cursor },
+            surfaces: surfaces().map(([name]) => name),
             findings,
+            negativeControls: controls.map((c) => ({
+              control: c.control,
+              unexpected: c.rejected.length,
+            })),
             frames: frames.length,
             artifacts: { dump: dumpFile, serverLog, companionLog },
           },
