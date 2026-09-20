@@ -1746,15 +1746,15 @@ Not counted: under MR2 the Docker return case timed out waiting for a masked vie
 
 MO's first form did not build (`path` became unused) and ran nothing; it was rewritten to keep the parameter read, and the rerun above counts.
 
-**Gates** (`m7r20/gates.sh`; logs in `m7r20/gates/`):
+**Gates** (`m7r20/gates.sh`, first at `3e41914` with only documentation files uncommitted, then rerun whole on the committed tree `f43e317`, `dirty=0`, logs in `m7r20/gates-final/`; identical results, 349.0 s for Docker and 70.1 s for integration):
 
 | Gate | Exit | Result |
 |---|---|---|
 | `corepack pnpm build` / `typecheck` / `lint` | 0 / 0 / 0 | Lint and the touched packages' unit tests also gated each commit |
 | contracts / context / analysis / adapters / server unit | 0 each | 391 / 117 / **173** / 175 / 171 |
-| `corepack pnpm test:integration` | 0 | **329/329** in 18 files, 69.9 s, the M5/M6 delivery, cursor and budget regressions included |
+| `corepack pnpm test:integration` | 0 | **329/329** in 18 files, 70.1 s, the M5/M6 delivery, cursor and budget regressions included |
 | `apps/companion` / `apps/runner` | 0 / 0 | 44 / 266 |
-| `corepack pnpm test:e2e` (Docker: M4's 6 and M7's 8) | 0 | **14/14** in 2 files, 355.9 s |
+| `corepack pnpm test:e2e` (Docker: M4's 6 and M7's 8) | 0 | **14/14** in 2 files, 349.0 s |
 | `git diff --check 74e6a71` | 0 | clean |
 | Formatting of the 7 files changed since `74e6a71` | 1 | 6 pass; `packages/analysis/src/index.ts` is the baseline file below |
 | `corepack pnpm format:check` | 1 | BASELINE, not a pass: the same 108 files |
