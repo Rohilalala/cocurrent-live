@@ -1921,6 +1921,32 @@ Rerun on the clean committed tree at `76ee45b` (`m8/gates/`), same toolchain, sa
 
 No native Claude or Codex session ran. No production room, join or approval exists. The rehearsal server is a labelled fixture with an open join policy, and `doctor` says so itself. The capacity numbers hold for this machine, this SHA and this workload. **M8 automatic and isolated readiness is complete; M8 acceptance and production readiness are not.**
 
+## M8 correction plan (2026-09-20, recorded before code) — independent review 22
+
+The reviewer reproduced three defects at `bff40d4` and rejected M8 automatic/isolated readiness. Their gates pass (1,682 submitted tests, plus one diagnostic); passing tests are exactly the problem. Private artifacts: `/tmp/cc-review-m8.0s1U1W`; reviewer checkout `.cocurrent-local/review-m8-bff40d4`. Nothing here reopens M0-M7.
+
+**Reproduced before any change:**
+
+| Reviewer artifact | What it shows |
+|---|---|
+| `probe-summary.json` | Two built `doctor` runs moved `pilot_context_deliveries` 0 → 1 and `context.delivered` activity 0 → 1 → 2. `doctor` manufactures delivery provenance while claiming to write nothing. |
+| `probe-summary.json` (hook) | With Fastify in the test process, `spawnSync` SessionStart exits 0 with **0 bytes** and reason `TIMEOUT`; the async control emits **4,080 bytes** carrying the addressed message. A48 audits a delivery that never happened. |
+| `leakage-mutant.json` | The synthetic message body appended to the companion log: the audit still reports 1 hit, 0 unexpected. The allowlist admits whole logs, whole tables and whole session directories. |
+| `capacity-events.json` | A one-minute diagnostic of the A46 workload produced only `audience=all` events and zero addressed events, while reporting `lost=[]`. Vacuous by construction. |
+
+**Sequence (each step is red first, then green, then its mutation restored):**
+1. **Doctor read-only.** Replace `fetchCurrentContext(http, null)` in `commandDoctor` with the existing read-only `deviceIdentity()` (`GET /pilot/v1/device/me`). Regression through the **built** CLI against a labelled fixture server and a disposable database, over cold, paired, repeated and refusal states, asserting a full table-by-table digest diff: no row appears, disappears or changes anywhere, and the only tolerated difference is `pilot_devices.last_seen_at`, which **every** authenticated request writes and which the regression therefore asserts explicitly rather than ignores. Filesystem inventory by content and mode. Mutation: restore the context fetch, and the state-write assertion must fail. Installation health must not accept a malformed install because one string or MCP key matches.
+2. **A48.** Run the built hook asynchronously against the fixture server, require a parsed hook envelope carrying the intended context and the addressed message and the matching completed delivery state, and audit hook stdout/stderr and bridge stderr as surfaces. Replace whole-log, whole-table and whole-session-directory exemptions with exact row, field, actor, session and file locations, each with a recorded purpose. Add test-owned pairing-secret coverage beside the device credential. Controls plant each category in a forbidden location and require the same audit to reject it, including the reviewer's message-in-companion-log mutation.
+3. **A46.** Short deterministic regressions first: a known non-zero set of participant-addressed events, expected-per-session tracking, decoding `hookSpecificOutput.additionalContext` rather than regexing serialized JSON, a bounded drain after writes stop, comparison of every expected event against delivered output including events beyond an unchanged cursor, at-least-once (duplicates fine, misses fatal), a lease wait measured between observable acquisition boundaries, each save correlated to its admitted snapshot identity, and a reconciliation of attempted saves, hook invocations, prepared candidates and terminal outcomes with every omission explained. Mutations: disable delivery, break the parser. Only then the full fifteen-minute five-participant run, thresholds unchanged, raw samples persisted incrementally before derivation. The `a2d99dd` run is kept as historical evidence with its limitations stated.
+4. **A47.** Keep the refusal case as a refusal; add a separate labelled valid-fixture-room case requiring real companion startup, heartbeat, an admitted snapshot, doctor's observed state and the stopped/missing behaviour afterwards. Strengthen inventories to contents, modes, additions, deletions and backup preservation in harness-owned paths. Fresh evidence directory; nothing existing is deleted or overwritten.
+5. **Runbook.** Replace the non-existent capacity script command with the Vitest project invocation; replace the non-existent `message send` CLI with a supported executable procedure; split pre-join from post-join checks so the cold start is usable; drop the promise that a rehearsal leaves the repository untouched, and document inspection with operator-controlled recovery; keep evidence to supported observation or operator-supplied excerpts.
+
+**Editable paths:** `packages/adapters/src/pilot-cli.ts` (doctor only), `packages/adapters/test/`, `apps/server/test/collab-m8-*.ts` and their helpers, `scripts/m8/`, `docs/mcp-collaboration/{PLAN,ACCEPTANCE,STATE,RUNBOOK}.md`, `onboarding/`. No authority path, join policy, approval surface, retention policy or environment bypass is touched, and no accepted M5-M7 regression is relaxed. If a correction needs a shared contract change, it is recorded here before the schema is edited.
+
+**Unchanged and still NOT_RUN:** A40-A45 and S1-S5 (no native session, no billable run, no client or trust change); HD-A to HD-D and U1 to U3; the production join policy stays closed.
+
+**Method note:** this round uses read-only analysis agents for defect mapping and adversarial review. They may not edit files, write to any database or run tests; this session remains the single writer in this worktree, and every commit below is its own.
+
 ## Next step: independent review of M8 readiness
 
 
