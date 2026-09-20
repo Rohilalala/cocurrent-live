@@ -81,7 +81,7 @@ async function databaseState(pool: Pool): Promise<DbState> {
 const movedTables = (before: DbState, after: DbState): string[] =>
   Object.keys(after.tables)
     .filter((name) => before.tables[name] !== after.tables[name])
-    .sort();
+    .toSorted();
 
 /** Row counts only, so an insert or delete is named even where a digest would also move. */
 const countsOf = (state: DbState): Record<string, string> =>

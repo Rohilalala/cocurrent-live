@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { arch, cpus, totalmem, release } from "node:os";
@@ -26,12 +26,20 @@ import {
   fixtureRoom,
   intentFor,
   member,
+  operation,
   seedM4,
   startServer,
   type Device,
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { holdLease, parse, type RenderedItem } from "./support/hook-output.js";
+import { startGatedChild } from "../../../packages/adapters/test/support/process-gates.js";
+import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
+import {
+  readSessionOutput,
+  sessionStateDir,
+} from "../../../packages/adapters/dist/session-store.js";
 
 /**
  * ACCEPTANCE A46: five participants, five worktrees, one room, saving for fifteen minutes.
@@ -57,14 +65,25 @@ import {
  *  - **execution**: runner start until the runner returns. A46's ≤ 60 s small-profile target.
  *  - **context resolution**: the authenticated `GET /collab/context` a connector performs, start
  *    to parsed answer. A46's ≤ 1 s target.
- *  - **output-lease wait**: a second hook process for the same native session, from start until it
- *    either delivers or reports the lease busy.
+ *  - **output-lease wait**: with this process HOLDING one session's output lease, a second real
+ *    delivery process for that same session is started; the interval runs from the moment the hold
+ *    is released to the moment that process records its own `lease-acquired` checkpoint. Both ends
+ *    are observed, and the measurement is only taken when the waiter is still blocked at release.
+ *    (Until M8's review-22 correction this was the slower of two concurrent hook processes'
+ *    whole lifetimes, which is hook latency, not lease wait.)
+ *  - **addressed delivery**: every participant-addressed event this workload creates is recorded
+ *    with its own message id, and every hook's stdout is DECODED (not regexed) so what the session
+ *    actually received can be compared against it.
  */
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const MINUTES = Number(process.env.COCURRENT_A46_MINUTES ?? "15");
 const EVIDENCE = process.env.COCURRENT_A46_EVIDENCE ?? "";
 const PARTICIPANTS = 5;
+const CHILD = new URL(
+  "../../../packages/adapters/test/support/delivery-child.mjs",
+  import.meta.url,
+);
 
 interface Sample {
   readonly at: number;
@@ -183,9 +202,13 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
     return companion;
   }
 
+  /** Every BUILT hook process this run started, counted where they are started. */
+  let hookRuns = 0;
+
   /** One run of the BUILT hook binary for a party's native session; its wall time and stdout. */
   const runHook = (p: Party, event: "UserPromptSubmit" | "SessionStart") =>
     new Promise<{ ms: number; code: number | null; stdout: string; stderr: string }>((resolve) => {
+      hookRuns += 1;
       const startedAt = Date.now();
       const sub = event === "SessionStart" ? "session-start" : "user-prompt-submit";
       const child = spawn(process.execPath, [CLI, "hook", sub], {
@@ -324,30 +347,132 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       const debounce: Sample[] = [];
       const contextRead: Sample[] = [];
       const leaseWait: Sample[] = [];
-      const delivered = new Map<string, number[]>(parties.map((p) => [p.name, []]));
+      /** Every notice each party's own native session actually received, decoded from its hooks. */
+      const rendered = new Map<string, RenderedItem[]>(parties.map((p) => [p.name, []]));
+      /** Every participant-addressed event this workload deliberately created, by addressee. */
+      const addressedSent = new Map<
+        string,
+        { messageId: string; eventSeq: number; kind: string }[]
+      >(parties.map((p) => [p.name, []]));
+      /** Messages sent to a party and not yet resolved, so a resolution addresses its sender. */
+      const openToward = new Map<string, { messageId: string; from: string }[]>(
+        parties.map((p) => [p.name, []]),
+      );
+      /** Every save this run attempted, with the identity the server admitted for it. */
+      const saves: {
+        who: string;
+        marker: string;
+        sequence: number | null;
+        manifestHash: string | null;
+        sha256: string;
+        admitted: boolean;
+      }[] = [];
       const misses: Record<string, unknown>[] = [];
+      let leaseContended = 0;
+      let leaseBusy = 0;
       const startedAt = Date.now();
       const deadline = startedAt + MINUTES * 60_000;
       let tick = 0;
 
-      /** Wait for the companion event that settles `sequence`-th save of this party. */
-      const awaitSave = async (p: Party, marker: string, t0: number) => {
+      const stateDirOf = (p: Party) =>
+        sessionStateDir(
+          home,
+          bindings.find((b) => b["deviceId"] === p.device.id) as never,
+          sessionKeyFor(p.nativeSession),
+        ) as string;
+      /** This session's own confirmed progress, as the connector recorded it locally. */
+      const confirmedCursor = (p: Party): number => {
+        const state = readSessionOutput(stateDirOf(p)) as {
+          committed?: { confirmedCursor?: number };
+        };
+        return state.committed?.confirmedCursor ?? 0;
+      };
+
+      /** Decode one hook's stdout the way a client reads it, and keep what it delivered. */
+      const collect = (p: Party, run: { stdout: string; code: number | null; stderr: string }) => {
+        if (run.code !== 0) {
+          misses.push({
+            kind: "hook-nonzero",
+            who: p.name,
+            code: run.code,
+            stderr: run.stderr.slice(0, 200),
+          });
+          return null;
+        }
+        const output = parse(run.stdout);
+        if (output !== null) rendered.get(p.name)!.push(...output.items);
+        return output;
+      };
+
+      /**
+       * Wait for the admission of THIS save, bound to its own content.
+       *
+       * The companion's accepted event carries the sequence and manifest hash; the manifest that
+       * sequence admitted must contain the exact bytes just written. Taking "the next accepted
+       * event" instead (M8 before review 22) attributes one save's latency to another's.
+       */
+      const awaitSave = async (p: Party, marker: string, t0: number, content: string) => {
+        const want = createHash("sha256").update(content, "utf8").digest("hex");
         const seen = p.companion!.events.length;
         const deadlineAt = Date.now() + 60_000;
         while (Date.now() < deadlineAt) {
           const fresh = p.companion!.events.slice(seen);
-          const prepared = fresh.find((e) => e.companion === "snapshot_prepared");
-          const accepted = fresh.find((e) => e.companion === "snapshot_accepted");
-          if (accepted !== undefined) {
+          const refused = fresh.find(
+            (e) => e.companion === "snapshot_refused" || e.companion === "capture_error",
+          );
+          if (refused !== undefined) {
+            misses.push({ kind: String(refused.companion), who: p.name, marker, detail: refused });
+            saves.push({
+              who: p.name,
+              marker,
+              sequence: null,
+              manifestHash: null,
+              sha256: want,
+              admitted: false,
+            });
+            return false;
+          }
+          for (const accepted of fresh.filter((e) => e.companion === "snapshot_accepted")) {
+            const row = await pool.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM session_snapshots
+                WHERE project_id = $1 AND session_id = $2 AND sequence = $3
+                  AND manifest->'files' @> $4::jsonb`,
+              [
+                room.ws,
+                p.sessionId,
+                String(accepted.sequence),
+                JSON.stringify([{ path: p.file, sha256: want }]),
+              ],
+            );
+            if (Number(row.rows[0]?.n ?? 0) === 0) continue; // an earlier save's admission
+            const prepared = fresh.find(
+              (e) => e.companion === "snapshot_prepared" && e.sequence === accepted.sequence,
+            );
             if (prepared !== undefined) {
               debounce.push({ at: t0, ms: prepared.at - t0, who: p.name, what: marker });
             }
             feedback.push({ at: t0, ms: accepted.at - t0, who: p.name, what: marker });
+            saves.push({
+              who: p.name,
+              marker,
+              sequence: Number(accepted.sequence),
+              manifestHash: String(accepted.manifestHash),
+              sha256: want,
+              admitted: true,
+            });
             return true;
           }
           await sleep(50);
         }
         misses.push({ kind: "save-not-admitted", who: p.name, marker, waitedMs: 60_000 });
+        saves.push({
+          who: p.name,
+          marker,
+          sequence: null,
+          manifestHash: null,
+          sha256: want,
+          admitted: false,
+        });
         return false;
       };
 
@@ -356,8 +481,9 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         const p = parties[tick % PARTICIPANTS] as Party;
         const marker = `tick-${String(tick)}`;
         const t0 = Date.now();
-        write(p.worktree, p.file, `// ${p.name} ${marker} ${String(t0)}\n`);
-        const settled = awaitSave(p, marker, t0);
+        const content = `// ${p.name} ${marker} ${String(t0)}\n`;
+        write(p.worktree, p.file, content);
+        const settled = awaitSave(p, marker, t0, content);
 
         // A connector context read for another participant, timed end to end.
         const reader = parties[(tick + 2) % PARTICIPANTS] as Party;
@@ -370,54 +496,188 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         contextRead.push({ at: readAt, ms: Date.now() - readAt, who: reader.name });
         expect(answer.status).toBe(200);
 
-        // Every third tick: a real hook delivery, and every ninth two at once on one session,
-        // which is what makes the second wait for the output lease.
+        // Every third tick a teammate addresses this session, and its hook delivers. The addressed
+        // traffic is the point: a workload that addresses nobody can never lose an addressed event.
         if (tick % 3 === 0) {
           const hooked = parties[(tick + 1) % PARTICIPANTS] as Party;
-          if (tick % 9 === 0) {
-            const both = await Promise.all([
-              runHook(hooked, "UserPromptSubmit"),
-              runHook(hooked, "UserPromptSubmit"),
-            ]);
-            const waited = both.toSorted((a, b) => b.ms - a.ms)[0]!;
-            leaseWait.push({ at: Date.now(), ms: waited.ms, who: hooked.name });
-            for (const run of both) {
-              if (run.code !== 0)
-                misses.push({
-                  kind: "hook-nonzero",
-                  who: hooked.name,
-                  code: run.code,
-                  stderr: run.stderr.slice(0, 200),
-                });
-              for (const seq of [...run.stdout.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))) {
-                delivered.get(hooked.name)!.push(seq);
-              }
-            }
+          const sender = parties[(tick + 3) % PARTICIPANTS] as Party;
+          const sent = await operation(server.origin, sender.device, "message", {
+            action: "send",
+            to: { kind: "participant", participantId: hooked.sessionId },
+            kind: "question",
+            body: `A46 ${marker}: ${sender.name} asks ${hooked.name} to look at ${hooked.file}`,
+          });
+          if (sent.status !== 200) {
+            misses.push({ kind: "message-send", who: hooked.name, status: sent.status });
           } else {
-            const run = await runHook(hooked, "UserPromptSubmit");
-            if (run.code !== 0)
-              misses.push({
-                kind: "hook-nonzero",
-                who: hooked.name,
-                code: run.code,
-                stderr: run.stderr.slice(0, 200),
-              });
-            for (const seq of [...run.stdout.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1]))) {
-              delivered.get(hooked.name)!.push(seq);
+            const data = sent.json.data as {
+              message: { messageId: string };
+              eventSeq: number;
+            };
+            addressedSent
+              .get(hooked.name)!
+              .push({ messageId: data.message.messageId, eventSeq: data.eventSeq, kind: "posted" });
+            openToward
+              .get(hooked.name)!
+              .push({ messageId: data.message.messageId, from: sender.name });
+          }
+
+          // The addressee then resolves its oldest open question, which addresses the RESOLUTION
+          // back to that question's sender: addressed traffic in both directions, and an open-message
+          // backlog that stays small rather than growing into the delivery budget for fifteen minutes.
+          const open = openToward.get(hooked.name)!;
+          if (open.length > 1) {
+            const oldest = open.shift()!;
+            const resolved = await operation(server.origin, hooked.device, "message", {
+              action: "resolve",
+              messageId: oldest.messageId,
+              expectedRevision: 1,
+            });
+            if (resolved.status === 200) {
+              const data = resolved.json.data as { eventSeq: number };
+              addressedSent
+                .get(oldest.from)!
+                .push({ messageId: oldest.messageId, eventSeq: data.eventSeq, kind: "resolved" });
+            } else {
+              misses.push({ kind: "message-resolve", who: hooked.name, status: resolved.status });
             }
+          }
+
+          if (tick % 9 === 0) {
+            // An OBSERVED lease boundary: hold this session's own output lease, start a real
+            // delivery process for it, prove it is still blocked, then time release → acquisition.
+            const dir = stateDirOf(hooked);
+            const releaseLease = holdLease(dir);
+            const waiter = startGatedChild(CHILD, [], {
+              gateTimeoutMs: 60_000,
+              env: {
+                COCURRENT_DELIVERY_CHILD: JSON.stringify({
+                  home,
+                  binding: bindings.find((b) => b["deviceId"] === hooked.device.id),
+                  credential: hooked.device.secret,
+                  sessionId: hooked.nativeSession,
+                  event: "UserPromptSubmit",
+                  pause: [],
+                }),
+              },
+            });
+            await waiter.settle(400);
+            const contended = !waiter.hasReached("lease-acquired");
+            const releasedAt = Date.now();
+            releaseLease();
+            try {
+              await waiter.reached("lease-acquired", 30_000);
+              if (contended) {
+                leaseContended += 1;
+                leaseWait.push({
+                  at: releasedAt,
+                  ms: Date.now() - releasedAt,
+                  who: hooked.name,
+                  what: "acquired-after-release",
+                });
+              }
+            } catch (cause) {
+              misses.push({
+                kind: "lease-never-acquired",
+                who: hooked.name,
+                detail: String(cause),
+              });
+            }
+            await waiter.exit().catch(() => undefined);
+            collect(hooked, {
+              stdout: waiter.stdout(),
+              code: 0,
+              stderr: waiter.stderr().slice(0, 200),
+            });
+          } else {
+            collect(hooked, await runHook(hooked, "UserPromptSubmit"));
           }
         }
         await settled;
         await sleep(2_000);
       }
+
+      // The measured workload ends here; the drain and the lease fallback below are not counted
+      // in it, so `ranForMs` stays the fifteen minutes A46 asks for and nothing more.
       const ranFor = Date.now() - startedAt;
 
+      /* What each session had already received while the workload was still running, kept apart
+         from what the drain then delivered: a harness that only ever catches up after the load
+         stops would otherwise look identical to one that kept up. */
+      const underLoad = Object.fromEntries(
+        parties.map((p) => [
+          p.name,
+          {
+            notices: rendered.get(p.name)!.length,
+            addressed: new Set(
+              rendered
+                .get(p.name)!
+                .filter((i) => i.addressed)
+                .map((i) => i.subjectId),
+            ).size,
+            cursor: confirmedCursor(p),
+          },
+        ]),
+      );
+
+      /* drain: after the writes stop, every session is given a bounded chance to catch up ----- */
+      const head = await pool.query<{ seq: string }>(
+        "SELECT last_event_seq::text AS seq FROM collab_rooms WHERE id = $1",
+        [room.id],
+      );
+      const roomHead = Number(head.rows[0]?.seq ?? 0);
+      const drain: Record<string, unknown>[] = [];
+      for (const p of parties) {
+        let iterations = 0;
+        let converged = false;
+        while (iterations < 12) {
+          iterations += 1;
+          const output = collect(p, await runHook(p, "UserPromptSubmit"));
+          if (confirmedCursor(p) >= roomHead && output?.hasMore !== true) {
+            converged = true;
+            break;
+          }
+          await sleep(1_000);
+        }
+        drain.push({ who: p.name, iterations, converged, cursor: confirmedCursor(p), roomHead });
+        if (!converged) misses.push({ kind: "drain-did-not-converge", who: p.name, iterations });
+      }
+
+      // The documented busy fallback, proven once: a lease held past the wait bound makes the real
+      // hook report the prompt blocked rather than deliver twice.
+      {
+        const p = parties[0] as Party;
+        const releaseLease = holdLease(stateDirOf(p));
+        const busy = await runHook(p, "UserPromptSubmit");
+        releaseLease();
+        if (busy.code === 2 && busy.stderr.includes("still in progress in another process")) {
+          leaseBusy += 1;
+        } else {
+          misses.push({ kind: "lease-busy-not-reported", code: busy.code });
+        }
+      }
       /* The raw samples are written BEFORE anything is derived from the database: a bug in the
          post-processing below must never discard fifteen minutes of measurement. */
       if (EVIDENCE !== "") {
         writeFileSync(
           `${EVIDENCE}.samples.json`,
-          `${JSON.stringify({ feedback, debounce, contextRead, leaseWait, misses, ranFor }, null, 2)}\n`,
+          `${JSON.stringify(
+            {
+              feedback,
+              debounce,
+              contextRead,
+              leaseWait,
+              misses,
+              ranFor,
+              saves,
+              addressedSent: Object.fromEntries(addressedSent),
+              rendered: Object.fromEntries(rendered),
+              drain,
+              hookProcesses: hookRuns,
+            },
+            null,
+            2,
+          )}\n`,
         );
       }
 
@@ -426,7 +686,26 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       const execution: Sample[] = [];
       const postProcessing: string[] = [];
       let preparedAttempts = 0;
+      const accounting = {
+        measured: 0,
+        notDispatched: 0,
+        pending: 0,
+        superseded: 0,
+        unexplained: [] as Record<string, unknown>[],
+      };
       try {
+        // In-flight attempts get a bounded chance to finish, so "pending" cannot quietly absorb a
+        // run whose selections were prepared and never dispatched.
+        for (let n = 0; n < 60; n += 1) {
+          const inFlight = await pool.query<{ n: string }>(
+            `SELECT count(*)::text AS n FROM collab_candidate_selections s
+               LEFT JOIN attempt_results r ON r.attempt_id = s.attempt_id
+              WHERE s.room_id = $1 AND r.status IS NULL`,
+            [room.id],
+          );
+          if (Number(inFlight.rows[0]?.n ?? 0) === 0) break;
+          await sleep(1_000);
+        }
         const attempts = await pool.query<{
           attempt_id: string;
           included: { sessionId: string; sequence: number }[];
@@ -436,9 +715,28 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           [room.id],
         );
         preparedAttempts = attempts.rows.length;
+        // Every prepared attempt is accounted for: measured, not dispatched (the room asked for
+        // setup before the runner was called), still pending, or otherwise unexplained.
+        const stored = await pool.query<{ attempt_id: string; status: string }>(
+          `SELECT s.attempt_id, coalesce(r.status, '(none)') AS status
+             FROM collab_candidate_selections s
+             LEFT JOIN attempt_results r ON r.attempt_id = s.attempt_id
+            WHERE s.room_id = $1`,
+          [room.id],
+        );
+        const statusOf = new Map(stored.rows.map((r) => [r.attempt_id, r.status]));
         for (const row of attempts.rows) {
           const ran = runs.find((r) => r.attemptId === row.attempt_id);
-          if (ran === undefined) continue;
+          if (ran === undefined) {
+            const status = statusOf.get(row.attempt_id) ?? "(none)";
+            if (status === "setup_required") accounting.notDispatched += 1;
+            else if (status === "(none)" || status === "queued" || status === "assembling")
+              accounting.pending += 1;
+            else if (status === "superseded" || status === "cancelled") accounting.superseded += 1;
+            else accounting.unexplained.push({ attemptId: row.attempt_id, status });
+            continue;
+          }
+          accounting.measured += 1;
           // The newest source this candidate was built from: queue delay starts when the last
           // input it needed was admitted, not when the test wrote a file.
           const newest = await pool.query<{ at: Date }>(
@@ -470,26 +768,49 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         postProcessing.push((cause as Error).message);
       }
 
-      /* no lost relevant events ----------------------------------------------------- */
+      /* no lost addressed events ------------------------------------------------------
+         Three separate claims, because the old single check could pass on a workload that
+         addressed nobody and never looked above a stuck cursor:
+           lost      an addressed event at or below this session's own confirmed cursor that its
+                     own output never rendered;
+           unreached an addressed event the session never caught up to, even after the drain;
+           identity  every message this workload addressed to a party was rendered TO that party,
+                     compared by message id, not by counting. */
       const lost: Record<string, unknown>[] = [];
+      const unreached: Record<string, unknown>[] = [];
+      const deliveredIds: Record<string, { expected: number; received: number }> = {};
       for (const p of parties) {
-        const addressed = await pool.query<{ seq: string }>(
-          `SELECT seq::text FROM collab_events
+        const addressed = await pool.query<{ seq: string; type: string; subject: string }>(
+          `SELECT seq::text AS seq, type, coalesce(subject_ref, '') AS subject FROM collab_events
             WHERE room_id = $1 AND audience = 'participants' AND $2::uuid = ANY (audience_participant_ids)
             ORDER BY seq`,
           [room.id, p.sessionId.slice(3)],
         );
-        const seen = new Set(delivered.get(p.name));
-        const cursorRow = await pool.query<{ cursor: string }>(
-          `SELECT cursor::text FROM collab_session_outputs WHERE device_id = $1`,
-          [p.device.id],
+        const items = rendered.get(p.name)!;
+        const shown = new Set(items.map((i) => i.seq));
+        const cursor = confirmedCursor(p);
+        const serverCursor = await pool.query<{ cursor: string }>(
+          `SELECT cursor::text FROM collab_session_outputs WHERE device_id = $1 AND session_key = $2`,
+          [p.device.id, sessionKeyFor(p.nativeSession)],
         );
-        const cursor = Number(cursorRow.rows[0]?.cursor ?? 0);
         for (const row of addressed.rows) {
           const seq = Number(row.seq);
-          // Anything the server confirmed this session had been shown must have been seen.
-          if (seq <= cursor && !seen.has(seq)) lost.push({ who: p.name, seq, cursor });
+          if (shown.has(seq)) continue;
+          const where = { who: p.name, seq, cursor, type: row.type, subject: row.subject };
+          if (seq <= cursor) lost.push(where);
+          else unreached.push(where);
         }
+        const expected = new Set(addressedSent.get(p.name)!.map((s) => s.messageId));
+        const received = new Set(items.filter((i) => i.addressed).map((i) => i.subjectId));
+        deliveredIds[p.name] = {
+          expected: expected.size,
+          received: [...expected].filter((id) => received.has(id)).length,
+        };
+        // The server's own cursor and the connector's own confirmed cursor must agree.
+        expect(
+          Number(serverCursor.rows[0]?.cursor ?? 0),
+          `${p.name}: the server's cursor and this session's confirmed cursor`,
+        ).toBeGreaterThanOrEqual(cursor);
       }
 
       const measured = {
@@ -506,8 +827,17 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           minutes: MINUTES,
           ranForMs: ranFor,
           ticks: tick,
-          saves: feedback.length,
-          hooks: leaseWait.length,
+          savesAttempted: saves.length,
+          savesAdmitted: feedback.length,
+          hookProcesses: hookRuns,
+          leaseContended,
+          leaseBusyReported: leaseBusy,
+          addressedSent: Object.fromEntries(
+            [...addressedSent].map(([who, list]) => [who, list.length]),
+          ),
+          addressedDelivered: deliveredIds,
+          addressedUnderLoad: underLoad,
+          drain,
         },
         cold: {
           firstSaveMs: feedback[0]?.ms ?? null,
@@ -525,10 +855,13 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           prepared: preparedAttempts,
           ran: runs.length,
           statuses: runs.map((r) => r.status),
+          ...accounting,
         },
         misses,
         postProcessing,
         lost,
+        unreached,
+        saves,
         samples: { feedback, debounce, queue, execution, contextRead, leaseWait },
       };
       if (EVIDENCE !== "") writeFileSync(EVIDENCE, `${JSON.stringify(measured, null, 2)}\n`);
@@ -540,18 +873,47 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           `  queue p95      ${String(w.queue.p95)} ms (target 5000)\n` +
           `  execution p95  ${String(w.execution.p95)} ms (target 60000)\n` +
           `  context p95    ${String(w.contextRead.p95)} ms (target 1000)\n` +
-          `  lease wait p95 ${String(w.leaseWait.p95)} ms (recorded)\n` +
-          `  misses ${String(misses.length)}, lost events ${String(lost.length)}`,
+          `  lease wait p95 ${String(w.leaseWait.p95)} ms (release → acquisition, ${String(leaseContended)} contended)\n` +
+          `  misses ${String(misses.length)}, lost ${String(lost.length)}, unreached ${String(unreached.length)}`,
       );
 
       expect(ranFor).toBeGreaterThanOrEqual(MINUTES * 60_000);
       expect(feedback.length).toBeGreaterThan(0);
+      // Anti-vacuity: the workload really did address these sessions, and their own output really
+      // did carry those messages. Without these two, "nothing was lost" is a claim about nothing.
+      for (const p of parties) {
+        expect(
+          addressedSent.get(p.name)!.length,
+          `${p.name} was addressed by this workload`,
+        ).toBeGreaterThan(0);
+        expect(
+          deliveredIds[p.name],
+          `${p.name}'s own session received what was addressed to it`,
+        ).toEqual({
+          expected: addressedSent.get(p.name)!.length,
+          received: addressedSent.get(p.name)!.length,
+        });
+      }
       expect(lost).toEqual([]);
+      expect(unreached).toEqual([]);
+      expect(misses).toEqual([]);
+      expect(postProcessing).toEqual([]);
+      expect(accounting.unexplained).toEqual([]);
+      expect(accounting.pending, "every prepared attempt reached a stored outcome").toBe(0);
+      expect(accounting.measured).toBeGreaterThan(0);
+      expect(leaseContended, "the lease was really contended at least once").toBeGreaterThan(0);
+      expect(leaseBusy, "the documented busy fallback was exercised").toBe(1);
+      expect(saves.filter((s) => !s.admitted)).toEqual([]);
       expect(w.feedback.p95).toBeLessThanOrEqual(3_000);
       expect(w.queue.p95).toBeLessThanOrEqual(5_000);
       expect(w.execution.p95).toBeLessThanOrEqual(60_000);
       expect(w.contextRead.p95).toBeLessThanOrEqual(1_000);
-      expect(Number.isFinite(w.leaseWait.p95)).toBe(true);
+      // Reported, never thresholded: A46 asks for the actual wait, and a bound of LEASE_WAIT_MS
+      // could not fail here — that is exactly the busy timeout the waiter itself sets.
+      expect(
+        w.leaseWait.count,
+        "lease wait was measured between observed boundaries",
+      ).toBeGreaterThan(0);
     },
     (MINUTES + 12) * 60_000,
   );

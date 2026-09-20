@@ -14,7 +14,6 @@ import {
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import type { Pool } from "pg";
 import type { SessionDelivery } from "@cocurrent/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -46,6 +45,11 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { leaseHeld, must, parse, type Output } from "./support/hook-output.js";
+
+/** One rendered context body read back as a hook output document. */
+const asOutput = (text: string) =>
+  must(parse(JSON.stringify({ hookSpecificOutput: { additionalContext: text } })));
 
 /**
  * M5: serialized per-native-session delivery, proven with REAL processes against a real server and
@@ -91,67 +95,6 @@ interface Run {
   readonly stderr: string;
   readonly startedAt: number;
   readonly finishedAt: number;
-}
-
-interface Output {
-  readonly kind: "full" | "receipt" | "reset";
-  readonly repeat: boolean;
-  readonly gen: number;
-  readonly fence: number;
-  readonly vector: readonly [number, number, number, number];
-  readonly bundleHash: string;
-  readonly events: readonly number[];
-  readonly hasMore: boolean;
-  readonly text: string;
-}
-
-/** One hook-shaped stdout document, parsed from the header every output carries. */
-function parse(stdout: string): Output | null {
-  if (stdout === "") return null;
-  const text = (JSON.parse(stdout) as { hookSpecificOutput: { additionalContext: string } })
-    .hookSpecificOutput.additionalContext;
-  const order =
-    /order: generation (\d+), fence (\d+), vector \(memberGeneration (\d+), contextRevision (\d+), specRevision (\d+), roomRevision (\d+)\)/.exec(
-      text,
-    );
-  if (order === null) throw new Error(`no order header in ${text.slice(0, 300)}`);
-  const n = (i: number) => Number(order[i]);
-  return {
-    kind: text.startsWith("# Cocurrent context (RESET)")
-      ? "reset"
-      : text.startsWith("# Cocurrent context receipt")
-        ? "receipt"
-        : "full",
-    repeat: text.startsWith("# Cocurrent approved project context (REPEAT)"),
-    gen: n(1),
-    fence: n(2),
-    vector: [n(3), n(4), n(5), n(6)],
-    bundleHash: /bundleHash: ([a-f0-9]{64})/.exec(text)?.[1] ?? "",
-    events: [...text.matchAll(/^- #(\d+) /gm)].map((m) => Number(m[1])),
-    hasMore: text.includes("more pending: next checkpoint or status"),
-    text,
-  };
-}
-
-const must = (output: Output | null): Output => {
-  if (output === null) throw new Error("expected an output, got an empty stdout");
-  return output;
-};
-
-/** Whether another process holds a session's output lease, probed without waiting. */
-function leaseHeld(dir: string): boolean {
-  const db = new DatabaseSync(join(dir, "lease.sqlite"));
-  try {
-    db.exec("PRAGMA busy_timeout = 0");
-    db.exec("BEGIN IMMEDIATE");
-    db.exec("ROLLBACK");
-    return false;
-  } catch (cause) {
-    if (/locked|busy/i.test(String(cause))) return true;
-    throw cause;
-  } finally {
-    db.close();
-  }
 }
 
 /**
@@ -2705,8 +2648,6 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const perNote = m2 - m1 - 100;
     await note(3, "c".repeat(total - wrapperOf(d) - 2 - section.length - m2 - perNote));
   };
-  const asOutput = (text: string) =>
-    must(parse(JSON.stringify({ hookSpecificOutput: { additionalContext: text } })));
   const createSteps = async (owner: Party, titles: readonly string[]) => {
     for (const title of titles) {
       const created = await operation(relay.origin, owner.device, "plan", {

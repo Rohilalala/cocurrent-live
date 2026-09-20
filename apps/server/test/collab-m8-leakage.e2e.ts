@@ -62,6 +62,10 @@ const appendLine = (file: string, line: string) => {
   writeFileSync(file, line, { flag: "a" });
 };
 
+/** Undo one `appendLine`, so a planted control leaves the surface as it was. */
+const dropLastLine = (file: string) =>
+  writeFileSync(file, readFileSync(file, "utf8").split("\n").slice(0, -2).join("\n"));
+
 interface Hit {
   readonly where: string;
   /** The exact location: `<table>.<column>#<id>`, a relative file, a JSON path or `line:<n>`. */
@@ -645,6 +649,20 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     ).toBe(true);
     expect(located("prompt"), "the prompt is nowhere").toEqual([]);
     expect(located("pairingSecret"), "the pairing secret is nowhere").toEqual([]);
+    // A location-based allowlist admits a FILE; this pins how many times the secret may appear
+    // inside it, so a second copy in an otherwise authorized file cannot hide behind the first.
+    const occurrences = (tree: string, needle: string) => {
+      let total = 0;
+      for (const hit of treeHits(tree, "count", needle)) {
+        total += readFileSync(join(tree, hit.detail), "utf8").split(needle).length - 1;
+      }
+      return total;
+    };
+    expect(
+      occurrences(home, canary.credential),
+      "the credential exists once, in its own file",
+    ).toBe(1);
+    expect(occurrences(home, canary.pairingSecret), "no pairing secret is stored").toBe(0);
 
     /* negative controls: the SAME audit must reject each planted copy ---------------- */
     const controls: { control: string; rejected: string[] }[] = [];
@@ -653,8 +671,6 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
       expect(unexpected.join(" | "), `${control} must be rejected`).toContain(expected);
       controls.push({ control, rejected: unexpected });
     };
-    const dropLastLine = (file: string) =>
-      writeFileSync(file, readFileSync(file, "utf8").split("\n").slice(0, -2).join("\n"));
 
     // 1. The reviewer's own mutation: the message body appended to the companion log.
     appendLine(companionLog, `${canary.message} planted by an a48 control\n`);

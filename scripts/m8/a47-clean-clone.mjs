@@ -86,7 +86,9 @@ function inventory(root) {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        walk(full);
+        // The workspace becomes a real git repository in CASE V; its object store is git's, not
+        // this connector's, and it changes on every commit.
+        if (entry.name !== ".git") walk(full);
         continue;
       }
       if (!entry.isFile()) continue;
@@ -149,6 +151,25 @@ function fingerprint(root, depth = 4) {
  * therefore not attributable; what IS attributable is whether any Cocurrent content appeared.
  * Returns the relative paths whose contents mention this product.
  */
+/** Whether a file of any size holds this product's name, read in bounded chunks. */
+function mentionsCocurrent(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = 1024 * 1024;
+    const buffer = Buffer.alloc(size);
+    let carry = "";
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, size, null);
+      if (read === 0) return false;
+      const text = carry + buffer.subarray(0, read).toString("utf8");
+      if (/cocurrent/i.test(text)) return true;
+      carry = text.slice(-16); // a name split across two chunks
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function cocurrentMentions(root) {
   const hits = [];
   for (const rel of Object.keys(fingerprint(root))) {
@@ -156,8 +177,9 @@ function cocurrentMentions(root) {
       ? root
       : path.join(root, rel);
     try {
-      if (fs.statSync(full).size > 4 * 1024 * 1024) continue;
-      if (/cocurrent/i.test(fs.readFileSync(full, "utf8"))) hits.push(rel);
+      // No size cap: the operator's own `~/.claude.json` is routinely tens of megabytes, and
+      // skipping it would make this assertion silently vacuous on exactly the file that matters.
+      if (mentionsCocurrent(full)) hits.push(rel);
     } catch {
       /* unreadable or binary: nothing to attribute */
     }
@@ -171,10 +193,24 @@ const added = (before, after) =>
   Object.keys(after)
     .filter((p) => !(p in before))
     .sort();
+const removed = (before, after) =>
+  Object.keys(before)
+    .filter((p) => !(p in after))
+    .sort();
+/** A rewrite with the same length, or a mode change, is a change: contents AND mode are compared. */
 const changed = (before, after) =>
   Object.keys(after)
-    .filter((p) => p in before && before[p].sha256 !== after[p].sha256)
+    .filter(
+      (p) =>
+        p in before && (before[p].sha256 !== after[p].sha256 || before[p].mode !== after[p].mode),
+    )
     .sort();
+const diff = (before, after) => ({
+  added: added(before, after),
+  removed: removed(before, after),
+  changed: changed(before, after),
+});
+const untouched = (d) => d.added.length === 0 && d.removed.length === 0 && d.changed.length === 0;
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
@@ -274,18 +310,68 @@ async function main() {
     "INSERT INTO pilot_memberships (id, project_id, user_id, authority, task_role) VALUES ($1, $2, $3, 'pm', 'backend')",
     [randomUUID(), ids.project, ids.user],
   );
-  // LABELLED FIXTURE rooms (HD-B): who may create or join one is an open human decision.
+  // LABELLED FIXTURE (HD-A): the designated lead. Who may appoint one is an open human decision.
+  await db.query(
+    "INSERT INTO collab_project_leads (pilot_project_id, lead_user_id) VALUES ($1, $2)",
+    [ids.project, ids.user],
+  );
+
+  // The approved specification and check profile, through the clone's OWN M2 transactions, so the
+  // room below can be a real working room in CASE V rather than a hand-written row.
+  const spec = await import(
+    pathToFileURL(path.join(clone, "apps/server/dist/collab/spec.js")).href
+  );
+  const pool = new pg.Pool({ connectionString: dbUrl });
+  const graph = JSON.parse(fs.readFileSync(path.join(clone, "demo/graph.json"), "utf8"));
+  const profile = JSON.parse(fs.readFileSync(path.join(clone, "demo/check-profile.json"), "utf8"));
+  const accountDoc = fs.readFileSync(path.join(clone, "demo/account-demo.md"), "utf8");
+  const sourceManifest = {
+    files: [
+      {
+        path: "demo/account-demo.md",
+        sha256: createHash("sha256").update(accountDoc, "utf8").digest("hex"),
+        bytes: Buffer.byteLength(accountDoc, "utf8"),
+      },
+    ],
+  };
+  const asLead = { kind: "user", userId: ids.user };
+  const proposal = await spec.proposeSpec(pool, asLead, {
+    pilotProjectId: ids.project,
+    graph: { ...graph, projectId: spec.specProjectId(ids.project) },
+    sourceManifest,
+  });
+  if (proposal.approvable !== true) {
+    throw new Error(`the fixture spec is not approvable: ${JSON.stringify(proposal.diagnostics)}`);
+  }
+  await spec.approveSpecProposal(pool, asLead, {
+    pilotProjectId: ids.project,
+    proposalId: proposal.proposalId,
+    expectedProposalDigest: proposal.proposalDigest,
+    expectedRevision: 0,
+  });
+  const proposedProfile = await spec.proposeCheckProfile(pool, asLead, {
+    pilotProjectId: ids.project,
+    profile,
+  });
+  const approvedProfile = await spec.approveCheckProfile(pool, asLead, {
+    pilotProjectId: ids.project,
+    profileId: proposedProfile.profileId,
+    expectedDigest: proposedProfile.profileDigest,
+  });
+  ids.profileId = approvedProfile.profileId;
+
+  // LABELLED FIXTURE rooms (HD-B): who may create or join one is an open human decision. The room
+  // is at the approved revision but carries NO pins yet — that is CASE R's refusal fixture, and
+  // CASE V pins it later.
   await db.query("INSERT INTO projects (id, name, lead_member_id) VALUES ($1, $1, 'a47.fixture')", [
     ids.room,
   ]);
-  // No approved specification here: the room carries no spec revision, which is what a room
-  // looks like before an approval (HD-D open).
   await db.query(
-    `INSERT INTO collab_rooms (id, project_id, pilot_project_id, title)
-     VALUES ($1, $2, $3, 'A47 fixture room')`,
+    `INSERT INTO collab_rooms (id, project_id, pilot_project_id, title, spec_revision)
+     VALUES ($1, $2, $3, 'A47 fixture room', 1)`,
     [ids.roomId, ids.room, ids.project],
   );
-  record("seed fixture data", { project: ids.project, room: ids.room });
+  record("seed fixture data", { project: ids.project, room: ids.room, profile: ids.profileId });
 
   const serverScript = path.join(OUT, "fixture-server.mjs");
   fs.writeFileSync(
@@ -391,9 +477,38 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
       timeoutMs: 120_000,
     });
 
+  /**
+   * `doctor`, with the workspace and the private home inventoried around EVERY invocation.
+   *
+   * Review 22: proving the cold doctor writes nothing says nothing about a doctor that has a
+   * binding, a room and a companion to look at, which is when it does the most.
+   */
+  const doctorRuns = [];
+  const doctor = (label, args = []) => {
+    const beforeW = inventory(workspace);
+    const beforeH = inventory(home);
+    const result = cliRun(["doctor", "--workspace", workspace, ...args]);
+    const wrote = {
+      workspace: diff(beforeW, inventory(workspace)),
+      home: diff(beforeH, inventory(home)),
+    };
+    doctorRuns.push({ label, exit: result.exit, wrote });
+    record(`doctor (${label})`, { exit: result.exit, wrote });
+    assert(
+      `doctor writes nothing in the workspace (${label})`,
+      untouched(wrote.workspace),
+      JSON.stringify(wrote.workspace),
+    );
+    assert(
+      `doctor writes nothing in the private home (${label})`,
+      untouched(wrote.home),
+      JSON.stringify(wrote.home),
+    );
+    return result;
+  };
+
   /* 4. doctor before anything: it names what is missing ------------------------------- */
-  const doctorCold = cliRun(["doctor", "--workspace", workspace]);
-  record("doctor (cold)", { exit: doctorCold.exit, stdout: doctorCold.stdout });
+  const doctorCold = doctor("cold");
   assert(
     "doctor names the missing pairing before anything is set up",
     /pairing\s+MISSING/.test(doctorCold.stdout) &&
@@ -403,10 +518,6 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     "doctor reports its own scope honestly",
     doctorCold.stdout.includes("cannot tell you") ||
       doctorCold.stdout.includes("production policy"),
-  );
-  assert(
-    "doctor writes nothing",
-    Object.keys(inventory(workspace)).length === Object.keys(beforeWorkspace).length,
   );
 
   /* 5. real pairing against the fixture server ---------------------------------------- */
@@ -493,30 +604,61 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     "the connector's Codex table is installed",
     toml.includes("[mcp_servers.cocurrent-pilot]"),
   );
-  const backups = Object.keys(afterFirst).filter((p) => /\.cocurrent-backup-/.test(p));
-  assert("backups are written beside each modified file", backups.length >= 3, backups.join(", "));
-  const backupContent = backups
-    .filter((p) => p.includes("settings.local.json"))
-    .map((p) => fs.readFileSync(path.join(workspace, p), "utf8"));
+  // Backups, per file and by content: a count says nothing about which file was preserved.
+  const isBackup = (p) => /\.cocurrent-backup-/.test(p);
+  const withoutBackups = (inv) =>
+    Object.fromEntries(Object.entries(inv).filter(([p]) => !isBackup(p)));
+  const backupsOf = (inv, rel) =>
+    Object.keys(inv).filter((p) => p.startsWith(`${rel}.cocurrent-backup-`));
+  const preExisting = [".claude/settings.local.json", ".mcp.json", ".codex/config.toml"];
+  for (const rel of preExisting) {
+    const mine = backupsOf(afterFirst, rel);
+    assert(
+      `exactly one backup sits beside ${rel} after the first install`,
+      mine.length === 1,
+      mine.join(", "),
+    );
+    assert(
+      `that backup holds ${rel} exactly as it was before the install`,
+      mine.length === 1 && afterFirst[mine[0]].sha256 === beforeWorkspace[rel].sha256,
+    );
+  }
   assert(
-    "a backup holds the file as it was before the change",
-    backupContent.some(
-      (text) => text.includes("echo unrelated-hook") && !text.includes("hook session-start"),
-    ),
+    "the first install writes no backup for a file it created itself",
+    Object.keys(afterFirst).filter(isBackup).length === preExisting.length,
+    Object.keys(afterFirst).filter(isBackup).join(", "),
   );
-  const rewritten = changed(afterFirst, afterSecond).filter((p) => !/\.cocurrent-backup-/.test(p));
+  const firstDiff = diff(withoutBackups(beforeWorkspace), withoutBackups(afterFirst));
   assert(
-    "a repeat install changes no installed file",
-    rewritten.length === 0,
-    rewritten.join(", "),
+    "the first install adds only the connector's own files",
+    firstDiff.added.every(
+      (p) => p === ".claude/skills/co-current/SKILL.md" || p === ".codex/hooks.json",
+    ),
+    firstDiff.added.join(", "),
+  );
+  assert(
+    "the first install removes nothing",
+    firstDiff.removed.length === 0,
+    firstDiff.removed.join(", "),
+  );
+  // A repeat install backs the installed files up again, and rewrites none of them.
+  for (const rel of [...preExisting, ".codex/hooks.json"]) {
+    const fresh = backupsOf(afterSecond, rel).filter((p) => !(p in afterFirst));
+    assert(
+      `the repeat install backs ${rel} up before touching it`,
+      fresh.length === 1 && afterSecond[fresh[0]].sha256 === afterFirst[rel].sha256,
+      fresh.join(", "),
+    );
+  }
+  const repeatDiff = diff(withoutBackups(afterFirst), withoutBackups(afterSecond));
+  assert(
+    "a repeat install adds, removes and rewrites no installed file",
+    untouched(repeatDiff),
+    JSON.stringify(repeatDiff),
   );
 
   /* 7. doctor after install, with and without a room and companion -------------------- */
-  const doctorInstalled = cliRun(["doctor", "--workspace", workspace]);
-  record("doctor (installed, no room)", {
-    exit: doctorInstalled.exit,
-    stdout: doctorInstalled.stdout,
-  });
+  const doctorInstalled = doctor("installed, no room");
   assert(
     "doctor sees both installs",
     /claude install\s+OK/.test(doctorInstalled.stdout) &&
@@ -564,54 +706,212 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   );
   record("join the fixture room", { exit: joinedRoom.exit, stdout: joinedRoom.stdout.trim() });
 
-  const companion = spawn(node, [cli, "companion", "--room", ids.room], {
-    cwd: workspace,
-    env: cliEnv,
-    stdio: ["ignore", "pipe", "pipe"],
+  /** One companion process for this workspace, with its NDJSON stderr collected. */
+  const startCompanion = () => {
+    const child = spawn(node, [cli, "companion", "--room", ids.room], {
+      cwd: workspace,
+      env: cliEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let log = "";
+    child.stderr.on("data", (c) => (log += c.toString()));
+    child.stdout.on("data", (c) => (log += c.toString()));
+    let ended = false;
+    const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+    void exited.then(() => (ended = true));
+    const events = () =>
+      log
+        .split("\n")
+        .filter((line) => line.trim().startsWith("{"))
+        .map((line) => {
+          try {
+            return JSON.parse(line);
+          } catch {
+            return { companion: "unparsed" };
+          }
+        });
+    const until = (accept, ms) =>
+      new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), ms);
+        const poll = setInterval(() => {
+          if (!events().some(accept) && !ended) return;
+          clearInterval(poll);
+          clearTimeout(timer);
+          resolve(events().some(accept));
+        }, 200);
+      });
+    return {
+      child,
+      log: () => log,
+      events,
+      until,
+      exited,
+      ended: () => ended,
+      async stop() {
+        if (!ended) child.kill("SIGTERM");
+        return exited;
+      },
+    };
+  };
+
+  /* CASE R — a room that pins no epoch and baseline: the companion REFUSES.
+     This is a refusal case and is never counted as a successful start. */
+  const caseR = startCompanion();
+  const refusedR = await caseR.until(() => caseR.ended(), 30_000);
+  const startedR = caseR.events().some((e) => e.companion === "started");
+  const refusalText = caseR.log().trim().split("\n").at(-1) ?? "";
+  record("CASE R companion (unpinned room)", {
+    ended: refusedR,
+    started: startedR,
+    tail: refusalText.slice(0, 200),
   });
-  let companionLog = "";
-  companion.stderr.on("data", (c) => (companionLog += c.toString()));
-  const companionExit = new Promise((resolve) => companion.once("exit", (code) => resolve(code)));
-  let companionEnded = false;
-  void companionExit.then(() => (companionEnded = true));
-  const started = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), 30_000);
-    const poll = setInterval(() => {
-      if (!companionLog.includes('"started"') && !companionEnded) return;
-      clearInterval(poll);
-      clearTimeout(timer);
-      resolve(companionLog.includes('"started"'));
-    }, 200);
-  });
-  const refusal =
-    /"(?:code|reason)":"([A-Z_]+)"/.exec(companionLog)?.[1] ??
-    (companionLog.trim() === "" ? null : companionLog.trim().split("\n").at(-1));
-  record("companion", { started, refusal, tail: companionLog.trim().split("\n").slice(-2) });
-  // A room with no approved specification or profile cannot be captured into: the companion says
-  // so and stops, which is exactly the prerequisite `doctor` must name (HD-D open).
   assert(
-    "the companion either runs or refuses with a reason",
-    started || refusal !== null,
-    refusal ?? "started",
+    "CASE R: the companion refuses a room that pins no epoch and baseline",
+    caseR.ended() && refusalText.includes("the room pins no epoch and baseline"),
+    refusalText.slice(0, 160),
+  );
+  assert("CASE R: the refused companion never reports itself started", startedR === false);
+  await caseR.stop();
+
+  const doctorRefused = doctor("room joined, companion refused");
+  assert(
+    "CASE R: doctor sees the room binding",
+    /room\s+OK/.test(doctorRefused.stdout),
+    doctorRefused.stdout.split("\n").find((l) => l.startsWith("room")),
+  );
+  assert(
+    "CASE R: doctor names the room's own missing setup",
+    /room setup\s+MISSING/.test(doctorRefused.stdout),
+    doctorRefused.stdout.split("\n").find((l) => l.startsWith("room setup")),
+  );
+  assert(
+    "CASE R: doctor reports no companion before any heartbeat",
+    /companion\s+MISSING/.test(doctorRefused.stdout),
+    doctorRefused.stdout.split("\n").find((l) => l.startsWith("companion")),
   );
 
-  const doctorReady = cliRun(["doctor", "--workspace", workspace]);
-  record("doctor (room and companion)", { exit: doctorReady.exit, stdout: doctorReady.stdout });
+  /* CASE V — the same room, now a VALID LABELLED FIXTURE (HD-B): pinned to this workspace's own
+     baseline and the approved profile. The companion must actually start, heartbeat and get a
+     saved file admitted, and doctor must observe it. */
+  const gitEnv = {
+    PATH: process.env.PATH,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  const git = (args) =>
+    run("git", ["-c", "user.name=A47 Fixture", "-c", "user.email=a47@localhost", ...args], {
+      cwd: workspace,
+      env: gitEnv,
+    });
+  fs.mkdirSync(path.join(workspace, "src"), { recursive: true });
+  fs.writeFileSync(path.join(workspace, "src/producer.ts"), "export const seed = 1;\n");
+  fs.writeFileSync(path.join(workspace, ".gitignore"), ".cocurrent-local/\n");
+  git(["init", "--initial-branch=main"]);
+  git(["add", "-A"]);
+  git(["commit", "-m", "A47 workspace baseline"]);
+  const baseCommit = git(["rev-parse", "HEAD"]).stdout.trim();
   assert(
-    "doctor sees the room binding",
-    /room\s+OK/.test(doctorReady.stdout),
-    doctorReady.stdout.split("\n").find((l) => l.startsWith("room")),
+    "CASE V: the workspace is a real repository",
+    /^[a-f0-9]{40}$/.test(baseCommit),
+    baseCommit,
   );
+  // LABELLED FIXTURE (HD-B): the pins are set here; no production path writes them. They are
+  // set-once, which is why CASE R had to run first.
+  await db.query(
+    "UPDATE collab_rooms SET epoch_id = $2, base_commit = $3, profile_id = $4 WHERE id = $1",
+    [ids.roomId, "a47.epoch.1", baseCommit, ids.profileId],
+  );
+  const declared = run(
+    node,
+    [
+      "-e",
+      `
+    const { callOperation } = require(${JSON.stringify(path.join(clone, "packages/adapters/dist/collab-client.js"))});
+    const fs = require("node:fs");
+    const b = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(home, "bindings.json"))}, "utf8"))[0];
+    const credential = fs.readFileSync(b.credentialFile, "utf8").trim();
+    callOperation({ origin: b.origin, credential }, "define", { intent: {
+      taskIds: ["task.api"],
+      requirementIds: [],
+      contractIds: [],
+      plannedPaths: ["src/producer.ts"],
+      summary: "work on task.api",
+      expectedSpecRevision: 1,
+      expectedIntentRevision: 0,
+    } })
+      .then((r) => { console.log(JSON.stringify({ outcome: r.data.requestOutcome })); })
+      .catch((e) => { console.error(e.code ?? e.message); process.exit(1); });
+  `,
+    ],
+    { cwd: clone, env: cliEnv },
+  );
+  record("CASE V declare an intent", { exit: declared.exit, stdout: declared.stdout.trim() });
   assert(
-    "doctor reports the companion it can observe",
-    /companion\s+(OK|MISSING|UNKNOWN)/.test(doctorReady.stdout),
-    doctorReady.stdout.split("\n").find((l) => l.startsWith("companion")),
+    "CASE V: the fixture member's intent is admitted",
+    declared.stdout.includes('"admitted"'),
+    declared.stdout.trim() || declared.stderr.trim(),
   );
 
-  if (!companionEnded) {
-    companion.kill("SIGTERM");
-    await companionExit;
-  }
+  const caseV = startCompanion();
+  const startedV = await caseV.until((e) => e.companion === "started", 60_000);
+  assert(
+    "CASE V: the built companion starts against a configured room",
+    startedV,
+    caseV.log().slice(-200),
+  );
+  const beat = await caseV.until((e) => e.companion === "heartbeat", 60_000);
+  assert("CASE V: the companion heartbeats and the server observes it", beat);
+  fs.writeFileSync(
+    path.join(workspace, "src/producer.ts"),
+    `export const seed = 2; // a47 ${Date.now()}\n`,
+  );
+  const admitted = await caseV.until((e) => e.companion === "snapshot_accepted", 90_000);
+  const accepted = caseV.events().find((e) => e.companion === "snapshot_accepted");
+  record("CASE V companion", { started: startedV, heartbeat: beat, accepted });
+  assert("CASE V: a saved file is admitted as a snapshot", admitted, caseV.log().slice(-300));
+  const storedRow = await db.query(
+    "SELECT sequence, manifest_hash FROM session_snapshots WHERE project_id = $1 ORDER BY sequence DESC LIMIT 1",
+    [ids.room],
+  );
+  assert(
+    "CASE V: the server stored exactly the snapshot the companion reported",
+    storedRow.rows.length === 1 &&
+      Number(storedRow.rows[0].sequence) === Number(accepted?.sequence) &&
+      storedRow.rows[0].manifest_hash === accepted?.manifestHash,
+    JSON.stringify(storedRow.rows[0] ?? null),
+  );
+
+  const doctorRunning = doctor("room configured, companion running");
+  assert(
+    "CASE V: doctor reports the room's setup as done",
+    /room setup\s+OK/.test(doctorRunning.stdout),
+    doctorRunning.stdout.split("\n").find((l) => l.startsWith("room setup")),
+  );
+  assert(
+    "CASE V: doctor observes the running companion",
+    /companion\s+OK/.test(doctorRunning.stdout),
+    doctorRunning.stdout.split("\n").find((l) => l.startsWith("companion")),
+  );
+
+  await caseV.stop();
+  // Presence is a server observation with a 45-second freshness window, so a stopped companion
+  // is not immediately "absent"; what must hold is that doctor never invents a running one.
+  const doctorStopped = doctor("companion stopped");
+  assert(
+    "CASE V: doctor still reports only what the server observed, after the companion stops",
+    /companion\s+(OK|MISSING)/.test(doctorStopped.stdout),
+    doctorStopped.stdout.split("\n").find((l) => l.startsWith("companion")),
+  );
+  assert(
+    "CASE V: the stopped companion left the room's own state untouched",
+    (
+      await db.query("SELECT count(*)::int AS n FROM session_snapshots WHERE project_id = $1", [
+        ids.room,
+      ])
+    ).rows[0].n === storedRow.rows.length,
+  );
 
   /* 8. nothing outside the isolated directories changed -------------------------------- */
   const afterHome = inventory(home);
