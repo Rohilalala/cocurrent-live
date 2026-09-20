@@ -1803,6 +1803,124 @@ A fixture-enabled server, an isolated trust fixture and a hook binary fed simula
 
 **Editable paths:** `packages/adapters/src/pilot-cli.ts` (hook correction, `doctor`), `packages/adapters/test/`, `apps/server/test/` (regressions and the capacity harness), `docs/mcp-collaboration/{PLAN,ACCEPTANCE,STATE,RUNBOOK}.md`, `onboarding/`, and new rehearsal scripts. No server authority path, join policy, approval surface or environment bypass is touched.
 
-## Next step: M8 readiness, then independent review
+## M8 readiness (2026-09-20) — automatic and isolated evidence only
 
-In progress on this branch. Nothing is pushed. Native acceptance is not authorised.
+**This is not native acceptance and not production readiness.** A40-A45 are NOT_RUN: no Claude or Codex model session was started, no real client setting was changed and nothing billable ran. HD-A to HD-D and U1 to U3 are exactly as they were, and the production join policy is still closed.
+
+**Commits:**
+
+| Commit | Scope |
+|---|---|
+| `7758648` | The sequence and the four evidence classes, recorded before code |
+| `9104a7b` | The SessionStart regression, red against `11a1315` |
+| `66fc3e3` | SessionStart exits 0 on a local render overflow; the read-only `doctor` |
+| `ec35b9b` | The A47 clean-clone harness, the capacity project, `RUNBOOK.md` |
+| `282f5d6` | The A48 leakage audit |
+| `dd431fa` | ACCEPTANCE, PLAN and the guides |
+| `a2d99dd` | The capacity harness's own corrections |
+| `185ccdb` | The A47 harness formatted (the gate's touched-file check found my own violation) |
+| `cc897e2` | The A47 global-file check made attributable |
+| this commit | STATE evidence |
+
+### 1. SessionStart on a local overflow
+
+The session store throws `CONTEXT_TOO_LARGE` when the connector's own render does not fit, and that error reached the CLI's generic handler: SessionStart exited 1, though its contract says 0 with diagnostics. M6 recorded this as a known mismatch; M8 fixes it in the hook only.
+
+- **Red first** (`m8/red-sessionstart.keep.log`): with the server still answering and the render over budget, the built hook exited 1 with "the rendered context exceeds the client budget".
+- **Green** (`m8/green-sessionstart.log`, then the whole file 49/49): exit 0, empty stdout, stderr naming `CONTEXT_TOO_LARGE` with the approved-context guidance and no credential or private path, across a fresh session, an initialized one and one left uncertain by a crash. Nothing completed: the fresh session has no record, the initialized one keeps its confirmed cursor, the crashed one keeps `uncertain` with its safe progress, and no pending intent is left behind. `UserPromptSubmit` still exits 2 on the same refusal; `PreToolUse` still defers; the bridge is untouched.
+- The M6 case that had recorded exit 1 now expects 0.
+- **Mutation MS** (the original mismatch restored): the new case fails on the exit code alone (`[1, ""]` where `[0, ""]` is required) and in the whole file, 2 failed and 47 passed. Restored with `cmp` equal to HEAD and rebuilt.
+
+### 2. Packaging and `doctor`
+
+`install` already wrote only the selected workspace, with adjacent timestamped backups, for both clients; M8 adds the missing read-only `doctor` beside it, reusing the same binding, credential, install and trust machinery. It reports pairing, credential, server, room, **room setup**, companion presence, Docker, each client's install shape and Codex trust as `OK`, `MISSING` or `UNKNOWN`, each with one next step, and exits non-zero when something is missing. It creates no room, appoints no lead, approves nothing, enables no join, starts no companion and invents no runner configuration; it writes nothing at all. Its last lines say that it cannot tell a test-configured server from a production one. No contract changed.
+
+### 3. A47 — clean clone, isolated home
+
+`scripts/m8/a47-clean-clone.mjs` at `cc897e2`, **40 checks, 0 failures** on a fresh clone (`m8/a47/run12.log`, artifacts under `m8/a47/run12/`). A fresh clone at an exact SHA with its own dependencies and build; a LABELLED FIXTURE server started from that clone; an isolated `HOME`, `CODEX_HOME` and pilot home; test-owned credentials; its own disposable database. Proven, in order:
+
+- `doctor` before anything names the missing pairing, states its own scope, and writes nothing.
+- A real device pairing: the CLI's device-code flow, approved by the fixture member through the browser login and approval routes.
+- Both installers succeed; a repeat install rewrites no installed file.
+- An unrelated Claude hook, an unrelated permission, an unrelated MCP server, an unrelated Codex table and an unrelated `[projects."…"]` trust entry all survive.
+- A timestamped backup sits beside each modified file and holds the file as it was before the change.
+- `doctor` then reports both installs, the reachable server, the missing room, the untrusted Codex project and the room's own missing setup; it does not print the credential.
+- The companion refuses a room with no epoch or baseline ("the room pins no epoch and baseline") rather than pretending to run.
+- The stored credential is `600`; every CLI process ran with HOME inside the harness directory; and no Cocurrent content appeared in any of the operator's real client files. Byte changes to those files are recorded, not asserted: the operator's own client session rewrites `~/.claude.json` continuously, so byte equality there is not attributable. The first run at `185ccdb` failed exactly there, on a change this harness cannot have caused; `cc897e2` asserts the attributable property instead.
+
+**What A47 does not prove:** that a real Codex session loads those hooks, or that this server's join policy is production policy. Those are A43 (NOT_RUN) and HD-B.
+
+### 4. A46 — five participants, fifteen minutes
+
+`apps/server/test/collab-m8-capacity.capacity.ts` at `a2d99dd`, its own `test:capacity` project (`m8/a46/run2.log`, samples in `m8/a46/evidence.json`). Five participants in five linked worktrees of one private clone, one labelled fixture room, five real companions, five built bridges, the authenticated routes, PostgreSQL and the real constrained Docker runner. No model was called: this measures the system around a session, never a model's reading.
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB.
+**Workload:** 901.7 s of wall clock, 343 saves, 343 ticks, 38 hook runs (19 of them deliberate two-at-once races on one session), 345 candidates prepared and run.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback (companion's `snapshot_accepted`) | 559 ms | **571 ms** | 609 ms | ≤ 3 s |
+| of which watcher debounce and capture (`snapshot_prepared`) | 545 ms | 556 ms | 595 ms | reported separately |
+| Queue delay, idle runner (newest admitted input → runner start) | 31 ms | **40 ms** | 484 ms | ≤ 5 s |
+| Execution, small profile (runner start → runner returns) | 758 ms | **882 ms** | 1,088 ms | ≤ 60 s |
+| Context resolution (`GET /collab/context`, start to parsed answer) | 28 ms | **35 ms** | 46 ms | ≤ 1 s |
+| Output-lease wait (second hook on the same session) | 172 ms | **201 ms** | 265 ms | recorded |
+
+**Cold:** first save 539 ms, first execution 779 ms.
+**Honesty:** 0 misses, 0 delayed samples outside the table, 0 lost relevant events (every addressed event at or below each session's confirmed cursor was delivered to it), and no post-processing error. 343 candidates were `failed` and 2 `cancelled`: the approved check legitimately fails on this workload's content, and two attempts were superseded mid-run. A transport receipt is never counted as session output, and connector output is never counted as model consumption.
+The first fifteen-minute attempt was discarded: its post-processing named a column that does not exist, so its samples were lost. The harness now writes its raw samples before deriving anything.
+
+### 5. A48 — leakage, with positive controls
+
+`apps/server/test/collab-m8-leakage.e2e.ts` (`m8/a48/test2.log`, evidence in `m8/a48/evidence.json`). One synthetic canary per category through a real companion capture, a teammate's message, a hook delivery and the built bridge; six surfaces searched: the restricted `pg_dump`, the server log, the companion log, the private session files, the bridge's stdout and the blob store.
+
+| Canary | Where it was found | Outside the allowlist |
+|---|---|---|
+| Source body | blob store; the participant's own blob cache | **0** |
+| Message body | `collab_messages`, the ledger's replay copy (2 dump rows); the addressee's own bridge answer | **0** |
+| Prompt text | **nowhere at all** | **0** |
+| Home path | the private session files only | **0** |
+| Credential | its own `600` file only | **0** |
+
+Positive controls: a planted marker for every category is found by the file, tree and dump detectors, so the prompt's absence is a real absence and not a blind detector. Every bridge stdout line parses as a JSON-RPC frame. The allowlist names locations, never whole tables or logs. Artifacts are `600` and stay out of the repository.
+
+### 6. Native rehearsal prepared, not run
+
+`docs/mcp-collaboration/RUNBOOK.md` carries A40-A45 and S1-S5: what counts as native evidence and what does not (a hook fed simulated stdin, a scripted tool call and print-mode runs never do), the prerequisites including a green `doctor`, each sentinel's procedure, nonce, expected evidence and timings, the safe stop and recovery, and the exact authorisation needed. `onboarding/TROUBLESHOOTING.md` now leads with `doctor`.
+
+**The authorisation M8 still needs**, stated concretely: which accounts and models may be used for interactive Claude and Codex sessions; a cost or token ceiling per sentinel; permission to pair and install into two named scratch worktrees; which server and room the rehearsal uses; and who the designated lead is for the approval half. Separately, HD-A (who appoints the lead), HD-B (rooms and joins), HD-C (forced release) and HD-D (the approval surface) remain open, with U1 to U3; nothing here chooses any of them.
+
+### 7. Gates
+
+Rerun on the committed tree at `185ccdb` (`m8/gates/`), same toolchain, same disposable PostgreSQL, Docker running:
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / 175 / 171, all passing |
+| integration | 18 files, **330** passing (329 at `11a1315` plus the new A71 case) |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48 leakage) | 3 files, **15** passing (14 plus A48) |
+| `git diff --check 11a1315..HEAD` | clean |
+| touched-file formatting | clean after `185ccdb` |
+
+`test:capacity` is a separate 15-minute project and is not part of the ordinary gate run; its result is section 4 above.
+
+**Baselines, reported and not fixed:** `pnpm format:check` fails on 108 pre-existing files, none of them touched here; `validate_pack` fails on one pre-existing error, "Missing top-level guide website". One formatting violation in this milestone's own `scripts/m8/a47-clean-clone.mjs` was mine and is fixed in `185ccdb`.
+
+### Harness mistakes worth recording
+
+- The first A46 run measured for the full fifteen minutes and then lost its samples in post-processing, on a column that does not exist. Raw samples are now written before anything is derived.
+- An early A47 check asserted that nothing anywhere under `~/.claude` changed. The operator's own Claude session writes there constantly, so the check was rewritten to the exact global files an installer could touch.
+- A47's global-file check asserted byte equality of the operator's real `~/.claude.json`. The operator's own client session rewrites it every few seconds, so the check failed on a change the harness cannot have caused. It now asserts what is attributable: HOME inside the harness directory, and no Cocurrent content in those files.
+- An early A48 check asserted that the prompt canary is visible somewhere. That inverted the product behaviour: prompts are never captured. Per-category planted controls prove the detectors instead.
+
+### What this does not claim
+
+No native Claude or Codex session ran. No production room, join or approval exists. The rehearsal server is a labelled fixture with an open join policy, and `doctor` says so itself. The capacity numbers hold for this machine, this SHA and this workload. **M8 automatic and isolated readiness is complete; M8 acceptance and production readiness are not.**
+
+## Next step: independent review of M8 readiness
+
+
+Stopped here for independent review. Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
