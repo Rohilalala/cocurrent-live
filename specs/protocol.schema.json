@@ -6632,14 +6632,19 @@
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$"
               },
-              "removedScopes": {
+              "removedPaths": {
                 "type": "array",
                 "maxItems": 128,
                 "items": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 400
-                }
+                },
+                "description": "The entry paths removed from the snapshot to make this view, up to 128 of them; removedPathCount is the exact number. Recorded per candidate, so the view is rebuilt from the snapshot and this list alone."
+              },
+              "removedPathCount": {
+                "type": "integer",
+                "minimum": 1
               }
             },
             "required": [

@@ -1906,9 +1906,12 @@ export interface RoomCandidate {
     retained: boolean;
     rawManifestHash?: string;
     /**
+     * The entry paths removed from the snapshot to make this view, up to 128 of them; removedPathCount is the exact number. Recorded per candidate, so the view is rebuilt from the snapshot and this list alone.
+     *
      * @maxItems 128
      */
-    removedScopes?: string[];
+    removedPaths?: string[];
+    removedPathCount?: number;
   }[];
   excluded: {
     sessionId: string;
