@@ -596,6 +596,9 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               misses.push({ kind: "lease-waiter-never-prefetched", who: hooked.name });
             }
             const acquiredWhileHeld = waiter.hasReached("lease-acquired");
+            // A defined hold AFTER the attempt was observed, so the reported wait is one the child
+            // actually served inside `acquireLease` rather than whatever was left of the probe's.
+            await sleep(250);
             const releasedAt = Date.now();
             releaseLease();
             try {
