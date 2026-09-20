@@ -325,12 +325,15 @@ async function main() {
   const graph = JSON.parse(fs.readFileSync(path.join(clone, "demo/graph.json"), "utf8"));
   const profile = JSON.parse(fs.readFileSync(path.join(clone, "demo/check-profile.json"), "utf8"));
   const accountDoc = fs.readFileSync(path.join(clone, "demo/account-demo.md"), "utf8");
+  // The same shape the repository's own fixtures use: entries with an id, path, digest and the
+  // document's own anchors.
   const sourceManifest = {
-    files: [
+    entries: [
       {
+        id: "src-account",
         path: "demo/account-demo.md",
         sha256: createHash("sha256").update(accountDoc, "utf8").digest("hex"),
-        bytes: Buffer.byteLength(accountDoc, "utf8"),
+        anchors: [...accountDoc.matchAll(/^\[([A-Z-]+)\]$/gm)].map((m) => m[1]),
       },
     ],
   };
@@ -359,6 +362,7 @@ async function main() {
     expectedDigest: proposedProfile.profileDigest,
   });
   ids.profileId = approvedProfile.profileId;
+  await pool.end(); // the M2 transactions are done; the raw client below carries the rest
 
   // LABELLED FIXTURE rooms (HD-B): who may create or join one is an open human decision. The room
   // is at the approved revision but carries NO pins yet — that is CASE R's refusal fixture, and
