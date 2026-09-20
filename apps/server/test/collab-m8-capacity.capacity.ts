@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { arch, cpus, totalmem, release } from "node:os";
 import { join } from "node:path";
@@ -33,7 +33,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
-import { holdLease, parse, type RenderedItem } from "./support/hook-output.js";
+import { holdLease, isProvenContention, parse, type RenderedItem } from "./support/hook-output.js";
 import { startGatedChild } from "../../../packages/adapters/test/support/process-gates.js";
 import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
 import {
@@ -370,6 +370,10 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       const misses: Record<string, unknown>[] = [];
       let leaseContended = 0;
       let leaseBusy = 0;
+      /** Every proven contention with its three intervals kept apart (review 23). */
+      const leaseDetail: Record<string, unknown>[] = [];
+      /** Windows where contention could NOT be proven, recorded rather than counted. */
+      const unprovenContention: Record<string, unknown>[] = [];
       const startedAt = Date.now();
       const deadline = startedAt + MINUTES * 60_000;
       let tick = 0;
@@ -544,37 +548,78 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           }
 
           if (tick % 9 === 0) {
-            // An OBSERVED lease boundary: hold this session's own output lease, start a real
-            // delivery process for it, prove it is still blocked, then time release → acquisition.
+            // A PROVEN contended lease. Review 23: "400 ms passed and it has not acquired" is also
+            // true of a child that never attempted the lock, so three observations are required —
+            // a separate short-bound delivery that actually comes back `busy` against this held
+            // lease, the measurement child past `prefetched` (the checkpoint immediately before
+            // `acquireLease`, so its blocking attempt has begun), and no acquisition yet.
             const dir = stateDirOf(hooked);
+            const childSpec = (event: string) => ({
+              home,
+              binding: bindings.find((b) => b["deviceId"] === hooked.device.id),
+              credential: hooked.device.secret,
+              sessionId: hooked.nativeSession,
+              event,
+              pause: [] as string[],
+            });
+            const heldAt = Date.now();
             const releaseLease = holdLease(dir);
+
+            // 1. The failed acquisition, observed: a PreToolUse delivery waits 2 s and reports busy.
+            const probe = startGatedChild(CHILD, [], {
+              gateTimeoutMs: 60_000,
+              env: { COCURRENT_DELIVERY_CHILD: JSON.stringify(childSpec("PreToolUse")) },
+            });
+            const probeExit = await probe.exit();
+            const probeOutcome = /"outcome":\s*\{[^}]*"status":\s*"([a-z-]+)"/.exec(probe.stderr());
+            const busyProof = probeOutcome?.[1] ?? `no outcome (exit ${String(probeExit.code)})`;
+
+            // 2. The measurement child, which must reach its attempt and stay blocked.
             const waiter = startGatedChild(CHILD, [], {
               gateTimeoutMs: 60_000,
-              env: {
-                COCURRENT_DELIVERY_CHILD: JSON.stringify({
-                  home,
-                  binding: bindings.find((b) => b["deviceId"] === hooked.device.id),
-                  credential: hooked.device.secret,
-                  sessionId: hooked.nativeSession,
-                  event: "UserPromptSubmit",
-                  pause: [],
-                }),
-              },
+              env: { COCURRENT_DELIVERY_CHILD: JSON.stringify(childSpec("UserPromptSubmit")) },
             });
-            await waiter.settle(400);
-            const contended = !waiter.hasReached("lease-acquired");
+            let attemptAt = 0;
+            try {
+              await waiter.reached("prefetched", 30_000);
+              attemptAt = markerAt(waiter.dir, "prefetched.reached");
+            } catch {
+              misses.push({ kind: "lease-waiter-never-prefetched", who: hooked.name });
+            }
+            const acquiredWhileHeld = waiter.hasReached("lease-acquired");
             const releasedAt = Date.now();
             releaseLease();
             try {
               await waiter.reached("lease-acquired", 30_000);
+              const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
+              const facts = {
+                busyOutcome: busyProof,
+                attemptAt,
+                pausedAtAttempt: existsSync(join(waiter.dir, "prefetched.release")),
+                releasedAt,
+                acquiredAt,
+              };
+              const contended = isProvenContention(facts);
+              if (acquiredWhileHeld)
+                unprovenContention.push({ who: hooked.name, acquiredWhileHeld });
               if (contended) {
                 leaseContended += 1;
                 leaseWait.push({
                   at: releasedAt,
-                  ms: Date.now() - releasedAt,
+                  ms: acquiredAt - attemptAt,
                   who: hooked.name,
-                  what: "acquired-after-release",
+                  what: "attempt-to-acquisition",
                 });
+                leaseDetail.push({
+                  at: attemptAt,
+                  who: hooked.name,
+                  busyProof,
+                  attemptMs: acquiredAt - attemptAt,
+                  holdMs: releasedAt - heldAt,
+                  releaseMs: acquiredAt - releasedAt,
+                });
+              } else {
+                unprovenContention.push({ who: hooked.name, ...facts });
               }
             } catch (cause) {
               misses.push({
@@ -583,10 +628,22 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
                 detail: String(cause),
               });
             }
-            await waiter.exit().catch(() => undefined);
+            // The child's REAL exit and outcome, not an assumed zero.
+            const waiterExit = await waiter.exit();
+            const waiterOutcome = /"outcome":\s*\{[^}]*"status":\s*"([a-z-]+)"/.exec(
+              waiter.stderr(),
+            );
+            if (waiterExit.code !== 0 || waiterOutcome === null) {
+              misses.push({
+                kind: "lease-waiter-outcome",
+                who: hooked.name,
+                code: waiterExit.code,
+                stderr: waiter.stderr().slice(-200),
+              });
+            }
             collect(hooked, {
               stdout: waiter.stdout(),
-              code: 0,
+              code: waiterExit.code,
               stderr: waiter.stderr().slice(0, 200),
             });
           } else {
@@ -692,6 +749,8 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               misses,
               ranFor,
               saves,
+              leaseDetail,
+              unprovenContention,
               addressedSent: Object.fromEntries(addressedSent),
               rendered: Object.fromEntries(rendered),
               drain,
@@ -854,6 +913,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           hookProcesses: hookRuns,
           leaseContended,
           leaseBusyReported: leaseBusy,
+          leaseUnproven: unprovenContention.length,
           addressedSent: Object.fromEntries(
             [...addressedSent].map(([who, list]) => [who, list.length]),
           ),
@@ -884,6 +944,8 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         lost,
         unreached,
         saves,
+        leaseDetail,
+        unprovenContention,
         samples: { feedback, debounce, queue, execution, contextRead, leaseWait },
       };
       if (EVIDENCE !== "") writeFileSync(EVIDENCE, `${JSON.stringify(measured, null, 2)}\n`);

@@ -19,6 +19,8 @@ export interface ChildExit {
 }
 
 export interface GatedChild {
+  /** This child's own gate directory: `<name>.reached` and `<name>.release` live here. */
+  readonly dir: string;
   reached(name: string, timeoutMs?: number): Promise<void>;
   hasReached(name: string): boolean;
   release(name: string): void;
@@ -74,6 +76,7 @@ export function startGatedChild(
   return {
     reached: (name, timeoutMs = 10_000) =>
       until(() => existsSync(join(dir, `${name}.reached`)), timeoutMs, `gate ${name}`),
+    dir,
     hasReached: (name) => existsSync(join(dir, `${name}.reached`)),
     release: (name) => writeFileSync(join(dir, `${name}.release`), ""),
     signal: (signal) => {
