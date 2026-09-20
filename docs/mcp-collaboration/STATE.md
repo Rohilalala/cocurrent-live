@@ -1663,6 +1663,42 @@ Not counted: under MR2 the Docker return case timed out waiting for a masked vie
   - no native sessions or client installation;
   - SessionStart connector overflow exits 1.
 
-## Next step: independent re-review of the review-19 corrections, then M8
+## M7 review-20 correction plan (2026-09-20, recorded before code)
 
-The corrections are complete at `7da3d46` plus this evidence commit. Nothing is pushed, merged or deployed. M8 has not started.
+`20-M7-RETURN-SCOPE-REVIEW.md` accepted review 19's durable supersession and the exact-path return, and reproduced one remaining defect: effective exclusion is keyed by the literal pattern string, so a valid scope change before a hand-back leaves the returned file supplied by nobody. Only that is fixed. M8 stays stopped, and no HD-A to HD-D or U1-U3 policy is chosen.
+
+**R20-1. Effectiveness is decided per covered file path.**
+- **Order** is unchanged: each accepted transfer record carries `roomRevision`, the room revision its accept produced. Records are immutable history; one without the field (written before review 19) is the oldest.
+- **Coverage:** a transfer record covers a file path when any of its recorded patterns matches it under the existing rules (`parsePathPattern`/`matchesPattern` in `@cocurrent/analysis`, the matcher scope digests and views already use). No decision compares pattern strings.
+- **Per path.** For participant P and path f, with `out(P,f)` the highest `roomRevision` among P's outgoing records covering f and `in(P,f)` the highest among records whose receiver is P and which cover f (−1 when there is none):
+
+  f leaves P's view exactly while `out(P,f) > in(P,f)`.
+  - A broader incoming scope (`src/**` back after `src/producer.ts` went out) restores every file it covers.
+  - A narrower incoming scope restores only the files it covers.
+  - A file that only ever went out stays excluded.
+  - Repeated returns are decided by the latest record for that file.
+- **Partial exclusions are preserved.** Handing `src/**` away and getting only the producer back leaves the sibling excluded. A pattern is never restored or dropped as a whole.
+- **Withdrawals** are independent and unchanged: a path matched by the contributor's own withdrawal patterns always leaves its view, whatever the transfers say.
+- **The view** is the snapshot manifest minus exactly the entries whose paths are excluded or withdrawn, re-hashed. Deletion entries follow the same rule as upserts.
+
+**R20-2. A recorded view is self-contained.**
+- The selection records the EXACT removed entry paths for the snapshot it selected, not the patterns, so the runner rebuilds that view from the stored raw manifest and that list alone, later, after further handoffs or a restart.
+- Rows written before this change hold patterns. A literal path is a pattern matching only itself, so old and new rows both reconstruct exactly and no row changes meaning. `collab_contribution_views` needs no migration.
+- Nothing consults current transfer state to rebuild a dispatched view.
+
+**R20-3. Contracts first.** `RoomCandidate.included.removedScopes` (patterns) becomes `removedPaths`, up to 128 of the exact removed entry paths, plus `removedPathCount`, the exact number, so a view that removes more than the listed entries still reports honestly.
+
+**R20-4. Findings.** `stale_owner_edit` uses the same per-file result. For each of P's transfer records the finding lists the paths that differ between that record's checkpoint and P's latest, are covered by that record, and are still excluded from P's view with that record as their latest outgoing. A returned file is never attributed to the owner that got it back; a file handed away and edited afterwards is attributed to the record that moved it away last.
+
+**Unchanged:** transfer history, the selection's recorded transfers, `movedAway` (it compares the claim's current owner), review 19's supersession and retry rules, and the M5/M6 delivery, cursor and budget behaviour.
+
+**Sequence:**
+1. This plan and the PLAN §7.8 amendment.
+2. Regressions committed first, red against `74e6a71` on product assertions: schedule A (exact out, `src/**` back) and schedule B (subtree out, producer only back) through the real `change`, offer, accept, snapshot and heartbeat routes, asserting current claim ownership, no missing participants and which participant and bytes supply each file; plus a Docker case for both schedules with a conflicting stale sibling, so an over-broad restore cannot pass vacuously.
+3. Contracts, then the server.
+4. Mutation controls: literal-pattern matching, and whole-pattern cancellation on any overlap.
+5. Full gates, docs, stop for re-review.
+
+## Next step: the review-20 correction, then independent re-review before M8
+
+In progress on this branch. Nothing is pushed. M8 has not started.
