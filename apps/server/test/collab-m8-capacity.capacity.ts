@@ -628,19 +628,41 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       const roomHead = Number(head.rows[0]?.seq ?? 0);
       const drain: Record<string, unknown>[] = [];
       for (const p of parties) {
+        // Each hook delivers a bounded page, so a session that has been running under load for
+        // fifteen minutes has a backlog of hundreds of events. The drain therefore runs until the
+        // cursor reaches the room's head, and fails on a STALL — a session that stops making
+        // progress — rather than on a fixed iteration count, which only measures the page size.
+        const deadlineAt = Date.now() + 240_000;
         let iterations = 0;
+        let stalls = 0;
         let converged = false;
-        while (iterations < 12) {
+        let cursor = confirmedCursor(p);
+        while (Date.now() < deadlineAt) {
           iterations += 1;
           const output = collect(p, await runHook(p, "UserPromptSubmit"));
-          if (confirmedCursor(p) >= roomHead && output?.hasMore !== true) {
+          const next = confirmedCursor(p);
+          if (next >= roomHead && output?.hasMore !== true) {
             converged = true;
+            cursor = next;
             break;
           }
-          await sleep(1_000);
+          if (next === cursor) stalls += 1;
+          else stalls = 0;
+          cursor = next;
+          if (stalls >= 5) break;
+          await sleep(250);
         }
-        drain.push({ who: p.name, iterations, converged, cursor: confirmedCursor(p), roomHead });
-        if (!converged) misses.push({ kind: "drain-did-not-converge", who: p.name, iterations });
+        drain.push({ who: p.name, iterations, stalls, converged, cursor, roomHead });
+        if (!converged) {
+          misses.push({
+            kind: "drain-did-not-converge",
+            who: p.name,
+            iterations,
+            stalls,
+            cursor,
+            roomHead,
+          });
+        }
       }
 
       // The documented busy fallback, proven once: a lease held past the wait bound makes the real
