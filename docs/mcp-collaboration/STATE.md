@@ -1947,7 +1947,147 @@ The reviewer reproduced three defects at `bff40d4` and rejected M8 automatic/iso
 
 **Method note:** this round uses read-only analysis agents for defect mapping and adversarial review. They may not edit files, write to any database or run tests; this session remains the single writer in this worktree, and every commit below is its own.
 
-## Next step: independent review of M8 readiness
+## M8 corrections (2026-09-20) — review 22 at `bff40d4`
+
+Four reproduced defects, each fixed with its regression red first and a mutation that puts it back.
+
+| Commit | Correction |
+|---|---|
+| `b7d79ef` | The sequence and the reproduced defects, recorded before code |
+| `21f71e5` | Finding 1: doctor reads; installation is judged structurally |
+| `de3f674` | Finding 2: A48 audits a real delivery, at exact locations |
+| `7ea8aa8` | Finding 5: the native runbook becomes executable, still NOT_RUN |
+| `0fabbc5` | Finding 3: A46 measures the properties it claims |
+| (below) | Finding 4: A47's positive installation path |
+
+### 1. Doctor writes nothing (finding 1)
+
+`commandDoctor` asked `GET /pilot/v1/context/current` for its server check. That route is a **delivery**: it inserts `pilot_context_deliveries` and records `context.delivered`. The reviewer's two runs moved those 0 → 1 and 0 → 1 → 2, so a diagnosis manufactured provenance for context no session ever received.
+
+It now reads `GET /pilot/v1/device/me` (the existing `deviceIdentity()`), which answers the same diagnosis — device, user, task role, authority, context revision — and writes nothing.
+
+**The regression** (`apps/server/test/collab-m8-doctor.e2e.ts`, e2e, 4 cases) drives the BUILT CLI against a labelled fixture server and a disposable database and compares, around **every** invocation, a digest of **every base table in the schema** plus a content-and-mode inventory of the workspace and the private home:
+
+- cold, unpaired: nothing moves at all, in any table or either directory;
+- paired, three runs in a row: the only table that moves is `pilot_devices`, and the digest of every device row **with `last_seen_at` removed** is unchanged. That column is the authenticator's own liveness stamp, written by every authenticated request on any route; the regression asserts it explicitly rather than ignoring it. `pilot_context_deliveries` and `context.delivered` stay at zero;
+- an unusable credential: diagnosed, and nothing moves — not even `last_seen_at`, because nothing authenticated;
+- a malformed installation: not reported as installed.
+
+**Red first**, at the reviewed SHA: `tables that moved: expected [ 'pilot_activity', 'pilot_context_deliveries', 'pilot_devices' ] to deeply equal [ 'pilot_devices' ]`. **Mutation:** restoring the context fetch fails on the same assertion.
+
+**Installation health is now structural.** It was a substring test: any hook whose text contained `hook session-start` counted, as did the mere presence of an `mcpServers` key. A decoy workspace — an unrelated `Notification` hook whose command mentions the words, an `cocurrent-pilot` MCP key holding a string, a Codex table named only in a comment — was reported `claude install OK`. The check now requires the command to sit under the right event, run this CLI and end with that event's subcommand, for every event an install writes; the MCP entry to be runnable and name this build's bridge; the Codex table to be our own with a command. `installedIn`/`hookEntries` went with it.
+
+### 2. A48 audits a delivery that happened (finding 2)
+
+The hook ran under `spawnSync` while this process held the fixture server, so its request could not be answered. SessionStart fails open by contract: exit 0, no output, `TIMEOUT` in stderr. The audit then searched six surfaces for a message no session had received, and `expect(hook.status).toBe(0)` was satisfied by the failure.
+
+Now the hook runs asynchronously; its envelope is parsed; `hookSpecificOutput.hookEventName` must be `SessionStart`; the addressed message must be inside `additionalContext`; and `collab_session_outputs` must hold a **full** delivery for that session whose cursor passed the message's own sequence.
+
+**The allowlist is location-exact.** It used to admit every occurrence in the companion log, all session files, whole `collab_messages`, `collab_request_ledger` and `pilot_activity`, and the whole bridge stdout — which is why the reviewer's planted copy in the companion log passed. A dump hit now names `<table>.<column>#<primary key>`, a stream hit names the JSON field (`$.hookSpecificOutput.additionalContext`), a file hit names the file, and the credential and pairing secret are additionally pinned to a count.
+
+**Surfaces are nine:** the restricted dump, the server log, the companion log, hook stdout, hook stderr, bridge stdout, bridge stderr, the private session files and the blob store.
+
+**Observed:** the message body in `collab_messages.body#<id>`, in the ledger's exact replay copy of the send, in the addressee's own hook envelope and in its own bridge answer; the source body in the blob store and in this room's snapshot row; the home path only in the private session files; the credential exactly once, in its own `600` file; **the prompt and a real test-owned pairing poll secret nowhere at all**.
+
+**Seven negative controls**, each rejected by the same audit with exactly one unexpected hit: the reviewer's message-in-the-companion-log, the body copied into a second message row, the body copied into an unrelated activity detail, and prompt, credential, pairing-secret and home-path copies in the server log. **Two mutations**: restoring `spawnSync`, and pointing the hook at an empty home, both fail on the envelope assertion.
+
+### 3. A46 measures what it claims (finding 3)
+
+Six defects, each closed by a measurement rather than a promise.
+
+- **The workload addressed nobody.** Its lost-event check was a claim about an empty set; the reviewer's one-minute diagnostic saw only `audience=all` events while the harness reported `lost=[]`. Every third tick now sends a real participant-addressed question through the authenticated `message` operation, and the addressee resolves its oldest open one, which addresses the **resolution** back to that question's sender. Both directions are recorded by message id.
+- **Hook output was never decoded.** A multiline regex ran over the serialized JSON, where a rendered notice cannot appear. `parse`, `must` and the lease probe moved to `apps/server/test/support/hook-output.ts`, shared with the delivery suite, and now return `items[]` with each notice's sequence, type, addressing and subject id. An offline unit test (`hook-output.test.ts`) pins the old regex's emptiness as a fact.
+- **Only events at or below a recorded cursor were checked.** Three claims are now separate: `lost` (an addressed event at or below this session's **own confirmed cursor** that its output never rendered), `unreached` (an addressed event the session never caught up to, even after a bounded drain), and an identity comparison of every message id addressed to a party against what that party's session rendered. The server's cursor and the connector's confirmed cursor are compared.
+- **"Lease wait" was the slower child's whole lifetime.** This process now HOLDS one session's output lease, starts a real delivery process for that session, proves it is still blocked at release, and times release → that process's own `lease-acquired` checkpoint. The documented busy fallback is exercised once: a lease held past the wait bound makes the real hook report the prompt blocked (exit 2). No threshold is asserted on the wait, because the only available bound is the waiter's own busy timeout; the number is reported.
+- **A save was attributed to the next accepted event.** Each write is bound to the admitted snapshot whose manifest holds exactly those bytes; a `snapshot_refused` or `capture_error` for that sequence is a typed miss instead of a sixty-second wait.
+- **Misses and post-processing errors were recorded, never asserted.** After a bounded settle for in-flight attempts, every prepared attempt is classified as measured, not dispatched, pending, superseded or unexplained, and `misses`, `postProcessing`, `unexplained`, `pending`, unadmitted saves, `lost` and `unreached` are all asserted empty. `hookProcesses` counts real hook invocations, where the old `hooks` counted race samples. What each session received under load is recorded apart from what the drain then delivered.
+
+**Mutation controls** (one-minute runs, both red): a `parse` that regexes the raw stdout instead of decoding `additionalContext`, and a server whose event page never selects a session's addressed events — each fails on `p1's own session received what was addressed to it`. A third mutation is recorded because it did **not** fail: dropping `message.posted` from `RELEVANT_ALL_TYPES` changes nothing, since addressed events bypass that all-audience filter. The lever matters, and the harness now uses one that bites.
+
+### 4. A47 has a positive installation path (finding 4)
+
+The harness accepted **either** a companion start **or** any refusal reason, and accepted any of OK, MISSING or UNKNOWN for the companion diagnosis, so nothing in it proved an installation works. It is now two labelled cases against one clone:
+
+- **CASE R (refusal, and only that).** The room is at an approved revision but pins no epoch or baseline. The built companion must refuse with exactly that reason, must never report itself started, and doctor must then show `room OK`, `room setup MISSING` and `companion MISSING`.
+- **CASE V (a valid labelled fixture room, HD-B).** The workspace becomes a real repository, the room is pinned to its baseline and the approved profile — set-once, which is why CASE R runs first — the fixture member declares an intent through the real `define`, and then the built companion must **start**, **heartbeat**, and have a saved file **admitted**: the stored `session_snapshots` row must carry exactly the sequence and manifest hash the companion reported. Doctor must report `room setup OK` and `companion OK`. After the companion stops, doctor must still report only what the server observed.
+
+The seed now creates the designated lead, an approved specification and an approved check profile through the clone's **own** M2 transactions, so CASE V is a real working room rather than a hand-written row.
+
+**Inventories are stronger.** File-count equality is gone: contents and modes are compared, and additions, removals and changes are reported separately. Each pre-existing file must have **exactly one** backup whose bytes equal the file before the install; a file the installer created gets none; a repeat install backs each installed file up again and rewrites none of them. Every `doctor` invocation — not only the cold one — is bracketed by a workspace and private-home inventory and must write nothing. The operator's own global client files are scanned in bounded chunks whatever their size (`~/.claude.json` is routinely larger than the old 4 MiB cap, which silently skipped exactly the file that matters).
+
+### 5. The runbook is executable, and still NOT_RUN (finding 5)
+
+Three commands in it did not exist, so it could not have been followed:
+
+- the directory guide invoked `scripts/m8/a46-capacity.mjs`. A46 is a Vitest project, and it needs a database of its **own**: other suites reset the shared schema, and one such overlap invalidated a run during this round (the capacity run's devices were deleted mid-measurement and its context reads answered 401);
+- S1 told the operator to type `/co-current join <ws.id>`. The installed skill has no `join` argument, so that line runs its help text and produces no tool use at all. The join is the `cocurrent_project_join` tool;
+- S3 told them to run `cocurrent-pilot ... message send`. There is no `message` subcommand, and no `cocurrent-pilot` on `PATH` — the built CLI is a file. Both supported routes are written out: asking the second session to call `cocurrent_message` (the native form), and an operator-driven bridge invocation, explicitly recorded as a stimulus and not as native evidence.
+
+Setup order is now usable: S1 **is** the first join, so `room OK` cannot be a precondition for it. Pre-join and post-join checks are separate, and the companion moved out of the prerequisites to after the join, because it refuses before one. The promise that a rehearsal "leaves the repository as it was" is gone: what is proven (the capture never writes a worktree's files, index, HEAD or branches) is now separated from what a rehearsal leaves behind (installed files, backups, the session's own edits, the private home, the server's fixture rows), with inspection first and recovery as the operator's own act — nothing is deleted or restored automatically. Evidence is what the operator observes or hands over; no transcript is read on their behalf.
+
+**A40-A45 and S1-S5 remain NOT_RUN.** No native session was started, nothing billable ran, and no real client configuration or trust changed. The authorisation still needed is unchanged and listed at the end of the runbook: the accounts and models for interactive Claude and Codex sessions, a cost or token ceiling per sentinel, permission to pair and install into two named scratch worktrees, the server and room the rehearsal uses, and the designated lead for S5's approval half. HD-A to HD-D and U1 to U3 are untouched, and the production join policy stays closed.
+
+### Harness mistakes in this round, recorded
+
+- **Two suites shared one disposable database.** A capacity run and a leakage run overlapped; the leakage suite resets the schema, so the capacity run's own devices were deleted mid-measurement and its context reads began answering 401. The capacity project now runs against a database of its own, and the directory guide says so.
+- **The first fifteen-minute run of the corrected harness failed, and was kept.** `lost` was empty — nothing at or below any session's own confirmed cursor was missing — but the drain's twelve iterations left every session about a hundred events behind a 1,282-event room, so 29 addressed events were `unreached` and four messages per party had not yet been delivered. The budget was the harness's, not the product's: a hook delivers a bounded page. The drain now runs to convergence and fails on a stall. No threshold, participant count or run length changed.
+- **A mutation that did not bite.** Dropping `message.posted` from `RELEVANT_ALL_TYPES` left the corrected A46 passing, because addressed events bypass that all-audience filter entirely. The control that proves the assertion is the one that stops a session's event page from selecting addressed events at all.
+
+### A46: the full fifteen minutes, on the corrected harness
+
+`apps/server/test/collab-m8-capacity.capacity.ts` at `70da3ce`, its own `test:capacity` project and its own disposable database (`m8b/a46/full-70da3ce.log`; raw samples written before any derivation at `…json.samples.json`). Five participants in five linked worktrees of one private clone, one labelled fixture room, five real companions, five built bridges, the authenticated routes, PostgreSQL and the real constrained Docker runner. No model was called.
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB. **SHA:** `70da3ce`.
+**Workload:** 900.3 s, 344 ticks, 344 saves attempted and 344 admitted, 160 built hook processes, 223 participant-addressed events created (45/44/45/44/45 per party), 346 candidates prepared.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback | 550 ms | **559 ms** | 589 ms | ≤ 3 s |
+| of which watcher debounce and capture | 538 ms | 546 ms | 578 ms | reported separately |
+| Queue delay, idle runner | 29 ms | **37 ms** | 267 ms | ≤ 5 s |
+| Execution, small profile | 636 ms | **666 ms** | 776 ms | ≤ 60 s |
+| Context resolution | 27 ms | **32 ms** | 41 ms | ≤ 1 s |
+| Output-lease wait (release → acquisition, 38 contended) | 14 ms | **107 ms** | 200 ms | reported, not thresholded |
+
+**Cold:** first save 547 ms, first execution 644 ms.
+
+**Denominators and honesty.** Feedback and debounce: 343 warm samples of 344 admitted saves (the first is the cold case). Queue and execution: 346 of 346 prepared candidates — every one dispatched and measured, none pending, none unexplained; 344 ended `failed` and 2 `cancelled`, which is this workload's content (the approved check legitimately fails on it) and two attempts superseded mid-run. Context: 344 reads. Lease: 38 measurements, each taken only when the waiter was still blocked at release, plus one busy-fallback proof.
+
+**Delivery.** Under load each session had received 26-27 of its 44-45 addressed messages — a session gets a bounded page per hook, and this workload runs a hook every third tick. After the writes stopped, every session drained to the room's head (1,282 events; 15-16 iterations, no stall) and **every addressed message reached its addressee**: expected equals received for all five. `lost` 0, `unreached` 0, `misses` 0, post-processing errors 0.
+
+### A47: the clean clone, with a positive path
+
+`scripts/m8/a47-clean-clone.mjs` at `1b51ff6`, **72 checks, 0 failures**, on a fresh clone at that SHA with its own dependencies, its own build, an isolated `HOME` and `CODEX_HOME`, test-owned credentials and its own disposable database (`m8b/a47-1b51ff6.log`, artifacts beside it). Five `doctor` invocations — cold, installed, room joined with the companion refused, room configured with the companion running, companion stopped — each bracketed by a workspace and private-home inventory, each writing nothing at all.
+
+- **CASE R:** the built companion refuses the unpinned room with "the room pins no epoch and baseline", never reports itself started, and doctor then reads `room OK`, `room setup MISSING (the room pins no epoch, baseline or check profile)`, `companion MISSING`.
+- **CASE V:** with the room pinned to this workspace's own baseline commit and the approved profile, and an intent declared through the real `define`, the built companion **starts**, **heartbeats**, and a save is **admitted**: sequence 3, whose stored manifest holds the sha256 of exactly those bytes and whose `manifest_hash` equals the one the companion reported. Doctor reads `companion OK`. After the companion stops, a further save is **not** admitted (2 → 2 snapshots), and doctor still reports only what the server observed.
+- `room setup` cannot read OK in this harness: its fixture server deliberately wires no verification runner. What the case proves is that the room's own pins are accepted — the message changes from "the room pins no epoch, baseline or check profile" to "no runner is configured on this server".
+- Backups, per file: exactly one beside each pre-existing file after the first install, holding its bytes from before; none for a file the installer created; one more beside each of the four installed files on a repeat install, and no installed file added, removed or rewritten by it.
+- Unrelated settings survive: a Claude hook, a permission, an MCP server, a Codex table and a Codex trust entry. Every CLI process ran with `HOME` inside the harness directory, and no Cocurrent content appeared in any of the operator's real client files.
+
+**What A47 still does not prove:** that a real Codex session loads those hooks (A43, NOT_RUN), that this fixture server's join policy is production policy (HD-B), or anything about a verification verdict, which needs a runner this harness does not configure.
+
+### Gates, rerun on the clean committed tree at `1b51ff6`
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / 175 / **174** (the offline hook-output decoder adds three) |
+| integration | 18 files, 330 passing |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48, the new doctor regression) | 4 files, **19** passing (15 plus four doctor cases) |
+| `git diff --check 11a1315..HEAD` | clean |
+| touched-file formatting | clean, 10 files, none in the baseline |
+
+`test:capacity` is the separate fifteen-minute project, recorded above; `scripts/m8/a47-clean-clone.mjs` is a separate harness, also recorded above. **Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files, none of them touched here, and `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+### What this round does not claim
+
+The four M8 evidence classes are unchanged. This round repaired **automatic** and **isolated** evidence that did not prove what it said. No native Claude or Codex session ran; no billable rehearsal, real client installation or trust change happened; no production room, join or approval exists; the rehearsal server is a labelled fixture with an open join policy and no verification runner, and both `doctor` and the harness say so. M8 automatic and isolated readiness is again **submitted for review** — it is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the M8 corrections
 
 
-Stopped here for independent review. Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
+
+Stopped here for independent review of the review-22 corrections. Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
