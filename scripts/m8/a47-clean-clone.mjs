@@ -24,6 +24,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { allocateRunDir } from "./run-dir.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -215,15 +216,16 @@ const untouched = (d) => d.added.length === 0 && d.removed.length === 0 && d.cha
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const clone = path.join(OUT, "clone");
-  const home = path.join(OUT, "home");
-  const workspace = path.join(OUT, "workspace");
-  const dataDir = path.join(OUT, "server-data");
-  // `--reuse` keeps the clone (and its install and build) only: the isolated home, workspace and
-  // server data always start empty, or the "cold" checks below would not be cold.
-  for (const dir of [home, workspace, dataDir]) {
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir, { recursive: true });
-  }
+  // The clone is the only thing `--reuse` may share, because it is an immutable input: a checkout
+  // at an exact SHA with its dependencies and build. Everything this run WRITES goes in its own
+  // directory, and no previous run's directory is touched.
+  const runDir = allocateRunDir(OUT, flag("run-dir", null));
+  const home = path.join(runDir, "home");
+  const workspace = path.join(runDir, "workspace");
+  const dataDir = path.join(runDir, "server-data");
+  for (const dir of [home, workspace, dataDir]) fs.mkdirSync(dir, { recursive: true });
+  record("run directory", { runDir, reusableClone: clone });
+  log(`· this run writes under ${runDir}`);
 
   /* 1. a fresh clone at an exact SHA, with its own dependencies and build ------------- */
   const reuse = argv.includes("--reuse") && fs.existsSync(path.join(clone, "package.json"));
