@@ -935,6 +935,23 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
         const mine = (room?.participants ?? []).find(
           (p) => p.sessionId === data.binding?.sessionId,
         );
+        const verification = (
+          status.data as { verification?: { state?: string; reasons?: { detail?: string }[] } }
+        ).verification;
+        if (verification?.state === "setup_required") {
+          checks.push(
+            check(
+              "room setup",
+              "missing",
+              verification.reasons?.[0]?.detail ?? "the room is not configured for verification",
+              "whoever runs the server configures the room's epoch, baseline and approved profile",
+            ),
+          );
+        } else if (verification?.state === undefined) {
+          checks.push(check("room setup", "unknown", "the server reported no verification state"));
+        } else {
+          checks.push(check("room setup", "ok", `verification ${verification.state}`));
+        }
         const presence = mine?.companion?.presence as string | undefined;
         checks.push(
           presence === "observed"
