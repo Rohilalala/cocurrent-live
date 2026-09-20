@@ -1773,6 +1773,36 @@ MO's first form did not build (`path` became unused) and ran nothing; it was rew
 - **Withdrawals** stay pattern-scoped statements by their contributor: a transfer never revives a withdrawn path.
 - **Carried from M7 and review 19:** the brief `stale_intent_revision` window after a transfer; supersession becomes durable only through an observing accept or a new offer, so an untouched open offer still blocks its offerer's pause; no production verification entry point; forced release NOT_RUN (HD-C); no native sessions, client installation or production gates.
 
-## Next step: independent re-review of the review-20 correction, then M8
+## M7 sign-off (review 21)
 
-The correction is complete on this branch. Nothing is pushed, merged or deployed. M8 has not started.
+Prompt `21-M7-SIGNOFF-AND-M8.md`: M7 is independently signed off in its implemented fixture scope at `11a1315` (the reviewer tested `f43e317` and checked that `11a1315` changes only evidence). Independently rerun: 1,680 tests, including 329 integration and 14 Docker scenarios, the Docker suite taking 360.03 s on the reviewer's machine. The production join policy stays closed, production room verification stays unwired, and HD-A to HD-D and U1 to U3 stay open.
+
+## M8 readiness plan (2026-09-20, recorded before code)
+
+`21-M7-SIGNOFF-AND-M8.md` signs M7 off in its implemented fixture scope at `11a1315` and authorises **M8 readiness only**. No native model session, billable rehearsal, global client change, production enablement or human-authority decision is in scope. HD-A to HD-D and U1 to U3 stay exactly as they are; a missing decision blocks only the work that depends on it.
+
+**Four evidence classes, kept apart everywhere in this milestone:**
+
+| Class | What it can prove | Rows |
+|---|---|---|
+| **Automatic local** | Built binaries, real routes, PostgreSQL and the real Docker runner on this machine | A46, A48, the SessionStart correction |
+| **Isolated installation** | What the installer and doctor write and read in a fresh clone under a test HOME, with test-owned credentials | A47 |
+| **Native client** | What a real Claude or Codex session does | A40-A45 (S1-S5): **NOT_RUN**, needs the authorisation listed in the runbook |
+| **Real human and production** | A designated lead's approval act, production rooms and joins | HD-A to HD-D, U1 to U3: unchanged, still open |
+
+A fixture-enabled server, an isolated trust fixture and a hook binary fed simulated stdin each prove their own class only. None is native acceptance, and none is production readiness.
+
+**Sequence:**
+1. **SessionStart overflow (first).** The built hook exits 1 when the session store throws `CONTEXT_TOO_LARGE` locally, though SessionStart promises exit 0 with diagnostics. Regression first, red on the exit code through the real hook binary, then the narrow hook-only correction: exit 0, no stdout, redacted stderr guidance, no completed delivery, no confirmed-cursor advance, pending and uncertain state preserved, over fresh, initialized and post-crash uncertain sessions. A typed server refusal keeps its existing path; UserPromptSubmit keeps exit 2; PreToolUse and the bridge are untouched. Mutation control: restore the mismatch.
+2. **Packaging and doctor.** Read `pilot-cli.ts` first and reuse its binding, credential, hook and installer machinery. `install` already writes only the selected workspace with adjacent backups for both clients; add the missing read-only `doctor`, per client, reporting healthy, missing or unknown for pairing, binding, credential, server, room, companion, Docker, client install shape and trust, with one actionable next step each. It creates nothing and starts nothing.
+3. **A47.** A fresh clone at an exact committed SHA, its own dependencies, its own HOME and state, a labelled fixture server and test-owned credentials. First install, repeat install, unrelated settings preserved, backups correct, missing-prerequisite diagnostics, redaction, and a file inventory proving nothing outside the workspace and the test directories changed.
+4. **A46.** Five participants, five worktrees, one labelled fixture room, real companions and bridges, PostgreSQL and the real Docker runner, saving repeatedly for the full 15 minutes. Measured: stable-save to lightweight feedback p95, queue delay with an idle runner, small-profile completion, context resolution p95, output-lease wait p95, with timestamp boundaries defined and watcher debounce separated from queue and execution time. Misses are reported, not hidden.
+5. **A48.** Planted synthetic canaries only. A restricted dump of the disposable database, server and companion logs, event and activity rows, session files and real MCP stdout, checked for source bodies, credentials and pairing secrets, prompt text and absolute home paths, each detector proven by a positive control. Counts and locations only, with a precise allowlist for the blob store, intended message bodies and the documented replay ledger.
+6. **Native rehearsal prepared, not run.** `docs/mcp-collaboration/RUNBOOK.md`, the onboarding copies and bounded rehearsal scripts for A40-A45 and S1-S5: prerequisites, exact commands, fresh nonces, expected evidence, observation method, timing boundaries, fallback, safe stop. Interactive native evidence is defined explicitly, and simulated stdin, tool output or print-mode runs never count as it.
+7. **Gates and handoff.** Build, typecheck, lint, every unit suite, companion, runner, full integration and all M4/M7 Docker scenarios, plus the new tests; touched-file formatting and a base-to-head whitespace check; the 108-file format baseline and the missing website guide reported as baselines. Small local commits, final gates on a clean implementation SHA, then stop.
+
+**Editable paths:** `packages/adapters/src/pilot-cli.ts` (hook correction, `doctor`), `packages/adapters/test/`, `apps/server/test/` (regressions and the capacity harness), `docs/mcp-collaboration/{PLAN,ACCEPTANCE,STATE,RUNBOOK}.md`, `onboarding/`, and new rehearsal scripts. No server authority path, join policy, approval surface or environment bypass is touched.
+
+## Next step: M8 readiness, then independent review
+
+In progress on this branch. Nothing is pushed. Native acceptance is not authorised.
