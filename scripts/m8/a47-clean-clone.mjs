@@ -10,8 +10,11 @@
  * about a real Claude or Codex session, and the fixture server's join policy is a test fixture,
  * not production policy (HD-B).
  *
- * Nothing outside the temporary directory and the disposable database is written: the real
- * `~/.claude`, `~/.codex` and `~/.config` are inventoried before and after and must not change.
+ * Nothing outside the temporary directory and the disposable database is written: every CLI
+ * process runs with HOME inside the harness directory, and the real client files are inventoried
+ * before and after. Their byte changes are recorded rather than asserted (the operator's own
+ * client session writes some of them while this runs); what is asserted is that no Cocurrent
+ * content appeared in any of them.
  *
  *   node scripts/m8/a47-clean-clone.mjs --sha <commit> --out <directory> [--database-url <url>]
  *
@@ -138,6 +141,28 @@ function fingerprint(root, depth = 4) {
   };
   walk(root, 0);
   return files;
+}
+
+/**
+ * The files in the operator's real home that an installer could touch are also written by the
+ * operator's own running client (`~/.claude.json` changes every few seconds). Byte equality is
+ * therefore not attributable; what IS attributable is whether any Cocurrent content appeared.
+ * Returns the relative paths whose contents mention this product.
+ */
+function cocurrentMentions(root) {
+  const hits = [];
+  for (const rel of Object.keys(fingerprint(root))) {
+    const full = fs.statSync(root, { throwIfNoEntry: false })?.isFile()
+      ? root
+      : path.join(root, rel);
+    try {
+      if (fs.statSync(full).size > 4 * 1024 * 1024) continue;
+      if (/cocurrent/i.test(fs.readFileSync(full, "utf8"))) hits.push(rel);
+    } catch {
+      /* unreadable or binary: nothing to attribute */
+    }
+  }
+  return hits.sort();
 }
 
 const sameEntry = (a, b) => a.size === b.size && a.mtimeMs === b.mtimeMs;
@@ -350,6 +375,7 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     path.join(os.homedir(), ".mcp.json"),
   ];
   const globalBefore = Object.fromEntries(realClientFiles.map((f) => [f, fingerprint(f)]));
+  const mentionsBefore = Object.fromEntries(realClientFiles.map((f) => [f, cocurrentMentions(f)]));
 
   const cliEnv = {
     PATH: process.env.PATH,
@@ -591,18 +617,36 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   const afterHome = inventory(home);
   const globalAfter = Object.fromEntries(realClientFiles.map((f) => [f, fingerprint(f)]));
   for (const file of realClientFiles) {
+    const shown = file.replace(os.homedir(), "~");
     const before = globalBefore[file];
     const after = globalAfter[file];
     const dirtyAdded = Object.keys(after).filter((p) => !(p in before));
     const dirtyChanged = Object.keys(after).filter(
       (p) => p in before && !sameEntry(before[p], after[p]),
     );
+    // Byte changes here are not attributable to this harness: the operator's own client session
+    // writes some of these files while it runs. They are recorded, and what is asserted is that
+    // no Cocurrent content appeared in them.
+    const mentionsAfter = cocurrentMentions(file);
+    const newMentions = mentionsAfter.filter((p) => !mentionsBefore[file].includes(p));
+    evidence.steps.push({
+      step: `global file ${shown}`,
+      added: dirtyAdded.length,
+      changed: dirtyChanged.length,
+      mentionsBefore: mentionsBefore[file].length,
+      mentionsAfter: mentionsAfter.length,
+    });
     assert(
-      `the installer did not touch ${file.replace(os.homedir(), "~")}`,
-      dirtyAdded.length === 0 && dirtyChanged.length === 0,
-      `${String(dirtyAdded.length)} added, ${String(dirtyChanged.length)} changed`,
+      `no Cocurrent content appeared in ${shown} (unrelated byte changes: ${String(dirtyAdded.length + dirtyChanged.length)})`,
+      newMentions.length === 0,
+      newMentions.join(", "),
     );
   }
+  assert(
+    "every CLI process ran with HOME inside the harness directory",
+    cliEnv.HOME.startsWith(OUT) && cliEnv.HOME !== os.homedir(),
+    cliEnv.HOME,
+  );
   const homeFiles = Object.keys(afterHome);
   assert(
     "the isolated home holds the binding and credential",
