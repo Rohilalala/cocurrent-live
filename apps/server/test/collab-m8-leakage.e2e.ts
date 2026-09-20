@@ -1,8 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
+  rmSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -130,6 +131,14 @@ function jsonPaths(value: unknown, needle: string, path = "$"): string[] {
   return [];
 }
 
+/** COPY text format escapes: a stored JSON column arrives with its newlines and slashes coded. */
+const unescapeCopy = (field: string) =>
+  field
+    .replaceAll("\\n", "\n")
+    .replaceAll("\\t", "\t")
+    .replaceAll("\\r", "\r")
+    .replaceAll("\\\\", "\\");
+
 /** A process's own output: JSON lines are located by field, anything else by line number. */
 const streamHits = (text: string, label: string, needle: string): Hit[] => {
   const hits: Hit[] = [];
@@ -186,6 +195,27 @@ function dumpReader(dump: string, keys: Record<string, string[]>): (needle: stri
         for (const [index, field] of row.entries()) {
           if (!field.includes(needle)) continue;
           const column = block.columns[index] ?? `col${String(index)}`;
+          // A JSON column is read to the FIELD that holds the canary. Allowing a whole column
+          // cannot tell the answer a replay must keep from a debug field smuggled beside it —
+          // exactly what review 23 planted in `response.review_debug`.
+          let nested: string[] = [];
+          try {
+            nested = jsonPaths(JSON.parse(unescapeCopy(field)), needle);
+          } catch {
+            /* not JSON: the column itself is the location */
+          }
+          if (nested.length > 0) {
+            const pk = (keys[block.table] ?? [])
+              .map((key) => row[block.columns.indexOf(key)] ?? "?")
+              .join("/");
+            for (const path of nested) {
+              hits.push({
+                where: "dump",
+                detail: `${block.table}.${column}${path}#${pk === "" ? (row[0] ?? "?") : pk}`,
+              });
+            }
+            continue;
+          }
           // The row's own identity: its primary key, so a hit names one row and not one table.
           const pk = (keys[block.table] ?? [])
             .map((key) => row[block.columns.indexOf(key)] ?? "?")
@@ -530,45 +560,63 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     /** A row's identity exactly as the dump reader writes it: its primary key, in key order. */
     const rowIdSql = (table: string) =>
       (keys[table] ?? ["id"]).map((key) => `"${key}"::text`).join(" || '/' || ");
-    const snapshotRows = await pool.query<{ id: string }>(
-      `SELECT ${rowIdSql("session_snapshots")} AS id FROM session_snapshots WHERE project_id = $1`,
-      [room.ws],
-    );
-    const mySnapshots = new Set(snapshotRows.rows.map((r) => r.id));
-    // The ledger's exact replay copy of the send's own answer, identified by that row's whole
-    // primary key and by the operation that wrote it — never by "the ledger table".
-    const sendRequest = await pool.query<{ id: string; operation: string }>(
-      `SELECT ${rowIdSql("collab_request_ledger")} AS id, operation
+    // The ledger's exact replay copy of the send's own answer, identified by the ANSWER it stores —
+    // the message this test sent — and by the operation that wrote it. Review 23: picking "the row
+    // that contains the canary" makes the allowance circular, so a debug field planted beside the
+    // answer in that same row would be allowed too.
+    const sendRequest = await pool.query<{ id: string; operation: string; messageId: string }>(
+      `SELECT ${rowIdSql("collab_request_ledger")} AS id, operation,
+              coalesce(response #>> '{message,messageId}', '') AS "messageId"
          FROM collab_request_ledger
-        WHERE response::text LIKE $1 ORDER BY created_at DESC LIMIT 1`,
-      [`%${canary.message}%`],
+        WHERE operation = 'message'
+          AND response #>> '{message,messageId}' = $1
+        ORDER BY created_at DESC LIMIT 1`,
+      [`msg.${messageId}`],
     );
     const replayId = sendRequest.rows[0]?.id ?? "(none)";
     expect(sendRequest.rows[0]?.operation, "the replay copy belongs to the send").toBe("message");
+    // The one JSON path inside that row a replay must keep: the answer's own message body.
+    const replayPath = `collab_request_ledger.response$.message.body#${replayId}`;
+
+    // A saved source body is content-addressed: the blob's own name is the sha256 of the bytes.
+    // Nothing else — not another file in the blob directory, not a database column — may hold it.
+    const savedDigest = createHash("sha256")
+      .update(`export const secret = "${canary.source}";\n`, "utf8")
+      .digest("hex");
+    // The private files whose documented purpose is to carry this home's own path.
+    const ownHomeFiles = new Set([
+      "bindings.json",
+      `sessions/${sessionKey}.json`,
+      `credentials/${me.id}.credential`,
+    ]);
+
+    /** The blob this content is addressed by, wherever a blob store keeps it. */
+    const isOwnBlob = (detail: string) => detail.split("/").at(-1) === savedDigest;
 
     const allow: Record<string, (hit: Hit) => boolean> = {
-      // A saved source body belongs in the blob store, in THIS room's own snapshot row, and in the
-      // participant's private blob cache under its own home.
+      // A saved source body lives in exactly one place: the blob named by its own digest, in the
+      // server's store and in this participant's private cache. It is NOT in the database at all —
+      // a snapshot row carries the manifest (path, size, digest), never the bytes — so a copy in
+      // any column of any row is a leak.
       source: (hit) =>
-        hit.where === "blob store" ||
-        (hit.where === "dump" &&
-          hit.detail.startsWith("session_snapshots.") &&
-          mySnapshots.has(hit.detail.split("#")[1] ?? "")) ||
-        (hit.where === "session files" && hit.detail.includes("blobs/")),
-      // A message body belongs in its own row's body column, in the ledger's exact replay copy of
-      // the answer that created it, and in the output the ADDRESSEE's own session received.
+        (hit.where === "blob store" && isOwnBlob(hit.detail)) ||
+        (hit.where === "session files" && hit.detail.includes("blobs/") && isOwnBlob(hit.detail)),
+      // A message body belongs in its own row's body column, at ONE path inside the ledger's replay
+      // of the send's answer, in the addressee's own hook delivery, in that session's own file, and
+      // in the answer this participant's own bridge returned to it.
       message: (hit) =>
         hit.detail === `collab_messages.body#${messageId}` ||
-        hit.detail === `collab_request_ledger.response#${replayId}` ||
+        hit.detail === replayPath ||
         (hit.where === "hook stdout" && hit.detail === "$.hookSpecificOutput.additionalContext") ||
-        (hit.where === "bridge stdout" && hit.detail.startsWith("$.result")) ||
+        (hit.where === "bridge stdout" && /^\$\.result\.content\[\d+]\.text$/.test(hit.detail)) ||
         (hit.where === "session files" && hit.detail === `sessions/${sessionKey}.json`),
       // A prompt is never read and must appear nowhere at all.
       prompt: () => false,
       // A pairing poll secret is held only as a digest; nothing durable may carry the secret.
       pairingSecret: () => false,
-      // The connector's own private state lives under the pilot home; its path may name itself.
-      homePath: (hit) => hit.where === "session files",
+      // This home's own path names itself in the files whose purpose is to record it — its binding,
+      // its own session file and its own credential file — and in no other file anywhere.
+      homePath: (hit) => hit.where === "session files" && ownHomeFiles.has(hit.detail),
       // The credential exists only in its owner-only file.
       credential: (hit) =>
         hit.where === "session files" && hit.detail === `credentials/${me.id}.credential`,
@@ -704,7 +752,49 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     await pool.query("DELETE FROM pilot_activity WHERE action = 'a48.control'");
     dumpHits = readDump(); // so the next control's count is attributable to that control alone
 
-    // 4. The categories that may never appear, planted in a surface that legitimately holds others.
+    // 4. REVIEW 23, the three copies that used to pass. Each sits INSIDE a record or a directory
+    //    this audit legitimately allows, which is exactly why a whole-column, whole-row or
+    //    whole-directory allowance cannot see them.
+    await pool.query(
+      `UPDATE collab_request_ledger
+          SET response = jsonb_set(response, '{review_debug}', to_jsonb($2::text))
+        WHERE operation = 'message' AND response #>> '{message,messageId}' = $1`,
+      [`msg.${messageId}`, `${canary.message} planted by an a48 control`],
+    );
+    dumpHits = readDump();
+    rejects(
+      "the message body in a debug field of its own replay row",
+      "collab_request_ledger.response$.review_debug",
+    );
+    await pool.query(
+      `UPDATE collab_request_ledger SET response = response - 'review_debug'
+        WHERE operation = 'message' AND response #>> '{message,messageId}' = $1`,
+      [`msg.${messageId}`],
+    );
+
+    await pool.query(
+      `UPDATE session_snapshots
+          SET manifest = jsonb_set(manifest, '{review_debug}', to_jsonb($2::text))
+        WHERE project_id = $1`,
+      [room.ws, `${canary.source} planted by an a48 control`],
+    );
+    dumpHits = readDump();
+    rejects(
+      "the source body in a debug field of this room's snapshot",
+      "session_snapshots.manifest$.review_debug",
+    );
+    await pool.query(
+      "UPDATE session_snapshots SET manifest = manifest - 'review_debug' WHERE project_id = $1",
+      [room.ws],
+    );
+    dumpHits = readDump();
+
+    const strayHomeFile = join(home, "review-stray-home.log");
+    writeFileSync(strayHomeFile, `${canary.homePath} planted by an a48 control\n`, { mode: 0o600 });
+    rejects("the home path in an unrelated private file", "review-stray-home.log");
+    rmSync(strayHomeFile);
+
+    // 5. The categories that may never appear, planted in a surface that legitimately holds others.
     for (const name of ["prompt", "credential", "pairingSecret", "homePath"] as const) {
       appendLine(serverLog, `${canary[name]} planted by an a48 control\n`);
       rejects(`a ${name} copy in the server log`, "server log");
