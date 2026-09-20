@@ -2108,7 +2108,114 @@ Review 23 holds M8 readiness on three independently reproduced false greens and 
 
 **Unchanged:** A40-A45 and S1-S5 stay NOT_RUN; HD-A to HD-D and U1 to U3 are untouched; the production join policy stays closed. This session is the single writer and launches no agents.
 
-## Next step: independent review of the M8 corrections
+## M8 corrections (2026-09-20) — review 23 at `90969eb`
+
+Three reproduced false greens and one evidence risk, each corrected with its own red control and a mutation that restores the defect. What review 22 fixed stays fixed.
+
+| Commit | Correction |
+|---|---|
+| `2cb5217` | The sequence, recorded before code |
+| `d2f2e89` | Finding 1: doctor judges an install by its shape, and says what it changes |
+| `67581fe` | Finding 2: A48 names the field, the row and the file |
+| `a198f61` | Finding 3: a contended lease must be observed, not inferred |
+| `16711f5` | The gate-marker reader a file move had dropped |
+| `792be23` | Finding 4: an A47 rerun allocates, and never deletes |
+| `bbbe369` | A46 holds the lease for a defined interval after the attempt |
+
+### 1. Doctor's installation checks, and its read-only claim
+
+**Reproduced first.** The reviewer's decoy — every hook under the right event but running only `echo pilot-cli.js hook <sub>`, a Claude MCP entry running `/usr/bin/false` with a bridge path that does not exist, and a Codex table with `command = ""` and the bridge named only in a comment — was reported as `claude install OK` and `codex install OK`. The new regression fails on exactly those two rows before the fix (`m8c/red-doctor.log`), not on the overall exit code, which was already 1 for the missing pairing.
+
+**The fix reads the shape the installer writes.** A hook command is split into argv the way `commandInstall` quoted it; the interpreter and the script must both be existing files, the script must be a pilot CLI, and the final two arguments must be `hook <sub>` under the expected event. An MCP entry's command must be an existing file and its arguments must name an existing bridge. The Codex table is parsed with comments stripped outside quotes. **This build's own CLI and bridge are `ok`; a real file of the right name from another build is `unknown`,** because this process cannot vouch for it; missing, empty, comment-only and unrelated commands are `missing`. Nothing configured is ever executed — a health probe that ran the command it judges would be a remote-code path inside a diagnostic — and malformed or null entries are diagnosed rather than thrown (a third regression covers a truncated JSON file, a null entry and an empty table).
+
+A genuine installation of both clients, written by this build's own installer into a fresh workspace, stays `OK`: that regression runs `install` for real and then reads doctor's rows. **Mutation:** restoring the substring checks makes the decoy `OK` again.
+
+**The read-only claim.** `GET /device/me` still stamps `pilot_devices.last_seen_at` through authentication, so "It changes nothing" was literally false, as this suite's own assertions have always shown. The CLI now says what it does: no file here, no project state on the server — no room, lead, approval, join, companion, delivery or context record — and one thing it does change, this device's own last-seen time, because it authenticates like every other command. **This is not silently accepted:** whether a diagnosis should avoid even that, by authenticating through a read-only probe, is recorded as an open decision, **HD-E**, with no code written for it. A test asserts the old wording is gone.
+
+### 2. A48: the field, the row and the file
+
+**Reproduced first.** The reviewer planted three copies inside records this audit already allowed — the message canary in the legitimate replay row's `response.review_debug`, the source body in that room's `manifest.review_debug`, and the home path in an unrelated private `review-stray-home.log` — and the audit reported zero unexpected hits while all seven older controls still passed.
+
+**Corrections.** The dump reader parses JSON columns down to the field that holds the canary, so a location now reads `collab_request_ledger.response$.message.body#<row>` rather than naming a column. The replay row is identified by **the answer it stores** — the `messageId` this test sent — instead of by whichever row contains the canary, which made the old allowance circular. A source body is allowed only at its own **content address**: the blob named by the sha256 of those bytes, in the server's store and in the participant's own cache; it is allowed nowhere in the database at all, because a snapshot row carries the manifest — path, size, digest — and never the bytes. A home path is allowed only in the three private files whose purpose is to record it. The bridge allowance names the answer's own content field instead of any `$.result` prefix.
+
+**Ten negative controls now reject, each with exactly one unexpected hit:** the seven from review 22 plus the reviewer's three, and the audit is clean again once every plant is removed. **Mutation:** restoring the broad allowances turns the three new controls green.
+
+### 3. A46: contention observed, not inferred
+
+**Reproduced first.** The predicate was "400 ms passed and the child has not reached `lease-acquired`". The reviewer paused a real delivery child at `prefetched` — the checkpoint immediately before `acquireLease` — released that gate only after the holder let go, and still collected two "contended" samples of 5 ms and 11 ms.
+
+**Four observations are now required**, shared by the capacity run and its controls through one predicate:
+
+1. a separate short-bound delivery reports the documented `busy` outcome against the same held lease, so the lock demonstrably refuses in that window;
+2. the measurement child arrived at its attempt checkpoint **and this harness did not pause it there** — a paused gate still writes its `.reached` marker, so arrival is not passage, which is exactly how the old predicate was fooled;
+3. that arrival precedes the release;
+4. acquisition does not.
+
+The gated child now exposes its own gate directory, so those are timestamps the child itself wrote, and its **real exit code and reported outcome** are checked instead of an assumed zero. Three intervals stay apart: `attemptMs` (the wait the child served inside `acquireLease`), `holdMs` (the interval this harness deliberately held after the attempt was observed) and `releaseMs` (release to acquisition — the scheduler's latency, not the wait). Windows that cannot be proven are recorded as `unproven`, never counted.
+
+**Controls** live in their own file with their own fixture (`apps/server/test/collab-lease.integration.ts`): inside the delivery suite they perturbed an accepted M5 regression, which is itself a reason to keep them apart. One proves genuine contention end to end; the other is the reviewer's own schedule and must not count. **Mutation:** restoring the old predicate counts the reviewer's schedule as contention again.
+
+### 4. A47 preserves the evidence of earlier runs
+
+The harness removed `<out>/home`, `<out>/workspace` and `<out>/server-data` before deciding whether to reuse a clone, so a second run against an occupied output path destroyed what was there. Nothing is deleted now: each run takes a fresh `run-<n>`, an explicit `--run-dir` must be absent or empty, and an occupied one is refused before any write. The clone remains the only reusable thing, because it is an immutable input — a checkout at an exact SHA with its dependencies and build.
+
+Proven twice: four offline tests of the allocator (fresh directory, second run beside an untouched first, an occupied `--run-dir` refused with its contents byte-for-byte intact), and the harness itself run twice against one output path — **72 checks passed in `run-1`, then 72 again in `run-2`, with `run-1`'s sentinel and its whole private home still there.**
+
+### A46: the full fifteen minutes, with contention proven
+
+`apps/server/test/collab-m8-capacity.capacity.ts` at `bbbe369`, its own project and its own disposable database (`m8c/a46/full-bbbe369.log`; raw samples written before any derivation). Five participants, five linked worktrees, one labelled fixture room, five real companions, five built bridges, the authenticated routes, PostgreSQL and the real constrained Docker runner. No model was called.
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB. **Workload:** 900.25 s, 308 ticks, 308 saves attempted and 308 admitted, 144 built hook processes, 199 participant-addressed events (39/40/40/39/41 per party), 310 candidates prepared.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback | 553 ms | **739 ms** | 795 ms | ≤ 3 s |
+| of which watcher debounce and capture | 541 ms | 726 ms | 782 ms | reported separately |
+| Queue delay, idle runner | 29 ms | **35 ms** | 450 ms | ≤ 5 s |
+| Execution, small profile | 631 ms | **654 ms** | 765 ms | ≤ 60 s |
+| Context resolution | 26 ms | **32 ms** | 35 ms | ≤ 1 s |
+
+**Cold:** first save 534 ms, first execution 640 ms.
+
+**Lease contention, all three intervals kept apart**, over **34 samples, every one carrying its own `busy` proof** and none unproven:
+
+| Interval | p50 | p95 | max |
+|---|---|---|---|
+| Attempt → acquisition (the wait the child served inside `acquireLease`) | 294 ms | **304 ms** | 306 ms |
+| Imposed hold after the attempt was observed | ~2.66 s | — | — |
+| Release → acquisition (the scheduler's latency, **not** the wait) | ~27-40 ms | — | — |
+
+The wait tracks the 250 ms this harness deliberately holds after seeing the attempt, which is what makes it a number about the lease rather than about process startup. One busy-fallback proof also ran: a lease held past the wait bound makes the real hook report the prompt blocked.
+
+**Denominators and honesty.** Feedback and debounce: 307 warm samples of 308 admitted saves. Queue and execution: 310 of 310 prepared candidates, every one dispatched and measured, none pending or unexplained; 308 ended `failed` (this workload's content) and 2 `cancelled` (superseded mid-run). Context: 308 reads. Every addressed message reached its addressee, compared by message id; after the writes stopped all five sessions drained to the room's head in 14 iterations with no stall. `lost` 0, `unreached` 0, `misses` 0, post-processing errors 0.
+
+**The earlier runs stay as history.** The `70da3ce` evidence (900,329 ms, 344 saves, 223 addressed events, 346 attempts) keeps its latency figures, which the reviewer recomputed from its raw samples. Its **38 "contended" samples are withdrawn**: that harness could not tell a waiting child from one that had not yet attempted the lock. Only the 34 samples above are claimed as contention.
+
+### Gates, on the clean committed tree at `bbbe369`
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / 175 / **178** (the four offline run-directory tests are new) |
+| integration | 19 files, **332** (the two lease controls are new) |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48, doctor) | 4 files, **23** (the decoy, the genuine install, the malformed entries and the wording test are new) |
+| `git diff --check 11a1315..HEAD` | clean |
+| touched-file formatting | clean, 14 files, none in the baseline |
+
+**Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files, none of them touched here; `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website". Markdown is outside the configured `format:check` glob.
+
+### Open decision recorded, not taken
+
+**HD-E — the diagnosis and the liveness stamp.** `doctor` authenticates, and authentication stamps `pilot_devices.last_seen_at`. That is this device's own liveness data, not project state, and the regression proves it is the only thing that moves. Two ways forward: accept it, and keep saying so wherever the command's scope is described; or add a read-only authentication path used only by diagnostics, which is a change to a security-sensitive surface and needs its own proposal and review. Nothing here chooses. The CLI, this file and the runbook describe the behaviour as it actually is.
+
+### What this round does not claim
+
+Unchanged: A40-A45 and S1-S5 are NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-D and U1 to U3 are untouched; the production join policy stays closed; the A47 fixture server still wires no verification runner, so it establishes nothing about a verification verdict. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-23 corrections
+
 
 
 

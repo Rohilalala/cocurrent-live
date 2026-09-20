@@ -98,7 +98,7 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
   - to undo an installation, remove the Cocurrent entries from `.claude/settings.local.json`, `.mcp.json` or `.codex/{hooks.json,config.toml}`, or restore the backup written beside each of them, then delete the backups you no longer want;
   - `node "$CLI" logout --workspace <dir>` forgets that workspace's pairing and deletes its stored credential;
   - the server's fixture rows stay until whoever runs that server removes them. Retained data is a decision, not a cleanup step (U1-U3).
-- If a session behaves oddly, run `doctor` first; it reads only.
+- If a session behaves oddly, run `doctor` first. It writes no file and no project state - no room, lead, approval, join, companion, delivery or context record - but it is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time. Whether a diagnosis should avoid even that is open decision **HD-E**.
 
 ## What is still NOT_RUN, and the authorisation needed
 
