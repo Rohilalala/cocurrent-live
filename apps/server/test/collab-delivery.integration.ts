@@ -2865,10 +2865,12 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(prompt.stderr).toContain("does not fit");
       expect(prompt.stderr).toContain("one update notice");
     }
-    // Hook-specific, recorded as found: SessionStart reports the client error and exits 1.
+    // Hook-specific: SessionStart reports the refusal and exits 0 (M8 correction; it used to
+    // exit 1 with the generic client error, against its documented contract).
     const start = await hook(q, "SessionStart", `ov-start-${randomUUID()}`);
-    expect([start.code, start.stdout]).toEqual([1, ""]);
-    expect(start.stderr).toContain("the rendered context exceeds the client budget");
+    expect([start.code, start.stdout]).toEqual([0, ""]);
+    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(start.stderr).toContain("approved context");
     // PreToolUse never blocks a tool: exit 0, nothing written, a deferral note.
     const tool = await hook(q, "PreToolUse", settled);
     expect([tool.code, tool.stdout]).toEqual([0, ""]);

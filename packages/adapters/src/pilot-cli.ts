@@ -9,7 +9,7 @@
  * whether a credential is present and usable, never its value.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -517,6 +517,19 @@ async function commandHookSessionStart(): Promise<number> {
       err(blockingMessage(cause, binding.origin));
       return EXIT_OK;
     }
+    // A render overflow the session store throws locally is the same fact for this hook as the
+    // server's typed refusal: SessionStart reports it and exits 0 (M8). Nothing was written, so
+    // no delivery completed, no cursor moved and a pending recovery state stands. The next
+    // prompt still blocks: UserPromptSubmit keeps its exit 2.
+    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
+      err(
+        blockingMessage(
+          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
+          binding.origin,
+        ),
+      );
+      return EXIT_OK;
+    }
     throw cause;
   }
 }
@@ -750,6 +763,291 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
     out("point-in-time response, not recorded as session delivery.");
   }
   return EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ doctor (M8) */
+
+type Health = "ok" | "missing" | "unknown";
+
+interface Check {
+  readonly name: string;
+  readonly health: Health;
+  readonly detail: string;
+  /** What the human would do next; empty when nothing is needed. */
+  readonly next: string;
+}
+
+const check = (name: string, health: Health, detail: string, next = ""): Check => ({
+  name,
+  health,
+  detail,
+  next,
+});
+
+/** Whether `file`'s JSON holds a Cocurrent entry at `pointer`, without judging the rest. */
+function installedIn(file: string, has: (json: Record<string, unknown>) => boolean): Health {
+  if (!fs.existsSync(file)) return "missing";
+  try {
+    return has(readJsonFile(file)) ? "ok" : "missing";
+  } catch {
+    return "unknown";
+  }
+}
+
+const hookEntries = (settings: Record<string, unknown>): string =>
+  JSON.stringify((settings.hooks ?? {}) as Record<string, unknown>);
+
+/** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
+function dockerHealth(): Check {
+  const probe = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (probe.error !== undefined && (probe.error as { code?: string }).code === "ENOENT") {
+    return check(
+      "docker",
+      "unknown",
+      "no docker CLI on PATH",
+      "install Docker to run verification here; the server can also run it elsewhere",
+    );
+  }
+  if (probe.status !== 0) {
+    return check(
+      "docker",
+      "missing",
+      "the Docker daemon did not answer",
+      "start Docker Desktop; candidate verification cannot run without it",
+    );
+  }
+  return check("docker", "ok", `daemon ${probe.stdout.trim()}`);
+}
+
+/**
+ * `doctor` — a READ-ONLY report on this workspace and this device.
+ *
+ * It answers what is healthy, what is missing and what it cannot know, with one next step each.
+ * It creates no room, appoints no lead, approves nothing, enables no join, starts no companion
+ * and invents no runner configuration; it writes nothing at all. What it can see is the local
+ * installation, this device's pairing and what the server tells this device. It cannot certify
+ * the server's join policy, approval authority or production readiness, and says so.
+ */
+async function commandDoctor(argv: readonly string[]): Promise<number> {
+  const workspace = canonicalRoot(flag(argv, "workspace") ?? process.cwd());
+  const client = flag(argv, "client");
+  if (client !== undefined && client !== "claude" && client !== "codex") {
+    err("--client must be claude or codex");
+    return EXIT_ERROR;
+  }
+  const checks: Check[] = [];
+  const binding = bindingForWorkspace(workspace);
+
+  /* pairing, credential, server ---------------------------------------- */
+  let http: PilotHttpOptions | null = null;
+  if (binding === null) {
+    checks.push(
+      check(
+        "pairing",
+        "missing",
+        "this workspace is not paired",
+        `cocurrent-pilot pair --project <projectId> --workspace ${workspace}`,
+      ),
+      check("credential", "unknown", "no pairing, so no credential is expected"),
+      check("server", "unknown", "not contacted without a pairing"),
+    );
+  } else {
+    checks.push(
+      check("pairing", "ok", `project ${binding.projectId}, device ${binding.deviceName}`),
+    );
+    try {
+      const { value, permissionCheck } = readSecretFile(binding.credentialFile);
+      checks.push(check("credential", "ok", `stored, permission check ${permissionCheck}`));
+      http = { origin: binding.origin, credential: value };
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "UNREADABLE";
+      checks.push(
+        check(
+          "credential",
+          "missing",
+          `unusable (${code})`,
+          "cocurrent-pilot logout, then pair again",
+        ),
+      );
+    }
+  }
+  if (http !== null) {
+    try {
+      const context = await fetchCurrentContext(http, null);
+      checks.push(
+        check(
+          "server",
+          "ok",
+          `${binding?.origin ?? ""} answered; member ${context.receipt.memberId}, revision ${String(context.receipt.contextRevision)}`,
+        ),
+      );
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "ERROR";
+      checks.push(
+        check(
+          "server",
+          "missing",
+          `${binding?.origin ?? ""} refused or was unreachable (${code})`,
+          "check the forward or the server, then: cocurrent-pilot status",
+        ),
+      );
+      http = null;
+    }
+  }
+
+  /* room, companion ------------------------------------------------------ */
+  let roomId: string | null = null;
+  if (http === null) {
+    checks.push(
+      check("room", "unknown", "the server was not reached"),
+      check("companion", "unknown", "presence is a server observation; the server was not reached"),
+    );
+  } else {
+    try {
+      const inspected = await callOperation(http, "project.inspect", {});
+      const data = inspected.data as {
+        binding: { projectId: string; sessionId: string } | null;
+        rooms?: { roomId: string }[];
+      };
+      roomId = data.binding?.projectId ?? null;
+      if (roomId === null) {
+        const rooms = (data.rooms ?? []).map((r) => r.roomId);
+        checks.push(
+          check(
+            "room",
+            "missing",
+            rooms.length === 0
+              ? "this device is in no room, and the server offers none to join"
+              : `this device is in no room; offered: ${rooms.slice(0, 3).join(", ")}`,
+            rooms.length === 0
+              ? "ask whoever runs the server to configure a room (who may create or join one is an open decision)"
+              : "join one with the cocurrent_project_join tool, or the /co-current command",
+          ),
+          check("companion", "unknown", "no room binding, so no presence to report"),
+        );
+      } else {
+        checks.push(check("room", "ok", `bound to ${roomId} as ${data.binding?.sessionId ?? "?"}`));
+        const status = await callOperation(http, "status", {});
+        const room = (status.data as { room?: { participants?: Record<string, any>[] } }).room;
+        const mine = (room?.participants ?? []).find(
+          (p) => p.sessionId === data.binding?.sessionId,
+        );
+        const presence = mine?.companion?.presence as string | undefined;
+        checks.push(
+          presence === "observed"
+            ? check("companion", "ok", "the server observed this device's companion recently")
+            : check(
+                "companion",
+                presence === undefined ? "unknown" : "missing",
+                presence === undefined
+                  ? "the server reported no presence for this device"
+                  : `the server last saw this companion as ${presence}`,
+                `start it in this workspace: cocurrent-pilot companion --room ${roomId}`,
+              ),
+        );
+      }
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "ERROR";
+      checks.push(
+        check("room", "unknown", `the room could not be read (${code})`),
+        check("companion", "unknown", "the room could not be read"),
+      );
+    }
+  }
+
+  checks.push(dockerHealth());
+
+  /* installation, per client --------------------------------------------- */
+  const wants = client === undefined ? (["claude", "codex"] as const) : ([client] as const);
+  for (const which of wants) {
+    if (which === "claude") {
+      const settings = path.join(workspace, ".claude", "settings.local.json");
+      const mcp = path.join(workspace, ".mcp.json");
+      const skill = path.join(workspace, ".claude", "skills", "co-current", "SKILL.md");
+      const hooks = installedIn(settings, (json) =>
+        hookEntries(json).includes("hook session-start"),
+      );
+      const server = installedIn(
+        mcp,
+        (json) => "cocurrent-pilot" in ((json.mcpServers ?? {}) as Record<string, unknown>),
+      );
+      const parts = [
+        `hooks ${hooks}`,
+        `mcp ${server}`,
+        `skill ${fs.existsSync(skill) ? "ok" : "missing"}`,
+      ];
+      const health: Health =
+        hooks === "ok" && server === "ok" && fs.existsSync(skill)
+          ? "ok"
+          : hooks === "unknown" || server === "unknown"
+            ? "unknown"
+            : "missing";
+      checks.push(
+        check(
+          "claude install",
+          health,
+          parts.join(", "),
+          health === "ok" ? "" : `cocurrent-pilot install --client claude --workspace ${workspace}`,
+        ),
+      );
+    } else {
+      const hooksFile = path.join(workspace, ".codex", "hooks.json");
+      const tomlFile = path.join(workspace, ".codex", "config.toml");
+      const hooks = installedIn(hooksFile, (json) =>
+        hookEntries(json).includes("hook session-start"),
+      );
+      const toml = fs.existsSync(tomlFile)
+        ? fs.readFileSync(tomlFile, "utf8").includes("[mcp_servers.cocurrent-pilot]")
+          ? "ok"
+          : "missing"
+        : "missing";
+      const health: Health =
+        hooks === "ok" && toml === "ok" ? "ok" : hooks === "unknown" ? "unknown" : "missing";
+      checks.push(
+        check(
+          "codex install",
+          health,
+          `hooks ${hooks}, mcp ${toml}`,
+          health === "ok" ? "" : `cocurrent-pilot install --client codex --workspace ${workspace}`,
+        ),
+      );
+      checks.push(
+        codexTrusts(workspace)
+          ? check("codex trust", "ok", "Codex records this project as trusted")
+          : check(
+              "codex trust",
+              "missing",
+              "Codex does not record this project as trusted, so it loads neither these hooks nor this MCP server",
+              "trust the project when Codex asks at start-up; this tool never edits ~/.codex",
+            ),
+      );
+    }
+  }
+
+  /* report ---------------------------------------------------------------- */
+  out(`workspace:   ${workspace}`);
+  const width = Math.max(...checks.map((c) => c.name.length));
+  for (const c of checks) {
+    out(`${c.name.padEnd(width)}   ${c.health.toUpperCase().padEnd(7)} ${c.detail}`);
+    if (c.next !== "") out(`${" ".repeat(width)}   →       ${c.next}`);
+  }
+  const missing = checks.filter((c) => c.health === "missing");
+  const unknown = checks.filter((c) => c.health === "unknown");
+  out("");
+  out(
+    `${String(checks.length - missing.length - unknown.length)} ok, ${String(missing.length)} missing, ${String(unknown.length)} unknown.`,
+  );
+  out(
+    "This reports your workspace and this device only. It changes nothing, and it cannot tell you",
+  );
+  out(
+    "whether the server's rooms, joins or approvals are production policy: a server configured for",
+  );
+  out("tests answers exactly like one that is not.");
+  return missing.length === 0 ? EXIT_OK : EXIT_ERROR;
 }
 
 /**
@@ -1294,6 +1592,8 @@ async function main(): Promise<number> {
       return commandDraft(argv);
     case "help":
       return commandHelp();
+    case "doctor":
+      return commandDoctor(argv);
     case "status":
       return commandStatus(argv);
     case "smoke":
@@ -1895,6 +2195,7 @@ Setup (once)
 Read
   identity [--session-key <key>]         Who this device is, per the server
   status                                 Connectivity and credential diagnostics
+  doctor [--client claude|codex]         Read-only readiness report for this workspace
   context                                Authorized items, reasons, revision and omissions
   files                                  Authorized file metadata
   notes                                  Authorized notes
