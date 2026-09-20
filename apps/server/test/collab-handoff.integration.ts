@@ -750,7 +750,7 @@ describe.skipIf(DATABASE_URL === "")(
             [room.ws, c.sessionId, String(c.sequence)],
           )
         ).rows[0]!.manifest;
-        const view = contributionView(raw as never, c.removedScopes ?? []);
+        const view = contributionView(raw as never, c.removedPaths ?? c.removedScopes ?? []);
         expect(view.manifestHash, `${c.sessionId}'s view is the selected one`).toBe(c.manifestHash);
         for (const f of view.files) {
           supplied.set(f.path, [
@@ -969,6 +969,157 @@ describe.skipIf(DATABASE_URL === "")(
       expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
       expect(await claimRow(live)).toMatchObject({ owner: y.pt, state: "live" });
       expect(await rowOf()).toMatchObject({ state: "superseded", revision: 2 });
+    });
+
+    /* --------------------------------------------- review 20: scope reshaped before a hand-back */
+
+    test("review 20 (A): a broader scope handed back restores the covered file to its owner's view; the old copy stays out", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const a = await party(room, "backend", "task.api", ["src/producer.ts"]);
+      const b = await party(room, "frontend", "task.ui", ["docs/ui.ts"]);
+      const v1 = "export const producer = 'v1';\n";
+      const ui = "export const ui = 1;\n";
+      await save(a, room, [["src/producer.ts", v1]]);
+      await save(b, room, [
+        ["docs/ui.ts", ui],
+        ["src/producer.ts", v1],
+      ]);
+      const exact = await claimId(a, "src/producer.ts");
+      const out = (await offer(a, toParticipant(b), [exact])).json.data.handoff;
+      expect((await decide(b, out)).status).toBe(200);
+
+      // B reshapes its own scope through a real change: the exact path becomes the subtree.
+      const widened = await op(b, "change", {
+        intent: intentFor("task.ui", ["docs/ui.ts", "src/**"], (await intentOf(b))!.revision),
+      });
+      expect(widened.json.data?.requestOutcome, JSON.stringify(widened.json)).toBe("admitted");
+      expect((await claimRow(exact))?.state).toBe("released");
+      await save(a, room, [["src/producer.ts", v1]]);
+      await save(b, room, [
+        ["docs/ui.ts", ui],
+        ["src/producer.ts", v1],
+      ]);
+
+      // B hands the SUBTREE back; the file inside it belongs to A again.
+      const subtree = await claimId(b, "src/**");
+      const back = (await offer(b, toParticipant(a), [subtree])).json.data.handoff;
+      const accepted = await decide(a, back);
+      expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+      expect(await claimRow(subtree)).toMatchObject({ owner: a.pt, state: "live" });
+
+      // Further saves: A edits the file it owns again, B edits the copy it handed back.
+      const v2 = "export const producer = 'v2 by the returned owner';\n";
+      const stale = "export const producer = 'B after handing it back';\n";
+      await save(a, room, [["src/producer.ts", v2]]);
+      await save(b, room, [
+        ["docs/ui.ts", ui],
+        ["src/producer.ts", stale],
+      ]);
+      for (const p of [a, b]) await beat(p, room);
+
+      const { selection, supplied } = await assembled(room);
+      expect(selection.excluded).toEqual([]);
+      expect(selection.included.map((x) => x.sessionId).toSorted()).toEqual(
+        [a.pt, b.pt].toSorted(),
+      );
+      expect(supplied.get("src/producer.ts")).toEqual([[a.pt, sha(v2)]]);
+      expect(supplied.get("docs/ui.ts")).toEqual([[b.pt, sha(ui)]]);
+      // A has nothing left out: its snapshot is assembled as it is.
+      const viewOfA = selection.included.find((x) => x.sessionId === a.pt)!;
+      expect(viewOfA.removedPaths).toBeUndefined();
+      expect(viewOfA.rawManifestHash).toBeUndefined();
+      // B's view leaves out exactly the returned file, named as a path.
+      const viewOfB = selection.included.find((x) => x.sessionId === b.pt)!;
+      expect(viewOfB.removedPaths).toEqual(["src/producer.ts"]);
+
+      const findings = (await findingsOf(a))
+        .filter((f) => f.code === "stale_owner_edit")
+        .map((f) => [f.affectedIds[0], f.paths]);
+      expect(findings).toContainEqual([b.pt, ["src/producer.ts"]]);
+      expect(findings.filter(([who]) => who === a.pt)).toEqual([]);
+    });
+
+    test("review 20 (B): only part of a handed-away subtree comes back; the rest stays excluded", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const a = await party(room, "backend", "task.api", ["src/**"]);
+      const b = await party(room, "frontend", "task.ui", ["docs/ui.ts"]);
+      const v1 = "export const producer = 'v1';\n";
+      const o1 = "export const other = 'o1';\n";
+      const ui = "export const ui = 1;\n";
+      const both: Files = [
+        ["src/other.ts", o1],
+        ["src/producer.ts", v1],
+      ];
+      await save(a, room, both);
+      await save(b, room, [["docs/ui.ts", ui], ...both]);
+      const subtree = await claimId(a, "src/**");
+      const out = (await offer(a, toParticipant(b), [subtree])).json.data.handoff;
+      expect((await decide(b, out)).status).toBe(200);
+
+      // B splits the subtree into two exact claims through a real change.
+      const split = await op(b, "change", {
+        intent: intentFor(
+          "task.ui",
+          ["docs/ui.ts", "src/other.ts", "src/producer.ts"],
+          (await intentOf(b))!.revision,
+        ),
+      });
+      expect(split.json.data?.requestOutcome, JSON.stringify(split.json)).toBe("admitted");
+      expect((await claimRow(subtree))?.state).toBe("released");
+      await save(a, room, both);
+      await save(b, room, [["docs/ui.ts", ui], ...both]);
+
+      // Only the producer goes back to A; the sibling stays with B.
+      const producerClaim = await claimId(b, "src/producer.ts");
+      const siblingClaim = await claimId(b, "src/other.ts");
+      const back = (await offer(b, toParticipant(a), [producerClaim])).json.data.handoff;
+      const accepted = await decide(a, back);
+      expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+      expect(await claimRow(producerClaim)).toMatchObject({ owner: a.pt, state: "live" });
+      expect(await claimRow(siblingClaim)).toMatchObject({ owner: b.pt, state: "live" });
+
+      // A edits the file it owns again and keeps a stale copy of the sibling it gave away;
+      // B edits the sibling it owns and the producer it handed back.
+      const v2 = "export const producer = 'v2 by the returned owner';\n";
+      const staleSibling = "export const other = 'stale edit by A';\n";
+      const o2 = "export const other = 'o2 by B';\n";
+      const staleProducer = "export const producer = 'B after handing it back';\n";
+      await save(a, room, [
+        ["src/other.ts", staleSibling],
+        ["src/producer.ts", v2],
+      ]);
+      await save(b, room, [
+        ["docs/ui.ts", ui],
+        ["src/other.ts", o2],
+        ["src/producer.ts", staleProducer],
+      ]);
+      for (const p of [a, b]) await beat(p, room);
+
+      const { selection, supplied } = await assembled(room);
+      expect(selection.excluded).toEqual([]);
+      expect(selection.included.map((x) => x.sessionId).toSorted()).toEqual(
+        [a.pt, b.pt].toSorted(),
+      );
+      // The returned file comes from A once; the sibling it did not get back comes from B once.
+      expect(supplied.get("src/producer.ts")).toEqual([[a.pt, sha(v2)]]);
+      expect(supplied.get("src/other.ts")).toEqual([[b.pt, sha(o2)]]);
+      expect(supplied.get("docs/ui.ts")).toEqual([[b.pt, sha(ui)]]);
+      // Partial exclusion: A keeps the returned file and loses only the sibling.
+      const viewOfA = selection.included.find((x) => x.sessionId === a.pt)!;
+      expect(viewOfA.removedPaths).toEqual(["src/other.ts"]);
+      const viewOfB = selection.included.find((x) => x.sessionId === b.pt)!;
+      expect(viewOfB.removedPaths).toEqual(["src/producer.ts"]);
+
+      const findings = (await findingsOf(a))
+        .filter((f) => f.code === "stale_owner_edit")
+        .map((f) => [f.affectedIds[0], f.paths]);
+      expect(findings).toContainEqual([a.pt, ["src/other.ts"]]);
+      expect(findings).toContainEqual([b.pt, ["src/producer.ts"]]);
+      expect(
+        findings.filter(
+          ([who, paths]) => who === a.pt && (paths as string[]).includes("src/producer.ts"),
+        ),
+      ).toEqual([]);
     });
   },
 );

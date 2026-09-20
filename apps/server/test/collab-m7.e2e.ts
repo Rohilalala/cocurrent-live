@@ -185,6 +185,14 @@ interface Run {
   readonly inputs: { sessionId: string; manifestHash: string; files: string[] }[];
 }
 
+/** Every input entry for one path across a run, as `[sessionId, sha256]`. */
+const suppliersOf = (run: Run, path: string) =>
+  run.inputs.flatMap((i) =>
+    i.files
+      .filter((f) => f.split(" ")[1] === path)
+      .map((f) => [i.sessionId, f.split(" ")[2] as string]),
+  );
+
 /** The entries of `sessionId`'s manifest in one run's input. */
 const inputOf = (run: Run, p: { readonly sessionId: string }) =>
   run.inputs.find((i) => i.sessionId === p.sessionId)?.files ?? [];
@@ -1550,6 +1558,280 @@ describe.skipIf(DATABASE_URL === "")(
       });
       for (const p of [p1, p2, p3]) await p.companion?.stop();
       await p4.companion?.stop();
+    });
+
+    /* ------------------------------ review 20: scope reshaped before a hand-back, through Docker */
+
+    /** The one offer `from` makes to `to`, awaited until ready, then accepted by `to`. */
+    async function handOver(
+      from: Participant,
+      to: Participant,
+      claimIds: string[],
+      summary: string,
+      label: string,
+    ) {
+      const offered = dataOf(
+        (
+          await tool(from, "cocurrent_handoff", {
+            summary,
+            nextTaskIds: [],
+            to: { kind: "participant", participantId: to.sessionId },
+            claimIds,
+          })
+        ).text,
+      ).handoff;
+      await until(
+        to,
+        (s) =>
+          (s.handoffs as Record<string, any>[]).find((h) => h.handoffId === offered.handoffId)
+            ?.availability === "ready",
+        `${label} ready`,
+      );
+      const accepted = await tool(to, "cocurrent_handoff_accept", {
+        handoffId: offered.handoffId,
+        expectedRevision: offered.revision,
+        decision: "accept",
+      });
+      expect(accepted.isError, accepted.text).toBe(false);
+      return offered;
+    }
+
+    test("review 20 (A): a broader scope handed back is assembled from its returned owner once, through Docker", async () => {
+      const repo = buildRepo("wider", operator, ["p1", "p2"]);
+      const room = await fixtureRoom(pool, fx.project, {
+        epochId: "epoch.wider",
+        baseCommit: repo.base,
+        profileId: fx.profileId,
+      });
+      const p1 = await party("wider", "p1", "backend", repo.worktrees.p1!, relay.origin);
+      const p2 = await party("wider", "p2", "frontend", repo.worktrees.p2!, relay.origin);
+      await joinAs(p1, room, "task.api", ["src/producer.ts"]);
+      // P2's own scope stays outside src/, so the subtree it later owns covers only P1's file.
+      await joinAs(p2, room, "task.ui", ["docs/ui.ts"]);
+      const ui = "# UI notes\n";
+      write(p1.worktree, "src/producer.ts", PRODUCER_OK);
+      write(p2.worktree, "src/producer.ts", PRODUCER_OK); // the humans' own copy
+      write(p2.worktree, "docs/ui.ts", ui);
+      for (const p of [p1, p2]) startCompanion(p, room.ws);
+      for (const p of [p1, p2]) {
+        await admitted(
+          room,
+          p,
+          (f) => f["src/producer.ts"] === hash(PRODUCER_OK),
+          `${p.name} saved`,
+        );
+      }
+
+      await handOver(
+        p1,
+        p2,
+        [await claimOf(p1, "src/producer.ts")],
+        "The producer file is yours.",
+        "the exact path to P2",
+      );
+      // P2 reshapes its scope: the exact path becomes the whole subtree.
+      expect(
+        dataOf(
+          (
+            await tool(p2, "cocurrent_change", {
+              intent: intentFor("task.ui", ["docs/ui.ts", "src/**"], await intentRevision(p2)),
+            })
+          ).text,
+        ).requestOutcome,
+      ).toBe("admitted");
+      // P2 hands the SUBTREE back; the file inside it is P1's again.
+      await handOver(
+        p2,
+        p1,
+        [await claimOf(p2, "src/**")],
+        "The whole src subtree is yours.",
+        "the subtree back to P1",
+      );
+
+      // P1 edits the file it owns again; P2 edits its old copy so that assembling both conflicts.
+      const newer = PRODUCER_OK.replace("email: request.email }", "email: String(request.email) }");
+      const theirs = PRODUCER_OK.replace("email: request.email }", "email: request.email ?? '' }");
+      write(p1.worktree, "src/producer.ts", newer);
+      write(p2.worktree, "src/producer.ts", theirs);
+      const p1Latest = await admitted(
+        room,
+        p1,
+        (f) => f["src/producer.ts"] === hash(newer),
+        "P1's newer producer",
+      );
+      const p2Latest = await admitted(
+        room,
+        p2,
+        (f) => f["src/producer.ts"] === hash(theirs),
+        "P2's old copy, edited",
+      );
+      const verdict = await until(
+        p1,
+        (s) =>
+          ["complete_passed", "complete_failed", "incomplete"].includes(s.verification?.state) &&
+          [
+            [p1, p1Latest],
+            [p2, p2Latest],
+          ].every(([p, row]) =>
+            s.verification.candidate?.included.some(
+              (c: Record<string, any>) =>
+                c.sessionId === (p as Participant).sessionId &&
+                c.sequence === Number((row as { sequence: string }).sequence),
+            ),
+          ),
+        "a verdict after the broader return",
+      );
+      const c = verdict.verification.candidate;
+      expect([verdict.verification.state, c.status]).toEqual(["complete_passed", "passed"]);
+      const ran = runs.find((r) => r.attemptId === c.attemptId)!;
+      expect(suppliersOf(ran, "src/producer.ts")).toEqual([[p1.sessionId, hash(newer)]]);
+      expect(suppliersOf(ran, "docs/ui.ts")).toEqual([[p2.sessionId, hash(ui)]]);
+      const viewOfP2 = c.included.find((x: Record<string, any>) => x.sessionId === p2.sessionId);
+      expect(viewOfP2.removedPaths).toEqual(["src/producer.ts"]);
+      expect(viewOfP2.removedPathCount).toBe(1);
+      const findings = (verdict.findings as Record<string, any>[])
+        .filter((f) => f.code === "stale_owner_edit")
+        .map((f) => [f.affectedIds[0], f.paths]);
+      expect(findings).toContainEqual([p2.sessionId, ["src/producer.ts"]]);
+      expect(findings.filter(([who]) => who === p1.sessionId)).toEqual([]);
+      evidence.push({
+        scenario: "review 20 (A) broader return",
+        attemptId: c.attemptId,
+        suppliers: suppliersOf(ran, "src/producer.ts"),
+        findings,
+      });
+      for (const p of [p1, p2]) await p.companion?.stop();
+    });
+
+    test("review 20 (B): only the returned part of a subtree is restored; the stale sibling stays excluded, through Docker", async () => {
+      const repo = buildRepo("partial", operator, ["p1", "p2"]);
+      const room = await fixtureRoom(pool, fx.project, {
+        epochId: "epoch.partial",
+        baseCommit: repo.base,
+        profileId: fx.profileId,
+      });
+      const p1 = await party("partial", "p1", "backend", repo.worktrees.p1!, relay.origin);
+      const p2 = await party("partial", "p2", "frontend", repo.worktrees.p2!, relay.origin);
+      await joinAs(p1, room, "task.api", ["src/**"]);
+      // P2's own scope stays outside the subtree P1 hands over.
+      await joinAs(p2, room, "task.ui", ["docs/ui.ts"]);
+      const sibling = "export const shared = 'o1';\n";
+      const ui = "# UI notes\n";
+      for (const p of [p1, p2]) {
+        write(p.worktree, "src/producer.ts", PRODUCER_OK);
+        write(p.worktree, "src/other.ts", sibling);
+      }
+      write(p2.worktree, "docs/ui.ts", ui);
+      for (const p of [p1, p2]) startCompanion(p, room.ws);
+      for (const p of [p1, p2]) {
+        await admitted(
+          room,
+          p,
+          (f) => f["src/producer.ts"] === hash(PRODUCER_OK) && f["src/other.ts"] === hash(sibling),
+          `${p.name} saved`,
+        );
+      }
+
+      await handOver(
+        p1,
+        p2,
+        [await claimOf(p1, "src/**")],
+        "The whole src subtree is yours.",
+        "the subtree to P2",
+      );
+      // P2 splits the subtree into two exact claims.
+      expect(
+        dataOf(
+          (
+            await tool(p2, "cocurrent_change", {
+              intent: intentFor(
+                "task.ui",
+                ["docs/ui.ts", "src/other.ts", "src/producer.ts"],
+                await intentRevision(p2),
+              ),
+            })
+          ).text,
+        ).requestOutcome,
+      ).toBe("admitted");
+      // Only the producer goes back.
+      await handOver(
+        p2,
+        p1,
+        [await claimOf(p2, "src/producer.ts")],
+        "The producer file is yours again.",
+        "the producer back to P1",
+      );
+
+      // P1 edits the file it owns again and keeps a CONFLICTING stale sibling; P2 edits the
+      // sibling it still owns and the producer copy it handed back.
+      const newer = PRODUCER_OK.replace("email: request.email }", "email: String(request.email) }");
+      const staleSibling = "export const shared = 'stale edit by P1';\n";
+      const theirSibling = "export const shared = 'o2 by P2';\n";
+      const theirProducer = PRODUCER_OK.replace(
+        "email: request.email }",
+        "email: request.email ?? '' }",
+      );
+      write(p1.worktree, "src/producer.ts", newer);
+      write(p1.worktree, "src/other.ts", staleSibling);
+      write(p2.worktree, "src/other.ts", theirSibling);
+      write(p2.worktree, "src/producer.ts", theirProducer);
+      const p1Latest = await admitted(
+        room,
+        p1,
+        (f) => f["src/producer.ts"] === hash(newer) && f["src/other.ts"] === hash(staleSibling),
+        "P1's newer producer and stale sibling",
+      );
+      const p2Latest = await admitted(
+        room,
+        p2,
+        (f) =>
+          f["src/other.ts"] === hash(theirSibling) && f["src/producer.ts"] === hash(theirProducer),
+        "P2's sibling and old producer copy",
+      );
+      const verdict = await until(
+        p1,
+        (s) =>
+          ["complete_passed", "complete_failed", "incomplete"].includes(s.verification?.state) &&
+          [
+            [p1, p1Latest],
+            [p2, p2Latest],
+          ].every(([p, row]) =>
+            s.verification.candidate?.included.some(
+              (c: Record<string, any>) =>
+                c.sessionId === (p as Participant).sessionId &&
+                c.sequence === Number((row as { sequence: string }).sequence),
+            ),
+          ),
+        "a verdict after the partial return",
+      );
+      const c = verdict.verification.candidate;
+      expect([verdict.verification.state, c.status]).toEqual(["complete_passed", "passed"]);
+      const ran = runs.find((r) => r.attemptId === c.attemptId)!;
+      // The returned file comes from P1 once; the sibling it did not get back comes from P2 once.
+      expect(suppliersOf(ran, "src/producer.ts")).toEqual([[p1.sessionId, hash(newer)]]);
+      expect(suppliersOf(ran, "src/other.ts")).toEqual([[p2.sessionId, hash(theirSibling)]]);
+      const viewOfP1 = c.included.find((x: Record<string, any>) => x.sessionId === p1.sessionId);
+      expect([viewOfP1.removedPaths, viewOfP1.removedPathCount]).toEqual([["src/other.ts"], 1]);
+      const viewOfP2 = c.included.find((x: Record<string, any>) => x.sessionId === p2.sessionId);
+      expect([viewOfP2.removedPaths, viewOfP2.removedPathCount]).toEqual([["src/producer.ts"], 1]);
+      const findings = (verdict.findings as Record<string, any>[])
+        .filter((f) => f.code === "stale_owner_edit")
+        .map((f) => [f.affectedIds[0], f.paths]);
+      expect(findings).toContainEqual([p1.sessionId, ["src/other.ts"]]);
+      expect(findings).toContainEqual([p2.sessionId, ["src/producer.ts"]]);
+      expect(
+        findings.filter(
+          ([who, paths]) => who === p1.sessionId && (paths as string[]).includes("src/producer.ts"),
+        ),
+      ).toEqual([]);
+      evidence.push({
+        scenario: "review 20 (B) partial return",
+        attemptId: c.attemptId,
+        producer: suppliersOf(ran, "src/producer.ts"),
+        sibling: suppliersOf(ran, "src/other.ts"),
+        findings,
+      });
+      for (const p of [p1, p2]) await p.companion?.stop();
     });
   },
 );
