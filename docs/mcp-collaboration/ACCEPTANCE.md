@@ -460,36 +460,42 @@ Native scenarios require explicit authorization for billable runs, recorded in S
 - **Evidence:** exact client version, event ordering from `--output-format stream-json` or the session log, ledger row, file diff.
 - **NOT_RUN when:** no authorization; client unavailable.
 
+- **M8 (`282f5d6`): NOT_RUN.** No native Claude session has been started. The procedure, the evidence it must produce and the exact authorisation it needs are in `docs/mcp-collaboration/RUNBOOK.md`. A hook binary fed simulated stdin is not this row.
 ### A41 — Claude Code: later update during a running turn (S3)
 - **Inputs:** `P2` posts `M-<nonce>` while `P1`'s session performs a tool-heavy task.
 - **Expected:** delivery at the next `PreToolUse` (or, if not supported on the installed version, at the next prompt, recorded as the fallback); timings for event, transport receipt, session output (fence) and first model mention.
 - **Evidence:** server and hook timestamps, the model's text mentioning the nonce, client version.
 - **NOT_RUN when:** no authorization.
 
+- **M8: NOT_RUN,** as A40.
 ### A42 — Claude Code: refusal and approval (S4, S5)
 - **Inputs:** ask the `P2` session to declare an incompatible interface; ask the `P1` session to approve its own proposal.
 - **Expected:** `requestOutcome: rejected` with `INCOMPATIBLE_INTERFACE` reported by the session, effective scope unchanged; no approve tool exists and the revision advances only after the designated lead's human act.
 - **Evidence:** tool results, SQL revision before/after.
 - **NOT_RUN when:** no authorization; approval half also needs HD-A/HD-D.
 
+- **M8: NOT_RUN,** as A40. The approval half additionally waits on HD-A and HD-D.
 ### A43 — Codex: command and context before first edit (S1, S2)
 - **Inputs:** as A40 with the installed Codex version, MCP configured per the chosen trust mode.
 - **Expected:** as A40.
 - **Evidence:** `codex exec --json` or interactive session log, version, config shape (redacted).
 - **NOT_RUN when:** no authorization; project not trusted and global configuration refused by the user.
 
+- **M8: NOT_RUN.** No native Codex session has been started, and no project of the operator's has been trusted. An isolated trust fixture in A47 proves configuration behaviour only.
 ### A44 — Codex: later update and fallback (S3)
 - **Inputs:** as A41; once with project hooks trusted, once without.
 - **Expected:** trusted: delivery at `PreToolUse`/`UserPromptSubmit` if the installed client honours `additionalContext`; untrusted: delivery only on an explicit tool call, labelled "not recorded as session delivery". Both timings recorded; no parity claimed with Claude unless measured.
 - **Evidence:** timings, version, hook configuration shape.
 - **NOT_RUN when:** no authorization.
 
+- **M8: NOT_RUN,** as A43.
 ### A45 — Codex: refusal and approval (S4, S5)
 - **Inputs:** as A42 in Codex.
 - **Expected:** as A42.
 - **Evidence:** as A42.
 - **NOT_RUN when:** as A42.
 
+- **M8: NOT_RUN,** as A43 and A42.
 ### A46 — Five-participant capacity
 - **Inputs:** five participants, five worktrees, one room, repeated saves for 15 minutes.
 - **Expected:** lightweight feedback p95 ≤ 3 s after a stable save; queue delay ≤ 5 s with an idle runner; small profile ≤ 60 s; context resolution p95 ≤ 1 s; output-lease wait p95 recorded; no lost events; hardware recorded. Targets are measured, not claimed.
@@ -502,8 +508,10 @@ Native scenarios require explicit authorization for billable runs, recorded in S
 - **Evidence:** file inventory before/after, doctor output.
 - **NOT_RUN when:** never for the file checks.
 
+- **M8 (`ec35b9b`): PASSES for the file and report checks** (`scripts/m8/a47-clean-clone.mjs`, 39 checks, 0 failures). A fresh clone at an exact SHA, its own dependencies and build, a LABELLED FIXTURE server started from that clone, an isolated HOME and test-owned credentials. Proven: `doctor` names the missing pairing before anything exists and writes nothing; a real device pairing, approved by the fixture member through the browser routes, completes; both installers succeed and a repeat install rewrites no installed file; an unrelated Claude hook, an unrelated permission, an unrelated MCP server, an unrelated Codex table and an unrelated Codex trust entry all survive; a timestamped backup sits beside each modified file and holds the file as it was; `doctor` then reports both installs, the reachable server, the missing room, the untrusted Codex project and the room's own missing setup, and redacts the credential; the companion refuses a room with no epoch or baseline and says so; the stored credential is `600`; and none of the global client files an installer could touch changed. **Not proven here:** that a real Codex session loads those hooks (that is A43, NOT_RUN).
 ### A48 — No leakage
 - **Inputs:** grep a full `pg_dump`, server logs, companion logs, event payloads, activity rows and session files after A01-A39 for fixture source bodies, credentials, pairing secrets, prompt text and absolute home paths.
 - **Expected:** zero matches outside the blob store and the intended message bodies; MCP stdout carries only protocol frames.
 - **Evidence:** grep commands and counts (with a planted positive control proving the grep can find a match).
 - **NOT_RUN when:** never.
+- **M8 (`282f5d6`): PASSES** (`apps/server/test/collab-m8-leakage.e2e.ts`). One synthetic canary per category through a real companion capture, a teammate's message, a hook delivery and the built bridge, then six surfaces searched: the restricted `pg_dump`, the server log, the companion log, the private session files, the bridge's stdout and the blob store. Zero hits outside a location-specific allowlist. Observed: the source body in the blob store and the participant's own blob cache; the message body in `collab_messages`, in the ledger's replay copy and in the addressee's own bridge answer; the home path and the credential only in the private session files, the credential only in its `600` file; **the prompt canary nowhere at all**. Positive controls: a planted marker for every category is found by the file, tree and dump detectors, so the prompt's absence is a real absence. Every bridge stdout line parses as a JSON-RPC frame.

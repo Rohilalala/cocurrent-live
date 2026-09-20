@@ -803,6 +803,13 @@ Each milestone ends with commits, an updated STATE.md and its exit gate passing 
 - Paths: `packages/adapters` install/doctor output per client, `docs/mcp-collaboration/RUNBOOK.md`, onboarding updates (both copies), rehearsal scripts.
 - Tests: native sentinels S1-S5 per client (billable; needs explicit authorization), five-participant capacity run with measured latencies, clean-clone install check, leakage audit.
 - Exit: A40-A48 evidence recorded, or explicit NOT_RUN with the exact rehearsal procedure and the reason.
+- As built (2026-09-20; evidence in STATE.md "M8 readiness"). **Automatic and isolated readiness only: this is not native acceptance and not production readiness.**
+  - **SessionStart correction.** The connector exited 1 when the session store threw `CONTEXT_TOO_LARGE` locally, against its documented exit-0 contract. It now reports that refusal on stderr and exits 0, like the server's typed one, completing no delivery and advancing no cursor. `UserPromptSubmit` still exits 2, `PreToolUse` still defers, the bridge is unchanged.
+  - **`doctor`** (`packages/adapters/src/pilot-cli.ts`): read-only, per client, reporting pairing, credential, server, room, room setup, companion presence, Docker, install shape and Codex trust as ok, missing or unknown with one next step each. It creates nothing, starts nothing and states that it cannot tell a test-configured server from a production one.
+  - **A47** (`scripts/m8/a47-clean-clone.mjs`): a fresh clone at a SHA, its own dependencies and build, a labelled fixture server from that clone, an isolated HOME, a real pairing approved by a fixture member, both installers twice, backups, preservation, the companion's refusal of an unconfigured room, `doctor` at three points, and a check that the global client files stay untouched.
+  - **A46** (`apps/server/test/collab-m8-capacity.capacity.ts`, its own `test:capacity` project): five participants in five worktrees saving for fifteen minutes with real companions, bridges, PostgreSQL and the Docker runner, measuring save-to-feedback, queue delay, execution, context resolution and output-lease wait with stated timestamp boundaries.
+  - **A48** (`apps/server/test/collab-m8-leakage.e2e.ts`): planted synthetic canaries across six surfaces with positive controls and a location-specific allowlist.
+  - **Native rehearsal prepared, not run:** `docs/mcp-collaboration/RUNBOOK.md` carries A40-A45/S1-S5 with prerequisites, evidence rules, safe stop and the exact authorisation needed. A40-A45 stay NOT_RUN; HD-A to HD-D and U1 to U3 are untouched; the production join policy stays closed.
 
 ---
 

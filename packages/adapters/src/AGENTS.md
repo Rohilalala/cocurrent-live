@@ -79,5 +79,16 @@ offer and unsafe paths; it fetches and digest-checks every blob BEFORE creating 
 it exclusively, writes files with `wx`, lists deletions without applying them, and never touches a
 worktree, index or branch. Only the receiver's next admitted capture makes an offer ready.
 
+M8: `doctor` is READ-ONLY and says so in its own output. It reuses the binding, credential,
+install and trust checks the other commands use, reports `ok`/`missing`/`unknown` with one next
+step each, and exits non-zero only because something is missing. It must never create a room,
+appoint a lead, approve a specification, enable a join, start a companion or invent runner
+configuration, and it must never present a fixture-configured server as production-ready.
+SessionStart exits 0 on a CONTEXT_TOO_LARGE the session store throws locally, exactly as it does
+for the server's typed refusal: it writes the diagnostic to stderr, writes no context to stdout,
+completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
+PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
+behaviour in a fresh clone under an isolated HOME.
+
 # Last updated
 2026-09-20
