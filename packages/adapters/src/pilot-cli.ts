@@ -672,6 +672,12 @@ const HOOKS: readonly (readonly [string, string, number])[] = [
   ["PreToolUse", "pre-tool-use", 10],
 ];
 
+/** Every event a Claude installation registers: the three above plus the session-end notice. */
+const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
+  ...HOOKS,
+  ["SessionEnd", "session-end", 5],
+];
+
 /** Replace this installer's entry for one event, keeping every unrelated hook. */
 function replaceHook(
   hooks: Record<string, unknown>,
@@ -784,18 +790,88 @@ const check = (name: string, health: Health, detail: string, next = ""): Check =
   next,
 });
 
-/** Whether `file`'s JSON holds a Cocurrent entry at `pointer`, without judging the rest. */
-function installedIn(file: string, has: (json: Record<string, unknown>) => boolean): Health {
+/** The command strings registered under one event of a hooks object. */
+function hookCommands(json: Record<string, unknown>, event: string): string[] {
+  const events = (json.hooks ?? {}) as Record<string, unknown>;
+  const entries = Array.isArray(events[event]) ? (events[event] as unknown[]) : [];
+  return entries.flatMap((entry) => {
+    const hooks = (entry as { hooks?: unknown }).hooks;
+    if (!Array.isArray(hooks)) return [];
+    return hooks
+      .filter((h) => (h as { type?: unknown }).type === "command")
+      .map((h) => String((h as { command?: unknown }).command ?? ""));
+  });
+}
+
+/**
+ * Whether `file` registers THIS connector's hook for every event the installer writes.
+ *
+ * Structural on purpose: the command has to sit under the right event, run this CLI and end with
+ * that event's subcommand. An unrelated hook whose text merely mentions `hook session-start`, or
+ * our command registered under the wrong event, is not an installation, and reporting it as one
+ * would send a human into a native session that silently delivers nothing.
+ */
+function hooksInstalledIn(
+  file: string,
+  events: readonly (readonly [string, string, number])[],
+): Health {
   if (!fs.existsSync(file)) return "missing";
+  let json: Record<string, unknown>;
   try {
-    return has(readJsonFile(file)) ? "ok" : "missing";
+    json = readJsonFile(file);
   } catch {
     return "unknown";
   }
+  const complete = events.every(([event, sub]) =>
+    hookCommands(json, event).some(
+      (command) => command.includes(HOOK_MARKER) && command.trimEnd().endsWith(`hook ${sub}`),
+    ),
+  );
+  return complete ? "ok" : "missing";
 }
 
-const hookEntries = (settings: Record<string, unknown>): string =>
-  JSON.stringify((settings.hooks ?? {}) as Record<string, unknown>);
+/** Whether `.mcp.json` holds this connector's entry: a command AND this build's bridge in argv. */
+function mcpInstalledIn(file: string): Health {
+  if (!fs.existsSync(file)) return "missing";
+  let json: Record<string, unknown>;
+  try {
+    json = readJsonFile(file);
+  } catch {
+    return "unknown";
+  }
+  const entry = ((json.mcpServers ?? {}) as Record<string, unknown>)["cocurrent-pilot"];
+  if (entry === null || typeof entry !== "object") return "missing";
+  const { command, args } = entry as { command?: unknown; args?: unknown };
+  const runnable = typeof command === "string" && command !== "";
+  const bridge =
+    Array.isArray(args) &&
+    args.some((a) => typeof a === "string" && a.endsWith("pilot-mcp-server.js"));
+  return runnable && bridge ? "ok" : "missing";
+}
+
+/** The same, for Codex: our own `[mcp_servers.cocurrent-pilot]` table, not the word anywhere. */
+function codexMcpInstalledIn(file: string): Health {
+  if (!fs.existsSync(file)) return "missing";
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return "unknown";
+  }
+  let inside = false;
+  let command = false;
+  let bridge = false;
+  for (const line of text.split("\n")) {
+    if (/^\s*\[/.test(line)) {
+      inside = line.trim() === "[mcp_servers.cocurrent-pilot]";
+      continue;
+    }
+    if (!inside) continue;
+    if (/^\s*command\s*=/.test(line)) command = true;
+    if (line.includes("pilot-mcp-server.js")) bridge = true;
+  }
+  return command && bridge ? "ok" : "missing";
+}
 
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
 function dockerHealth(): Check {
@@ -876,12 +952,18 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
   }
   if (http !== null) {
     try {
-      const context = await fetchCurrentContext(http, null);
+      // READ-ONLY on purpose. `GET /context/current` would answer this just as well, but it is a
+      // DELIVERY: it writes `pilot_context_deliveries` and a `context.delivered` activity row, so
+      // a diagnosis would manufacture provenance for context no session ever received. The device
+      // identity route reads. (Every authenticated request updates this device's own
+      // `last_seen_at`; that is the authenticator's liveness stamp, not application state.)
+      const identity = await deviceIdentity(http);
       checks.push(
         check(
           "server",
           "ok",
-          `${binding?.origin ?? ""} answered; member ${context.receipt.memberId}, revision ${String(context.receipt.contextRevision)}`,
+          `${binding?.origin ?? ""} answered; device ${identity.device.name} as ${identity.user.username}` +
+            ` (${identity.taskRole}, ${identity.authority}), context revision ${String(identity.contextRevision)}`,
         ),
       );
     } catch (cause) {
@@ -984,20 +1066,13 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
       const settings = path.join(workspace, ".claude", "settings.local.json");
       const mcp = path.join(workspace, ".mcp.json");
       const skill = path.join(workspace, ".claude", "skills", "co-current", "SKILL.md");
-      const hooks = installedIn(settings, (json) =>
-        hookEntries(json).includes("hook session-start"),
-      );
-      const server = installedIn(
-        mcp,
-        (json) => "cocurrent-pilot" in ((json.mcpServers ?? {}) as Record<string, unknown>),
-      );
-      const parts = [
-        `hooks ${hooks}`,
-        `mcp ${server}`,
-        `skill ${fs.existsSync(skill) ? "ok" : "missing"}`,
-      ];
+      const hooks = hooksInstalledIn(settings, INSTALLED_HOOKS);
+      const server = mcpInstalledIn(mcp);
+      const skillHealth: Health =
+        fs.existsSync(skill) && fs.statSync(skill).size > 0 ? "ok" : "missing";
+      const parts = [`hooks ${hooks}`, `mcp ${server}`, `skill ${skillHealth}`];
       const health: Health =
-        hooks === "ok" && server === "ok" && fs.existsSync(skill)
+        hooks === "ok" && server === "ok" && skillHealth === "ok"
           ? "ok"
           : hooks === "unknown" || server === "unknown"
             ? "unknown"
@@ -1013,16 +1088,14 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
     } else {
       const hooksFile = path.join(workspace, ".codex", "hooks.json");
       const tomlFile = path.join(workspace, ".codex", "config.toml");
-      const hooks = installedIn(hooksFile, (json) =>
-        hookEntries(json).includes("hook session-start"),
-      );
-      const toml = fs.existsSync(tomlFile)
-        ? fs.readFileSync(tomlFile, "utf8").includes("[mcp_servers.cocurrent-pilot]")
-          ? "ok"
-          : "missing"
-        : "missing";
+      const hooks = hooksInstalledIn(hooksFile, HOOKS);
+      const toml = codexMcpInstalledIn(tomlFile);
       const health: Health =
-        hooks === "ok" && toml === "ok" ? "ok" : hooks === "unknown" ? "unknown" : "missing";
+        hooks === "ok" && toml === "ok"
+          ? "ok"
+          : hooks === "unknown" || toml === "unknown"
+            ? "unknown"
+            : "missing";
       checks.push(
         check(
           "codex install",
