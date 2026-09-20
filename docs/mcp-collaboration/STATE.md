@@ -2086,6 +2086,28 @@ Setup order is now usable: S1 **is** the first join, so `room OK` cannot be a pr
 
 The four M8 evidence classes are unchanged. This round repaired **automatic** and **isolated** evidence that did not prove what it said. No native Claude or Codex session ran; no billable rehearsal, real client installation or trust change happened; no production room, join or approval exists; the rehearsal server is a labelled fixture with an open join policy and no verification runner, and both `doctor` and the harness say so. M8 automatic and isolated readiness is again **submitted for review** — it is not M8 acceptance and not production readiness.
 
+## M8 correction plan (2026-09-20, recorded before code) — independent review 23
+
+Review 23 holds M8 readiness on three independently reproduced false greens and one source-confirmed evidence risk. What review 22 fixed stays fixed: doctor no longer calls the delivery endpoint, A48 really delivers through an asynchronous hook and rejects the companion-log copy, A46 addresses real participants and decodes hook output, A47 has both a refusal and a working-installation case, and all accepted M5-M7 behaviour is untouched. Artifacts: `/tmp/cc-review-m8r22.pVbn04`.
+
+| Reviewer artifact | What it shows |
+|---|---|
+| `doctor-decoy.json` | A workspace whose hooks only run `echo pilot-cli.js hook <sub>`, whose Claude MCP entry runs `/usr/bin/false` with a non-existent bridge path, and whose Codex table has `command = ""` and the bridge named only in a comment. Doctor prints `claude install OK` and `codex install OK`. |
+| `leakage-mutant.json` | Three forbidden copies — the message canary inside the legitimate replay row's `response.review_debug`, the source body inside that snapshot's `manifest.review_debug`, and the home path in an unrelated private `review-stray-home.log` — pass the audit with zero unexpected hits, while all seven negative controls still pass. |
+| `capacity-uncontended.json` | A delivery child paused at `prefetched`, before any lock attempt, and released only after the holder let go. The harness still counted two "contended" samples (5 ms, 11 ms). |
+| source read of `scripts/m8/a47-clean-clone.mjs` | The harness removes `<out>/home`, `<out>/workspace` and `<out>/server-data` before deciding whether to reuse a clone, so a reused output path destroys prior evidence. |
+
+**Sequence, each red first:**
+1. **Doctor's installation checks.** Recognise the shape the installer actually writes instead of matching substrings: the hook command parsed into argv, whose interpreter and script must be existing files and whose script must be this connector's own CLI; the Claude MCP entry's command and bridge argument must be existing files and the bridge must be this build's; the Codex table parsed with comments stripped, requiring a non-empty command and a real bridge argument. A different but real build is UNKNOWN, not OK; missing, empty, comment-only and unrelated commands are MISSING; malformed or null entries are diagnosed, never thrown. Nothing configured is ever executed. Red regression: the reviewer's exact decoy, asserting each named health row.
+2. **Doctor's read-only wording.** `/device/me` still stamps `pilot_devices.last_seen_at` through authentication, so "it changes nothing" is literally false. The CLI, tests, STATE and RUNBOOK say what actually happens, and the choice between accepting that liveness stamp and adding a read-only authentication probe is recorded as an explicit open decision (HD-E), not silently approved.
+3. **A48's exact locations.** The dump reader parses JSON columns to their nested path, so an allowance names `response$.<path>` rather than a whole column; the replay row is identified by the send's own request identity, not by holding the canary; source bodies are allowed in the blob store only by content address, and not in the database at all; home paths are allowed only in the exact private files whose purpose is documented. New controls: a wrong field inside an allowed row, and a wrong file inside allowed private storage.
+4. **A46's contention predicate.** A sample counts only when the measurement child has reached `prefetched` (so its blocking acquisition has begun) and has not reached `lease-acquired`, AND a separate short-bound delivery child returns the documented `busy` outcome against the same held lease in the same window. Attempt-to-acquisition, the imposed hold and release-to-acquisition are reported separately. The child's real exit and outcome are read rather than assumed. The reviewer's pause-before-acquisition schedule becomes a negative control that must count zero.
+5. **A47's output directory.** An occupied run directory is refused before any write; a fresh one is allocated per run. Sentinel tests cover both.
+
+**Editable paths:** `packages/adapters/src/pilot-cli.ts` (doctor only), `apps/server/test/collab-m8-{doctor,leakage,capacity}.*`, `apps/server/test/collab-delivery.integration.ts` and `test/support/`, `scripts/m8/a47-clean-clone.mjs`, `docs/mcp-collaboration/*`. No server authority, join policy, approval surface, retention rule or contract changes; the only production file touched is doctor's own checks.
+
+**Unchanged:** A40-A45 and S1-S5 stay NOT_RUN; HD-A to HD-D and U1 to U3 are untouched; the production join policy stays closed. This session is the single writer and launches no agents.
+
 ## Next step: independent review of the M8 corrections
 
 
