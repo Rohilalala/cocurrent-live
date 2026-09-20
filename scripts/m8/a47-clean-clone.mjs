@@ -867,17 +867,39 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   );
   const beat = await caseV.until((e) => e.companion === "heartbeat", 60_000);
   assert("CASE V: the companion heartbeats and the server observes it", beat);
-  fs.writeFileSync(
-    path.join(workspace, "src/producer.ts"),
-    `export const seed = 2; // a47 ${Date.now()}\n`,
-  );
-  const admitted = await caseV.until((e) => e.companion === "snapshot_accepted", 90_000);
-  const accepted = caseV.events().find((e) => e.companion === "snapshot_accepted");
+  const savedText = `export const seed = 2; // a47 ${Date.now()}\n`;
+  const savedDigest = createHash("sha256").update(savedText, "utf8").digest("hex");
+  fs.writeFileSync(path.join(workspace, "src/producer.ts"), savedText);
+  // The scheduler takes an initial capture when it binds, so "a snapshot was accepted" is not the
+  // same claim as "THIS save was admitted": the accepted sequence must carry these exact bytes.
+  let accepted = null;
+  let storedRow = { rows: [] };
+  const deadlineV = Date.now() + 90_000;
+  while (Date.now() < deadlineV) {
+    for (const event of caseV.events().filter((e) => e.companion === "snapshot_accepted")) {
+      const row = await db.query(
+        `SELECT sequence, manifest_hash FROM session_snapshots
+          WHERE project_id = $1 AND sequence = $2 AND manifest->'files' @> $3::jsonb`,
+        [
+          ids.room,
+          String(event.sequence),
+          JSON.stringify([{ path: "src/producer.ts", sha256: savedDigest }]),
+        ],
+      );
+      if (row.rows.length === 1) {
+        accepted = event;
+        storedRow = row;
+        break;
+      }
+    }
+    if (accepted !== null) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
   record("CASE V companion", { started: startedV, heartbeat: beat, accepted });
-  assert("CASE V: a saved file is admitted as a snapshot", admitted, caseV.log().slice(-300));
-  const storedRow = await db.query(
-    "SELECT sequence, manifest_hash FROM session_snapshots WHERE project_id = $1 ORDER BY sequence DESC LIMIT 1",
-    [ids.room],
+  assert(
+    "CASE V: the file this case saved is admitted as a snapshot",
+    accepted !== null,
+    caseV.log().slice(-300),
   );
   assert(
     "CASE V: the server stored exactly the snapshot the companion reported",
@@ -888,10 +910,14 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   );
 
   const doctorRunning = doctor("room configured, companion running");
+  const setupLine = doctorRunning.stdout.split("\n").find((l) => l.startsWith("room setup")) ?? "";
+  // This fixture server deliberately wires no verification runner, so `room setup` cannot read OK
+  // here. What must change is WHY it is not: the room's own pins are no longer the missing thing.
   assert(
-    "CASE V: doctor reports the room's setup as done",
-    /room setup\s+OK/.test(doctorRunning.stdout),
-    doctorRunning.stdout.split("\n").find((l) => l.startsWith("room setup")),
+    "CASE V: the room's own pins are accepted, and only the server's runner remains",
+    !setupLine.includes("pins no epoch") &&
+      setupLine.includes("no runner is configured on this server"),
+    setupLine,
   );
   assert(
     "CASE V: doctor observes the running companion",
@@ -899,7 +925,15 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     doctorRunning.stdout.split("\n").find((l) => l.startsWith("companion")),
   );
 
+  const snapshotsAtStop = (
+    await db.query("SELECT count(*)::int AS n FROM session_snapshots WHERE project_id = $1", [
+      ids.room,
+    ])
+  ).rows[0].n;
   await caseV.stop();
+  // A save after the companion stops must NOT be admitted: nothing else is watching this workspace.
+  fs.writeFileSync(path.join(workspace, "src/producer.ts"), "export const seed = 3;\n");
+  await new Promise((resolve) => setTimeout(resolve, 3_000));
   // Presence is a server observation with a 45-second freshness window, so a stopped companion
   // is not immediately "absent"; what must hold is that doctor never invents a running one.
   const doctorStopped = doctor("companion stopped");
@@ -908,13 +942,15 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     /companion\s+(OK|MISSING)/.test(doctorStopped.stdout),
     doctorStopped.stdout.split("\n").find((l) => l.startsWith("companion")),
   );
+  const snapshotsNow = (
+    await db.query("SELECT count(*)::int AS n FROM session_snapshots WHERE project_id = $1", [
+      ids.room,
+    ])
+  ).rows[0].n;
   assert(
-    "CASE V: the stopped companion left the room's own state untouched",
-    (
-      await db.query("SELECT count(*)::int AS n FROM session_snapshots WHERE project_id = $1", [
-        ids.room,
-      ])
-    ).rows[0].n === storedRow.rows.length,
+    "CASE V: a save after the companion stops is not admitted by anything else",
+    snapshotsNow === snapshotsAtStop,
+    `${String(snapshotsAtStop)} → ${String(snapshotsNow)}`,
   );
 
   /* 8. nothing outside the isolated directories changed -------------------------------- */
@@ -965,7 +1001,8 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     workspaceAfter: Object.keys(afterSecond).length,
     workspaceAdded: added(beforeWorkspace, afterSecond),
     homeAfter: homeFiles,
-    backups,
+    backups: Object.keys(afterSecond).filter(isBackup),
+    doctorRuns,
   };
   evidence.finishedAt = new Date().toISOString();
 
