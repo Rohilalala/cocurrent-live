@@ -201,6 +201,15 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     await pool?.end();
   });
 
+  test("review 23: doctor states the one thing it does change", async () => {
+    const run = await doctorWith();
+    // The old line said "It changes nothing", which the assertions below prove is false: an
+    // authenticated request stamps this device's own last-seen time.
+    expect(run.stdout).not.toContain("It changes nothing");
+    expect(run.stdout).toContain("last-seen");
+    expect(run.stdout).toContain("HD-E");
+  });
+
   test("an unpaired workspace is diagnosed without touching the database or any file", async () => {
     const run = await doctorWith();
     expect(run.code).not.toBe(0);
@@ -328,5 +337,99 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("codex install", run.stdout)).toBe("MISSING");
     expect(run.moved).toEqual(["pilot_devices"]);
     expect(run.devicesExceptLastSeen.after).toBe(run.devicesExceptLastSeen.before);
+  });
+
+  test("review 23: a decoy that is shaped like an installation but cannot work is not OK", async () => {
+    // The reviewer's exact reproduction. Every hook sits under the right event and its command ends
+    // with this connector's subcommand, but it only `echo`es; the Claude MCP entry runs
+    // /usr/bin/false and names a bridge that does not exist; the Codex table has an empty command
+    // and mentions the bridge only in a COMMENT. A substring and suffix checker calls all of it OK.
+    const hooks = {
+      hooks: Object.fromEntries(
+        [
+          ["SessionStart", "session-start"],
+          ["UserPromptSubmit", "user-prompt-submit"],
+          ["PreToolUse", "pre-tool-use"],
+          ["SessionEnd", "session-end"],
+        ].map(([event, sub]) => [
+          event,
+          [{ hooks: [{ type: "command", command: `echo pilot-cli.js hook ${sub}`, timeout: 20 }] }],
+        ]),
+      ),
+    };
+    mkdirSync(join(workspace, ".claude", "skills", "co-current"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "settings.local.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "# decoy\n");
+    writeFileSync(
+      join(workspace, ".mcp.json"),
+      `${JSON.stringify({
+        mcpServers: {
+          "cocurrent-pilot": {
+            command: "/usr/bin/false",
+            args: ["/does-not-exist/pilot-mcp-server.js"],
+          },
+        },
+      })}\n`,
+    );
+    mkdirSync(join(workspace, ".codex"), { recursive: true });
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      '[mcp_servers.cocurrent-pilot]\ncommand = ""\n# pilot-mcp-server.js\n',
+    );
+
+    const run = await doctorWith();
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    // Named rows, not the overall exit: the decoy's exit was already 1 for the missing pairing.
+    expect(run.stdout).toContain("hooks missing");
+    expect(run.moved).toEqual(["pilot_devices"]);
+  });
+
+  test("review 23: a real installation from this build stays OK for both clients", async () => {
+    const fresh = realpathSync(mkdtempSync(join(tmpdir(), "cc-m8-doctor-real-")));
+    const entry = [
+      {
+        workspaceRoot: fresh,
+        origin,
+        projectId: fx.project,
+        deviceId: device.id,
+        deviceName: "m8-doctor-device",
+        credentialFile,
+        pairedAt: new Date().toISOString(),
+      },
+    ];
+    const bindingsFile = join(home, "bindings.json");
+    const saved = readFileSync(bindingsFile, "utf8");
+    writeFileSync(bindingsFile, JSON.stringify([...JSON.parse(saved), ...entry], null, 2), {
+      mode: 0o600,
+    });
+    for (const client of ["claude", "codex"]) {
+      const installed = await runCli(
+        fresh,
+        ["install", "--client", client, "--workspace", fresh],
+        env(),
+      );
+      expect(installed.code, installed.stderr).toBe(0);
+    }
+    const run = await runCli(fresh, ["doctor", "--workspace", fresh], env());
+    expect(health("claude install", run.stdout), run.stdout).toBe("OK");
+    expect(health("codex install", run.stdout), run.stdout).toBe("OK");
+    writeFileSync(bindingsFile, saved, { mode: 0o600 });
+  });
+
+  test("review 23: malformed and null entries are diagnosed, not thrown", async () => {
+    writeFileSync(join(workspace, ".claude", "settings.local.json"), "{ not json at all\n");
+    writeFileSync(
+      join(workspace, ".mcp.json"),
+      `${JSON.stringify({ mcpServers: { "cocurrent-pilot": null } })}\n`,
+    );
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify({ hooks: null })}\n`);
+    writeFileSync(join(workspace, ".codex", "config.toml"), "[mcp_servers.cocurrent-pilot]\n");
+    const run = await doctorWith();
+    expect(run.stdout, run.stderr).toContain("claude install");
+    expect(["MISSING", "UNKNOWN"]).toContain(health("claude install", run.stdout));
+    expect(["MISSING", "UNKNOWN"]).toContain(health("codex install", run.stdout));
+    expect(run.stderr).not.toMatch(/SyntaxError|TypeError|at Object\./);
   });
 });

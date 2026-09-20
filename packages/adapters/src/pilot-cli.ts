@@ -790,6 +790,80 @@ const check = (name: string, health: Health, detail: string, next = ""): Check =
   next,
 });
 
+/**
+ * Split a hook command into argv the way the installer wrote it.
+ *
+ * `commandInstall` writes `JSON.stringify(process.execPath) + " " + JSON.stringify(selfPath) + " hook <sub>"`,
+ * so the two paths are double-quoted and the rest are bare words. This understands exactly that
+ * much, and nothing configured here is ever executed: a health check that ran the command it is
+ * judging would be a remote-code path in a diagnostic.
+ */
+function argvOf(command: string): string[] {
+  const argv: string[] = [];
+  let token = "";
+  let quoted = false;
+  let started = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i] as string;
+    if (quoted) {
+      if (ch === "\\" && i + 1 < command.length) {
+        i += 1;
+        token += command[i] as string;
+      } else if (ch === '"') quoted = false;
+      else token += ch;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (started) argv.push(token);
+      token = "";
+      started = false;
+      continue;
+    }
+    token += ch;
+    started = true;
+  }
+  if (started) argv.push(token);
+  return argv;
+}
+
+/** Whether this path is a regular file doctor can see. Never executed, only inspected. */
+function existingFile(candidate: string): boolean {
+  if (candidate === "") return false;
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** This build's own CLI and bridge: what an installation written by THIS build points at. */
+function ownPaths(): { cli: string; bridge: string } {
+  const selfPath = process.argv[1] ?? "";
+  const cli = selfPath === "" ? "" : path.resolve(selfPath);
+  return { cli, bridge: cli === "" ? "" : path.join(path.dirname(cli), "pilot-mcp-server.js") };
+}
+
+/**
+ * Judge one configured script path against this build's own.
+ *
+ * `ok` — it is this build's file. `unknown` — a real file of the right name from another build or
+ * another checkout, which this process cannot vouch for. `missing` — nothing usable is there.
+ */
+function scriptHealth(configured: string, own: string, basename: string): Health {
+  if (configured === "" || !existingFile(configured)) return "missing";
+  const resolved = path.resolve(configured);
+  if (own !== "" && resolved === own) return "ok";
+  return path.basename(resolved) === basename ? "unknown" : "missing";
+}
+
+const worst = (states: readonly Health[]): Health =>
+  states.includes("missing") ? "missing" : states.includes("unknown") ? "unknown" : "ok";
+
 /** The command strings registered under one event of a hooks object. */
 function hookCommands(json: Record<string, unknown>, event: string): string[] {
   const events = (json.hooks ?? {}) as Record<string, unknown>;
@@ -822,12 +896,27 @@ function hooksInstalledIn(
   } catch {
     return "unknown";
   }
-  const complete = events.every(([event, sub]) =>
-    hookCommands(json, event).some(
-      (command) => command.includes(HOOK_MARKER) && command.trimEnd().endsWith(`hook ${sub}`),
-    ),
+  const own = ownPaths().cli;
+  // Per event, the BEST entry decides: an unrelated hook beside ours never lowers the verdict, and
+  // a hook that merely mentions our words never raises it.
+  return worst(
+    events.map(([event, sub]) => {
+      const states = hookCommands(json, event).map((command) => {
+        const argv = argvOf(command);
+        if (argv.length < 4) return "missing" as Health;
+        if (argv[argv.length - 2] !== "hook" || argv[argv.length - 1] !== sub) return "missing";
+        // `<interpreter> <this cli> hook <sub>`: both have to be real files, and the script has to
+        // be a pilot CLI. `echo pilot-cli.js hook session-start` is neither.
+        if (!existingFile(argv[0] as string)) return "missing";
+        return scriptHealth(argv[1] as string, own, HOOK_MARKER);
+      });
+      return states.includes("ok")
+        ? ("ok" as Health)
+        : states.includes("unknown")
+          ? ("unknown" as Health)
+          : ("missing" as Health);
+    }),
   );
-  return complete ? "ok" : "missing";
 }
 
 /** Whether `.mcp.json` holds this connector's entry: a command AND this build's bridge in argv. */
@@ -839,14 +928,20 @@ function mcpInstalledIn(file: string): Health {
   } catch {
     return "unknown";
   }
-  const entry = ((json.mcpServers ?? {}) as Record<string, unknown>)["cocurrent-pilot"];
-  if (entry === null || typeof entry !== "object") return "missing";
+  const servers = json.mcpServers;
+  if (servers === null || typeof servers !== "object") return "missing";
+  const entry = (servers as Record<string, unknown>)["cocurrent-pilot"];
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return "missing";
   const { command, args } = entry as { command?: unknown; args?: unknown };
-  const runnable = typeof command === "string" && command !== "";
-  const bridge =
-    Array.isArray(args) &&
-    args.some((a) => typeof a === "string" && a.endsWith("pilot-mcp-server.js"));
-  return runnable && bridge ? "ok" : "missing";
+  // The command has to be a file that exists; `/usr/bin/false` does, which is why the bridge
+  // argument below is what actually decides.
+  if (typeof command !== "string" || !existingFile(command)) return "missing";
+  const own = ownPaths().bridge;
+  const candidates = (Array.isArray(args) ? args : []).filter(
+    (a): a is string => typeof a === "string" && path.basename(a) === "pilot-mcp-server.js",
+  );
+  if (candidates.length === 0) return "missing";
+  return worst(candidates.map((a) => scriptHealth(a, own, "pilot-mcp-server.js")));
 }
 
 /** The same, for Codex: our own `[mcp_servers.cocurrent-pilot]` table, not the word anywhere. */
@@ -859,18 +954,34 @@ function codexMcpInstalledIn(file: string): Health {
     return "unknown";
   }
   let inside = false;
-  let command = false;
-  let bridge = false;
-  for (const line of text.split("\n")) {
+  let command = "";
+  const bridges: string[] = [];
+  for (const raw of text.split("\n")) {
+    // A COMMENT naming the bridge is not an installation: strip comments outside quotes first.
+    let line = "";
+    let quoted = false;
+    for (const ch of raw) {
+      if (ch === '"') quoted = !quoted;
+      if (ch === "#" && !quoted) break;
+      line += ch;
+    }
     if (/^\s*\[/.test(line)) {
       inside = line.trim() === "[mcp_servers.cocurrent-pilot]";
       continue;
     }
     if (!inside) continue;
-    if (/^\s*command\s*=/.test(line)) command = true;
-    if (line.includes("pilot-mcp-server.js")) bridge = true;
+    const isCommand = /^\s*command\s*=/.exec(line);
+    if (isCommand !== null)
+      command = (/"((?:[^"\\]|\\.)*)"/.exec(line)?.[1] ?? "").replaceAll("\\\\", "\\");
+    for (const quoted2 of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+      const value = (quoted2[1] ?? "").replaceAll("\\\\", "\\");
+      if (path.basename(value) === "pilot-mcp-server.js") bridges.push(value);
+    }
   }
-  return command && bridge ? "ok" : "missing";
+  if (!existingFile(command)) return "missing";
+  if (bridges.length === 0) return "missing";
+  const own = ownPaths().bridge;
+  return worst(bridges.map((b) => scriptHealth(b, own, "pilot-mcp-server.js")));
 }
 
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
@@ -903,7 +1014,11 @@ function dockerHealth(): Check {
  *
  * It answers what is healthy, what is missing and what it cannot know, with one next step each.
  * It creates no room, appoints no lead, approves nothing, enables no join, starts no companion
- * and invents no runner configuration; it writes nothing at all. What it can see is the local
+ * and invents no runner configuration, and it writes no file and no project state. It is not
+ * literally side-effect free: authenticating this device makes the server stamp that device's own
+ * `last_seen_at`, exactly as every other authenticated command does. That stamp is liveness data,
+ * not project state, and whether a diagnosis should avoid it is an open decision (HD-E); the test
+ * `collab-m8-doctor.e2e.ts` asserts it is the ONLY thing that moves. What it can see is the local
  * installation, this device's pairing and what the server tells this device. It cannot certify
  * the server's join policy, approval authority or production readiness, and says so.
  */
@@ -1130,13 +1245,15 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
   out(
     `${String(checks.length - missing.length - unknown.length)} ok, ${String(missing.length)} missing, ${String(unknown.length)} unknown.`,
   );
+  out("This reports your workspace and this device only. It writes no file here and no project");
+  out("state on the server: no room, no lead, no approval, no join, no companion, no delivery and");
+  out("no context record. One thing it does change, because it authenticates like any other");
   out(
-    "This reports your workspace and this device only. It changes nothing, and it cannot tell you",
+    "command: the server stamps this device's own last-seen time. Whether that stamp stays is an",
   );
-  out(
-    "whether the server's rooms, joins or approvals are production policy: a server configured for",
-  );
-  out("tests answers exactly like one that is not.");
+  out("open decision (HD-E).");
+  out("It cannot tell you whether the server's rooms, joins or approvals are production policy: a");
+  out("server configured for tests answers exactly like one that is not.");
   return missing.length === 0 ? EXIT_OK : EXIT_ERROR;
 }
 
