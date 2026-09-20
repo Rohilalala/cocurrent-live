@@ -3053,6 +3053,93 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(local(q, over).pending ?? null).toBeNull();
   }, 120_000);
 
+  test("M8 (A71): a local render overflow lets SessionStart exit 0 with diagnostics; the prompt still blocks", async () => {
+    const [sender, q] = (await roomB("so", [
+      ["sender", "backend"],
+      ["q", "sooverflow", "task.ui", "src/so.ts"],
+    ])) as [Party, Party];
+    const [fresh, started, crashed] = ["so-fresh", "so-started", "so-crashed"].map(rcSession) as [
+      string,
+      string,
+      string,
+    ];
+    // Two sessions exist before the overflow; the third has never been delivered to.
+    for (const s of [started, crashed]) expect((await hook(q, "SessionStart", s)).code).toBe(0);
+    const safe = confirmedOf(q, started);
+    const notice = (await sendMsg(sender, q, "SO: one question")).eventSeq;
+    const section = `${messagesCounted(1)}\n\nPlan steps: none.`;
+    // Size the room so a plain first output sits just under the limit, then push it over: the
+    // SERVER still answers, and the connector's own render is what cannot fit.
+    await sizeTo(
+      q,
+      "sooverflow",
+      section,
+      9_990,
+      async () =>
+        (
+          await call(
+            relay.origin,
+            q.device,
+            "GET",
+            `/collab/context?afterSeq=${String(safe ?? 0)}&limit=1`,
+          )
+        ).json.data as SessionDelivery,
+    );
+    // A crash after the durable intent leaves that session uncertain, with its safe progress.
+    const killed = child(q, "UserPromptSubmit", crashed, ["intent-committed"]);
+    await killed.c.reached("intent-committed");
+    killed.c.signal("SIGKILL");
+    await killed.done;
+    expect(killed.c.stdout()).toBe("");
+    // The intent is durable and unfinished; the next read promotes it to the uncertain mark.
+    expect(local(q, crashed).pending ?? null).not.toBeNull();
+    await publishB("sooverflow-over", "d".repeat(400), {
+      kind: "roles",
+      roleKeys: ["sooverflow"],
+    });
+    // The server itself still answers: this is a connector-side render overflow, not a refusal.
+    const answered = await call(
+      relay.origin,
+      q.device,
+      "GET",
+      `/collab/context?afterSeq=0&state=full&limit=20`,
+    );
+    expect(answered.status).toBe(200);
+
+    const before = { started: local(q, started).committed };
+    for (const session of [fresh, started, crashed]) {
+      const run = await hook(q, "SessionStart", session);
+      // SessionStart promises exit 0 with diagnostics, whatever refuses the render.
+      expect([run.code, run.stdout], `${session}: ${run.stderr}`).toEqual([0, ""]);
+      expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
+      expect(run.stderr).toContain("does not fit");
+      expect(run.stderr).toContain("approved context");
+      // Redacted: no credential and no private state path in the diagnostics.
+      expect(run.stderr).not.toContain(q.device.secret);
+      expect(run.stderr).not.toContain(home);
+    }
+    // Nothing completed, nothing advanced, and the uncertain session keeps its recovery state.
+    expect(local(q, fresh).committed ?? null).toBeNull();
+    expect(local(q, fresh).pending ?? null).toBeNull();
+    expect(local(q, started).committed).toEqual(before.started);
+    expect(confirmedOf(q, started)).toBe(safe);
+    expect(local(q, started).pending ?? null).toBeNull();
+    // The crashed session keeps its recovery state: uncertain, with its safe progress, and the
+    // refusal completed nothing.
+    expect(local(q, crashed).committed).toMatchObject({ uncertain: true, confirmedCursor: safe });
+
+    // The prompt path keeps its contract: required context is missing, so it blocks.
+    for (const session of [fresh, started, crashed]) {
+      const run = await hook(q, "UserPromptSubmit", session);
+      expect([run.code, run.stdout], `${session}: ${run.stderr}`).toEqual([2, ""]);
+      expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
+    }
+    expect(confirmedOf(q, started)).toBe(safe);
+    expect(local(q, crashed).committed).toMatchObject({ uncertain: true, confirmedCursor: safe });
+    // The notice is still pending for that session: nothing was consumed by the refusals.
+    expect(notice).toBeGreaterThan(safe ?? 0);
+  }, 120_000);
+
   // Last of project B: its note goes to the whole project.
   test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path, crash recovery included", async () => {
     const [p1b, p2b] = (await roomB("nl", [
