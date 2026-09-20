@@ -412,43 +412,62 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       }
       const ranFor = Date.now() - startedAt;
 
+      /* The raw samples are written BEFORE anything is derived from the database: a bug in the
+         post-processing below must never discard fifteen minutes of measurement. */
+      if (EVIDENCE !== "") {
+        writeFileSync(
+          `${EVIDENCE}.samples.json`,
+          `${JSON.stringify({ feedback, debounce, contextRead, leaseWait, misses, ranFor }, null, 2)}\n`,
+        );
+      }
+
       /* queue delay and execution, from the stored attempts ------------------------- */
-      const attempts = await pool.query<{
-        attempt_id: string;
-        included: { sessionId: string; sequence: number }[];
-      }>(
-        `SELECT s.attempt_id, s.included FROM collab_candidate_selections s
-          WHERE s.room_id = $1 ORDER BY s.attempt_id`,
-        [room.id],
-      );
       const queue: Sample[] = [];
       const execution: Sample[] = [];
-      for (const row of attempts.rows) {
-        const ran = runs.find((r) => r.attemptId === row.attempt_id);
-        if (ran === undefined) continue;
-        const newest = await pool.query<{ at: Date }>(
-          `SELECT max(created_at) AS at FROM session_snapshots
-            WHERE project_id = $1 AND (session_id, sequence) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))`,
-          [
-            room.ws,
-            row.included.map((c) => c.sessionId),
-            row.included.map((c) => String(c.sequence)),
-          ],
+      const postProcessing: string[] = [];
+      let preparedAttempts = 0;
+      try {
+        const attempts = await pool.query<{
+          attempt_id: string;
+          included: { sessionId: string; sequence: number }[];
+        }>(
+          `SELECT s.attempt_id, s.included FROM collab_candidate_selections s
+            WHERE s.room_id = $1 ORDER BY s.attempt_id`,
+          [room.id],
         );
-        const source = newest.rows[0]?.at;
-        if (source != null) {
-          queue.push({
+        preparedAttempts = attempts.rows.length;
+        for (const row of attempts.rows) {
+          const ran = runs.find((r) => r.attemptId === row.attempt_id);
+          if (ran === undefined) continue;
+          // The newest source this candidate was built from: queue delay starts when the last
+          // input it needed was admitted, not when the test wrote a file.
+          const newest = await pool.query<{ at: Date }>(
+            `SELECT max(admitted_at) AS at FROM session_snapshots
+              WHERE project_id = $1
+                AND (session_id, sequence) IN (SELECT * FROM unnest($2::text[], $3::bigint[]))`,
+            [
+              room.ws,
+              row.included.map((c) => c.sessionId),
+              row.included.map((c) => String(c.sequence)),
+            ],
+          );
+          const source = newest.rows[0]?.at;
+          if (source != null) {
+            queue.push({
+              at: ran.startedAt,
+              ms: ran.startedAt - source.getTime(),
+              who: row.attempt_id.slice(0, 12),
+            });
+          }
+          execution.push({
             at: ran.startedAt,
-            ms: ran.startedAt - source.getTime(),
+            ms: ran.finishedAt - ran.startedAt,
             who: row.attempt_id.slice(0, 12),
+            what: ran.status,
           });
         }
-        execution.push({
-          at: ran.startedAt,
-          ms: ran.finishedAt - ran.startedAt,
-          who: row.attempt_id.slice(0, 12),
-          what: ran.status,
-        });
+      } catch (cause) {
+        postProcessing.push((cause as Error).message);
       }
 
       /* no lost relevant events ----------------------------------------------------- */
@@ -503,11 +522,12 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           leaseWait: summarize(leaseWait),
         },
         attempts: {
-          prepared: attempts.rows.length,
+          prepared: preparedAttempts,
           ran: runs.length,
           statuses: runs.map((r) => r.status),
         },
         misses,
+        postProcessing,
         lost,
         samples: { feedback, debounce, queue, execution, contextRead, leaseWait },
       };
