@@ -37,7 +37,9 @@ const SHA = flag("sha", "HEAD");
 const OUT = path.resolve(flag("out", path.join(os.tmpdir(), `a47-${Date.now()}`)));
 const BASE_URL = flag("database-url", process.env.COCURRENT_TEST_DATABASE_URL ?? "");
 if (BASE_URL === "") {
-  process.stderr.write("a database URL is required (--database-url or COCURRENT_TEST_DATABASE_URL)\n");
+  process.stderr.write(
+    "a database URL is required (--database-url or COCURRENT_TEST_DATABASE_URL)\n",
+  );
   process.exit(2);
 }
 
@@ -105,7 +107,8 @@ function fingerprint(root, depth = 4) {
   const files = {};
   try {
     const stat = fs.statSync(root);
-    if (stat.isFile()) return { [path.basename(root)]: { size: stat.size, mtimeMs: Math.round(stat.mtimeMs) } };
+    if (stat.isFile())
+      return { [path.basename(root)]: { size: stat.size, mtimeMs: Math.round(stat.mtimeMs) } };
   } catch {
     return files; // absent now; absent later is also unchanged
   }
@@ -139,7 +142,10 @@ function fingerprint(root, depth = 4) {
 
 const sameEntry = (a, b) => a.size === b.size && a.mtimeMs === b.mtimeMs;
 
-const added = (before, after) => Object.keys(after).filter((p) => !(p in before)).sort();
+const added = (before, after) =>
+  Object.keys(after)
+    .filter((p) => !(p in before))
+    .sort();
 const changed = (before, after) =>
   Object.keys(after)
     .filter((p) => p in before && before[p].sha256 !== after[p].sha256)
@@ -161,9 +167,13 @@ async function main() {
   /* 1. a fresh clone at an exact SHA, with its own dependencies and build ------------- */
   const reuse = argv.includes("--reuse") && fs.existsSync(path.join(clone, "package.json"));
   if (reuse) log("· reusing the existing clone, dependencies and build (--reuse)");
-  const cloned = reuse ? { exit: 0 } : run("git", ["clone", "--quiet", "--no-hardlinks", REPO, clone]);
+  const cloned = reuse
+    ? { exit: 0 }
+    : run("git", ["clone", "--quiet", "--no-hardlinks", REPO, clone]);
   record("git clone", { exit: cloned.exit, repo: REPO, into: clone });
-  const head = reuse ? { exit: 0 } : run("git", ["-c", "advice.detachedHead=false", "checkout", "--quiet", SHA], { cwd: clone });
+  const head = reuse
+    ? { exit: 0 }
+    : run("git", ["-c", "advice.detachedHead=false", "checkout", "--quiet", SHA], { cwd: clone });
   record("git checkout", { exit: head.exit, sha: SHA });
   const sha = run("git", ["rev-parse", "HEAD"], { cwd: clone }).stdout.trim();
   evidence.sha = sha;
@@ -179,7 +189,9 @@ async function main() {
     : run("corepack", ["pnpm", "install", "--frozen-lockfile"], { cwd: clone, env: toolchainEnv });
   record("pnpm install", { exit: install.exit, tail: install.stdout.trim().split("\n").slice(-2) });
   assert("the clone installs its own dependencies", install.exit === 0);
-  const built = reuse ? { exit: 0 } : run("corepack", ["pnpm", "build"], { cwd: clone, env: toolchainEnv });
+  const built = reuse
+    ? { exit: 0 }
+    : run("corepack", ["pnpm", "build"], { cwd: clone, env: toolchainEnv });
   record("pnpm build", { exit: built.exit });
   assert("the clone builds", built.exit === 0);
 
@@ -288,7 +300,10 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   server.stderr.on("data", (c) => (serverErr += c.toString()));
   const origin = await new Promise((resolve, reject) => {
     let buffer = "";
-    const timer = setTimeout(() => reject(new Error(`fixture server did not start: ${serverErr}`)), 30_000);
+    const timer = setTimeout(
+      () => reject(new Error(`fixture server did not start: ${serverErr}`)),
+      30_000,
+    );
     server.stdout.on("data", (chunk) => {
       buffer += chunk.toString();
       const line = buffer.split("\n").find((l) => l.includes("origin"));
@@ -344,27 +359,40 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     COCURRENT_PILOT_NO_BROWSER: "1",
   };
   const cliRun = (args, extraEnv = {}) =>
-    run(node, [cli, ...args], { cwd: workspace, env: { ...cliEnv, ...extraEnv }, timeoutMs: 120_000 });
+    run(node, [cli, ...args], {
+      cwd: workspace,
+      env: { ...cliEnv, ...extraEnv },
+      timeoutMs: 120_000,
+    });
 
   /* 4. doctor before anything: it names what is missing ------------------------------- */
   const doctorCold = cliRun(["doctor", "--workspace", workspace]);
   record("doctor (cold)", { exit: doctorCold.exit, stdout: doctorCold.stdout });
   assert(
     "doctor names the missing pairing before anything is set up",
-    /pairing\s+MISSING/.test(doctorCold.stdout) && doctorCold.stdout.includes("cocurrent-pilot pair"),
+    /pairing\s+MISSING/.test(doctorCold.stdout) &&
+      doctorCold.stdout.includes("cocurrent-pilot pair"),
   );
   assert(
     "doctor reports its own scope honestly",
-    doctorCold.stdout.includes("cannot tell you") || doctorCold.stdout.includes("production policy"),
+    doctorCold.stdout.includes("cannot tell you") ||
+      doctorCold.stdout.includes("production policy"),
   );
-  assert("doctor writes nothing", Object.keys(inventory(workspace)).length === Object.keys(beforeWorkspace).length);
+  assert(
+    "doctor writes nothing",
+    Object.keys(inventory(workspace)).length === Object.keys(beforeWorkspace).length,
+  );
 
   /* 5. real pairing against the fixture server ---------------------------------------- */
-  const pairing = spawn(node, [cli, "pair", "--project", ids.project, "--origin", origin, "--workspace", workspace], {
-    cwd: workspace,
-    env: cliEnv,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const pairing = spawn(
+    node,
+    [cli, "pair", "--project", ids.project, "--origin", origin, "--workspace", workspace],
+    {
+      cwd: workspace,
+      env: cliEnv,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   let pairOut = "";
   pairing.stdout.on("data", (c) => (pairOut += c.toString()));
   pairing.stderr.on("data", (c) => (pairOut += c.toString()));
@@ -391,7 +419,11 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     headers: { "content-type": "application/json", origin: "http://127.0.0.1:1", cookie },
     body: JSON.stringify({ userCode }),
   });
-  assert("the fixture member approves the pairing", approved.status === 200, `status ${approved.status}`);
+  assert(
+    "the fixture member approves the pairing",
+    approved.status === 200,
+    `status ${approved.status}`,
+  );
   const paired = await new Promise((resolve) => pairing.once("exit", (code) => resolve(code)));
   record("pair", { exit: paired, stdout: pairOut.slice(-400) });
   assert("pairing completes", paired === 0);
@@ -409,20 +441,32 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   record("install (repeat)", { claude: second.claude.exit, codex: second.codex.exit });
   const afterSecond = inventory(workspace);
 
-  assert("both installs succeed", [first.claude, first.codex, second.claude, second.codex].every((r) => r.exit === 0));
+  assert(
+    "both installs succeed",
+    [first.claude, first.codex, second.claude, second.codex].every((r) => r.exit === 0),
+  );
   const settings = JSON.parse(fs.readFileSync(path.join(claudeDir, "settings.local.json"), "utf8"));
   assert(
     "an unrelated Claude hook survives installation",
     JSON.stringify(settings.hooks).includes("echo unrelated-hook"),
   );
-  assert("unrelated Claude permissions survive", JSON.stringify(settings.permissions?.allow ?? []).includes("Bash(ls:*)"));
+  assert(
+    "unrelated Claude permissions survive",
+    JSON.stringify(settings.permissions?.allow ?? []).includes("Bash(ls:*)"),
+  );
   const mcp = JSON.parse(fs.readFileSync(path.join(workspace, ".mcp.json"), "utf8"));
   assert("an unrelated MCP server survives", "unrelated-server" in mcp.mcpServers);
   assert("the connector's MCP server is installed", "cocurrent-pilot" in mcp.mcpServers);
   const toml = fs.readFileSync(path.join(codexDir, "config.toml"), "utf8");
   assert("an unrelated Codex table survives", toml.includes("[mcp_servers.unrelated]"));
-  assert("an unrelated Codex project trust entry survives", toml.includes('[projects."/somewhere/else"]'));
-  assert("the connector's Codex table is installed", toml.includes("[mcp_servers.cocurrent-pilot]"));
+  assert(
+    "an unrelated Codex project trust entry survives",
+    toml.includes('[projects."/somewhere/else"]'),
+  );
+  assert(
+    "the connector's Codex table is installed",
+    toml.includes("[mcp_servers.cocurrent-pilot]"),
+  );
   const backups = Object.keys(afterFirst).filter((p) => /\.cocurrent-backup-/.test(p));
   assert("backups are written beside each modified file", backups.length >= 3, backups.join(", "));
   const backupContent = backups
@@ -430,31 +474,56 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     .map((p) => fs.readFileSync(path.join(workspace, p), "utf8"));
   assert(
     "a backup holds the file as it was before the change",
-    backupContent.some((text) => text.includes("echo unrelated-hook") && !text.includes("hook session-start")),
+    backupContent.some(
+      (text) => text.includes("echo unrelated-hook") && !text.includes("hook session-start"),
+    ),
   );
   const rewritten = changed(afterFirst, afterSecond).filter((p) => !/\.cocurrent-backup-/.test(p));
-  assert("a repeat install changes no installed file", rewritten.length === 0, rewritten.join(", "));
+  assert(
+    "a repeat install changes no installed file",
+    rewritten.length === 0,
+    rewritten.join(", "),
+  );
 
   /* 7. doctor after install, with and without a room and companion -------------------- */
   const doctorInstalled = cliRun(["doctor", "--workspace", workspace]);
-  record("doctor (installed, no room)", { exit: doctorInstalled.exit, stdout: doctorInstalled.stdout });
-  assert("doctor sees both installs", /claude install\s+OK/.test(doctorInstalled.stdout) && /codex install\s+OK/.test(doctorInstalled.stdout));
+  record("doctor (installed, no room)", {
+    exit: doctorInstalled.exit,
+    stdout: doctorInstalled.stdout,
+  });
+  assert(
+    "doctor sees both installs",
+    /claude install\s+OK/.test(doctorInstalled.stdout) &&
+      /codex install\s+OK/.test(doctorInstalled.stdout),
+  );
   assert("doctor reports the server as reachable", /server\s+OK/.test(doctorInstalled.stdout));
   assert("doctor names the missing room", /room\s+MISSING/.test(doctorInstalled.stdout));
   assert(
     "doctor names the untrusted Codex project without touching ~/.codex",
-    /codex trust\s+MISSING/.test(doctorInstalled.stdout) && doctorInstalled.stdout.includes("never edits"),
+    /codex trust\s+MISSING/.test(doctorInstalled.stdout) &&
+      doctorInstalled.stdout.includes("never edits"),
   );
   assert(
     "doctor redacts the credential",
-    !doctorInstalled.stdout.includes(fs.readFileSync(path.join(home, "credentials", fs.readdirSync(path.join(home, "credentials"))[0]), "utf8").trim()),
+    !doctorInstalled.stdout.includes(
+      fs
+        .readFileSync(
+          path.join(home, "credentials", fs.readdirSync(path.join(home, "credentials"))[0]),
+          "utf8",
+        )
+        .trim(),
+    ),
   );
 
   const joined = cliRun(["hook", "session-start"], {}); // no stdin: a no-op, proves the hook is safe
   record("hook session-start (no payload)", { exit: joined.exit });
 
   // Join the fixture room through the built bridge's operation path, then start the companion.
-  const joinedRoom = run(node, ["-e", `
+  const joinedRoom = run(
+    node,
+    [
+      "-e",
+      `
     const { callOperation } = require(${JSON.stringify(path.join(clone, "packages/adapters/dist/collab-client.js"))});
     const fs = require("node:fs");
     const bindings = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(home, "bindings.json"))}, "utf8"));
@@ -463,7 +532,10 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     callOperation({ origin: b.origin, credential }, "project.join", { projectId: ${JSON.stringify(ids.room)} })
       .then((r) => { console.log(JSON.stringify(r.data.binding)); })
       .catch((e) => { console.error(e.code ?? e.message); process.exit(1); });
-  `], { cwd: clone, env: cliEnv });
+  `,
+    ],
+    { cwd: clone, env: cliEnv },
+  );
   record("join the fixture room", { exit: joinedRoom.exit, stdout: joinedRoom.stdout.trim() });
 
   const companion = spawn(node, [cli, "companion", "--room", ids.room], {
@@ -499,7 +571,11 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
 
   const doctorReady = cliRun(["doctor", "--workspace", workspace]);
   record("doctor (room and companion)", { exit: doctorReady.exit, stdout: doctorReady.stdout });
-  assert("doctor sees the room binding", /room\s+OK/.test(doctorReady.stdout), doctorReady.stdout.split("\n").find((l) => l.startsWith("room")));
+  assert(
+    "doctor sees the room binding",
+    /room\s+OK/.test(doctorReady.stdout),
+    doctorReady.stdout.split("\n").find((l) => l.startsWith("room")),
+  );
   assert(
     "doctor reports the companion it can observe",
     /companion\s+(OK|MISSING|UNKNOWN)/.test(doctorReady.stdout),
@@ -528,7 +604,11 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
     );
   }
   const homeFiles = Object.keys(afterHome);
-  assert("the isolated home holds the binding and credential", homeFiles.some((p) => p === "bindings.json") && homeFiles.some((p) => p.startsWith("credentials/")));
+  assert(
+    "the isolated home holds the binding and credential",
+    homeFiles.some((p) => p === "bindings.json") &&
+      homeFiles.some((p) => p.startsWith("credentials/")),
+  );
   const credentialMode = afterHome[homeFiles.find((p) => p.startsWith("credentials/"))].mode;
   assert("the stored credential is owner-only", credentialMode === "600", credentialMode);
 
