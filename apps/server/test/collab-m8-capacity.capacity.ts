@@ -85,6 +85,15 @@ const CHILD = new URL(
   import.meta.url,
 );
 
+/** When a gate marker was written, as the child itself recorded it. */
+const markerAt = (dir: string, file: string) => {
+  try {
+    return statSync(join(dir, file)).mtimeMs;
+  } catch {
+    return 0;
+  }
+};
+
 interface Sample {
   readonly at: number;
   readonly ms: number;
