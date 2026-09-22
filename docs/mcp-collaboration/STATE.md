@@ -2234,7 +2234,97 @@ Three findings, each reproduced by the reviewer against the built artefacts. Wha
 
 **Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E undecided; production joins closed. Single writer, no additional agents.
 
-## Next step: independent review of the review-23 corrections
+## M8 corrections (2026-09-22) — review 24 at `a7f338a`
+
+Three findings, each reproduced by the reviewer against built artefacts, each corrected red first with a mutation that puts the defect back.
+
+| Commit | Correction |
+|---|---|
+| `14ecf7c` | The sequence, recorded before code |
+| `cd6f9af` | Finding 1: doctor validates the invocation, not the file |
+| `aa22e2b` | Finding 2: the measuring child proves its own wait |
+| `2f8f13e` | Finding 3: each A47 run keeps its own report and server script |
+
+### 1. Doctor: an existing file is not a runtime, and a stray string is not an argument
+
+**Reproduced.** Two schedules still read `OK`. In the first, every hook and both MCP entries named this build's real CLI and real bridge — and ran them with `/usr/bin/false`, which exists, is executable and starts nothing. In the second, with genuine Node and correct hooks, the Codex table omitted `args` entirely and carried the bridge path only in an unrelated `review_debug` string; the parser was gathering every quoted value in the table. Both are now red regressions asserting the named rows (the overall exit was already 1 for the missing pairing).
+
+**Corrected.** The interpreter is judged as a runtime: this build's own `process.execPath` is `ok`, another real `node` binary is `unknown` — this process cannot vouch for a runtime it is not running in — and anything else is `missing`. The Codex table is parsed key by key, so only `args` supplies arguments. Nothing configured is executed to decide; a health probe that ran the command it judges would be a remote-code path inside a diagnostic. **Mutations:** counting an existing file as a runtime, or any quoted string as an argument, turns both rows `OK` again. Review 23's decoy, malformed-input and genuine-installation coverage still passes, including a real `install` of both clients into a fresh workspace.
+
+**HD-E stays open and undecided**, and the truthful `last_seen_at` disclosure is unchanged.
+
+### 2. A46: contention proven by the actor whose wait is reported
+
+**Reproduced.** The separate short-bound child returning `busy` proved the lock was held **for that process**. The reviewer paused the measurement child at a gate other than `prefetched`, before `acquireLease`, and resumed it only after the release: it never met the held lease, exited 0 with outcome `written` — and the predicate counted it, because the evidence was borrowed and the pause was invisible to a check that looked for `prefetched.release`.
+
+**Corrected at the source of truth.** `deliverToSession` now measures how long its own `acquireLease` call blocked and reports it in its outcome (`leaseWaitMs`); the delivery child prints it. The lease, its wait bound, its fencing and its recovery are untouched — this is an observation, not a control. A sample counts only when that number clears a floor **and** at least half of what this harness actually held after that child's own attempt, and the child did not acquire before the release. Gate names no longer enter the decision at all, so the reviewer's schedule counts zero whatever its gate is called.
+
+**Metric definitions are now consistent** in code, console output and evidence: the reported wait **is** the child's own time inside `acquireLease`; `holdMs` is measured from that child's attempt, not from the earlier probe; release → acquisition is recorded separately as scheduler latency and is never the wait. Each sample stores the child's real exit code and reported outcome.
+
+**Three controls:** genuine same-actor contention; review 23's pause-at-`prefetched`; and review 24's schedule, expressed without reference to gate names — a separate child meets the held lease and reports `busy`, while the measurement child attempts only after the release, waits for nothing and must count zero. **Mutation:** restoring the borrowed proof turns that last control green.
+
+**`bbbe369`'s claim of 34 proven measurement-child contentions is withdrawn.** That harness could not distinguish the measuring child's wait from another child's. Its latency and delivery evidence — saves, addressed delivery, drain, attempt accounting — stands.
+
+### 3. A47: each run keeps its own report
+
+**Reproduced.** Two runs against one output root, 72/72 each, both private homes preserved — but `a47-evidence.json` and the generated `fixture-server.mjs` were still written to the shared root, so the second run replaced the first run's report and neither run directory held one.
+
+**Corrected.** Every writable artefact a run produces — home, workspace, server data, the generated fixture server and the canonical report — is placed by one function the harness itself uses, inside that run's own directory. The run prints where its report will be and where it went, and the report records its run directory and the SHA it was produced from. The placement test asserts those real paths instead of fabricating a file where the harness never writes.
+
+**Proven by running it twice against one output root:** 72/72 into `run-1`, then 72/72 into `run-2`, two distinct reports (`0134873…` and `9857a71…`) each naming its own run directory and the same source SHA, with the first run's report, server script and private home untouched.
+
+### A46: the full fifteen minutes, with each contention proven by its own actor
+
+`apps/server/test/collab-m8-capacity.capacity.ts` at `2f8f13e`, its own project and its own disposable database (`m8d/a46/full-2f8f13e.json`; raw samples written first to `…json.samples.json`). Five participants, five linked worktrees, one labelled fixture room, five real companions, five built bridges, the authenticated routes, PostgreSQL and the real constrained Docker runner. No model was called.
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB. **Workload:** 900.18 s, 312 ticks, 312 saves attempted and 312 admitted, 147 built hook processes, 203 participant-addressed events (41/40/41/40/41 per party), 314 candidates prepared.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback | 578 ms | **694 ms** | 837 ms | ≤ 3 s |
+| of which watcher debounce and capture | 566 ms | 682 ms | 824 ms | reported separately |
+| Queue delay, idle runner | 30 ms | **38 ms** | 263 ms | ≤ 5 s |
+| Execution, small profile | 699 ms | **833 ms** | 1,397 ms | ≤ 60 s |
+| Context resolution | 27 ms | **34 ms** | 44 ms | ≤ 1 s |
+
+**Cold:** first save 542 ms, first execution 717 ms.
+
+**Lease contention — 34 samples, each proven by the measuring child's OWN `leaseWaitMs`, none unproven:**
+
+| Interval, as defined above | p50 | p95 | max |
+|---|---|---|---|
+| The child's own wait inside `acquireLease` | 261 ms | **267 ms** | 359 ms |
+| Hold imposed after that child's attempt began | 252.5 ms | 254.8 ms | 255.0 ms |
+| Release → that child's acquisition (latency, not the wait) | 9.8 ms | 17.4 ms | 106.4 ms |
+
+Every sample's child exited 0 with outcome `written`; the separate `busy` probe was recorded for all 34 as context, never counted as proof. The busy fallback was exercised once.
+
+**Denominators and honesty.** Feedback and debounce: 311 warm samples of 312 admitted saves. Queue and execution: 314 of 314 prepared candidates, all dispatched and measured, none pending or unexplained; 312 ended `failed` (this workload's content) and 2 `cancelled` (superseded mid-run). Context: 312 reads. Every addressed message reached its addressee by message id; after the writes stopped all five sessions drained to the room's head in 14-15 iterations with no stall. `lost` 0, `unreached` 0, `misses` 0, post-processing errors 0.
+
+**One harness mistake in running it, recorded:** the background command that launched this run ended with a `grep` for the console summary, which vitest does not print for a passing test, so the command reported exit 1 while the test itself exited 0 (`exit=0` in the task output, and `1 passed` in the log). The evidence file is the record, not the console.
+
+### Gates, on the clean committed tree at `2f8f13e`
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / 175 / **179** (the artefact-placement test is new) |
+| integration | 19 files, **333** (the third lease control is new) |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48, doctor) | 4 files, **25** (the two review-24 doctor schedules are new) |
+| `git diff --check 11a1315..HEAD` | clean |
+| touched-file formatting | clean, 15 files, none in the baseline |
+
+**Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files, none of them touched here; `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+
+### What this round does not claim
+
+Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; the production join policy stays closed; the A47 fixture server wires no verification runner, so it says nothing about a verification verdict. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-24 corrections
+
 
 
 
