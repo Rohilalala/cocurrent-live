@@ -318,3 +318,114 @@ describe("uploadFile (review 27): the same one deadline, and the reader released
     expect(released, "the client released the response").toBe(true);
   });
 });
+
+/** A checkpoint file entry for `bytes`, with its declared size overridable. */
+const entryFor = (bytes: Buffer, size = bytes.byteLength) => ({
+  path: "src/a.bin",
+  operation: "upsert" as const,
+  sha256: createHash("sha256").update(bytes).digest("hex"),
+  size,
+  mode: "100644" as const,
+});
+
+const readEntry = (origin: string, file: ReturnType<typeof entryFor>, timeoutMs = 2_000) =>
+  fetchCheckpointBlob({ origin, credential: "c", timeoutMs }, "room", "h1", file);
+
+/** Serve `bytes` as one blob answer and end it. */
+const blobAnswer = (bytes: Buffer) => (_req: IncomingMessage, res: ServerResponse) => {
+  res.writeHead(200, { "content-type": "application/octet-stream" });
+  res.end(bytes);
+};
+
+describe("fetchCheckpointBlob (review 27): bytes bounded by the declared size as they arrive", () => {
+  it("control: an exact binary blob keeps every byte", async () => {
+    const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+    const origin = await serve(blobAnswer(bytes));
+    const result = await settle(readEntry(origin, entryFor(bytes)));
+    expect(result.kind).toBe("resolved");
+    expect(Buffer.from((result as { value: Buffer }).value).equals(bytes)).toBe(true);
+  });
+
+  it("control: an empty blob is a valid blob", async () => {
+    const origin = await serve(blobAnswer(Buffer.alloc(0)));
+    const result = await settle(readEntry(origin, entryFor(Buffer.alloc(0))));
+    expect(result.kind).toBe("resolved");
+    expect((result as { value: Buffer }).value.byteLength).toBe(0);
+  });
+
+  it("a truncated body is refused as the wrong blob", async () => {
+    const bytes = Buffer.from("0123456789");
+    const origin = await serve(blobAnswer(bytes.subarray(0, 5)));
+    expect(await settle(readEntry(origin, entryFor(bytes)))).toMatchObject({
+      kind: "rejected",
+      code: "CHECKPOINT_BLOBS_MISSING",
+    });
+  });
+
+  it("the right size with the wrong digest is refused", async () => {
+    const bytes = Buffer.from("0123456789");
+    const origin = await serve(blobAnswer(Buffer.from("9876543210")));
+    expect(await settle(readEntry(origin, entryFor(bytes)))).toMatchObject({
+      kind: "rejected",
+      code: "CHECKPOINT_BLOBS_MISSING",
+    });
+  });
+
+  it("one oversized chunk with EOF withheld: refused at the excess, not at the deadline", async () => {
+    const closed = Promise.withResolvers<boolean>();
+    const origin = await serve((_req, res) => {
+      res.on("close", () => closed.resolve(true));
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.write(Buffer.alloc(262_144, 0x61)); // a 1-byte file, 256 KiB offered, never ended
+    });
+    const result = await settle(readEntry(origin, entryFor(Buffer.from("a"))), 4_000);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      kind: "rejected",
+      code: "CHECKPOINT_BLOBS_MISSING",
+    });
+    expect(result.ms, "refused as the excess arrived, not at the 2 s deadline").toBeLessThan(1_000);
+    const released = await Promise.race([
+      closed.promise,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000)),
+    ]);
+    expect(released, "the client cancelled the response").toBe(true);
+  });
+
+  it("excess arriving in later chunks, with no Content-Length and EOF withheld: refused at once", async () => {
+    const origin = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "application/octet-stream" }); // chunked, no length
+      res.write(Buffer.from("abc"));
+      setTimeout(() => res.write(Buffer.from("defgh")), 50); // past the declared 4 bytes; no end
+    });
+    const result = await settle(readEntry(origin, entryFor(Buffer.from("abcd"))), 4_000);
+    expect(result, JSON.stringify(result)).toMatchObject({
+      kind: "rejected",
+      code: "CHECKPOINT_BLOBS_MISSING",
+    });
+    expect(result.ms).toBeLessThan(1_000);
+  });
+
+  it("a body that trickles within its size but never ends: TIMEOUT", async () => {
+    const origin = await serve(trickle(""));
+    const result = await settle(
+      readEntry(origin, entryFor(Buffer.alloc(1_000, 0x78)), DEADLINE_MS),
+    );
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: "rejected", code: "TIMEOUT" });
+  });
+
+  it("a declared size no blob can have is refused before anything is asked", async () => {
+    let asked = 0;
+    const origin = await serve((_req, res) => {
+      asked += 1;
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end("a");
+    });
+    for (const size of [-1, 1.5, Number.NaN, PILOT_MAX_RESPONSE_BYTES + 1]) {
+      expect(
+        await settle(readEntry(origin, entryFor(Buffer.from("a"), size))),
+        String(size),
+      ).toMatchObject({ kind: "rejected", code: "CHECKPOINT_BLOBS_MISSING" });
+    }
+    expect(asked, "no request was made for an impossible size").toBe(0);
+  });
+});

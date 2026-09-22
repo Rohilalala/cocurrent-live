@@ -55,8 +55,13 @@ interface PilotEnvelopeError {
  * bounded number of bytes instead of being buffered in full.
  */
 export async function readCapped(response: Response, maxBytes: number): Promise<string> {
+  return (await readCappedBytes(response, maxBytes)).toString("utf8");
+}
+
+/** `readCapped`'s bytes, undecoded: the reader is released and the body cancelled on every ending. */
+async function readCappedBytes(response: Response, maxBytes: number): Promise<Buffer> {
   const body = response.body;
-  if (body === null) return "";
+  if (body === null) return Buffer.alloc(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -78,7 +83,7 @@ export async function readCapped(response: Response, maxBytes: number): Promise<
     reader.releaseLock();
     await body.cancel().catch(() => undefined);
   }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8");
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
 }
 
 /**
@@ -461,8 +466,10 @@ export async function fetchCheckpoint(
 
 /**
  * One checkpoint blob, read under the request deadline and refused unless it has its declared
- * size and hashes to its name. The body is read whole before the size is compared; there is no
- * byte cap while it arrives, only the deadline.
+ * size and hashes to its name. Review 27: the declared size is checked before anything is asked
+ * (a whole number no larger than the 1 MiB response cap, the same bound the server puts on a blob
+ * it accepts), and it caps the body AS IT ARRIVES — the answer is cancelled at the first byte past
+ * it, without waiting for EOF or the deadline.
  */
 export async function fetchCheckpointBlob(
   options: PilotHttpOptions,
@@ -471,6 +478,11 @@ export async function fetchCheckpointBlob(
   file: CheckpointFile,
 ): Promise<Buffer> {
   const origin = canonicalLoopbackOrigin(options.origin);
+  if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > PILOT_MAX_RESPONSE_BYTES) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} declares an impossible size`, [
+      file.path,
+    ]);
+  }
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -493,7 +505,16 @@ export async function fetchCheckpointBlob(
         file.path,
       ]);
     }
-    bytes = Buffer.from(await response.arrayBuffer());
+    bytes = await readCappedBytes(response, file.size).catch((cause: unknown) => {
+      if (cause instanceof PilotRefusal && cause.code === "RESPONSE_TOO_LARGE") {
+        throw new PilotRefusal(
+          "CHECKPOINT_BLOBS_MISSING",
+          `${file.path} is larger than its declared ${String(file.size)} bytes`,
+          [file.path],
+        );
+      }
+      throw cause;
+    });
   } catch (cause) {
     throw transportRefusal(
       cause,

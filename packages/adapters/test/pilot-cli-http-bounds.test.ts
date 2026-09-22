@@ -12,6 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
@@ -151,5 +152,95 @@ describe("the built upload command", () => {
     );
     expect(result.ms, "well inside this file's watchdog").toBeLessThan(CLI_DEADLINE_MS + 3_000);
     expect(result.stdout).toBe("");
+  }, 30_000);
+});
+
+/** Every file under `dir` with its bytes, so any write, rename or deletion shows. */
+function inventory(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const full = path.join(entry.parentPath, entry.name);
+    out[path.relative(dir, full)] = fs.readFileSync(full).toString("base64");
+  }
+  return out;
+}
+
+describe("the built checkpoint materialize command (review 27)", () => {
+  const blob = Buffer.from([0x00, 0xff, 0x10, 0x80, 0x0a]);
+  const sha256 = createHash("sha256").update(blob).digest("hex");
+  const listing = {
+    ok: true,
+    data: {
+      handoffId: "ho.1",
+      revision: 1,
+      availability: "available_not_ready",
+      missingPaths: [],
+      scopePaths: ["src"],
+      scopeDigest: "d".repeat(64),
+      files: [
+        { path: "src/a.bin", operation: "upsert", sha256, size: blob.byteLength, mode: "100644" },
+      ],
+      deletions: [],
+    },
+  };
+
+  /** Serve the listing, and answer the blob request with `blob`. */
+  const checkpointServer = (answerBlob: (res: ServerResponse) => void) =>
+    serve((req, res) => {
+      if ((req.url ?? "").endsWith("/checkpoint")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(listing));
+      } else if ((req.url ?? "").endsWith(`/checkpoint/blobs/${sha256}`)) answerBlob(res);
+      else {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no" } }));
+      }
+    });
+
+  const materialize = (into: string) =>
+    run([
+      "checkpoint",
+      "materialize",
+      "--handoff",
+      "ho.1",
+      "--room",
+      "rm",
+      "--into",
+      into,
+      "--workspace",
+      workspace,
+    ]);
+
+  it("control: a valid blob is materialized byte for byte", async () => {
+    bind(
+      await checkpointServer((res) => {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(blob);
+      }),
+    );
+    const into = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), "offer");
+    const result = await materialize(into);
+    expect(result.code, result.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(into, "src", "a.bin")).equals(blob)).toBe(true);
+  }, 30_000);
+
+  it("a blob that runs past its declared size is refused at once: no directory, worktree untouched", async () => {
+    bind(
+      await checkpointServer((res) => {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.write(Buffer.alloc(262_144, 0x61)); // 5 bytes declared, 256 KiB offered, never ended
+      }),
+    );
+    const into = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), "offer");
+    const before = inventory(workspace);
+    const result = await materialize(into);
+    expect(result.code, `${result.stderr} after ${String(Math.round(result.ms))} ms`).toBe(1);
+    expect(result.stderr).toContain("refused: CHECKPOINT_BLOBS_MISSING");
+    expect(result.ms, "refused as the excess arrived, not at the CLI's deadline").toBeLessThan(
+      CLI_DEADLINE_MS - 1_000,
+    );
+    expect(fs.existsSync(into), "the target directory was never created").toBe(false);
+    expect(inventory(workspace), "the receiver's worktree is unchanged").toEqual(before);
   }, 30_000);
 });
