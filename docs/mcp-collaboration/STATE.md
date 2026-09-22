@@ -2639,7 +2639,7 @@ Item 3 splits `readCapped` into a byte reader and its UTF-8 wrapper. **`readCapp
 
 ### Observed, not changed
 
-`fetchCheckpointBlob` still places the listing's `sha256` into the request path without checking it is 64 hex characters. The listing comes from the same authenticated server, and a wrong value fails the final digest check, so nothing is written; it is recorded, not widened into this round.
+`fetchCheckpointBlob` still places the listing's `sha256` into the request path without checking it is 64 hex characters. It is recorded, not widened into this round. *Corrected in review 28:* this paragraph first said that because a wrong value fails the final digest check, "nothing is written". That holds for **local output** only (no target directory, worktree untouched). It does not hold for the **request**: a traversal value such as `../../../../../../context/current` had already been sent, with the device credential, to another route on the bound server before the final check refused it, and on a real server that route records a delivery and activity. Fixed in review 28.
 
 ### What this round does not claim
 
@@ -2659,7 +2659,50 @@ Review 28 audited `2bc192c` (tested `79432ee`) and **closed** review 27's three 
 
 **Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E and U1 to U3 undecided; production joins closed. Single writer, no agents.
 
-## Next step: independent review of the review-27 corrections
+## M8 corrections (2026-09-22) — review 28 at `2bc192c`
+
+Review 28 closed review 27's three corrections. One remaining [P2], reproduced red first and corrected in its own commit. Source identity of the tested implementation: **`3c6aa37`**.
+
+| Commit | Item |
+|---|---|
+| `b78065f` | The plan, recorded before code |
+| `3c6aa37` | A checkpoint blob digest is checked before any request |
+| this commit | Evidence (docs), and the review-27 "nothing is written" claim corrected in place |
+
+### A malformed digest changed the authenticated request's route
+
+**Reproduced** at `2bc192c`. At the helper, twenty malformed identities each reached `fetch`: the reviewer's traversal `../../../../../../context/current`, encoded dot segments and separators, a slash, a backslash, a query and a fragment character (each in an otherwise 64-character value), 63 and 65 characters, empty, uppercase, non-hexadecimal, leading or trailing whitespace and a trailing newline, and the JSON values `1234`, `null`, `true`, an array holding a valid digest (which stringified into a real route) and an object. Through the **built `checkpoint materialize`** command against a recording loopback server, the traversal produced two requests, the listing and then **`GET /pilot/v1/context/current` carrying the fixture credential**, before the final check refused with `CHECKPOINT_BLOBS_MISSING`. No output directory was created and the worktree was unchanged, so local output was protected, but the request had already been sent.
+
+**Corrected** (`3c6aa37`). Before any URL is built, `fetchCheckpointBlob` requires the digest to be a string of exactly 64 lowercase hexadecimal characters. Anything else is refused `CHECKPOINT_BLOBS_MISSING` naming the path, with no trimming, coercion, normalisation or URL-encoding. The size preflight, deadline, binary bytes, streaming cap, final size and digest checks, authorization and redirect refusal are unchanged. Every malformed identity is now refused with **zero `fetch` calls and zero requests at the server**. Through the built command, the traversal leaves **the listing as the only request**, with the typed refusal, no target directory and an unchanged worktree.
+
+**Controls:** a valid digest asks exactly its own blob route and returns its bytes. A well-formed wrong digest still reaches its own route and fails final verification. Through the built command, a valid digest asks exactly the listing and its blob route and writes the bytes byte for byte. The existing empty, binary, size, streaming and deadline rows are unchanged and pass.
+
+**Mutation:** removing only the new check fails exactly the twenty malformed rows and the built traversal row (the `context/current` request returns), while all 31 other unit rows and the built control pass. Source restored and rebuilt.
+
+This touches only `fetchCheckpointBlob`'s preflight. It is not on the delivery path, so **the A46 measurement stays at its own source SHA, `8740312`**, and it is not relabelled as a measurement of this HEAD. No A47 run is needed: doctor and install are untouched.
+
+### Gates, on the clean committed tree at `3c6aa37`
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / **232** / 184 (22 identity rows and 2 built-command rows) |
+| integration | 19 files, 336 |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` | 4 files, 29 |
+| `git diff --check 11a1315` | clean |
+| touched-file formatting | clean, 22 files, none in the baseline |
+
+**1,772 committed tests** (1,748 + 24). **Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files as at `79432ee` (identical list), none of them touched here. `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+**Retained**, private (`700`/`600`), copied without moving the originals, with `SHA256SUMS`: `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review28-3c6aa37/copy-1/` — `red-digest.log`, `green-digest.log`, `mut-digest.log`, `red-digest-cli.log`, `green-digest-cli.log`, `mut-digest-cli.log` and `gates-3c6aa37-summary.txt`. No connection URL or credential is among them. The fixture credential in the built-command tests is the literal string `fixture-credential`, written into a temporary home the test creates.
+
+### What this round does not claim
+
+A40-A45 and S1-S5 stay NOT_RUN — no native session, nothing billable, no real client or trust change. HD-A to HD-E and U1 to U3 are undecided, and production joins stay closed. This is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-28 correction
 
 
 
