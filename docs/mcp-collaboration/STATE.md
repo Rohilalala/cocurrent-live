@@ -2712,14 +2712,25 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 
 | Row | Result |
 |---|---|
-| A40 (Claude S1, S2) | **PASS** |
-| A41 (Claude S3) | **PASS on the documented fallback** — next prompt, not mid-task |
-| A42 (Claude S4 holder, S5) | **PASS** except the human-approval half, which stays NOT_RUN |
-| A43 (Codex S1, S2) | **PASS**, after two kept failures |
+| A40 (Claude S1) | **PASS** — native pane and ledger request id match |
+| A40 (Claude S2) | **REPORTED, retained evidence incomplete** — the nonce reached the file, but the context-before-edit ordering was not retained |
+| A41 (Claude S3) | **REPORTED, retained evidence incomplete** — the first acknowledgement and its timing were not retained; the retained session-output row is the latest state, not a delivery history |
+| A42 (Claude S5) | **PASS** for the tool surface and the `INVALID_INPUT` refusal; human-approval half **NOT_RUN**. Claude acted only as the claim **holder**, never as the refused requester |
+| A43 (Codex S1) | **PASS** — ledger match, after two kept failures (`UNBOUND`, `CONFLICT`) |
+| A43 (Codex S2) | **REPORTED, retained evidence incomplete** — the file gained the nonce; the context receipt and first edit are off-screen in the retained capture |
 | A44 (Codex S3) | **NOT ESTABLISHED** — no session delivery; see below |
-| A45 (Codex S4, S5) | **PASS** except the human-approval half, which stays NOT_RUN |
+| A45 (Codex S4) | **PASS as a SCOPE_CONFLICT refusal** (claim collision). `INCOMPATIBLE_INTERFACE` — the sentinel's original condition — is **NOT EXERCISED** |
+| A45 (Codex S5) | **REPORTED, not retained** — the tool-list answer and `INVALID_INPUT` refusal are in no retained capture |
 
-**The strongest single observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so. It edited only after `cocurrent_define` brought the real contract into its bundle. Both sessions then wrote the nonce field `field_294f2c7f` — a string that appears in no prompt.
+**The strongest retained observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so (retained pane `s2-attempt1-claude.txt`). Both worktrees' files then gained `field_294f2c7f`, a string that appears in no prompt — the files are retained before and after. **What is NOT retained** is either client's context-receipt-before-edit sequence, so "approved context arrived before the first edit" is reported, not established from this bundle.
+
+### Verification never happened, and that is not a detail
+
+Both companions ran and heartbeated, the runner was wired to the pinned image and the server answered `room setup OK`. **No save was ever admitted.** The companions logged `capture_error` / `overlay_ineligible` **107 times (Claude worktree) and 81 times (Codex worktree)**, the retained final pane shows both contributions as `no_snapshot`, and verification stayed at `awaiting_participants` throughout.
+
+An independent read-only `captureOverlay` against each scratch worktree at its exact `0edbee6` baseline returns `complete=true, eligible=false, refusals=[]` with the same eleven unsupported **binary** paths: five `evidence/aditya-2-dashboard` PNGs, `website/public/brand/concurrent-logo-source.jpeg`, and five `website/public/img` JPEGs. Reviewer output: `.cocurrent-local/review-evidence/m8-native-review30-2882895/capture-audit.jsonl`.
+
+So this rehearsal proves nothing about capture, save admission or live verification. Nothing here deletes those images, loosens capture eligibility or treats a mock verdict as verification; the remedy is a decision, recorded below.
 
 ### What this rehearsal corrected in the runbook
 
@@ -2727,21 +2738,27 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 2. **S4's refusal code is `SCOPE_CONFLICT`**, not `INCOMPATIBLE_INTERFACE`, when the conflict is a claim collision over a path and a contract.
 3. **One member cannot hold two participants in one room.** Pairing both worktrees to one fixture member produced `CONFLICT`; the rehearsal needs a member per worktree.
 
-### Codex: what a trusted project still does not give you
+### Codex: the observation, and what is NOT yet diagnosed
 
-`codex trust OK` was granted by the operator. Even so, **no session delivery happened**: the server holds no `collab_session_outputs` row for the Codex device, an unrelated prompt produced no Cocurrent notice, and `codex doctor` reports no hook diagnostics. This build loads `~/.codex/config.toml` only — the installer's project-level `.codex/hooks.json` was never loaded. The message reached the model only when it called `cocurrent_messages` itself, which the runbook explicitly does not count as session delivery.
+`codex trust OK` was granted by the operator. **Observed:** the server holds no `collab_session_outputs` row for the Codex device; the model obtained the message only by calling `cocurrent_messages` itself, which the runbook does not count as session delivery; and an unrelated prompt ("What is 2+2?") produced only `4`, with no Cocurrent notice.
 
-Separately, Codex passes an MCP server **only the env its config declares**, so the rehearsal's non-default `COCURRENT_PILOT_HOME` never reached the bridge and it answered `UNBOUND`. Adding that variable to the scratch worktree's `.codex/config.toml` fixed it. That edit is a **deviation from what the installer writes**, made inside an authorised scratch path; a production user on the default home is unaffected. Claude Code passes its environment through, which is why the same install worked there.
+**The cause is NOT established, and the earlier claim that this build "loads global config only" is withdrawn.** Read-only diagnosis since: Codex 0.155.1 *does* discover project-level hook files — its own `~/.codex/config.toml` `[hooks.state]` table holds entries keyed `<project>/.codex/hooks.json:session_start:0:0` for a different project of this operator's — and it records **per-hook trust** separately from project trust (`--dangerously-bypass-hook-trust` exists and is NOT used here). Its event vocabulary is snake_case (`session_start`, `user_prompt_submit`, `pre_tool_use`, `post_tool_use`, `session_end`); the installer writes Claude's CamelCase `SessionStart`, `UserPromptSubmit`, `PreToolUse`. No `hooks.state` entry exists for the rehearsal worktree. That is consistent with the definitions never registering as hooks at all, but **missing discovery, an inactive project layer, an untrusted exact hook definition, unsupported event names, invocation failure and delivery failure have not been separated**, and no session `/hooks` view has been inspected. No global registration, upgrade or trust bypass is recommended on this evidence.
+
+Separately, and narrowly: the bridge launched from Codex answered `UNBOUND` until `COCURRENT_PILOT_HOME` was added to the MCP entry's own `env` map in the scratch worktree's `.codex/config.toml` (before/after retained as `codex-config-before.toml` and the live file). **The observation is about this one variable**, not a general claim about environment inheritance. It is an installation deviation from what the installer writes, made inside an authorised scratch path; a user on the default home would not meet it. The same install needed no such edit under Claude Code.
 
 ### Evidence
 
 `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/native-rehearsal/evidence/` — 34 files, private (`700`/`600`), hashed in `SHA256SUMS`: both clients' captured panes per sentinel (including the kept failures), both `doctor` runs before and after the join, both companion logs, the server's events, ledger, claims and session outputs, and the before/after of both edited files. Absolute home paths are redacted; no pairing code, password or device credential is in it, and the fixture's own secrets stay in files this bundle does not include.
 
+### A fixture side effect to disclose
+
+On an operator-typed prompt, the Claude session called `cocurrent_pilot_publish_note` and the note **succeeded** — the fixture member carries `pm` authority — and came back as project context. That is a real project-wide artefact in the fixture, not a refusal, and note publication is **not** specification approval. The session itself flagged that it should have asked first.
+
 ### Still open after this rehearsal
 
-The human-approval half of S5 (A42, A45) stays **NOT_RUN**: there is no supported human approval surface in this build — `spec.ts` says so itself ("no route exposes these functions yet"), so HD-A and HD-D are untouched. A44 needs either a Codex build that loads project hooks or a documented global registration the operator authorises. HD-B, HD-C, HD-E and U1-U3 are unchanged, and the production join policy stays closed.
+The human-approval half of S5 (A42, A45) stays **NOT_RUN**: there is no supported human approval surface in this build — `spec.ts` says so itself ("no route exposes these functions yet"), so HD-A and HD-D are untouched. A44's cause needs the read-only diagnosis above carried to a conclusion, starting with the session's own `/hooks` view. `INCOMPATIBLE_INTERFACE` (A42, A45) is unexercised and needs its own schedule. Capture, save admission and verification need a decision: an explicitly authorised text-only fixture worktree and baseline, **or** a separately reviewed capture-policy change — neither is taken here. Several subclaims are reported but unretained and need an explicitly authorised focused rerun. HD-B, HD-C, HD-E and U1-U3 are unchanged, and the production join policy stays closed.
 
-## Next step: independent review of the review-28 correction
+## Next step: retained-evidence gaps, the A44 hook diagnosis and the capture blocker
 
 
 
