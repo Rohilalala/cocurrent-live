@@ -2713,7 +2713,7 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 | Row | Result |
 |---|---|
 | A40 (Claude S1) | **PASS** — native pane and ledger request id match |
-| A40 (Claude S2) | **PASS on ordering** — supplement 01 retains declaration → context → edit on one screen; no per-event timestamps |
+| A40 (Claude S2) | **NOT ESTABLISHED** (*review 31*) — the supplement holds a retrospective account, not the tool responses |
 | A41 (Claude S3) | **PASS on the acknowledgement** — supplement 01 retains the session naming `M-57a6e282` in the turn begun at 18:53:53Z. **Delivery channel and arrival time remain NOT ESTABLISHED** (watcher observation times only) |
 | A42 (Claude S5) | **PASS** for the tool surface and the `INVALID_INPUT` refusal; human-approval half **NOT_RUN**. Claude acted only as the claim **holder**, never as the refused requester |
 | A43 (Codex S1) | **PASS** — ledger match, after two kept failures (`UNBOUND`, `CONFLICT`) |
@@ -2722,7 +2722,7 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 | A45 (Codex S4) | **PASS as a SCOPE_CONFLICT refusal** (claim collision). `INCOMPATIBLE_INTERFACE` — the sentinel's original condition — is **NOT EXERCISED** |
 | A45 (Codex S5) | **REPORTED, not retained** — the tool-list answer and `INVALID_INPUT` refusal are in no retained capture |
 
-**The strongest retained observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so (retained pane `s2-attempt1-claude.txt`). Both worktrees' files then gained `field_294f2c7f`, a string that appears in no prompt — the files are retained before and after. For **Claude**, that sequence is now retained in `evidence-supplement-01/` (declaration → new bundle with the contract → edit, on one screen, captured at the time). For **Codex** it is still not retained, so its context-before-edit ordering stays reported, not established.
+**The strongest retained observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so (retained pane `s2-attempt1-claude.txt`). Both worktrees' files then gained `field_294f2c7f`, a string that appears in no prompt — the files are retained before and after. *Review 31 correction:* the supplement does **not** establish that sequence either. `claude-s2-attempt2-context-then-edit.txt` opens with the watcher's own `EDIT LANDED` line and then a model-written retrospective; the tool responses are absent and its quoted contract line is cut off at the screen edge. **S2 ordering is NOT ESTABLISHED for either client in either rehearsal.** See `evidence-supplement-01/CORRECTION-2026-09-23-review31.md`.
 
 ### Verification never happened, and that is not a detail
 
@@ -2778,14 +2778,14 @@ A second rehearsal, on the operator's explicit authorisation and a fixed prompt 
 | Subclaim | Result |
 |---|---|
 | S1, both clients | **PASS** — ledger `rq.5d97a92f…` (19:52:34.234Z) and `rq.186bd417…` (19:52:43.558Z), panes retained |
-| S2 ordering, **both** clients | **PASS, now retained for both** — each session's context screen was captured before it scrolled, then the edit; both files carry `field_caa4e781` |
+| S2 ordering, **both** clients | **NOT ESTABLISHED** (*review 31*). Both files carry `field_caa4e781`, a string in no prompt, and each session said afterwards that it read approved context — but the retained panes render that turn collapsed ("called cocurrent-pilot 4 times") or show only the edit. A narrated account is not an observed tool-event sequence. Nothing suggests either client edited BEFORE receiving context; the ordering is simply unproven. See `evidence/CORRECTION-2026-09-23-review31.md` |
 | S5 tool surface + injected `approved: true`, both | **PASS, both retained.** Different layers: Claude's own client refused it (`InputValidationError: Unrecognized key(s) … 'approved'`, never reaching the server); Codex reached the server (`COCURRENT REFUSED (INVALID_INPUT)`) |
 | **`INCOMPATIBLE_INTERFACE`** | **PASS — the predicate the first rehearsal never exercised.** Codex declared `ctr.email#updateEmail` with one shape (admitted, claim `live` 20:14:59Z); Claude declared the SAME symbol with a different shape and was refused, blocking, naming both shapes and the holder. **Claude was the requester**, a role it had never played |
 | Refused request leaves scope unchanged | **PASS** — after the refusal Claude still holds exactly `src/producer.ts` and `ctr.email`; no symbol claim was granted to it |
 | Snapshot admission | **PASS** — both companions logged `snapshot_prepared` then `snapshot_accepted`, with **zero** `overlay_ineligible` errors (the first rehearsal logged 107 and 81) |
-| Runner verification | **PASS**, `att.4c861c2184e43cb3a7b564565f1ee8a5`, candidate `dcdccc5cd150…`, recorded 20:12:09.908Z, by the real pinned Docker runner |
+| Runner verification | **PASS** for its own candidate: `att.4c861c2184e43cb3a7b564565f1ee8a5`, candidate `dcdccc5cd150…`, recorded 20:12:09.908Z, by the real pinned Docker runner. Two further passes were recorded at 20:15:09.919Z and 20:15:10.711Z. **All three precede Claude's rejected declaration at 20:15:22.312Z**, so none says anything about the state after that rejection |
 
-**The verdict's coverage, stated because it matters:** the approved profile runs one trusted check (`check.email`) covering **`ac.email` only** — a valid save shows the returned email, an invalid one takes the 422 editable-field path. **It does not verify `field_caa4e781`.** The pass also predates the interface declarations above and is not evidence about the state that followed them.
+**The verdict's coverage, stated because it matters:** each verdict covers only its own candidate, and the approved profile runs one trusted check (`check.email`) covering **`ac.email` only** — a valid save shows the returned email, an invalid one takes the 422 editable-field path. **It does not verify `field_caa4e781`.** The pass also predates the interface declarations above and is not evidence about the state that followed them.
 
 ### Kept failures
 
