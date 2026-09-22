@@ -94,7 +94,7 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
   - whatever the session itself edited — S2 asks the model to change a file on purpose;
   - outside the worktrees: the connector's private home (`bindings.json`, `credentials/<deviceId>.credential`, `state/<digest>/`, `sessions/`);
   - on the server: the fixture room's participant, intent, message, event, snapshot and ledger rows.
-- **Inspect before deciding anything:** `git status` and `git diff` in each worktree, `ls -la` of the two client directories, and `node "$CLI" doctor --workspace <dir>` (which changes nothing). Recovery is the operator's own act; nothing here deletes or restores automatically:
+- **Inspect before deciding anything:** `git status` and `git diff` in each worktree, `ls -la` of the two client directories, and `node "$CLI" doctor --workspace <dir>` (which writes no file here and no project state on the server, but is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time — see the qualification below and **HD-E**). Recovery is the operator's own act; nothing here deletes or restores automatically:
   - to undo an installation, remove the Cocurrent entries from `.claude/settings.local.json`, `.mcp.json` or `.codex/{hooks.json,config.toml}`, or restore the backup written beside each of them, then delete the backups you no longer want;
   - `node "$CLI" logout --workspace <dir>` forgets that workspace's pairing and deletes its stored credential;
   - the server's fixture rows stay until whoever runs that server removes them. Retained data is a decision, not a cleanup step (U1-U3).
