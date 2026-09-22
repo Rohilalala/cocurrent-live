@@ -2412,11 +2412,11 @@ Run twice: at `565e64d` (the product changes plus two documentation lines) and a
 
 ### A46: a failed full run, kept, and what it changed
 
-**The first fifteen-minute run at `565e64d` FAILED.** It stopped making progress about 3.8 minutes in — the database holds 92 admitted saves and 28 messages, all between 15:12 and 15:15 — and then waited until the test's own 27-minute timeout (`Test timed out in 1620000ms`, log `…/m8e/a46/full-565e64d.log`). It left no evidence file: raw samples were written only after the workload, drain and fallback had all finished, and several waits (a delivery child's exit, a hook process, the context read) had no bound, so one process that never exited froze the run silently. No lingering harness process survived the timeout.
+**The first fifteen-minute run at `565e64d` FAILED**, and it stays a failure. *Corrected in review 26 — the host was asleep for most of it.* The macOS power log (reviewer's `power-timeline.json`) shows clamshell sleep at 15:15:27 +0530, about three minutes into the workload, then maintenance sleep, with three dark wakes: 11 s at 15:15:32 (ticks 80-81 were written), 10 s at 15:25:22 (ticks 82-84 were written, 09:55:26-09:55:32 UTC, and a companion admitted a save at 09:55:32 UTC) and 2 s at 15:43:29, when the test's own 27-minute timeout was reported (`Test timed out in 1620000ms`, log `…/m8e/a46/full-565e64d.log`). Progress therefore did **not** stop permanently at 3.8 minutes, as this paragraph first said: it paused whenever the host slept, and the attempt is invalid as a continuous-load measurement. It left no evidence file: raw samples were written only after the workload, drain and fallback had finished. Several waits had no bound at that revision (a delivery child's exit, a hook process, the context read) and are bounded now, but no retained record shows that any process failed to exit; this paragraph's first claim that one did was an inference. The counts first quoted here (92 admitted saves and 28 messages, 15:12-15:15) came from `cc_a46_capacity`, which was then dropped and recreated for the diagnostic and for the `23756cd` run: **those rows no longer exist and were never independently verified**, and the saves admitted at 09:55 UTC show the time range was wrong as well. No lingering harness process survived the timeout.
 
-**Its cause is not established.** A five-minute diagnostic at `23756cd` (`…/m8e/a46/diag5.json`, with its journal) ran 116 saves and 12 lease windows, past the point where the failed run stalled, with no hang, no timeout, no miss, and every lease window proven by the actor's own busy first attempt (lock wait p95 267 ms).
+**Its cause was not established at the time**; *review 26:* the power log since shows host sleep. That makes the attempt invalid; it does not show an application deadlock, and it does not prove the absence of every defect either. A five-minute diagnostic at `23756cd` (`…/m8e/a46/diag5.json`, with its journal) ran 116 saves and 12 lease windows, past the point where the failed run stalled, with no hang, no timeout, no miss, and every lease window proven by the actor's own busy first attempt (lock wait p95 267 ms).
 
-**`23756cd` makes a recurrence visible instead of silent:** every delivery-child exit, every hook process and the context read are bounded; a child that does not exit is killed and recorded as a typed miss with its last gates and stderr; and an append-only journal (`<evidence>.journal.jsonl`) records every tick, lease window and later phase the moment it happens.
+**`23756cd` makes a recurrence visible instead of silent:** every delivery-child exit, every hook process and the context read are bounded; a child that does not exit is killed and recorded as a typed miss with its last gates and stderr; and an append-only journal (`<evidence>.journal.jsonl`) records tick, lease-window, hook-timeout and workload-ended entries the moment they happen. *Corrected in review 26:* this sentence first said "every tick, lease window and later phase"; the drain, the busy fallback and post-processing write no journal entry.
 
 ### A46: the full fifteen minutes at `23756cd`
 
@@ -2454,7 +2454,7 @@ In this workload setup costs about 0.2 ms, so elapsed and lock wait almost coinc
 
 ### What this round does not claim
 
-The cause of `565e64d`'s stalled run is not established; a recurrence would now be bounded and journalled, and none occurred in the diagnostic or the full run. Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed; the A47 fixture server wires no verification runner. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
+The cause of `565e64d`'s stalled run was not established in this round (*review 26:* the power log since shows host sleep); a recurrence would now be bounded and journalled, and none occurred in the diagnostic or the full run. Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed; the A47 fixture server wires no verification runner. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
 
 ## M8 correction plan (2026-09-22, recorded before code) — independent review 26
 
@@ -2469,6 +2469,51 @@ Review 26 audited the `23756cd` run and closed review 25's doctor-position and l
 **A46:** the HTTP client A46 exercises changes, so `23756cd`'s run remains valid evidence for its own revision, and one final full run on the corrected clean SHA is taken only after the focused tests pass, on an awake host with a fresh database.
 
 **Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E and U1 to U3 undecided; production joins closed. Single writer, no agents.
+
+## M8 corrections (2026-09-22) — review 26 at `39a7c59`
+
+Three bounded items, each in its own commit so each can be reviewed alone. Every code change was reproduced red first, and a mutation that restores the defect fails again.
+
+| Commit | Item |
+|---|---|
+| `7777e15` | The plan, recorded before code |
+| `78ca1d7` | (3) doctor rejects a hook command a shell reads differently |
+| `88bd1a1` | (2) one request deadline covers the response body |
+| `21cbd04` | (1) A46 needs a fresh database and an awake host (harness) |
+| this commit | (1) the incident corrected in STATE and ACCEPTANCE (docs) |
+
+Reviewer evidence (read, not copied; hashes in its own `MANIFEST.json`): `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review26-39a7c59/copy-1/` — `power-timeline.json`, `stall-timeline.json`, `stall-session-state.json`, `body-timeout-probe.{mjs,json}`, `doctor-unclosed-quote.{json,log}`, `doctor-syntax-probe.mjs`. The failed attempt's fixture home and repository (`$TMPDIR/cc-a46-home-BkBRnR`, `$TMPDIR/cc-a46-repo-xxPNd7`) are left where they are: not copied, not deleted.
+
+### 1. The stalled `565e64d` attempt: host sleep, corrected in place
+
+The review-25 section above is corrected where it was wrong, each place marked *corrected in review 26*: the host slept from about three minutes into the workload, with three short dark wakes (ticks 80-84 ran in two of them); progress paused rather than stopped for good at 3.8 minutes; the database rows first quoted no longer exist and were never independently verified; no retained record shows a process that failed to exit; and the journal records tick, lease-window, hook-timeout and workload-ended entries, not every phase. The attempt stays a failure and is invalid as a continuous-load measurement. It is not evidence of an application deadlock, and nothing here claims the absence of every other defect.
+
+**A46 now has two preconditions, checked by the harness itself** (`21cbd04`):
+
+- **A fresh, uniquely named database per attempt.** The harness counts the tables in the target database before its seed resets the schema and refuses any database that holds one, naming it and leaving it untouched; the evidence names its own database. Checked: a new database holding one sentinel table (`cc_a46_guard_20260922190158`) was refused and the sentinel stayed. Nothing drops a database any more; `cc_a46_capacity`, which holds the `23756cd` run, is not touched.
+- **An awake host.** On macOS the power log over the workload is read once, bounded (20 s, 64 MiB), and any Sleep, DarkWake or Wake inside it fails the run; the power log over the whole attempt is written to `<evidence>.power.json` even when the attempt fails, before cleanup. Elsewhere, or if the log cannot be read, the result says `supported: false` rather than claiming an awake host. The parser (`apps/server/test/support/power-log.ts`) is checked against the reviewer's retained lines for the stalled window, an awake window and one instant written in two offsets; dropping the offset, or accepting any log line, each fails a row. **The second mutation first survived**: every non-transition line in the fixture lay outside the window, so "only transitions" was never tested. The fixture now has one inside it, and the mutation fails.
+
+The launch procedure, for each attempt: keep the lid open (an idle-sleep inhibitor is no proof against clamshell sleep; no global power setting is changed); create a new database named `cc_a46_<purpose>_<local timestamp>` in the disposable `cc-mcp-collab` PostgreSQL; derive its URL from the private scratch URL without printing it; do **not** migrate it first (the harness refuses any table); run `test:capacity` with `COCURRENT_A46_MINUTES=15` and `COCURRENT_A46_EVIDENCE=<file>`; end on the test's own exit status; keep every attempt's `.json`, `.samples.json`, `.journal.jsonl`, `.power.json` and log, failed or not.
+
+### 2. [P1] The request deadline covered only the headers
+
+**Reproduced** at `39a7c59` with loopback tests, each with its own 1.5 s watchdog, every fixture socket destroyed after each test (`packages/adapters/test/pilot-api-deadline.test.ts`, `timeoutMs` 150): a complete envelope resolved in time; no headers gave `TIMEOUT`; **headers then a stalled body stayed pending** at the watchdog, as did a body trickling one byte every 30 ms; a connection dropped mid-body escaped as a raw `TypeError: terminated`; the authorized-file download and the checkpoint blob read also stayed pending on a stalled body; and a blob read that timed out was labelled `UNREACHABLE`. Refusal, malformed and oversize bodies were already handled and stay covered.
+
+**Corrected** (`88bd1a1`). In `pilotRequest`, the file download and the checkpoint blob read, the timer now stays live through reading the body and is cleared once, afterwards. An abort anywhere is `TIMEOUT`; this module's own refusals (the byte cap, a missing blob) pass through; any other failure, including a connection dropped mid-body, is `UNREACHABLE`. The platform `fetch` errors the body stream when its signal aborts, so no second mechanism was needed. Envelope decoding, the byte cap, the no-redirect rule and the credential header are unchanged. The blob read's comment no longer claims a byte cap: it reads the whole body before comparing the declared size and digest, bounded now only by the deadline.
+
+**At a real hook boundary.** The delivery suite's relay can now stall one answer after the server has committed it: headers and half the body, then nothing. A **built** `user-prompt-submit` hook whose fenced report answer stalls **exits inside the report's 2 s deadline** (the whole test, SessionStart included, 2,287 ms), exit 0, and the delivery committed before the report still stands in stdout, in the local output state (`committed` at the delivered fence, no `pending`) and in the server's session-output row. Before the fix — and again with the early cleanup restored — the same hook lived until the test's own 15 s watchdog ended the stall (15,025 and 15,019 ms).
+
+**Mutations:** restoring the early `clearTimeout` in each of the three sites fails exactly that site's stalled-body rows (two, one and one) while every control stays green.
+
+**Other sites checked.** `collab-client.ts` (`attempt`), `demo-client.ts` and `define-gateway.ts` already hold their deadline across the body or the whole transport call. **One site has the same defect and is not rewritten here:** the upload in `packages/adapters/src/pilot-commands.ts` (about lines 230-265) clears its timer when the headers arrive and reads the body with no deadline. It is a command a person runs, not a hook path.
+
+### 3. [P2] Doctor accepted a hook command a shell refuses
+
+**Reproduced** at `39a7c59` from a real installation by this build: one unmatched double quote appended to each of the seven hook commands (Claude's four, Codex's three). `/bin/sh -n -c` rejects every one (exit 2, syntax check only, nothing executed), and doctor still reported Claude install and Codex install OK: `argvOf` returned what it had collected when the input ended inside a quote.
+
+**Found beside it, same class:** inside double quotes `argvOf` treated every backslash as an escape. POSIX honours one only before `"`, `\`, `$` or a backquote, so `".../dist/\pilot-cli.js"` names a file that does not exist (`/bin/sh -c 'printf "%s\n" "dist/\pilot-cli.js"'` prints the backslash) while doctor read this build's own CLI. Its own named red row reproduced it.
+
+**Corrected** (`78ca1d7`). An input that ends inside a quote, including one ending in a lone backslash inside quotes, yields no argv, so the row is MISSING; any other backslash inside quotes stays in the word. Exact positions, cardinality, the runtime and build identity checks and UNKNOWN behaviour are unchanged; nothing configured is executed and no shell interpreter was added. The genuine installation, whose quoted CLI path contains a space in this checkout, stays OK. **Mutations:** restoring the permissive end-of-input return, or the permissive escape, turns exactly its own row OK again (13 of 14 pass each time).
 
 ## Next step: independent review of the review-25 corrections
 
