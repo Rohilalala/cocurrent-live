@@ -24,7 +24,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { allocateRunDir } from "./run-dir.mjs";
+import { allocateRunDir, runArtifacts } from "./run-dir.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -220,12 +220,17 @@ async function main() {
   // at an exact SHA with its dependencies and build. Everything this run WRITES goes in its own
   // directory, and no previous run's directory is touched.
   const runDir = allocateRunDir(OUT, flag("run-dir", null));
-  const home = path.join(runDir, "home");
-  const workspace = path.join(runDir, "workspace");
-  const dataDir = path.join(runDir, "server-data");
+  const artifacts = runArtifacts(runDir);
+  const { home, workspace, dataDir } = artifacts;
   for (const dir of [home, workspace, dataDir]) fs.mkdirSync(dir, { recursive: true });
-  record("run directory", { runDir, reusableClone: clone });
+  record("run directory", {
+    runDir,
+    reusableClone: clone,
+    report: artifacts.report,
+    serverScript: artifacts.serverScript,
+  });
   log(`· this run writes under ${runDir}`);
+  log(`· its report will be ${artifacts.report}`);
 
   /* 1. a fresh clone at an exact SHA, with its own dependencies and build ------------- */
   const reuse = argv.includes("--reuse") && fs.existsSync(path.join(clone, "package.json"));
@@ -379,7 +384,7 @@ async function main() {
   );
   record("seed fixture data", { project: ids.project, room: ids.room, profile: ids.profileId });
 
-  const serverScript = path.join(OUT, "fixture-server.mjs");
+  const serverScript = artifacts.serverScript;
   fs.writeFileSync(
     serverScript,
     `// LABELLED TEST FIXTURE: the clone's pilot routes with an allow-all join policy (HD-B open).
@@ -1011,9 +1016,12 @@ process.stdout.write(JSON.stringify({ origin: "http://127.0.0.1:" + app.server.a
   /* 9. stop the fixture server; keep the database and the artifacts -------------------- */
   server.kill("SIGTERM");
   await db.end();
-  fs.writeFileSync(path.join(OUT, "a47-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
+  evidence.runDir = runDir;
+  evidence.sha = sha;
+  fs.writeFileSync(artifacts.report, `${JSON.stringify(evidence, null, 2)}\n`);
   log("");
-  log(`artifacts: ${OUT}`);
+  log(`artifacts: ${runDir}`);
+  log(`report:    ${artifacts.report}`);
   log(`database kept: ${dbName}`);
   log(
     `${evidence.checks.filter((c) => c.pass).length} passed, ${evidence.checks.filter((c) => !c.pass).length} failed`,

@@ -26,3 +26,18 @@ export function allocateRunDir(out, explicit = null) {
   }
   throw new Error(`no free run directory under ${out}`);
 }
+
+/**
+ * Where ONE run's writable artefacts live. Everything a run produces is inside its own directory,
+ * so a later run against the same output root cannot overwrite an earlier run's report or the
+ * server script it was produced with (review 24).
+ */
+export function runArtifacts(runDir) {
+  return {
+    home: path.join(runDir, "home"),
+    workspace: path.join(runDir, "workspace"),
+    dataDir: path.join(runDir, "server-data"),
+    report: path.join(runDir, "a47-evidence.json"),
+    serverScript: path.join(runDir, "fixture-server.mjs"),
+  };
+}

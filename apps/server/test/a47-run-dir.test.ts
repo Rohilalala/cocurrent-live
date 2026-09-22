@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, test } from "vitest";
 // @ts-expect-error -- plain ESM harness helper without declarations.
-import { allocateRunDir } from "../../../scripts/m8/run-dir.mjs";
+import { allocateRunDir, runArtifacts } from "../../../scripts/m8/run-dir.mjs";
 
 /**
  * A47 (review 23): a rerun must never destroy the evidence of an earlier one.
@@ -42,6 +42,21 @@ describe("the A47 run directory", () => {
     expect(readFileSync(join(first, "home", "sentinel.json"), "utf8")).toContain("run 1");
     expect(readFileSync(join(first, "a47-evidence.json"), "utf8")).toContain("72");
     expect(readdirSync(second)).toEqual([]);
+  });
+
+  test("every writable artefact a run produces sits inside that run's own directory", () => {
+    const root = out();
+    const first = runArtifacts(allocateRunDir(root) as string) as Record<string, string>;
+    const second = runArtifacts(allocateRunDir(root) as string) as Record<string, string>;
+    // These are the paths the harness itself uses; review 24 found the report and the generated
+    // server script still under the shared output root, so a second run replaced the first report.
+    for (const key of ["home", "workspace", "dataDir", "report", "serverScript"]) {
+      expect(first[key], key).toContain("run-1");
+      expect(second[key], key).toContain("run-2");
+      expect(first[key]).not.toBe(second[key]);
+    }
+    expect(basename(first["report"] as string)).toBe("a47-evidence.json");
+    expect(basename(first["serverScript"] as string)).toBe("fixture-server.mjs");
   });
 
   test("an occupied --run-dir is refused before anything is written", () => {
