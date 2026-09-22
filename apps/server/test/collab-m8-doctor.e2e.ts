@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -141,6 +141,27 @@ const hooksOf = (command: (sub: string) => string) => ({
     ]),
   ),
 });
+
+/** Rewrite every registered hook command in both clients' hook files with `edit`. */
+function editHookCommands(dir: string, edit: (command: string) => string): string[] {
+  const edited: string[] = [];
+  for (const file of [
+    join(dir, ".claude", "settings.local.json"),
+    join(dir, ".codex", "hooks.json"),
+  ]) {
+    const config = JSON.parse(readFileSync(file, "utf8")) as {
+      hooks: Record<string, { hooks: { command: string }[] }[]>;
+    };
+    for (const entries of Object.values(config.hooks))
+      for (const entry of entries)
+        for (const hook of entry.hooks) {
+          hook.command = edit(hook.command);
+          edited.push(hook.command);
+        }
+    writeFileSync(file, `${JSON.stringify(config)}\n`);
+  }
+  return edited;
+}
 
 function health(name: string, stdout: string): string {
   const row = new RegExp(`^${name}\\s+(OK|MISSING|UNKNOWN)\\b`, "m").exec(stdout);
@@ -404,11 +425,15 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(run.moved).toEqual(["pilot_devices"]);
   });
 
-  test("review 23: a real installation from this build stays OK for both clients", async () => {
-    const fresh = realpathSync(mkdtempSync(join(tmpdir(), "cc-m8-doctor-real-")));
+  /**
+   * A fresh workspace, paired, with a REAL installation of both clients by this build. `restore`
+   * puts the bindings file back.
+   */
+  async function installedWorkspace(): Promise<{ dir: string; restore: () => void }> {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "cc-m8-doctor-real-")));
     const entry = [
       {
-        workspaceRoot: fresh,
+        workspaceRoot: dir,
         origin,
         projectId: fx.project,
         deviceId: device.id,
@@ -424,16 +449,22 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     });
     for (const client of ["claude", "codex"]) {
       const installed = await runCli(
-        fresh,
-        ["install", "--client", client, "--workspace", fresh],
+        dir,
+        ["install", "--client", client, "--workspace", dir],
         env(),
       );
       expect(installed.code, installed.stderr).toBe(0);
     }
-    const run = await runCli(fresh, ["doctor", "--workspace", fresh], env());
+    return { dir, restore: () => writeFileSync(bindingsFile, saved, { mode: 0o600 }) };
+  }
+
+  test("review 23: a real installation from this build stays OK for both clients", async () => {
+    // The installer quotes both paths; this checkout's own path contains a space.
+    const fresh = await installedWorkspace();
+    const run = await runCli(fresh.dir, ["doctor", "--workspace", fresh.dir], env());
     expect(health("claude install", run.stdout), run.stdout).toBe("OK");
     expect(health("codex install", run.stdout), run.stdout).toBe("OK");
-    writeFileSync(bindingsFile, saved, { mode: 0o600 });
+    fresh.restore();
   });
 
   test("review 24: an unsupported interpreter is not an installation", async () => {
@@ -561,6 +592,45 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // The MCP entries are genuine here: each row fails on its hooks.
     expect(run.stdout).toContain("hooks missing");
+  });
+
+  test("review 26: an unterminated quote in a hook command is not an installation", async () => {
+    // The reviewer's schedule: a REAL installation by this build, MCP entries untouched, and ONE
+    // unmatched double quote appended to every hook command. A shell refuses each one; a tokenizer
+    // that returns what it had collected at end of input reads the four genuine arguments.
+    const fresh = await installedWorkspace();
+    const edited = editHookCommands(fresh.dir, (command) => `${command}"`);
+    expect(edited.length, "Claude's four hooks and Codex's three").toBe(7);
+    for (const command of edited) {
+      // Syntax check only (`-n`): nothing configured is executed.
+      const syntax = spawnSync("/bin/sh", ["-n", "-c", command], { encoding: "utf8" });
+      expect(syntax.status, `${command}: ${syntax.stderr}`).toBe(2);
+    }
+
+    const run = await runCli(fresh.dir, ["doctor", "--workspace", fresh.dir], env());
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    // The MCP entries are genuine: each row fails on its hooks.
+    expect(run.stdout).toContain("hooks missing");
+    fresh.restore();
+  });
+
+  test("review 26: an escape the shell keeps is not normalized away", async () => {
+    // Found beside the unterminated quote: inside double quotes POSIX honours a backslash only
+    // before `"`, `\\`, `$` or a backquote. `".../dist/\\pilot-cli.js"` therefore names a file that
+    // does not exist, while a tokenizer that drops every backslash reads this build's own CLI.
+    const fresh = await installedWorkspace();
+    const script = `/${basename(CLI)}"`;
+    const edited = editHookCommands(fresh.dir, (command) =>
+      command.replace(script, `/\\${basename(CLI)}"`),
+    );
+    expect(edited.every((command) => command.includes(`/\\${basename(CLI)}`))).toBe(true);
+
+    const run = await runCli(fresh.dir, ["doctor", "--workspace", fresh.dir], env());
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    expect(run.stdout).toContain("hooks missing");
+    fresh.restore();
   });
 
   test("review 23: malformed and null entries are diagnosed, not thrown", async () => {

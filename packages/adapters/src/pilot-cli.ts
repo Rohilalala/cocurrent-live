@@ -797,6 +797,11 @@ const check = (name: string, health: Health, detail: string, next = ""): Check =
  * so the two paths are double-quoted and the rest are bare words. This understands exactly that
  * much, and nothing configured here is ever executed: a health check that ran the command it is
  * judging would be a remote-code path in a diagnostic.
+ *
+ * Review 26: where a shell would read the command differently, it yields no argv. A quote still
+ * open at the end (a shell refuses the command) is not the installer's four arguments, and inside
+ * double quotes a backslash escapes only `"`, `\`, `$` or a backquote, as in POSIX; any other
+ * backslash stays in the word, so `".../\pilot-cli.js"` never reads as this build's CLI.
  */
 function argvOf(command: string): string[] {
   const argv: string[] = [];
@@ -806,7 +811,7 @@ function argvOf(command: string): string[] {
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i] as string;
     if (quoted) {
-      if (ch === "\\" && i + 1 < command.length) {
+      if (ch === "\\" && '"\\$`'.includes(command[i + 1] ?? "\n")) {
         i += 1;
         token += command[i] as string;
       } else if (ch === '"') quoted = false;
@@ -827,6 +832,7 @@ function argvOf(command: string): string[] {
     token += ch;
     started = true;
   }
+  if (quoted) return [];
   if (started) argv.push(token);
   return argv;
 }
