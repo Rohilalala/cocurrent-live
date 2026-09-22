@@ -9,8 +9,13 @@ import { existsSync } from "node:fs";
  * is. Only transitions are kept: the timestamp, the kind and the log's own reason text.
  */
 
+/**
+ * `pmset -g log` writes the event as a column padded with spaces and ended by a TAB. Review 27: the
+ * WHOLE column has to be one of the three transitions — a prefix test also took `Wake Requests`,
+ * which only schedules a wake (beside `WakeDetails`, `WakeTime`, `SleepAborted` and the rest).
+ */
 const TRANSITION =
-  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (?:Sleep|DarkWake|Wake)\s/;
+  /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (?:Sleep|DarkWake|Wake) *\t/;
 
 /** The sleep and wake lines of a `pmset -g log` text between two instants, a second either side. */
 export function transitionsIn(log: string, fromMs: number, toMs: number): string[] {

@@ -11,6 +11,12 @@ const LOG = [
   "2026-09-22 15:15:27 +0530 Sleep               \tEntering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=active Using Batt (Charge:63%) 5 secs    ",
   "2026-09-22 15:15:32 +0530 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to smc.sysState.Wake(0x70070000) wifibt SMC.OutboxNotEmpty centauri-beta/ Using BATT (Charge:63%) 11 secs   ",
   "2026-09-22 15:15:43 +0530 Sleep               \tEntering Sleep state due to 'Maintenance Sleep':TCPKeepAlive=active Using Batt (Charge:63%) 579 secs  ",
+  // Review 27: other event columns this Mac's log carries inside the same window. None is a
+  // transition: a request schedules a wake, details and time describe one, an aborted sleep is not.
+  "2026-09-22 15:15:44 +0530 Wake Requests       \t[process=powerd request=UserWake deltaSecs=577 wakeAt=2026-09-22 15:25:22]",
+  "2026-09-22 15:25:22 +0530 WakeDetails         \tDriverReason:rtc - DriverDetails:",
+  "2026-09-22 15:25:22 +0530 WakeTime            \tWakeTime: 0.431 sec",
+  "2026-09-22 15:30:00 +0530 SleepAborted        \tSleep aborted due to a pending wake",
   "2026-09-22 15:20:00 +0530 Assertions          \tPID 123(node) Released PreventUserIdleSystemSleep",
   "2026-09-22 15:25:22 +0530 DarkWake            \tDarkWake from Deep Idle [CDNP] : due to NUB.SPMI0Sw3IRQ nub-spmi0.0x02 rtc/Maintenance Using BATT (Charge:63%) 10 secs   ",
   "2026-09-22 15:25:32 +0530 Sleep               \tEntering Sleep state due to 'Maintenance Sleep':TCPKeepAlive=active Using Batt (Charge:63%) 1077 secs ",
@@ -28,6 +34,29 @@ describe("the awake-host check reads the power log's transitions", () => {
     expect(found[0]).toMatch(/^2026-09-22 15:15:27 \+0530 Sleep .*Clamshell Sleep/);
     expect(found.filter((line) => / DarkWake /.test(line))).toHaveLength(3);
     expect(found.some((line) => line.includes("Assertions"))).toBe(false);
+  });
+
+  test("review 27: a scheduled wake request is not a wake", () => {
+    // The reviewer's line: `Wake` followed by a space satisfied the old prefix test.
+    const request =
+      "2026-09-22 15:15:44 +0530 Wake Requests       \t[process=powerd request=UserWake deltaSecs=577 wakeAt=2026-09-22 15:25:22]";
+    const from = at("15:15:40");
+    const to = at("15:15:50");
+    expect(transitionsIn(request, from, to), "a request-only window").toEqual([]);
+    // Beside a real Wake at the same instant, only the Wake counts.
+    const both = [
+      request,
+      "2026-09-22 15:15:44 +0530 Wake                \tWake from Normal Sleep",
+    ];
+    expect(transitionsIn(both.join("\n"), from, to)).toEqual([
+      "2026-09-22 15:15:44 +0530 Wake Wake from Normal Sleep",
+    ]);
+  });
+
+  test("the window's edges hold, a second either side", () => {
+    // Sleep at 15:15:27: a window ending 2 s before it misses it; one ending 1 s before it catches it.
+    expect(transitionsIn(LOG, at("15:15:00"), at("15:15:25"))).toEqual([]);
+    expect(transitionsIn(LOG, at("15:15:00"), at("15:15:26"))).toHaveLength(1);
   });
 
   test("an awake window finds nothing", () => {
