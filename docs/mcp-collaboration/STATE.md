@@ -2456,6 +2456,20 @@ In this workload setup costs about 0.2 ms, so elapsed and lock wait almost coinc
 
 The cause of `565e64d`'s stalled run is not established; a recurrence would now be bounded and journalled, and none occurred in the diagnostic or the full run. Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed; the A47 fixture server wires no verification runner. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
 
+## M8 correction plan (2026-09-22, recorded before code) — independent review 26
+
+Review 26 audited the `23756cd` run and closed review 25's doctor-position and lock-observation findings. It asked for three bounded, separately reviewable items. Evidence (durable, private, hashed in its own `MANIFEST.json`): `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review26-39a7c59/copy-1/`.
+
+1. **Correct the stalled-run incident.** MacOS power history shows the host went into clamshell and maintenance sleep during the `565e64d` run (15:15:27 sleep, a 10-second dark wake at 15:25:22 matching ticks 82-84, sleep again until 15:43:29). That explains the pauses and invalidates the attempt as a continuous-load measurement. It does not prove an application deadlock, and it does not prove the absence of every defect either. Several statements in the review-25 section are corrected: the database no longer holds that run's rows; progress did not stop permanently at 3.8 minutes (ticks 82-84 ran in the dark wake); and the journal records tick, lease-window, hook-timeout and workload-ended entries, not every phase. A future measurement states an awake-host precondition, keeps the lid open, checks the power log over its own window, and uses a fresh, uniquely named database that is never dropped.
+2. **[P1] The request deadline must cover the body.** `pilotRequest` clears its timer once headers arrive, then reads the body with no deadline, so a server that sends headers and stalls leaves the promise pending forever. Red first with loopback tests that carry their own hard watchdog and close their own sockets: complete response, no headers, headers then a stalled body, a slow body crossing the total deadline, plus refusal, malformed and oversize controls. The timer then stays live through body consumption and a timeout during the body maps to `TIMEOUT`. `fetchCheckpointBlob` has the same pattern; it is reproduced before it is changed. A built-hook boundary must exit within the bound with its committed state preserved. Other sites with the same shape are listed, not rewritten.
+3. **[P2] Doctor accepts an unterminated quote.** `argvOf` returns normal-looking arguments at the end of input even when a quote is still open. A named-row red regression covers each hook with one unmatched quote appended; incomplete quoting or escaping becomes MISSING; installer output with quoted paths containing spaces stays OK.
+
+**Editable paths:** `packages/adapters/src/pilot-api.ts` (the two named deadline sites), `packages/adapters/src/pilot-cli.ts` (`argvOf` only), `packages/adapters/test/`, `apps/server/test/collab-m8-doctor.e2e.ts`, `apps/server/test/collab-m8-capacity.capacity.ts` (unique database names, the power check), `docs/mcp-collaboration/*`. Nothing is deleted: no database, fixture home or worktree.
+
+**A46:** the HTTP client A46 exercises changes, so `23756cd`'s run remains valid evidence for its own revision, and one final full run on the corrected clean SHA is taken only after the focused tests pass, on an awake host with a fresh database.
+
+**Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E and U1 to U3 undecided; production joins closed. Single writer, no agents.
+
 ## Next step: independent review of the review-25 corrections
 
 
