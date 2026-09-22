@@ -2480,7 +2480,8 @@ Three bounded items, each in its own commit so each can be reviewed alone. Every
 | `78ca1d7` | (3) doctor rejects a hook command a shell reads differently |
 | `88bd1a1` | (2) one request deadline covers the response body |
 | `21cbd04` | (1) A46 needs a fresh database and an awake host (harness) |
-| this commit | (1) the incident corrected in STATE and ACCEPTANCE (docs) |
+| `8740312` | (1) the incident corrected in STATE and ACCEPTANCE (docs) |
+| this commit | Gates, A47 and A46 at `8740312` (docs) |
 
 Reviewer evidence (read, not copied; hashes in its own `MANIFEST.json`): `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review26-39a7c59/copy-1/` — `power-timeline.json`, `stall-timeline.json`, `stall-session-state.json`, `body-timeout-probe.{mjs,json}`, `doctor-unclosed-quote.{json,log}`, `doctor-syntax-probe.mjs`. The failed attempt's fixture home and repository (`$TMPDIR/cc-a46-home-BkBRnR`, `$TMPDIR/cc-a46-repo-xxPNd7`) are left where they are: not copied, not deleted.
 
@@ -2515,7 +2516,63 @@ The launch procedure, for each attempt: keep the lid open (an idle-sleep inhibit
 
 **Corrected** (`78ca1d7`). An input that ends inside a quote, including one ending in a lone backslash inside quotes, yields no argv, so the row is MISSING; any other backslash inside quotes stays in the word. Exact positions, cardinality, the runtime and build identity checks and UNKNOWN behaviour are unchanged; nothing configured is executed and no shell interpreter was added. The genuine installation, whose quoted CLI path contains a space in this checkout, stays OK. **Mutations:** restoring the permissive end-of-input return, or the permissive escape, turns exactly its own row OK again (13 of 14 pass each time).
 
-## Next step: independent review of the review-25 corrections
+### Gates, on the clean committed tree at `8740312`
+
+The last implementation commit is `21cbd04`; `8740312` adds documentation only.
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / **188** / **182** (13 deadline cases; 3 power-log cases) |
+| integration | 19 files, **336** (the stalled-report hook boundary) |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48, doctor) | 4 files, **29** (the two review-26 doctor rows) |
+| `git diff --check 11a1315` | clean |
+| touched-file formatting | clean, 20 files, none in the baseline |
+
+**1,726 committed tests** (1,707 + 19). **Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files, none touched here; `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+### A47 at `8740312`
+
+`scripts/m8/a47-clean-clone.mjs` on a fresh clone of `8740312`: **72 checks, 0 failures**, report in its own `run-1`. Under the stricter quoting rules doctor still sees both installations the clone's own installer wrote ("doctor sees both installs"); CASE R and CASE V pass unchanged.
+
+### A46: the full fifteen minutes at `8740312`
+
+The HTTP client A46 drives changed, so `23756cd`'s run stays valid evidence for its own revision and one final run was taken on the corrected clean SHA, after every focused test was green. **Preconditions, checked:** lid open (`AppleClamshellState = No`), on AC power; the run was wrapped in `caffeinate -i`, which lasts only for that process and is not treated as proof; a freshly created database, **`cc_a46_full_20260922191717`**, not migrated beforehand. **Test exit 0** (`Tests 1 passed`), 19:17:17-19:33:10 +0530. **Power log: no Sleep, DarkWake or Wake** over the workload (13:47:21-14:02:23 UTC) or over the whole attempt (13:47:18-14:03:05 UTC).
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB. **Workload:** 901.82 s, 349 ticks, 349 saves attempted and 349 admitted, 164 built hook processes, 227 participant-addressed events (45/46/45/45/46), 351 candidates prepared.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback | 546 ms | **558 ms** | 606 ms | ≤ 3 s |
+| of which watcher debounce and capture | 532 ms | 545 ms | 579 ms | reported separately |
+| Queue delay, idle runner | 31 ms | **38 ms** | 521 ms | ≤ 5 s |
+| Execution, small profile | 725 ms | **874 ms** | 1,617 ms | ≤ 60 s |
+| Context resolution | 24 ms | **31 ms** | 37 ms | ≤ 1 s |
+
+**Cold:** first save 546 ms, first execution 724 ms.
+
+**Lease contention: 38 windows, every one with the measured actor's own `firstAttemptBusy: true`, none unproven**; every child exited 0 with outcome `written`; one busy-fallback proof.
+
+| Boundary (child's monotonic clock unless noted) | p50 | p95 | max |
+|---|---|---|---|
+| `lockWaitMs` — busy first attempt → acquisition. **The wait.** | 260.5 ms | **357.3 ms** | 459.9 ms |
+| `acquireElapsedMs` — the whole acquisition call, setup included | 260.7 ms | 357.5 ms | 460.1 ms |
+| prefetch → release (the imposed hold, parent wall clock) | 252.8 ms | 255.6 ms | 396.5 ms |
+| release → `lease-acquired` marker (parent wall clock) | 8.9 ms | 101.8 ms | 104.9 ms |
+
+**Denominators and honesty.** Feedback and debounce: 348 warm samples of 349 admitted saves. Queue and execution: 351 of 351 prepared candidates, all dispatched and measured; 349 ended `failed` (this workload's content) and 2 `cancelled`. Context: 349 reads. Every addressed message reached its addressee by message id; all five sessions drained to the room's head (1,301) in 16 iterations with no stall. `lost` 0, `unreached` 0, `misses` 0, post-processing errors 0, no hook timeout in the journal.
+
+**Retained outside `/tmp`**, private (`700`/`600`), copied without moving the originals and hash-verified: `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review26-8740312/copy-1/` — `full-8740312.json` (`f750a3d4…dbe6ba2f`), `full-8740312.json.samples.json` (`0ce010e7…01397770`), `full-8740312.json.journal.jsonl` (`3f605782…322cc16b`), `full-8740312.json.power.json` (`eb9b98ed…ebba5608`), `full-8740312.log` (`6d5bf6e6…dd031d05`), `a47-8740312-evidence.json` (`3771eda6…0a54f726`), `a47-8740312.log` (`512726b4…493b4338`), `gates-8740312-summary.txt` (`cac622eb…c5b11db3`). No connection URL or credential is among them.
+
+**Databases created this round, none dropped:** `cc_a46_guard_20260922190158` (the refused sentinel), `cc_a46_smoke_20260922190218` (the one-minute harness smoke, passed, no power transition) and `cc_a46_full_20260922191717` (this run). `cc_a46_capacity` still holds the `23756cd` run. The disposable PostgreSQL container had stopped when Docker Desktop was not running at the start of this round; it restarted with Docker and its volume was intact.
+
+### What this round does not claim
+
+The `565e64d` attempt is explained by host sleep, which makes it invalid; that is not a proof that no other defect exists. The upload in `pilot-commands.ts` keeps the header-only deadline. The checkpoint blob read has a deadline but no byte cap while it reads. Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed; the A47 fixture server wires no verification runner. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-26 corrections
 
 
 
