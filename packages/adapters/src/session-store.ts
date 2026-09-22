@@ -243,10 +243,24 @@ export interface DeliverOptions {
   readonly checkpoint?: Checkpoint;
 }
 
-export type DeliverOutcome =
-  | { readonly status: "written"; readonly record: OutputRecord; readonly refetched: number }
-  | { readonly status: "busy" }
-  | { readonly status: "nothing-new" };
+/**
+ * How long THIS call blocked inside `acquireLease`, in milliseconds.
+ *
+ * An observation, not a control: the lease, its wait bound, its fencing and its recovery behave
+ * exactly as before. It exists because a caller cannot otherwise tell a lease it waited for from
+ * one that was free — a separate process reporting `busy` says nothing about this one (M8, review
+ * 24). Near zero means the lock was free when this call asked for it.
+ */
+export interface LeaseWait {
+  readonly leaseWaitMs: number;
+}
+
+export type DeliverOutcome = LeaseWait &
+  (
+    | { readonly status: "written"; readonly record: OutputRecord; readonly refetched: number }
+    | { readonly status: "busy" }
+    | { readonly status: "nothing-new" }
+  );
 
 /** Lease acquisition: false when the lock was not obtained within the wait bound. */
 function acquireLease(dir: string, waitMs: number): DatabaseSync | null {
@@ -292,9 +306,13 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   });
   await at("prefetched");
 
-  // 2. The lease. Busy past the bound is a fallback, never a takeover.
+  // 2. The lease. Busy past the bound is a fallback, never a takeover. The time this call spends
+  //    inside the acquisition is measured and reported: it is the only evidence of contention that
+  //    belongs to THIS actor (review 24).
+  const askedAt = Date.now();
   const lease = acquireLease(stateDir, options.waitMs);
-  if (lease === null) return { status: "busy" };
+  const leaseWaitMs = Date.now() - askedAt;
+  if (lease === null) return { status: "busy", leaseWaitMs };
   let refetched = 0;
   let written: OutputRecord | null = null;
   const state = openState(stateDir);
@@ -383,8 +401,9 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
     else if (order === "newer") kind = "full";
     else kind = high.uncertain ? "full" : "receipt";
     if (options.onlyWhenNew === true) {
-      if (high === null) return { status: "nothing-new" };
-      if (kind === "receipt" && delivery.page.items.length === 0) return { status: "nothing-new" };
+      if (high === null) return { status: "nothing-new", leaseWaitMs };
+      if (kind === "receipt" && delivery.page.items.length === 0)
+        return { status: "nothing-new", leaseWaitMs };
     }
     let repeat = kind === "full" && order === "equal" && high !== null && high.uncertain;
     let cursor = cursorOf(delivery);
@@ -497,7 +516,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
 
   // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
   const done = written as OutputRecord | null;
-  if (done === null) return { status: "nothing-new" };
+  if (done === null) return { status: "nothing-new", leaseWaitMs };
   await at("lease-released");
   if (options.report !== undefined) {
     await options
@@ -514,5 +533,5 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       .catch(() => undefined);
   }
   await at("after-report");
-  return { status: "written", record: done, refetched };
+  return { status: "written", record: done, refetched, leaseWaitMs };
 }

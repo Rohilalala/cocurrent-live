@@ -571,7 +571,6 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               event,
               pause: [] as string[],
             });
-            const heldAt = Date.now();
             const releaseLease = holdLease(dir);
 
             // 1. The failed acquisition, observed: a PreToolUse delivery waits 2 s and reports busy.
@@ -595,40 +594,42 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
             } catch {
               misses.push({ kind: "lease-waiter-never-prefetched", who: hooked.name });
             }
-            const acquiredWhileHeld = waiter.hasReached("lease-acquired");
-            // A defined hold AFTER the attempt was observed, so the reported wait is one the child
-            // actually served inside `acquireLease` rather than whatever was left of the probe's.
+            // A defined hold AFTER this child's own attempt began: `holdMs` below is measured from
+            // that attempt, not from when the separate probe started (review 24).
             await sleep(250);
             const releasedAt = Date.now();
             releaseLease();
             try {
               await waiter.reached("lease-acquired", 30_000);
               const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
+              const waited = await waiter.exit();
+              const stderr = waiter.stderr();
+              // THE PROOF, from the measuring child itself: how long ITS OWN acquireLease blocked.
+              const childWaitedMs = Number(/"leaseWaitMs":\s*(\d+)/.exec(stderr)?.[1] ?? "-1");
               const facts = {
-                busyOutcome: busyProof,
-                attemptAt,
-                pausedAtAttempt: existsSync(join(waiter.dir, "prefetched.release")),
+                childWaitedMs,
+                holdMs: releasedAt - attemptAt,
                 releasedAt,
                 acquiredAt,
+                busyOutcome: busyProof,
               };
-              const contended = isProvenContention(facts);
-              if (acquiredWhileHeld)
-                unprovenContention.push({ who: hooked.name, acquiredWhileHeld });
-              if (contended) {
+              if (isProvenContention(facts)) {
                 leaseContended += 1;
                 leaseWait.push({
                   at: releasedAt,
-                  ms: acquiredAt - attemptAt,
+                  ms: childWaitedMs,
                   who: hooked.name,
-                  what: "attempt-to-acquisition",
+                  what: "child-served-wait",
                 });
                 leaseDetail.push({
                   at: attemptAt,
                   who: hooked.name,
                   busyProof,
-                  attemptMs: acquiredAt - attemptAt,
-                  holdMs: releasedAt - heldAt,
+                  childWaitedMs,
+                  holdMs: facts.holdMs,
                   releaseMs: acquiredAt - releasedAt,
+                  exitCode: waited.code,
+                  outcome: /"status":\s*"([a-z-]+)"/.exec(stderr)?.[1] ?? "none",
                 });
               } else {
                 unprovenContention.push({ who: hooked.name, ...facts });
@@ -641,21 +642,21 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               });
             }
             // The child's REAL exit and outcome, not an assumed zero.
-            const waiterExit = await waiter.exit();
+            const finalExit = await waiter.exit();
             const waiterOutcome = /"outcome":\s*\{[^}]*"status":\s*"([a-z-]+)"/.exec(
               waiter.stderr(),
             );
-            if (waiterExit.code !== 0 || waiterOutcome === null) {
+            if (finalExit.code !== 0 || waiterOutcome === null) {
               misses.push({
                 kind: "lease-waiter-outcome",
                 who: hooked.name,
-                code: waiterExit.code,
+                code: finalExit.code,
                 stderr: waiter.stderr().slice(-200),
               });
             }
             collect(hooked, {
               stdout: waiter.stdout(),
-              code: waiterExit.code,
+              code: finalExit.code,
               stderr: waiter.stderr().slice(0, 200),
             });
           } else {
@@ -969,7 +970,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           `  queue p95      ${String(w.queue.p95)} ms (target 5000)\n` +
           `  execution p95  ${String(w.execution.p95)} ms (target 60000)\n` +
           `  context p95    ${String(w.contextRead.p95)} ms (target 1000)\n` +
-          `  lease wait p95 ${String(w.leaseWait.p95)} ms (release → acquisition, ${String(leaseContended)} contended)\n` +
+          `  lease wait p95 ${String(w.leaseWait.p95)} ms (the measuring child's own wait inside acquireLease, ${String(leaseContended)} proven)\n` +
           `  misses ${String(misses.length)}, lost ${String(lost.length)}, unreached ${String(unreached.length)}`,
       );
 

@@ -109,66 +109,47 @@ export function holdLease(dir: string): () => void {
 }
 
 /**
- * One measurement of a REAL contended output lease (A46, review 23).
+ * One measurement of a REAL contended output lease (A46, reviews 23 and 24).
  *
- * The old predicate was "400 ms passed and the child has not reached `lease-acquired`", which a
- * child that had not yet ATTEMPTED the lock satisfies just as well: the reviewer paused a delivery
- * child at `prefetched`, released it only after the holder let go, and still got two "contended"
- * samples. Three facts are now required before a sample counts, and all three are observed:
+ * Review 23 replaced "400 ms passed and it has not acquired" with gate observations. Review 24
+ * showed that was still borrowed evidence: a separate short-bound child returning `busy` proves
+ * the lock was held for THAT process, and gate markers cannot show that the child whose wait is
+ * reported ever reached `BEGIN IMMEDIATE` — a child paused at any gate before the acquisition and
+ * resumed after the release still looked contended.
  *
- *  1. a separate short-bound delivery against the same state directory returns the documented
- *     `busy` outcome while the lease is held — a failed acquisition, not an inference;
- *  2. the measurement child has reached `prefetched`, the checkpoint immediately before
- *     `acquireLease`, so its blocking attempt has begun (`session-store.ts`: prefetch, checkpoint,
- *     then `BEGIN IMMEDIATE`);
- *  3. it has NOT reached `lease-acquired` while the lease is held.
+ * The evidence now comes from the measuring actor itself: `deliverToSession` reports how long its
+ * own `acquireLease` call blocked (`leaseWaitMs`), and the child prints that in its outcome. A call
+ * that met a free lock returns within a millisecond or two; a call that waited returns the wait it
+ * served. Gate names never enter the decision.
  *
- * Boundaries, stated once: `attemptMs` runs from the observed `prefetched` to acquisition (the
- * whole wait the child served), `holdMs` is the interval this process deliberately held the lease
- * after that attempt began, and `releaseMs` runs from release to acquisition. `releaseMs` is the
- * scheduler's own latency, NOT the wait.
+ * Boundaries, stated once and used everywhere:
+ *   `childWaitedMs`  the measured actor's OWN time inside `acquireLease`. This is the wait.
+ *   `holdMs`         how long this harness kept the lease AFTER that actor's attempt began.
+ *   `releaseMs`      release → the actor's acquisition. Scheduler latency, never the wait.
  */
-export interface LeaseMeasurement {
-  readonly attemptMs: number;
+export interface ContentionFacts {
+  /** The measurement child's own `leaseWaitMs`, from its reported outcome. */
+  readonly childWaitedMs: number;
+  /** How long this harness held the lease after that child's attempt began. */
   readonly holdMs: number;
-  readonly releaseMs: number;
-  readonly busyProof: string;
-  readonly at: number;
+  /** When the child recorded `lease-acquired`, and when this process released. */
+  readonly releasedAt: number;
+  readonly acquiredAt: number;
+  /** Recorded context, never the proof: what a separate short-bound delivery reported. */
+  readonly busyOutcome: string;
 }
 
-/** What one contention window observed. Every field is a timestamp or a reported outcome. */
-export interface ContentionFacts {
-  /** The status a SHORT-BOUND delivery reported against the same held lease: `busy` or not. */
-  readonly busyOutcome: string;
-  /** When the measurement child arrived at `prefetched`, the checkpoint before `acquireLease`. */
-  readonly attemptAt: number;
-  /** Whether this harness paused that gate — a paused child is parked, not attempting. */
-  readonly pausedAtAttempt: boolean;
-  /** When this process released the lease. */
-  readonly releasedAt: number;
-  /** When the child recorded `lease-acquired`. */
-  readonly acquiredAt: number;
-}
+/** A wait this short cannot have crossed a held lock; it is the floor for counting one at all. */
+export const CONTENTION_FLOOR_MS = 50;
 
 /**
- * Whether a window may be counted as a contended lease.
+ * Whether a window may be counted as contention for the child whose wait is reported.
  *
- * Review 23: "400 ms passed and it has not acquired yet" is equally true of a child that never
- * attempted the lock. The reviewer proved it by pausing a delivery child at `prefetched` — BEFORE
- * `acquireLease` — and releasing that gate only after the holder let go; the harness still counted
- * two contended samples. Note that a paused gate still writes its `.reached` marker, so arrival is
- * not passage. Four observations are required now:
- *
- *  1. a separate short-bound delivery reported the documented `busy` outcome against this same
- *     held lease, so the lock demonstrably refuses in this window;
- *  2. the measurement child arrived at its attempt checkpoint and this harness did NOT pause it
- *     there, so the next thing it ran was the blocking `acquireLease`;
- *  3. that arrival happened BEFORE the release, so its wait overlaps the hold;
- *  4. it recorded `lease-acquired` only at or after the release.
+ * The child must have spent real time inside its own acquisition — at least the floor, and at
+ * least half of what this harness actually held after its attempt — and must not have acquired
+ * before the release.
  */
 export const isProvenContention = (facts: ContentionFacts): boolean =>
-  facts.busyOutcome === "busy" &&
-  facts.attemptAt > 0 &&
-  !facts.pausedAtAttempt &&
-  facts.attemptAt < facts.releasedAt &&
+  facts.childWaitedMs >= CONTENTION_FLOOR_MS &&
+  facts.childWaitedMs >= facts.holdMs / 2 &&
   facts.acquiredAt >= facts.releasedAt;

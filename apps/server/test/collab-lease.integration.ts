@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -10,7 +10,12 @@ import {
   startGatedChild,
   type GatedChild,
 } from "../../../packages/adapters/test/support/process-gates.js";
-import { holdLease, isProvenContention, leaseHeld } from "./support/hook-output.js";
+import {
+  CONTENTION_FLOOR_MS,
+  holdLease,
+  isProvenContention,
+  leaseHeld,
+} from "./support/hook-output.js";
 import { member, seedM4, startServer, type Device, type M4Fixture } from "./support/m4-fixture.js";
 
 /**
@@ -45,6 +50,9 @@ const markerAt = (dir: string, file: string) => {
 
 /** The status a delivery child reported for itself, from its own last stderr line. */
 const outcomeOf = (stderr: string) => /"status":\s*"([a-z-]+)"/.exec(stderr)?.[1] ?? "none";
+
+/** How long that child's OWN `acquireLease` call blocked, as it reported it. */
+const waitedOf = (stderr: string) => Number(/"leaseWaitMs":\s*(\d+)/.exec(stderr)?.[1] ?? "-1");
 
 describe.skipIf(DATABASE_URL === "")("A46 review 23: proven lease contention", () => {
   let pool: Pool;
@@ -105,23 +113,20 @@ describe.skipIf(DATABASE_URL === "")("A46 review 23: proven lease contention", (
     return dir;
   };
 
-  test("a contended lease is proven by a busy acquisition, not by elapsed time", async () => {
+  test("contention is proven by the measuring child's own wait", async () => {
     const session = `lease-pos-${String(Date.now())}`;
     const dir = dirOf(session);
-    const heldAt = Date.now();
     const release = holdLease(dir);
 
-    // 1. A short-bound delivery against the held lease reports the documented `busy` outcome. That
-    //    is an OBSERVED failed acquisition: the lock demonstrably refuses in this window.
+    // Recorded context, not the proof: a short-bound delivery reports `busy` against this lease.
     const probe = child(session, "PreToolUse");
     const probeExit = await probe.exit();
     const busyOutcome = outcomeOf(probe.stderr());
 
-    // 2. The measurement child arrives at its attempt and stays blocked while the lease is held.
+    // The measurement child. What counts is ITS OWN time inside acquireLease.
     const waiter = child(session, "UserPromptSubmit");
     await waiter.reached("prefetched", 30_000);
     const attemptAt = markerAt(waiter.dir, "prefetched.reached");
-    const acquiredWhileHeld = waiter.hasReached("lease-acquired");
     await new Promise((resolve) => setTimeout(resolve, 250));
     const releasedAt = Date.now();
     release();
@@ -129,38 +134,71 @@ describe.skipIf(DATABASE_URL === "")("A46 review 23: proven lease contention", (
     const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
     const exit = await waiter.exit();
     const facts = {
-      busyOutcome,
-      attemptAt,
-      pausedAtAttempt: existsSync(join(waiter.dir, "prefetched.release")),
+      childWaitedMs: waitedOf(waiter.stderr()),
+      holdMs: releasedAt - attemptAt,
       releasedAt,
       acquiredAt,
+      busyOutcome,
     };
 
     expect(busyOutcome, probe.stderr().slice(-200)).toBe("busy");
     expect(probeExit.code).toBe(0);
-    expect(acquiredWhileHeld).toBe(false);
-    expect(attemptAt, "the attempt began before the release").toBeLessThan(releasedAt);
-    expect(isProvenContention(facts), JSON.stringify(facts)).toBe(true);
-    // The child's own exit and outcome, not an assumed zero.
     expect(exit.code).toBe(0);
     expect(["written", "nothing-new"]).toContain(outcomeOf(waiter.stderr()));
-    // Three intervals, kept apart: the wait the child served, the hold this test imposed, and the
-    // latency from release to acquisition. The last is not the wait.
-    expect(acquiredAt - attemptAt).toBeGreaterThanOrEqual(acquiredAt - releasedAt);
-    expect(releasedAt - heldAt).toBeGreaterThan(0);
+    // The child served the wait itself: at least the floor, and at least half the imposed hold.
+    expect(facts.childWaitedMs, waiter.stderr().slice(-200)).toBeGreaterThanOrEqual(
+      CONTENTION_FLOOR_MS,
+    );
+    expect(facts.childWaitedMs).toBeGreaterThanOrEqual(facts.holdMs / 2);
+    expect(isProvenContention(facts), JSON.stringify(facts)).toBe(true);
+    // Three boundaries, kept apart. Release → acquisition is scheduler latency, not the wait.
+    expect(acquiredAt - releasedAt).toBeLessThan(facts.childWaitedMs);
+  }, 90_000);
+
+  test("a child that never met the held lease counts zero, whatever gate it paused at", async () => {
+    const session = `lease-neg2-${String(Date.now())}`;
+    const dir = dirOf(session);
+    // The review-24 schedule: a separate short-bound child meets the held lease and reports `busy`,
+    // but the measurement child only attempts AFTER the release — exactly what a pause anywhere
+    // before `BEGIN IMMEDIATE` produces. Gate names never enter the predicate now, so the
+    // reproduction does not depend on which gate the reviewer chose.
+    const release = holdLease(dir);
+    const probe = child(session, "PreToolUse");
+    await probe.exit();
+    const busyOutcome = outcomeOf(probe.stderr());
+    const releasedAt = Date.now();
+    release();
+
+    const waiter = child(session, "UserPromptSubmit");
+    await waiter.reached("prefetched", 30_000);
+    const attemptAt = markerAt(waiter.dir, "prefetched.reached");
+    await waiter.reached("lease-acquired", 30_000);
+    const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
+    const exit = await waiter.exit();
+    const facts = {
+      childWaitedMs: waitedOf(waiter.stderr()),
+      holdMs: Math.max(0, releasedAt - attemptAt),
+      releasedAt,
+      acquiredAt,
+      busyOutcome,
+    };
+
+    expect(busyOutcome, "the separate child really did meet a held lease").toBe("busy");
+    expect(exit.code).toBe(0);
+    expect(outcomeOf(waiter.stderr()), "and the measurement child still completed").toBe("written");
+    expect(facts.childWaitedMs, "but IT waited for nothing").toBeLessThan(CONTENTION_FLOOR_MS);
+    expect(isProvenContention(facts), JSON.stringify(facts)).toBe(false);
   }, 90_000);
 
   test("a child paused before its lock attempt is never counted as contention", async () => {
     const session = `lease-neg-${String(Date.now())}`;
     const dir = dirOf(session);
-    // The reviewer's own schedule: pause the child at `prefetched`, BEFORE `acquireLease`, and
-    // release that gate only after the holder has let go, so it never meets a held lease.
+    // Review 23's schedule, kept: pause at `prefetched`, release the lease, then resume.
     const release = holdLease(dir);
     const waiter = child(session, "UserPromptSubmit", ["prefetched"]);
     await waiter.reached("prefetched", 30_000);
     await waiter.settle(400);
     const attemptAt = markerAt(waiter.dir, "prefetched.reached");
-    const acquiredWhileHeld = waiter.hasReached("lease-acquired");
     expect(leaseHeld(dir)).toBe(true);
     const releasedAt = Date.now();
     release();
@@ -169,20 +207,18 @@ describe.skipIf(DATABASE_URL === "")("A46 review 23: proven lease contention", (
     const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
     const exit = await waiter.exit();
     const facts = {
-      // Granting the strongest probe result this schedule could ever be handed.
+      childWaitedMs: waitedOf(waiter.stderr()),
+      holdMs: releasedAt - attemptAt,
+      // Granting the strongest context this schedule could ever be handed.
       busyOutcome: "busy",
-      attemptAt,
-      pausedAtAttempt: existsSync(join(waiter.dir, "prefetched.release")),
       releasedAt,
       acquiredAt,
     };
 
-    // A PAUSED gate still writes its `.reached` marker: arrival is not passage, which is exactly
-    // why the old predicate read this schedule as two contended samples.
-    expect(waiter.hasReached("prefetched")).toBe(true);
-    expect(facts.pausedAtAttempt, "this harness paused the child at its attempt").toBe(true);
-    expect(acquiredWhileHeld).toBe(false);
-    expect(isProvenContention(facts), JSON.stringify(facts)).toBe(false);
     expect(exit.code).toBe(0);
+    expect(facts.childWaitedMs, "the paused child met no held lease").toBeLessThan(
+      CONTENTION_FLOOR_MS,
+    );
+    expect(isProvenContention(facts), JSON.stringify(facts)).toBe(false);
   }, 90_000);
 });
