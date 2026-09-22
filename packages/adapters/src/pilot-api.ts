@@ -82,6 +82,23 @@ export async function readCapped(response: Response, maxBytes: number): Promise<
 }
 
 /**
+ * What a failure while asking OR while reading the answer means. One deadline covers both
+ * (review 26: the timer used to stop when the headers arrived, and a stalled body then kept the
+ * call pending with no deadline at all). Our own refusals, such as the byte cap, pass through.
+ */
+function transportRefusal(
+  cause: unknown,
+  deadline: AbortSignal,
+  timeout: string,
+  unreachable: string,
+): PilotRefusal {
+  if (cause instanceof PilotRefusal) return cause;
+  return deadline.aborted
+    ? new PilotRefusal("TIMEOUT", timeout)
+    : new PilotRefusal("UNREACHABLE", unreachable);
+}
+
+/**
  * Perform one `/pilot/v1` request and decode the shared envelope.
  *
  * A non-envelope body, an envelope without `ok`, or `ok: true` without `data` is refused rather
@@ -119,22 +136,21 @@ export async function pilotRequest<T>(
   const init: RequestInit = { method, headers, redirect: "error", signal: controller.signal };
   if (body !== undefined) init.body = JSON.stringify(body);
 
-  let response: Response;
+  let raw: string;
   try {
-    response = await doFetch(target, init);
-  } catch {
-    if (controller.signal.aborted) {
-      throw new PilotRefusal("TIMEOUT", `the server did not answer within ${timeoutMs}ms`);
-    }
-    throw new PilotRefusal(
-      "UNREACHABLE",
+    const response = await doFetch(target, init);
+    raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      `the server did not answer within ${timeoutMs}ms`,
       "the Cocurrent server could not be reached on the bound loopback origin",
     );
   } finally {
     clearTimeout(timer);
   }
 
-  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -308,6 +324,7 @@ export async function fetchAuthorizedFileText(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const doFetch = options.fetchImpl ?? fetch;
   let response: Response;
+  let raw: string;
   try {
     response = await doFetch(target, {
       method: "GET",
@@ -316,13 +333,17 @@ export async function fetchAuthorizedFileText(
       redirect: "error",
       signal: controller.signal,
     } satisfies RequestInit);
-  } catch {
-    if (controller.signal.aborted) throw new PilotRefusal("TIMEOUT", "the file download timed out");
-    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+    raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      "the file download timed out",
+      "the Cocurrent server could not be reached",
+    );
   } finally {
     clearTimeout(timer);
   }
-  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
   if (!response.ok) {
     /* An error on this route still arrives as the shared envelope. */
     try {
@@ -438,7 +459,11 @@ export async function fetchCheckpoint(
   );
 }
 
-/** One checkpoint blob, capped at its declared size and refused unless it hashes to its name. */
+/**
+ * One checkpoint blob, read under the request deadline and refused unless it has its declared
+ * size and hashes to its name. The body is read whole before the size is compared; there is no
+ * byte cap while it arrives, only the deadline.
+ */
 export async function fetchCheckpointBlob(
   options: PilotHttpOptions,
   room: string,
@@ -447,10 +472,11 @@ export async function fetchCheckpointBlob(
 ): Promise<Buffer> {
   const origin = canonicalLoopbackOrigin(options.origin);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS);
-  let response: Response;
+  const timeoutMs = options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let bytes: Buffer;
   try {
-    response = await (options.fetchImpl ?? fetch)(
+    const response = await (options.fetchImpl ?? fetch)(
       new URL(
         `${origin}/pilot/v1/rooms/${encodeURIComponent(room)}/handoffs/${encodeURIComponent(handoffId)}/checkpoint/blobs/${file.sha256}`,
       ),
@@ -461,18 +487,23 @@ export async function fetchCheckpointBlob(
         signal: controller.signal,
       },
     );
-  } catch {
-    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `the server did not return ${file.path}`, [
+        file.path,
+      ]);
+    }
+    bytes = Buffer.from(await response.arrayBuffer());
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      `the server did not answer within ${timeoutMs}ms`,
+      "the Cocurrent server could not be reached",
+    );
   } finally {
     clearTimeout(timer);
   }
-  if (response.status !== 200) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `the server did not return ${file.path}`, [
-      file.path,
-    ]);
-  }
-  const bytes = Buffer.from(await response.arrayBuffer());
   if (
     bytes.byteLength !== file.size ||
     createHash("sha256").update(bytes).digest("hex") !== file.sha256

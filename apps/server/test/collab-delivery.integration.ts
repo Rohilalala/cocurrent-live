@@ -100,7 +100,8 @@ interface Run {
 
 /**
  * A loopback relay in front of the server: logs every request, can hold ONE context read, and can
- * fail ONE delivery read (a labelled transport failure; the server is never asked).
+ * fail ONE delivery read (a labelled transport failure; the server is never asked). It can also
+ * stall ONE answer after the server committed it: headers and half the body, then nothing.
  */
 function startRelay(target: string, names: Map<string, string>) {
   const log: { at: number; who: string; method: string; url: string }[] = [];
@@ -108,6 +109,7 @@ function startRelay(target: string, names: Map<string, string>) {
   let failNext = false;
   /** Forward ONE request with this path prefix, then drop its answer (the caller retries). */
   let loseAnswer: string | null = null;
+  let stall: { prefix: string; response: http.ServerResponse | null } | null = null;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -153,6 +155,14 @@ function startRelay(target: string, names: Map<string, string>) {
           ...(body.length > 0 ? { body: new Uint8Array(body) } : {}),
         });
         const bytes = Buffer.from(await upstream.arrayBuffer());
+        if (stall !== null && (req.url ?? "").startsWith(stall.prefix)) {
+          // The server committed; the client gets its headers and half the body, then nothing.
+          stall.response = res;
+          stall = null;
+          res.writeHead(upstream.status, { "content-type": "application/json" });
+          res.write(bytes.subarray(0, Math.floor(bytes.length / 2)));
+          return;
+        }
         if (loseAnswer !== null && (req.url ?? "").startsWith(loseAnswer)) {
           loseAnswer = null;
           res.destroy(); // the server committed; the client never hears it
@@ -176,6 +186,7 @@ function startRelay(target: string, names: Map<string, string>) {
     holdNextContextRead: () => { seen: Promise<void>; release: () => void };
     failNextDeliveryRead: () => { consumed: () => boolean; cancel: () => void };
     loseNextAnswer: (pathPrefix: string) => void;
+    stallNextAnswer: (pathPrefix: string) => { served: () => boolean; end: () => void };
     close: () => Promise<void>;
   }>((resolve) => {
     server.listen(0, "127.0.0.1", () => {
@@ -198,6 +209,14 @@ function startRelay(target: string, names: Map<string, string>) {
         },
         loseNextAnswer: (pathPrefix: string) => {
           loseAnswer = pathPrefix;
+        },
+        stallNextAnswer: (pathPrefix: string) => {
+          const next: { prefix: string; response: http.ServerResponse | null } = {
+            prefix: pathPrefix,
+            response: null,
+          };
+          stall = next;
+          return { served: () => next.response !== null, end: () => next.response?.destroy() };
         },
         close: () => new Promise((done) => server.close(() => done())),
       });
@@ -714,6 +733,35 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       fence: String(outB.fence),
     });
   });
+
+  test("review 26: a report whose answer stalls after its headers ends at its deadline; the delivery stands", async () => {
+    // The fenced report is best effort and comes after the lease, but `.catch()` cannot bound a
+    // promise that never settles: while the request deadline ended at the headers, this hook
+    // stayed alive for as long as anything held the socket open.
+    const session = `r26-${randomUUID()}`;
+    expect((await hook(p1, "SessionStart", session)).code).toBe(0);
+    const revision = await publish("r26-stalled-report");
+    const stalled = relay.stallNextAnswer("/pilot/v1/collab/session-outputs");
+    // This test's own watchdog ends the stall, so a regression finishes late instead of never.
+    const watchdog = setTimeout(() => stalled.end(), 15_000);
+    const run = await hook(p1, "UserPromptSubmit", session);
+    clearTimeout(watchdog);
+    stalled.end();
+
+    expect(stalled.served(), "the report's answer really stalled").toBe(true);
+    expect(run.code).toBe(0);
+    // The report's own 2 s deadline plus the rest of the hook: far inside the watchdog.
+    expect(run.finishedAt - run.startedAt, run.stderr).toBeLessThan(8_000);
+    // Exit 0 alone proves nothing: the delivery committed before the report still stands in
+    // stdout, in the local output state, and on the server (the relay forwarded the report).
+    const output = must(parse(run.stdout));
+    expect(output.vector[1]).toBe(revision);
+    expect(local(p1, session)).toMatchObject({ committed: { fence: output.fence }, pending: null });
+    expect(await serverRow(p1, session)).toMatchObject({
+      context_revision: revision,
+      fence: String(output.fence),
+    });
+  }, 60_000);
 
   test("A58/A22a: a prefetched V3 never follows a crashed V4 written after its durable intent", async () => {
     const session = `a58-${randomUUID()}`;
