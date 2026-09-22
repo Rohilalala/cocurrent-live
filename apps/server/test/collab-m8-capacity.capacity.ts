@@ -33,7 +33,13 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
-import { holdLease, isProvenContention, parse, type RenderedItem } from "./support/hook-output.js";
+import {
+  holdLease,
+  isProvenContention,
+  leaseObservationOf,
+  parse,
+  type RenderedItem,
+} from "./support/hook-output.js";
 import { startGatedChild } from "../../../packages/adapters/test/support/process-gates.js";
 import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
 import {
@@ -65,12 +71,13 @@ import {
  *  - **execution**: runner start until the runner returns. A46's ≤ 60 s small-profile target.
  *  - **context resolution**: the authenticated `GET /collab/context` a connector performs, start
  *    to parsed answer. A46's ≤ 1 s target.
- *  - **output-lease wait**: with this process HOLDING one session's output lease, a second real
- *    delivery process for that same session is started; the interval runs from the moment the hold
- *    is released to the moment that process records its own `lease-acquired` checkpoint. Both ends
- *    are observed, and the measurement is only taken when the waiter is still blocked at release.
- *    (Until M8's review-22 correction this was the slower of two concurrent hook processes'
- *    whole lifetimes, which is hook latency, not lease wait.)
+ *  - **output-lease wait**: counted only when the measured child's OWN first `BEGIN IMMEDIATE`
+ *    found the lease busy (`observeLease`, review 25). The reported wait is `lockWaitMs`, from that
+ *    busy first attempt to the child's acquisition, on the child's monotonic clock.
+ *    `acquireElapsedMs` (the whole call, setup included) is recorded but is latency, never proof;
+ *    `releaseToAcquiredMs` is this process's release to the child's `lease-acquired` marker.
+ *    (Reviews 22-24 each measured something a child that never met the held lease could also
+ *    produce: process lifetimes, gate markers, another child's busy, and elapsed call time.)
  *  - **addressed delivery**: every participant-addressed event this workload creates is recorded
  *    with its own message id, and every hook's stdout is DECODED (not regexed) so what the session
  *    actually received can be compared against it.
@@ -557,35 +564,25 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           }
 
           if (tick % 9 === 0) {
-            // A PROVEN contended lease. Review 23: "400 ms passed and it has not acquired" is also
-            // true of a child that never attempted the lock, so three observations are required —
-            // a separate short-bound delivery that actually comes back `busy` against this held
-            // lease, the measurement child past `prefetched` (the checkpoint immediately before
-            // `acquireLease`, so its blocking attempt has begun), and no acquisition yet.
+            // A PROVEN contended lease (reviews 23-25). The measured child observes its OWN lock:
+            // with `observeLease`, its first real BEGIN IMMEDIATE is asked without waiting, and
+            // `firstAttemptBusy` records whether the lock refused THAT actor. Only that decides.
+            // The acquisition call's elapsed time spans setup as well and is kept as latency only.
             const dir = stateDirOf(hooked);
-            const childSpec = (event: string) => ({
-              home,
-              binding: bindings.find((b) => b["deviceId"] === hooked.device.id),
-              credential: hooked.device.secret,
-              sessionId: hooked.nativeSession,
-              event,
-              pause: [] as string[],
-            });
             const releaseLease = holdLease(dir);
-
-            // 1. The failed acquisition, observed: a PreToolUse delivery waits 2 s and reports busy.
-            const probe = startGatedChild(CHILD, [], {
-              gateTimeoutMs: 60_000,
-              env: { COCURRENT_DELIVERY_CHILD: JSON.stringify(childSpec("PreToolUse")) },
-            });
-            const probeExit = await probe.exit();
-            const probeOutcome = /"outcome":\s*\{[^}]*"status":\s*"([a-z-]+)"/.exec(probe.stderr());
-            const busyProof = probeOutcome?.[1] ?? `no outcome (exit ${String(probeExit.code)})`;
-
-            // 2. The measurement child, which must reach its attempt and stay blocked.
             const waiter = startGatedChild(CHILD, [], {
               gateTimeoutMs: 60_000,
-              env: { COCURRENT_DELIVERY_CHILD: JSON.stringify(childSpec("UserPromptSubmit")) },
+              env: {
+                COCURRENT_DELIVERY_CHILD: JSON.stringify({
+                  home,
+                  binding: bindings.find((b) => b["deviceId"] === hooked.device.id),
+                  credential: hooked.device.secret,
+                  sessionId: hooked.nativeSession,
+                  event: "UserPromptSubmit",
+                  pause: [],
+                  observeLease: true,
+                }),
+              },
             });
             let attemptAt = 0;
             try {
@@ -594,8 +591,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
             } catch {
               misses.push({ kind: "lease-waiter-never-prefetched", who: hooked.name });
             }
-            // A defined hold AFTER this child's own attempt began: `holdMs` below is measured from
-            // that attempt, not from when the separate probe started (review 24).
+            // A defined hold after this child's prefetch, so a genuine attempt meets a held lease.
             await sleep(250);
             const releasedAt = Date.now();
             releaseLease();
@@ -603,36 +599,37 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               await waiter.reached("lease-acquired", 30_000);
               const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
               const waited = await waiter.exit();
-              const stderr = waiter.stderr();
-              // THE PROOF, from the measuring child itself: how long ITS OWN acquireLease blocked.
-              const childWaitedMs = Number(/"leaseWaitMs":\s*(\d+)/.exec(stderr)?.[1] ?? "-1");
+              const seen = leaseObservationOf(waiter.stderr());
               const facts = {
-                childWaitedMs,
-                holdMs: releasedAt - attemptAt,
+                firstAttemptBusy: seen.firstAttemptBusy === true,
+                lockWaitMs: seen.lockWaitMs,
+                acquireElapsedMs: seen.acquireElapsedMs,
                 releasedAt,
                 acquiredAt,
-                busyOutcome: busyProof,
+                busyOutcome: "not asked",
+              };
+              // Raw, before any derivation: the actor, its own observation and every boundary.
+              const sample = {
+                at: attemptAt,
+                who: hooked.name,
+                session: hooked.nativeSession,
+                ...facts,
+                prefetchToReleaseMs: releasedAt - attemptAt,
+                releaseToAcquiredMs: acquiredAt - releasedAt,
+                exitCode: waited.code,
+                outcome: seen.status,
               };
               if (isProvenContention(facts)) {
                 leaseContended += 1;
                 leaseWait.push({
                   at: releasedAt,
-                  ms: childWaitedMs,
+                  ms: seen.lockWaitMs,
                   who: hooked.name,
-                  what: "child-served-wait",
+                  what: "observed-lock-wait",
                 });
-                leaseDetail.push({
-                  at: attemptAt,
-                  who: hooked.name,
-                  busyProof,
-                  childWaitedMs,
-                  holdMs: facts.holdMs,
-                  releaseMs: acquiredAt - releasedAt,
-                  exitCode: waited.code,
-                  outcome: /"status":\s*"([a-z-]+)"/.exec(stderr)?.[1] ?? "none",
-                });
+                leaseDetail.push(sample);
               } else {
-                unprovenContention.push({ who: hooked.name, ...facts });
+                unprovenContention.push(sample);
               }
             } catch (cause) {
               misses.push({
@@ -970,7 +967,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
           `  queue p95      ${String(w.queue.p95)} ms (target 5000)\n` +
           `  execution p95  ${String(w.execution.p95)} ms (target 60000)\n` +
           `  context p95    ${String(w.contextRead.p95)} ms (target 1000)\n` +
-          `  lease wait p95 ${String(w.leaseWait.p95)} ms (the measuring child's own wait inside acquireLease, ${String(leaseContended)} proven)\n` +
+          `  lease wait p95 ${String(w.leaseWait.p95)} ms (observed lock wait of the measured child, ${String(leaseContended)} with its own busy first attempt)\n` +
           `  misses ${String(misses.length)}, lost ${String(lost.length)}, unreached ${String(unreached.length)}`,
       );
 

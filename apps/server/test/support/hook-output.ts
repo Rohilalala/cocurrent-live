@@ -109,47 +109,64 @@ export function holdLease(dir: string): () => void {
 }
 
 /**
- * One measurement of a REAL contended output lease (A46, reviews 23 and 24).
+ * One measurement of a REAL contended output lease (A46, reviews 23, 24 and 25).
  *
- * Review 23 replaced "400 ms passed and it has not acquired" with gate observations. Review 24
- * showed that was still borrowed evidence: a separate short-bound child returning `busy` proves
- * the lock was held for THAT process, and gate markers cannot show that the child whose wait is
- * reported ever reached `BEGIN IMMEDIATE` — a child paused at any gate before the acquisition and
- * resumed after the release still looked contended.
+ * Review 23 replaced "400 ms passed" with gate markers; review 24 showed a separate child's `busy`
+ * proves nothing about the child being measured, and moved the timer into the measured actor;
+ * review 25 showed that timer spans lease SETUP as well as waiting, so a child delayed inside setup
+ * and resumed after the release still produced a large number.
  *
- * The evidence now comes from the measuring actor itself: `deliverToSession` reports how long its
- * own `acquireLease` call blocked (`leaseWaitMs`), and the child prints that in its outcome. A call
- * that met a free lock returns within a millisecond or two; a call that waited returns the wait it
- * served. Gate names never enter the decision.
+ * The evidence is now the lock itself, observed by the measured actor: with `observeLease`, its
+ * first real `BEGIN IMMEDIATE` is asked without waiting, and `firstAttemptBusy` records whether the
+ * lock refused THAT actor. No elapsed time, gate name or other process's outcome decides.
  *
- * Boundaries, stated once and used everywhere:
- *   `childWaitedMs`  the measured actor's OWN time inside `acquireLease`. This is the wait.
- *   `holdMs`         how long this harness kept the lease AFTER that actor's attempt began.
- *   `releaseMs`      release → the actor's acquisition. Scheduler latency, never the wait.
+ * Boundaries, all on the child's monotonic clock unless stated:
+ *   `lockWaitMs`        from this actor's busy first attempt to its acquisition. THE WAIT.
+ *   `acquireElapsedMs`  the whole acquisition call, setup included. Latency, never proof.
+ *   `releaseMs`         this process's release → the child's `lease-acquired` marker (wall clock).
  */
 export interface ContentionFacts {
-  /** The measurement child's own `leaseWaitMs`, from its reported outcome. */
-  readonly childWaitedMs: number;
-  /** How long this harness held the lease after that child's attempt began. */
-  readonly holdMs: number;
-  /** When the child recorded `lease-acquired`, and when this process released. */
+  /** What the measured actor's own first lock attempt found. */
+  readonly firstAttemptBusy: boolean;
+  readonly lockWaitMs: number;
+  readonly acquireElapsedMs: number;
+  /** When this process released, and when the child recorded `lease-acquired` (wall clock). */
   readonly releasedAt: number;
   readonly acquiredAt: number;
   /** Recorded context, never the proof: what a separate short-bound delivery reported. */
   readonly busyOutcome: string;
 }
 
-/** A wait this short cannot have crossed a held lock; it is the floor for counting one at all. */
-export const CONTENTION_FLOOR_MS = 50;
-
-/**
- * Whether a window may be counted as contention for the child whose wait is reported.
- *
- * The child must have spent real time inside its own acquisition — at least the floor, and at
- * least half of what this harness actually held after its attempt — and must not have acquired
- * before the release.
- */
+/** Whether a window may be counted as contention for the child whose wait is reported. */
 export const isProvenContention = (facts: ContentionFacts): boolean =>
-  facts.childWaitedMs >= CONTENTION_FLOOR_MS &&
-  facts.childWaitedMs >= facts.holdMs / 2 &&
-  facts.acquiredAt >= facts.releasedAt;
+  facts.firstAttemptBusy && facts.acquiredAt >= facts.releasedAt;
+
+/** The lease fields a delivery child printed in its own outcome line. */
+export function leaseObservationOf(stderr: string): {
+  acquireElapsedMs: number;
+  firstAttemptBusy: boolean | null;
+  lockWaitMs: number;
+  status: string;
+} {
+  for (const line of stderr.split("\n").toReversed()) {
+    try {
+      const parsed = JSON.parse(line) as {
+        outcome?: {
+          status?: string;
+          acquireElapsedMs?: number;
+          observation?: { firstAttemptBusy?: boolean; lockWaitMs?: number };
+        };
+      };
+      if (parsed.outcome === undefined) continue;
+      return {
+        acquireElapsedMs: parsed.outcome.acquireElapsedMs ?? -1,
+        firstAttemptBusy: parsed.outcome.observation?.firstAttemptBusy ?? null,
+        lockWaitMs: parsed.outcome.observation?.lockWaitMs ?? -1,
+        status: parsed.outcome.status ?? "none",
+      };
+    } catch {
+      /* not the outcome line */
+    }
+  }
+  return { acquireElapsedMs: -1, firstAttemptBusy: null, lockWaitMs: -1, status: "none" };
+}

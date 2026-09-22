@@ -241,18 +241,34 @@ export interface DeliverOptions {
   /** Runs after completion, still inside the lease, so local bookkeeping is serialized too. */
   readonly onCompleted?: (record: OutputRecord, delivery: SessionDelivery) => Promise<void>;
   readonly checkpoint?: Checkpoint;
+  /**
+   * TESTS ONLY: record what this actor's own first lock attempt found (see `LeaseObservation`).
+   * Production never sets it and keeps a single BEGIN IMMEDIATE under the full busy timeout.
+   */
+  readonly observeLease?: boolean;
 }
 
 /**
- * How long THIS call blocked inside `acquireLease`, in milliseconds.
+ * What this call's lease acquisition took, and — only when a test asks — what the lock answered.
  *
- * An observation, not a control: the lease, its wait bound, its fencing and its recovery behave
- * exactly as before. It exists because a caller cannot otherwise tell a lease it waited for from
- * one that was free — a separate process reporting `busy` says nothing about this one (M8, review
- * 24). Near zero means the lock was free when this call asked for it.
+ * `acquireElapsedMs` is the whole `acquireLease` call on a monotonic clock: creating the state
+ * directory, opening the database, setting its mode and pragmas, AND waiting for the lock. It is
+ * latency, not proof of contention: review 25 delayed the setup alone, resumed after the lease was
+ * released, and still saw a large number.
+ *
+ * `observation` exists only when the caller passed `observeLease`. It is what the FIRST real
+ * `BEGIN IMMEDIATE` of this actor found (`firstAttemptBusy`), and, when that was busy, how long this
+ * actor then waited for the same lock (`lockWaitMs`). That is resource-level evidence belonging to
+ * this actor, which no elapsed time and no other process's outcome can supply.
  */
 export interface LeaseWait {
-  readonly leaseWaitMs: number;
+  readonly acquireElapsedMs: number;
+  readonly observation?: LeaseObservation;
+}
+
+export interface LeaseObservation {
+  readonly firstAttemptBusy: boolean;
+  readonly lockWaitMs: number;
 }
 
 export type DeliverOutcome = LeaseWait &
@@ -263,18 +279,58 @@ export type DeliverOutcome = LeaseWait &
   );
 
 /** Lease acquisition: false when the lock was not obtained within the wait bound. */
-function acquireLease(dir: string, waitMs: number): DatabaseSync | null {
+/** Whether a SQLite error is the lock being held elsewhere, as opposed to a real failure. */
+const isBusy = (cause: unknown) => /locked|busy/i.test((cause as Error).message);
+
+function acquireLease(
+  dir: string,
+  waitMs: number,
+  observed?: { firstAttemptBusy: boolean; lockWaitMs: number },
+): DatabaseSync | null {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, "lease.sqlite");
   const lease = new DatabaseSync(file);
   fs.chmodSync(file, 0o600);
-  lease.exec(`PRAGMA busy_timeout = ${String(Math.max(0, Math.floor(waitMs)))}`);
+  const bound = Math.max(0, Math.floor(waitMs));
+  if (observed === undefined) {
+    // Every production caller: one BEGIN IMMEDIATE under the full busy timeout, as always.
+    lease.exec(`PRAGMA busy_timeout = ${String(bound)}`);
+    try {
+      lease.exec("BEGIN IMMEDIATE");
+      return lease;
+    } catch (cause) {
+      lease.close();
+      if (isBusy(cause)) return null;
+      throw cause;
+    }
+  }
+  // OBSERVED (tests only). The SAME lock, asked first without waiting, so this actor's own attempt
+  // records whether it met a held lease. Then the same BEGIN IMMEDIATE under what is left of the
+  // bound, so the total wait, the busy fallback and everything after acquisition are unchanged.
+  const askedAt = performance.now();
+  lease.exec("PRAGMA busy_timeout = 0");
   try {
     lease.exec("BEGIN IMMEDIATE");
+    observed.firstAttemptBusy = false;
+    observed.lockWaitMs = 0;
+    return lease;
+  } catch (cause) {
+    if (!isBusy(cause)) {
+      lease.close();
+      throw cause;
+    }
+  }
+  observed.firstAttemptBusy = true;
+  const remaining = Math.max(0, Math.floor(bound - (performance.now() - askedAt)));
+  lease.exec(`PRAGMA busy_timeout = ${String(remaining)}`);
+  try {
+    lease.exec("BEGIN IMMEDIATE");
+    observed.lockWaitMs = performance.now() - askedAt;
     return lease;
   } catch (cause) {
     lease.close();
-    if (/locked|busy/i.test((cause as Error).message)) return null;
+    observed.lockWaitMs = performance.now() - askedAt;
+    if (isBusy(cause)) return null;
     throw cause;
   }
 }
@@ -309,10 +365,15 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
   // 2. The lease. Busy past the bound is a fallback, never a takeover. The time this call spends
   //    inside the acquisition is measured and reported: it is the only evidence of contention that
   //    belongs to THIS actor (review 24).
-  const askedAt = Date.now();
-  const lease = acquireLease(stateDir, options.waitMs);
-  const leaseWaitMs = Date.now() - askedAt;
-  if (lease === null) return { status: "busy", leaseWaitMs };
+  const observed =
+    options.observeLease === true ? { firstAttemptBusy: false, lockWaitMs: 0 } : undefined;
+  const askedAt = performance.now();
+  const lease = acquireLease(stateDir, options.waitMs, observed);
+  const leaseWait: LeaseWait = {
+    acquireElapsedMs: performance.now() - askedAt,
+    ...(observed === undefined ? {} : { observation: { ...observed } }),
+  };
+  if (lease === null) return { status: "busy", ...leaseWait };
   let refetched = 0;
   let written: OutputRecord | null = null;
   const state = openState(stateDir);
@@ -401,9 +462,9 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
     else if (order === "newer") kind = "full";
     else kind = high.uncertain ? "full" : "receipt";
     if (options.onlyWhenNew === true) {
-      if (high === null) return { status: "nothing-new", leaseWaitMs };
+      if (high === null) return { status: "nothing-new", ...leaseWait };
       if (kind === "receipt" && delivery.page.items.length === 0)
-        return { status: "nothing-new", leaseWaitMs };
+        return { status: "nothing-new", ...leaseWait };
     }
     let repeat = kind === "full" && order === "equal" && high !== null && high.uncertain;
     let cursor = cursorOf(delivery);
@@ -516,7 +577,7 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
 
   // 11. Best effort, after the lease, fenced by (gen, V, fence) on the server.
   const done = written as OutputRecord | null;
-  if (done === null) return { status: "nothing-new", leaseWaitMs };
+  if (done === null) return { status: "nothing-new", ...leaseWait };
   await at("lease-released");
   if (options.report !== undefined) {
     await options
@@ -533,5 +594,5 @@ export async function deliverToSession(options: DeliverOptions): Promise<Deliver
       .catch(() => undefined);
   }
   await at("after-report");
-  return { status: "written", record: done, refetched, leaseWaitMs };
+  return { status: "written", record: done, refetched, ...leaseWait };
 }
