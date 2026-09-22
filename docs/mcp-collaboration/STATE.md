@@ -2645,6 +2645,20 @@ Item 3 splits `readCapped` into a byte reader and its UTF-8 wrapper. **`readCapp
 
 A40-A45 and S1-S5 stay NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed. This is not M8 acceptance and not production readiness.
 
+## M8 correction plan (2026-09-22, recorded before code) — independent review 28
+
+Review 28 audited `2bc192c` (tested `79432ee`) and **closed** review 27's three corrections in their tested scope: exact power event classification, the upload response deadline and cleanup, and checkpoint streaming size enforcement. The `readCapped` extraction was independently found to preserve its loop, cap, cleanup and decoding. The accepted A46 evidence stays at its own source SHA, `8740312`; no new A46 or A47 run is required. Reviewer evidence (read, not copied): `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review28-2bc192c/copy-1/`.
+
+**One remaining [P2], the gap review 27 recorded as observed:** `fetchCheckpointBlob` interpolates the listing's `sha256` into the request path unchecked. The listing is only statically typed. The reviewer's built `checkpoint materialize`, given `sha256: "../../../../../../context/current"`, sent the device credential to `GET /pilot/v1/context/current` after the listing, and only then refused at the digest check. The final check protects local output; it does not protect request routing, and that route writes a delivery and activity on a real server.
+
+**Correction:** in `fetchCheckpointBlob`'s preflight, before any URL is built or request sent, accept only a runtime string of exactly 64 lowercase hexadecimal characters; anything else is refused `CHECKPOINT_BLOBS_MISSING` naming the path. No trimming, coercion, normalisation or URL-encoding of a malformed value. Size preflight, deadline, binary bytes, streaming cap, final size and hash checks, authorization and redirect refusal are unchanged. Red first: the exact traversal, encoded dot segments, separators, query and fragment characters, wrong length, uppercase and non-hex, trailing whitespace and newline, and non-string JSON values, each with zero fetch calls at the helper; and through the built command, the listing request and no request after it, the typed refusal, no output directory and an unchanged worktree. Positive controls: a valid digest requests exactly its blob route and materializes the bytes; a well-formed wrong digest still reaches that route and fails final verification. Mutation: removing only the new check restores the wrong request and fails the no-request rows while the controls pass.
+
+**Documentation:** review 27's "a wrong value fails the final digest check, so nothing is written" is corrected to separate local output (protected) from a request already sent (not protected).
+
+**Editable paths:** `packages/adapters/src/pilot-api.ts` (`fetchCheckpointBlob` preflight only), `packages/adapters/test/`, `docs/mcp-collaboration/*`. No schema, lockfile, migration, server policy or listing-validator refactor.
+
+**Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E and U1 to U3 undecided; production joins closed. Single writer, no agents.
+
 ## Next step: independent review of the review-27 corrections
 
 
