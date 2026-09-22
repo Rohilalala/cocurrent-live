@@ -49,6 +49,7 @@ import {
   type RenderedItem,
 } from "./support/hook-output.js";
 import { startGatedChild } from "../../../packages/adapters/test/support/process-gates.js";
+import { powerTransitions } from "./support/power-log.js";
 import { sessionKeyFor } from "../../../packages/adapters/dist/pilot-client.js";
 import {
   readSessionOutput,
@@ -67,6 +68,12 @@ import {
  *
  *   COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server test:capacity
  *   COCURRENT_A46_MINUTES=15   COCURRENT_A46_EVIDENCE=<file>
+ *
+ * Review 26: each attempt runs on its own freshly created, uniquely named database, which this
+ * harness refuses unless it holds no table (its seed resets the schema; an earlier attempt's rows
+ * must never be the thing it resets). The host must stay awake: on macOS the power log over the
+ * workload is read back and a sleep or dark wake inside it fails the run, and the power log over
+ * the whole attempt is written beside the evidence even when the attempt fails.
  *
  * Timestamp boundaries, stated once:
  *  - **save → prepared**: the test finishes writing the file (`t_write`) until the companion logs
@@ -158,6 +165,9 @@ const summarize = (samples: readonly Sample[]) => ({
 describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
   let pool: Pool;
   let fx: M4Fixture;
+  /** This attempt's own database, and when the attempt began (review 26). */
+  let database = "?";
+  let attemptStartedAt = 0;
   let server: Server;
   let verification: CollabVerification;
   let operator: Operator;
@@ -301,6 +311,18 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
     const created = createPool(DATABASE_URL);
     if (created === null) throw new Error("no database");
     pool = created;
+    attemptStartedAt = Date.now();
+    const fresh = await pool.query<{ db: string; tables: number }>(
+      `SELECT current_database() AS db, count(*)::int AS tables
+         FROM information_schema.tables WHERE table_schema = 'public'`,
+    );
+    database = fresh.rows[0]?.db ?? "?";
+    if (fresh.rows[0]?.tables !== 0) {
+      throw new Error(
+        `A46 runs on a freshly created database for every attempt; ${database} already holds ` +
+          `${String(fresh.rows[0]?.tables)} tables and is left untouched`,
+      );
+    }
     fx = await seedM4(pool);
     home = realpathSync(mkdtempSync(join(tmpdir(), "cc-a46-home-")));
     mkdirSync(join(home, "credentials"), { mode: 0o700 });
@@ -315,6 +337,13 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
   }, 180_000);
 
   afterAll(async () => {
+    // Written for every attempt that got as far as its database check, failed or not.
+    if (EVIDENCE !== "" && attemptStartedAt > 0) {
+      writeFileSync(
+        `${EVIDENCE}.power.json`,
+        `${JSON.stringify({ database, ...powerTransitions(attemptStartedAt, Date.now()) }, null, 2)}\n`,
+      );
+    }
     for (const step of cleanup.toReversed()) await step().catch(() => undefined);
     await verification?.close();
     await server?.app.close();
@@ -962,9 +991,12 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         ).toBeGreaterThanOrEqual(cursor);
       }
 
+      const power = powerTransitions(startedAt, startedAt + ranFor);
       const measured = {
         scenario: "A46",
         sha: git(process.cwd(), ["rev-parse", "HEAD"]),
+        database,
+        power,
         hardware: {
           platform: `${process.platform} ${release()}`,
           arch: arch(),
@@ -1030,6 +1062,11 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       );
 
       expect(ranFor).toBeGreaterThanOrEqual(MINUTES * 60_000);
+      // A sleeping host pauses every clock-driven part of the workload: its numbers do not
+      // describe a continuous load, whatever they are.
+      if (power.supported) {
+        expect(power.transitions, "the host slept or dark-woke during the workload").toEqual([]);
+      }
       expect(feedback.length).toBeGreaterThan(0);
       // Anti-vacuity: the workload really did address these sessions, and their own output really
       // did carry those messages. Without these two, "nothing was lost" is a claim about nothing.
