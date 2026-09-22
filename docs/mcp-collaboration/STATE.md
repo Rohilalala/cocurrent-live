@@ -2586,7 +2586,66 @@ Review 27 audited `52a8615` (tested `8740312`). **Closed in their tested scope:*
 
 **Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E and U1 to U3 undecided; production joins closed. Single writer, no agents.
 
-## Next step: independent review of the review-26 corrections
+## M8 corrections (2026-09-22) — review 27 at `52a8615`
+
+Three bounded items, each its own commit, each reproduced red first and each with a mutation that restores the defect and fails again. Source identity of the tested implementation: **`79432ee`**.
+
+| Commit | Item |
+|---|---|
+| `ad5eec0` | The plan, recorded before code |
+| `783181c` | (1) a power-log transition is the whole event column |
+| `acfec84` | (2) the upload's answer gets one total deadline |
+| `79432ee` | (3) checkpoint bytes are bounded as they arrive |
+| this commit | Evidence (docs) |
+
+### 1. [P2] The power-log parser counted `Wake Requests`
+
+**Reproduced** with the reviewer's own line: a window holding only `Wake Requests` (which schedules a wake) returned one transition, because the space after `Wake` satisfied `(?:Sleep|DarkWake|Wake)\s`. The stalled-window fixture, given `Wake Requests`, `WakeDetails`, `WakeTime` and `SleepAborted` lines inside its window, returned eight instead of its seven.
+
+**Corrected** (`783181c`). `pmset -g log` writes the event as a column padded with spaces and ended by a TAB (this Mac's own log: `Sleep`, `DarkWake`, `Wake`, `Wake Requests`, `WakeDetails`, `WakeTime`, `SleepAborted`, `Assertions` and others). A transition is now a column that is exactly `Sleep`, `DarkWake` or `Wake`, then padding, then the TAB — no prefix and no substring exclusion that could hide a real wake's reason text. The request-only window returns nothing, and beside a real Wake at the same instant only that Wake counts; the offset row and a new one-second boundary row are kept. **Mutations:** the prefix predicate back fails the request-only and the seven-transition rows; dropping the offset still fails its row. **Against this Mac's whole power log** the parser returns exactly its 409 Sleep, 389 DarkWake and 21 Wake columns and none of its 403 `Wake Requests`. This removes a false refusal only; the accepted run at `8740312` had no transition of any kind in its window, as the reviewer confirmed from the operating system's log.
+
+### 2. [P1] The upload's answer had no deadline after its headers
+
+**Reproduced** at `52a8615` on loopback, each case with its own 1.5 s watchdog and every fixture socket destroyed afterwards: headers then a stalled body, and a trickle past the deadline, stayed pending; a connection dropped mid-body escaped as `TypeError: terminated`; and over the 1 MiB cap with EOF withheld, the old loop threw without cancelling, so the client never released the connection. The **built `upload` command** against a stalled fixture hung until the test's own 15 s watchdog killed it (15,005 ms, no exit code).
+
+**Corrected** (`acfec84`). `uploadFile` reads its answer with the module's own `readCapped` inside the one deadline, cleared once in an outer `finally`, and maps failures with the shared `transportRefusal` (now exported for this one caller): an abort anywhere is `TIMEOUT` ("the upload timed out"), a dropped connection `UNREACHABLE` with the existing wording, and the cap, envelope and refusal handling are unchanged. `readCapped` releases the reader and cancels the body on every ending. There is no retry: the server may already hold the upload. The built command now exits 1 with "the upload timed out" at **5,080 ms**, the CLI's own 5 s deadline, with nothing on stdout; an accepted upload still prints its record and exits 0. **Mutation:** the early `clearTimeout` back fails exactly the two unit stall rows and the built command (15,006 ms, killed), while every control passes.
+
+### 3. [P2] Checkpoint bytes were buffered whole before their size was compared
+
+**Reproduced** at `52a8615`: a 1-byte file offered 256 KiB, and excess arriving in a later chunk with no Content-Length, both with EOF withheld, were refused only as `TIMEOUT` at the 2 s deadline, after the body had been buffered; four impossible declared sizes (-1, 1.5, NaN, one byte over 1 MiB) were each requested before the digest check refused them. Through the **built `checkpoint materialize` command**, a blob running past its declared size answered `refused: TIMEOUT` after 5,095 ms.
+
+**Corrected** (`79432ee`). The declared size is checked before anything is asked: a whole number no larger than the adapter's existing 1 MiB response cap, which has the same value as the server's blob ingress limit (`MAX_BLOB_BYTES` in `apps/server/src/collab/transport.ts`, not imported). The body is then read through `readCapped`'s byte reader with the declared size as its cap, so the answer is cancelled at the first byte past it and refused as `CHECKPOINT_BLOBS_MISSING` naming the path, without waiting for EOF or the timer. The exact size and the digest are still checked at the end; binary bytes, the deadline, authorization and no-redirect are unchanged. Exact binary, empty, truncated, wrong-digest and trickling bodies are controls. Through the built command, the same excess is now refused in **99 ms**: the target directory is never created and the receiver's worktree inventory is byte-for-byte unchanged, while a valid binary blob is written byte for byte. **Mutations:** whole-body buffering (unit and built), capping at the response cap instead of the declared size, and dropping the size check each fail their own rows.
+
+### Shared code touched, and A46
+
+Item 3 splits `readCapped` into a byte reader and its UTF-8 wrapper. **`readCapped` is on the hook delivery path** (`pilotRequest`), so this is stated rather than assumed harmless: the loop, cap, release and cancellation are the same code, and the wrapper decodes the same bytes the same way. Every `pilotRequest` deadline row stays green, and the integration suite (including delivery and the stalled-report hook boundary) and Docker E2E pass unchanged. Item 2 exports `transportRefusal` without changing it. Neither alters what the A46 workload does or measures, so **A46 is not rerun**; **`8740312` remains the source identity of the accepted measurement**. The upload and checkpoint paths are outside its workload. A47 is not rerun either: doctor and install are untouched.
+
+### Gates, on the clean committed tree at `79432ee`
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / **208** / **184** (20 upload, checkpoint and built-command cases; 2 power-log cases) |
+| integration | 19 files, 336 |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` | 4 files, 29 |
+| `git diff --check 11a1315` | clean |
+| touched-file formatting | clean, 22 files, none in the baseline |
+
+**1,748 committed tests** (1,726 + 22). **Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files as at `8740312` (identical list), none touched here; `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+**Retained**, private (`700`/`600`), copied without moving the originals, with `SHA256SUMS`: `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review27-79432ee/copy-1/` — every focused red, green and mutation log named above, and the gate summary (`gates-79432ee-summary.txt`, `f1e3bb56…`). No connection URL or credential is among them.
+
+### Observed, not changed
+
+`fetchCheckpointBlob` still places the listing's `sha256` into the request path without checking it is 64 hex characters. The listing comes from the same authenticated server, and a wrong value fails the final digest check, so nothing is written; it is recorded, not widened into this round.
+
+### What this round does not claim
+
+A40-A45 and S1-S5 stay NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed. This is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-27 corrections
 
 
 
