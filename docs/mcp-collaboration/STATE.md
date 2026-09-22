@@ -2323,6 +2323,27 @@ Every sample's child exited 0 with outcome `written`; the separate `busy` probe 
 
 Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; the production join policy stays closed; the A47 fixture server wires no verification runner, so it says nothing about a verification verdict. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
 
+## M8 correction plan (2026-09-22, recorded before code) — independent review 25
+
+Review 25 closes A47's report-preservation finding in fixture scope and confirms the retained `2f8f13e` A46 run (900,180 ms, 312 admitted saves, all 203 addressed events delivered by subject id and sequence, 314 measured attempts, recomputed percentiles). Two gaps remain, both reproduced against built artefacts. Artifacts: `/tmp/cc-review-m8r24.E1rQJT`.
+
+| Reviewer artifact | What it shows |
+|---|---|
+| `doctor-probes.json` (A) | Genuine Node and this build's bridge, but `args = ["--version", "<bridge>"]`: the invocation prints the Node version and exits. Doctor reports both installs OK. |
+| `doctor-probes.json` (B) | Genuine Node and CLI, but `"<node>" "<cli>" bogus hook <sub>`: the invocation exits 1 with usage. Doctor reports both installs OK, because it checks argv[1] and the last two arguments. |
+| `lease-timer-false-positive.json` | The measurement child paused inside `acquireLease` at `chmod`, BEFORE its first `BEGIN IMMEDIATE`, while the lease was held; released and resumed afterwards, its first attempt met a free lock — yet it reported 261 ms and was classified as contended, because the timer spans setup as well as waiting. |
+
+**Sequence, each red first:**
+1. **Evidence retention.** Copy exactly the four named retained files into a fresh private child of `.cocurrent-local/review-evidence/m8-review24-2f8f13e` (outside the worktree, never staged), refusing any occupied destination and verifying SHA-256 against the reviewer's values. Originals are not moved or deleted.
+2. **Doctor recognises the exact installer-generated invocation.** A hook command must be exactly four arguments — runtime, this CLI, `hook`, the event's own subcommand — and nothing else. An MCP entry's `args` must be exactly one string, the bridge; the Codex `args` value must be exactly a one-element string array. Anything the installer never writes is not OK. Red regressions for both schedules; a mutation that removes the positional checks turns them OK again.
+3. **A46 observes the lock itself.** Proposal, recorded before the dependent code: `acquireLease` gains an OPTIONAL observer used only by tests. With no observer — every production caller — the code path is unchanged: one `BEGIN IMMEDIATE` under the full busy timeout. With an observer, the same lock is first attempted with a zero busy timeout; a `busy` answer at that moment is recorded as the actor's own contention, and the acquisition then continues under the remaining bound, so the wait bound, the lock, fencing, recovery and output ordering are unchanged. Elapsed acquisition time (setup included) and lock wait (from the observed busy to the acquisition) are reported separately on a monotonic clock. Contention counts only when the measured actor observed `busy`. The delayed-setup schedule joins the prefetch-pause and late-start negatives; a mutation that removes the busy observation breaks it.
+4. **Qualify the `2f8f13e` series** as acquisition-call elapsed time, not 34 proven lock waits, keeping its audited latency, save, delivery and drain results. Correct the stale A47 report path in `scripts/m8/AGENTS.md` and STATE's closing sentence.
+5. Short controls first; only then the full fifteen-minute run at the corrected SHA.
+
+**Editable paths:** `packages/adapters/src/pilot-cli.ts` (doctor only), `packages/adapters/src/session-store.ts` (the optional observer only), `packages/adapters/test/support/delivery-child.mjs`, `apps/server/test/{collab-m8-doctor.e2e,collab-lease.integration,collab-m8-capacity.capacity}.ts`, `apps/server/test/support/hook-output.ts`, `scripts/m8/AGENTS.md`, `docs/mcp-collaboration/*`. A47's report placement and A48 stay as they are.
+
+**Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E undecided; production joins closed. Single writer, no agents.
+
 ## Next step: independent review of the review-24 corrections
 
 
