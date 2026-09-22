@@ -919,8 +919,11 @@ function hooksInstalledIn(
     events.map(([event, sub]) => {
       const states = hookCommands(json, event).map((command) => {
         const argv = argvOf(command);
-        if (argv.length < 4) return "missing" as Health;
-        if (argv[argv.length - 2] !== "hook" || argv[argv.length - 1] !== sub) return "missing";
+        // EXACTLY the installer's four arguments, in its order: runtime, this CLI, `hook`, this
+        // event's own subcommand. Review 25: checking argv[1] and the last two arguments accepted
+        // `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
+        if (argv.length !== 4) return "missing" as Health;
+        if (argv[2] !== "hook" || argv[3] !== sub) return "missing";
         // `<node> <this cli> hook <sub>`: the interpreter has to be a supported runtime and the
         // script this connector's own CLI. `echo pilot-cli.js hook session-start` is neither, and
         // `/usr/bin/false <this cli> hook session-start` runs nothing whatever the path says.
@@ -955,17 +958,17 @@ function mcpInstalledIn(file: string): Health {
   if (typeof command !== "string") return "missing";
   const runtime = runtimeHealth(command);
   if (runtime === "missing") return "missing";
-  const own = ownPaths().bridge;
-  // ONLY the argument array may supply the bridge. A path that happens to appear in some other
-  // field is not an invocation (review 24).
-  const candidates = (Array.isArray(args) ? args : []).filter(
-    (a): a is string => typeof a === "string" && path.basename(a) === "pilot-mcp-server.js",
-  );
-  if (candidates.length === 0) return "missing";
-  return worst([runtime, ...candidates.map((a) => scriptHealth(a, own, "pilot-mcp-server.js"))]);
+  // The installer writes `args: [<bridge>]` — exactly one string, and it is the bridge. Review 24:
+  // only `args` may supply it. Review 25: it must also be the ONLY argument, because
+  // `["--version", <bridge>]` prints a version and exits without starting a bridge.
+  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return "missing";
+  return worst([runtime, scriptHealth(args[0], ownPaths().bridge, "pilot-mcp-server.js")]);
 }
 
 /** The same, for Codex: our own `[mcp_servers.cocurrent-pilot]` table, not the word anywhere. */
+/** A TOML basic-string body with its two escapes the installer can produce undone. */
+const unquote = (s: string) => s.replaceAll("\\\\", "\\").replaceAll('\\"', '"');
+
 function codexMcpInstalledIn(file: string): Health {
   if (!fs.existsSync(file)) return "missing";
   let text: string;
@@ -996,19 +999,25 @@ function codexMcpInstalledIn(file: string): Health {
     const assignment = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$/.exec(line);
     if (assignment === null) continue;
     const key = assignment[1] as string;
-    const value = assignment[2] as string;
-    const strings = [...value.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
-      (m[1] ?? "").replaceAll("\\\\", "\\"),
-    );
-    if (key === "command") command = strings[0] ?? "";
-    else if (key === "args") bridges.push(...strings);
+    const value = (assignment[2] as string).trim();
+    // Only the two literal forms the installer writes are recognised: `command = "<path>"` and
+    // `args = ["<bridge>"]`, a ONE-element string array. Anything else — more elements, a bare
+    // value, a value that merely contains quoted strings — is not this installer's invocation.
+    if (key === "command") {
+      const literal = /^"((?:[^"\\]|\\.)*)"$/.exec(value);
+      command = literal === null ? "" : unquote(literal[1] ?? "");
+    } else if (key === "args") {
+      const single = /^\[\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\]$/.exec(value);
+      bridges.push(single === null ? "" : unquote(single[1] ?? ""));
+    }
   }
   const runtime = runtimeHealth(command);
   if (runtime === "missing") return "missing";
-  const named = bridges.filter((b) => path.basename(b) === "pilot-mcp-server.js");
-  if (named.length === 0) return "missing";
-  const own = ownPaths().bridge;
-  return worst([runtime, ...named.map((b) => scriptHealth(b, own, "pilot-mcp-server.js"))]);
+  if (bridges.length !== 1 || bridges[0] === "") return "missing";
+  return worst([
+    runtime,
+    scriptHealth(bridges[0] as string, ownPaths().bridge, "pilot-mcp-server.js"),
+  ]);
 }
 
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */

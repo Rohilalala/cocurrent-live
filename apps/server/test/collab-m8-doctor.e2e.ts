@@ -127,6 +127,21 @@ function runCli(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv) {
 /** A hook command that names this build's real CLI but runs it with an unusable interpreter. */
 const hookCommand = (sub: string) => `"/usr/bin/false" ${JSON.stringify(CLI)} hook ${sub}`;
 
+/** Every expected hook event, with a command built from `command(sub)`. */
+const hooksOf = (command: (sub: string) => string) => ({
+  hooks: Object.fromEntries(
+    [
+      ["SessionStart", "session-start"],
+      ["UserPromptSubmit", "user-prompt-submit"],
+      ["PreToolUse", "pre-tool-use"],
+      ["SessionEnd", "session-end"],
+    ].map(([event, sub]) => [
+      event,
+      [{ hooks: [{ type: "command", command: command(sub as string), timeout: 20 }] }],
+    ]),
+  ),
+});
+
 function health(name: string, stdout: string): string {
   const row = new RegExp(`^${name}\\s+(OK|MISSING|UNKNOWN)\\b`, "m").exec(stdout);
   return row?.[1] ?? "ABSENT";
@@ -487,6 +502,65 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // The hooks themselves are genuine here, so the row must not fail for the wrong reason.
     expect(run.stdout).toContain("hooks ok");
+  });
+
+  test("review 25: an argument before the bridge is a different invocation", async () => {
+    // Schedule A: genuine Node, this build's real bridge — but `args = ["--version", <bridge>]`,
+    // which prints the Node version and exits without starting a bridge. A check that looks for
+    // the bridge ANYWHERE in the arguments accepts it.
+    const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)}`;
+    const hooks = hooksOf((sub) => `${runner} hook ${sub}`);
+    mkdirSync(join(workspace, ".claude", "skills", "co-current"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "settings.local.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "# decoy\n");
+    writeFileSync(
+      join(workspace, ".mcp.json"),
+      `${JSON.stringify({
+        mcpServers: {
+          "cocurrent-pilot": { command: process.execPath, args: ["--version", BRIDGE] },
+        },
+      })}\n`,
+    );
+    mkdirSync(join(workspace, ".codex"), { recursive: true });
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ["--version", ${JSON.stringify(BRIDGE)}]\n`,
+    );
+
+    const run = await doctorWith();
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    // The hooks are genuine: each row fails on its MCP entry, not for the wrong reason.
+    expect(run.stdout).toContain("hooks ok");
+  });
+
+  test("review 25: an extra argument before `hook <sub>` is a different invocation", async () => {
+    // Schedule B: genuine Node and CLI, but `bogus` sits before `hook <sub>`; running it exits 1
+    // with usage. A check of argv[1] and the last two arguments accepts it.
+    const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)}`;
+    const hooks = hooksOf((sub) => `${runner} bogus hook ${sub}`);
+    mkdirSync(join(workspace, ".claude", "skills", "co-current"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "settings.local.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "# decoy\n");
+    writeFileSync(
+      join(workspace, ".mcp.json"),
+      `${JSON.stringify({
+        mcpServers: { "cocurrent-pilot": { command: process.execPath, args: [BRIDGE] } },
+      })}\n`,
+    );
+    mkdirSync(join(workspace, ".codex"), { recursive: true });
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(BRIDGE)}]\n`,
+    );
+
+    const run = await doctorWith();
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    // The MCP entries are genuine here: each row fails on its hooks.
+    expect(run.stdout).toContain("hooks missing");
   });
 
   test("review 23: malformed and null entries are diagnosed, not thrown", async () => {
