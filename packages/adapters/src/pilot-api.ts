@@ -478,6 +478,14 @@ export async function fetchCheckpointBlob(
   file: CheckpointFile,
 ): Promise<Buffer> {
   const origin = canonicalLoopbackOrigin(options.origin);
+  // Review 28: the digest names the route, so it is checked before any URL exists. The listing is
+  // only statically typed: `../../context/current` once sent this device's credential to another
+  // route, and the final digest check came too late to stop that request.
+  if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} names no valid blob digest`, [
+      file.path,
+    ]);
+  }
   if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > PILOT_MAX_RESPONSE_BYTES) {
     throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} declares an impossible size`, [
       file.path,

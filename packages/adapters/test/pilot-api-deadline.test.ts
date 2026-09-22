@@ -429,3 +429,86 @@ describe("fetchCheckpointBlob (review 27): bytes bounded by the declared size as
     expect(asked, "no request was made for an impossible size").toBe(0);
   });
 });
+
+describe("fetchCheckpointBlob (review 28): the blob identity is checked before any request", () => {
+  const bytes = Buffer.from("checkpoint bytes");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const hex63 = "a".repeat(63);
+
+  /** A loopback server that records every path it is asked for, and a fetch that counts calls. */
+  async function recorder() {
+    const paths: string[] = [];
+    const origin = await serve((req, res) => {
+      paths.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end(bytes);
+    });
+    let calls = 0;
+    const fetchImpl: typeof fetch = (input, init) => {
+      calls += 1;
+      return fetch(input, init);
+    };
+    const read = (sha256: unknown) =>
+      fetchCheckpointBlob({ origin, credential: "c", timeoutMs: 2_000, fetchImpl }, "room", "h1", {
+        path: "src/a.bin",
+        operation: "upsert",
+        sha256: sha256 as string,
+        size: bytes.byteLength,
+        mode: "100644",
+      });
+    return { paths, calls: () => calls, read };
+  }
+
+  const malformed: [string, unknown][] = [
+    ["the reviewer's traversal", "../../../../../../context/current"],
+    ["encoded dot segments", "%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/context/current"],
+    ["encoded separators", "..%2f..%2f..%2f..%2f..%2f..%2fcontext%2fcurrent"],
+    ["a slash", `${hex63}/`],
+    ["a backslash", `${hex63}\\`],
+    ["a query", `${hex63}?`],
+    ["a fragment", `${hex63}#`],
+    ["63 characters", hex63],
+    ["65 characters", `${hex63}aa`],
+    ["empty", ""],
+    ["uppercase", "A".repeat(64)],
+    ["not hexadecimal", "g".repeat(64)],
+    ["a trailing space", `${digest} `],
+    ["a trailing newline", `${digest}\n`],
+    ["a leading space", ` ${digest.slice(1)}`],
+    ["a number", 1234],
+    ["null", null],
+    ["true", true],
+    ["an array holding a valid digest", [digest]],
+    ["an object", { sha256: digest }],
+  ];
+
+  for (const [name, sha256] of malformed) {
+    it(`refused before any request: ${name}`, async () => {
+      const r = await recorder();
+      expect(await settle(r.read(sha256))).toMatchObject({
+        kind: "rejected",
+        code: "CHECKPOINT_BLOBS_MISSING",
+      });
+      expect(r.calls(), "fetch was never called").toBe(0);
+      expect(r.paths, "the server was asked nothing").toEqual([]);
+    });
+  }
+
+  it("control: a valid digest asks exactly its own blob route and returns its bytes", async () => {
+    const r = await recorder();
+    const result = await settle(r.read(digest));
+    expect(result.kind).toBe("resolved");
+    expect(Buffer.from((result as { value: Buffer }).value).equals(bytes)).toBe(true);
+    expect(r.paths).toEqual([`/pilot/v1/rooms/room/handoffs/h1/checkpoint/blobs/${digest}`]);
+  });
+
+  it("control: a well-formed wrong digest reaches its own route, then fails verification", async () => {
+    const r = await recorder();
+    const other = createHash("sha256").update("other bytes").digest("hex");
+    expect(await settle(r.read(other))).toMatchObject({
+      kind: "rejected",
+      code: "CHECKPOINT_BLOBS_MISSING",
+    });
+    expect(r.paths).toEqual([`/pilot/v1/rooms/room/handoffs/h1/checkpoint/blobs/${other}`]);
+  });
+});

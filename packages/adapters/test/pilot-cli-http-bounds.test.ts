@@ -244,3 +244,90 @@ describe("the built checkpoint materialize command (review 27)", () => {
     expect(inventory(workspace), "the receiver's worktree is unchanged").toEqual(before);
   }, 30_000);
 });
+
+describe("the built checkpoint materialize command (review 28): no request after a bad digest", () => {
+  const blob = Buffer.from([0x00, 0xff, 0x10, 0x80, 0x0a]);
+  const digest = createHash("sha256").update(blob).digest("hex");
+  const LISTING = "/pilot/v1/rooms/rm/handoffs/ho.1/checkpoint";
+
+  /**
+   * A server that records every request — method, path, and whether it carried a credential — and
+   * lists one file whose digest is `sha256`. Any other route answers a plain envelope, as a real
+   * server's other routes would.
+   */
+  async function recordingServer(sha256: unknown, size: number) {
+    const requests: { method: string; path: string; credential: boolean }[] = [];
+    const origin = await serve((req, res) => {
+      const url = req.url ?? "";
+      requests.push({
+        method: req.method ?? "",
+        path: url,
+        credential: req.headers.authorization === "Bearer fixture-credential",
+      });
+      if (url === LISTING) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            data: {
+              handoffId: "ho.1",
+              revision: 1,
+              availability: "available_not_ready",
+              missingPaths: [],
+              scopePaths: ["src"],
+              scopeDigest: "d".repeat(64),
+              files: [{ path: "src/a.bin", operation: "upsert", sha256, size, mode: "100644" }],
+              deletions: [],
+            },
+          }),
+        );
+      } else if (url === `${LISTING}/blobs/${digest}`) {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(blob);
+      } else {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, data: { reached: url } }));
+      }
+    });
+    return { origin, requests };
+  }
+
+  const materialize = (into: string) =>
+    run([
+      "checkpoint",
+      "materialize",
+      "--handoff",
+      "ho.1",
+      "--room",
+      "rm",
+      "--into",
+      into,
+      "--workspace",
+      workspace,
+    ]);
+
+  it("the reviewer's traversal digest: the listing is the only request, and nothing is written", async () => {
+    const server = await recordingServer("../../../../../../context/current", 1);
+    bind(server.origin);
+    const into = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), "offer");
+    const before = inventory(workspace);
+    const result = await materialize(into);
+    expect(server.requests, "no request of any kind after the listing").toEqual([
+      { method: "GET", path: LISTING, credential: true },
+    ]);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("refused: CHECKPOINT_BLOBS_MISSING");
+    expect(fs.existsSync(into), "the target directory was never created").toBe(false);
+    expect(inventory(workspace), "the receiver's worktree is unchanged").toEqual(before);
+  }, 30_000);
+
+  it("control: a valid digest asks exactly the listing and its own blob route", async () => {
+    const server = await recordingServer(digest, blob.byteLength);
+    bind(server.origin);
+    const into = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), "offer");
+    const result = await materialize(into);
+    expect(result.code, result.stderr).toBe(0);
+    expect(server.requests.map((r) => r.path)).toEqual([LISTING, `${LISTING}/blobs/${digest}`]);
+    expect(fs.readFileSync(path.join(into, "src", "a.bin")).equals(blob)).toBe(true);
+  }, 30_000);
+});
