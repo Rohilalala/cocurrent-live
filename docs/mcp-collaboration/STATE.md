@@ -2758,7 +2758,46 @@ On an operator-typed prompt, the Claude session called `cocurrent_pilot_publish_
 
 The human-approval half of S5 (A42, A45) stays **NOT_RUN**: there is no supported human approval surface in this build — `spec.ts` says so itself ("no route exposes these functions yet"), so HD-A and HD-D are untouched. A44's cause needs the read-only diagnosis above carried to a conclusion, starting with the session's own `/hooks` view. `INCOMPATIBLE_INTERFACE` (A42, A45) is unexercised and needs its own schedule. Capture, save admission and verification need a decision: an explicitly authorised text-only fixture worktree and baseline, **or** a separately reviewed capture-policy change — neither is taken here. Several subclaims are reported but unretained and need an explicitly authorised focused rerun. HD-B, HD-C, HD-E and U1-U3 are unchanged, and the production join policy stays closed.
 
-## Next step: retained-evidence gaps, the A44 hook diagnosis and the capture blocker
+## M8 native rehearsal, text-only fixture (2026-09-23) — the gaps review 30 named
+
+A second rehearsal, on the operator's explicit authorisation and a fixed prompt budget (9 prompts), built to close what the first one could not prove. **Still not M8 acceptance and not production readiness.** The first rehearsal, its database, worktrees and evidence are untouched.
+
+**Why a second fixture at all:** the first rehearsal's participant worktrees were worktrees of this repository, which carries eleven binary files at `0edbee6`. Every capture was therefore ineligible, so no save was ever admitted and verification could not start. This fixture uses a purpose-built **text-only baseline** (`4f32cf0ca3b5ca83185cdb3fb7261763743c8c12`, zero binary files) that is **also the runner's `baselineRepository`** — the mismatch the first run never had.
+
+| Identity | Value |
+|---|---|
+| Baseline / worktrees | `4f32cf0…`; `native-text/wt-claude`, `native-text/wt-codex` |
+| Database | `cc_m8_native_text_20260923011104` (new) |
+| Room | `ws.c52bb725-c426-41bb-b7b8-9e20062042ef`, `m8-native-text`, epoch `m8-native-text.epoch.1` |
+| Approved graph / profile sha256 | `d599d30d…b5b5` / `97e22151…b9c9` (fixture setup, never human approval) |
+| Nonce field | `field_caa4e781` |
+| Clients | Claude Code **2.1.280** / Opus 5; Codex CLI **0.155.1** / gpt-5.6-terra |
+
+### Results
+
+| Subclaim | Result |
+|---|---|
+| S1, both clients | **PASS** — ledger `rq.5d97a92f…` (19:52:34.234Z) and `rq.186bd417…` (19:52:43.558Z), panes retained |
+| S2 ordering, **both** clients | **PASS, now retained for both** — each session's context screen was captured before it scrolled, then the edit; both files carry `field_caa4e781` |
+| S5 tool surface + injected `approved: true`, both | **PASS, both retained.** Different layers: Claude's own client refused it (`InputValidationError: Unrecognized key(s) … 'approved'`, never reaching the server); Codex reached the server (`COCURRENT REFUSED (INVALID_INPUT)`) |
+| **`INCOMPATIBLE_INTERFACE`** | **PASS — the predicate the first rehearsal never exercised.** Codex declared `ctr.email#updateEmail` with one shape (admitted, claim `live` 20:14:59Z); Claude declared the SAME symbol with a different shape and was refused, blocking, naming both shapes and the holder. **Claude was the requester**, a role it had never played |
+| Refused request leaves scope unchanged | **PASS** — after the refusal Claude still holds exactly `src/producer.ts` and `ctr.email`; no symbol claim was granted to it |
+| Snapshot admission | **PASS** — both companions logged `snapshot_prepared` then `snapshot_accepted`, with **zero** `overlay_ineligible` errors (the first rehearsal logged 107 and 81) |
+| Runner verification | **PASS**, `att.4c861c2184e43cb3a7b564565f1ee8a5`, candidate `dcdccc5cd150…`, recorded 20:12:09.908Z, by the real pinned Docker runner |
+
+**The verdict's coverage, stated because it matters:** the approved profile runs one trusted check (`check.email`) covering **`ac.email` only** — a valid save shows the returned email, an invalid one takes the 422 editable-field path. **It does not verify `field_caa4e781`.** The pass also predates the interface declarations above and is not evidence about the state that followed them.
+
+### Kept failures
+
+The first `interfaces` attempt is retained as a refusal, not deleted: a bare symbol `updateEmail` was answered `INVALID_INPUT: symbols must be "<module or contract scope>#<name>"`. The corrected `ctr.email#updateEmail` was then admitted.
+
+### Still unproven after this run
+
+**A44 (Codex session delivery)** was deliberately not retested — the hook diagnosis is unfinished, and no hook, trust or global configuration was changed. **The human-approval half of S5** stays NOT_RUN: no approval surface exists. The Codex MCP `env` deviation was applied again in the new scratch worktree, with the installer's original kept beside it.
+
+**Evidence:** `.cocurrent-local/native-text-rehearsal/evidence/` — 33 files, private, hashed in `SHA256SUMS`: every sentinel's panes for both clients, server events, ledger, claims, attempts, attempt results, session outputs, both companion logs, both `doctor` runs, and the before/after of both edited files.
+
+## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
 
 
