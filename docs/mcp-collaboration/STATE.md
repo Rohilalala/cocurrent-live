@@ -2350,4 +2350,4 @@ Review 25 closes A47's report-preservation finding in fixture scope and confirms
 
 
 
-Stopped here for independent review of the review-22 corrections. Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
+Stopped here for independent review of the latest correction round (see the most recent dated section above). Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.

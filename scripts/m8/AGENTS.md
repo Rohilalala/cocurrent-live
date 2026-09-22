@@ -14,7 +14,7 @@ A48 is an e2e test: `COCURRENT_TEST_DATABASE_URL=… COCURRENT_A48_EVIDENCE=<fil
 Without `COCURRENT_TEST_DATABASE_URL` both suites SKIP rather than pass.
 
 # Debug
-`a47-clean-clone.mjs` prints `PASS`/`FAIL` per check and writes `<out>/a47-evidence.json`; a failure names the check and the raw command output stays in that directory. A46 and A48 report through Vitest and write evidence only when their own `COCURRENT_A4x_EVIDENCE` file is set. Keep credentials, absolute home paths and native transcripts out of anything committed.
+`a47-clean-clone.mjs` prints `PASS`/`FAIL` per check and writes its report to `<out>/run-<n>/a47-evidence.json` — each run in its own directory, with its own generated `fixture-server.mjs`, and it prints both paths at the end; a failure names the check and the raw command output stays in that run directory. A46 and A48 report through Vitest and write evidence only when their own `COCURRENT_A4x_EVIDENCE` file is set. Keep credentials, absolute home paths and native transcripts out of anything committed.
 
 # Landmines
 - These harnesses create their own databases and temporary directories. They never drop a database they did not create, never delete a worktree and never touch the user's real `~/.claude`, `~/.codex` or `~/.config`. Every CLI process A47 starts has HOME inside its own directory; the real client files are inventoried before and after, their unrelated byte changes are recorded (the operator's own client session writes `~/.claude.json` continuously, so byte equality there is not attributable), and the assertion is that no Cocurrent content appeared in any of them.
