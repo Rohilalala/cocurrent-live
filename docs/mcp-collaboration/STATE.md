@@ -2713,8 +2713,8 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 | Row | Result |
 |---|---|
 | A40 (Claude S1) | **PASS** — native pane and ledger request id match |
-| A40 (Claude S2) | **REPORTED, retained evidence incomplete** — the nonce reached the file, but the context-before-edit ordering was not retained |
-| A41 (Claude S3) | **REPORTED, retained evidence incomplete** — the first acknowledgement and its timing were not retained; the retained session-output row is the latest state, not a delivery history |
+| A40 (Claude S2) | **PASS on ordering** — supplement 01 retains declaration → context → edit on one screen; no per-event timestamps |
+| A41 (Claude S3) | **PASS on the acknowledgement** — supplement 01 retains the session naming `M-57a6e282` in the turn begun at 18:53:53Z. **Delivery channel and arrival time remain NOT ESTABLISHED** (watcher observation times only) |
 | A42 (Claude S5) | **PASS** for the tool surface and the `INVALID_INPUT` refusal; human-approval half **NOT_RUN**. Claude acted only as the claim **holder**, never as the refused requester |
 | A43 (Codex S1) | **PASS** — ledger match, after two kept failures (`UNBOUND`, `CONFLICT`) |
 | A43 (Codex S2) | **REPORTED, retained evidence incomplete** — the file gained the nonce; the context receipt and first edit are off-screen in the retained capture |
@@ -2722,7 +2722,7 @@ Run on the operator's explicit authorisation, at production implementation `3c6a
 | A45 (Codex S4) | **PASS as a SCOPE_CONFLICT refusal** (claim collision). `INCOMPATIBLE_INTERFACE` — the sentinel's original condition — is **NOT EXERCISED** |
 | A45 (Codex S5) | **REPORTED, not retained** — the tool-list answer and `INVALID_INPUT` refusal are in no retained capture |
 
-**The strongest retained observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so (retained pane `s2-attempt1-claude.txt`). Both worktrees' files then gained `field_294f2c7f`, a string that appears in no prompt — the files are retained before and after. **What is NOT retained** is either client's context-receipt-before-edit sequence, so "approved context arrived before the first edit" is reported, not established from this bundle.
+**The strongest retained observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so (retained pane `s2-attempt1-claude.txt`). Both worktrees' files then gained `field_294f2c7f`, a string that appears in no prompt — the files are retained before and after. For **Claude**, that sequence is now retained in `evidence-supplement-01/` (declaration → new bundle with the contract → edit, on one screen, captured at the time). For **Codex** it is still not retained, so its context-before-edit ordering stays reported, not established.
 
 ### Verification never happened, and that is not a detail
 
