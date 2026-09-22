@@ -2214,6 +2214,26 @@ The wait tracks the 250 ms this harness deliberately holds after seeing the atte
 
 Unchanged: A40-A45 and S1-S5 are NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-D and U1 to U3 are untouched; the production join policy stays closed; the A47 fixture server still wires no verification runner, so it establishes nothing about a verification verdict. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
 
+## M8 correction plan (2026-09-22, recorded before code) — independent review 24
+
+Three findings, each reproduced by the reviewer against the built artefacts. What reviews 22 and 23 fixed stays fixed: doctor writes no delivery provenance, A48 keeps its ten controls and its real asynchronous delivery, A46 keeps its addressed workload, decoded output, content-bound saves, drain and attempt accounting, A47 keeps both companion cases and its per-file backups. Artifacts: `/tmp/cc-review-m8r23.Oekafy`.
+
+| Reviewer artifact | What it shows |
+|---|---|
+| `doctor-false.json` | Every hook registered as `"/usr/bin/false" "<this build>/pilot-cli.js" hook <sub>`, and both MCP entries running `/usr/bin/false` with this build's real bridge. Doctor reports `claude install OK` and `codex install OK`. |
+| `doctor-wrong-field.json` | Genuine Node, correctly shaped hooks, and a Codex table with **no `args` at all** — the bridge path sits in an unrelated `review_debug` string. Doctor still reports `codex install OK`. |
+| `lease-false-positive.json` | The measurement child paused at a gate **other than** `prefetched`, before `acquireLease`, and resumed only after the lease was released. It never met the held lease, exited 0 with outcome `written` — and `isProvenContention` returned true, because the proof came from a different child's `busy`. |
+| `a47-first-evidence.json`, `a47-second-evidence.json` | Two runs against one output root, 72/72 each, both private homes preserved — but the shared `a47-evidence.json` was overwritten by the second run and neither run directory held its own report. |
+
+**Sequence, each red first:**
+1. **Doctor validates the invocation, not the file.** An existing regular file is not a supported runtime and a bridge path found in an arbitrary field is not an argument. The interpreter is compared against this build's own Node (`process.execPath`): equal is `ok`, another real `node` binary is `unknown` because this process cannot vouch for it, anything else is `missing`. The Codex table is parsed key by key, so only the `args` array can supply arguments and `review_debug` supplies nothing. Both reviewer schedules become red regressions asserting the named rows, and mutations restore each defect.
+2. **A46 proves contention from the measuring child itself.** A narrow observation seam in the real acquisition path records how long `acquireLease` actually blocked for THAT call, and the delivery child reports it in its own outcome. The predicate then rests on the measurement child's own served wait; the separate `busy` probe stays as a recorded control, never as the proof. That makes the reviewer's schedule count zero whatever its gate is called, because the pause no longer enters the predicate at all. Metric labels are corrected in code, console output, STATE and ACCEPTANCE, the imposed hold is measured from the measurement child's own attempt, and `bbbe369`'s "34 proven contentions" claim is withdrawn while its latency and delivery evidence stand.
+3. **A47 writes its report inside its own run directory.** The canonical report and the generated fixture server move under `run-<n>`, their locations are printed, and a regression covers the real harness's placement rather than a fabricated file. Two runs against one output root must leave two distinct reports with their own run and source identity.
+
+**Editable paths:** `packages/adapters/src/pilot-cli.ts` (doctor checks only), `packages/adapters/src/session-store.ts` (the optional observation seam only), `packages/adapters/test/support/`, `apps/server/test/{collab-m8-doctor.e2e,collab-lease.integration,collab-m8-capacity.capacity,a47-run-dir}.*`, `apps/server/test/support/hook-output.ts`, `scripts/m8/{a47-clean-clone,run-dir}.mjs`, `docs/mcp-collaboration/*`. No authority, join, approval, retention or authentication policy changes; lease semantics, wait bounds, fencing and recovery are unchanged.
+
+**Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E undecided; production joins closed. Single writer, no additional agents.
+
 ## Next step: independent review of the review-23 corrections
 
 
