@@ -2344,7 +2344,120 @@ Review 25 closes A47's report-preservation finding in fixture scope and confirms
 
 **Unchanged:** A40-A45 and S1-S5 NOT_RUN; HD-A to HD-E undecided; production joins closed. Single writer, no agents.
 
-## Next step: independent review of the review-24 corrections
+## M8 corrections (2026-09-22) — review 25 at `9a02994`
+
+Review 25 closes A47's report preservation in fixture scope and audits the retained `2f8f13e` A46 run. Two gaps remained, both reproduced against built artefacts; each is now corrected red first, with a mutation that restores the defect.
+
+| Commit | Correction |
+|---|---|
+| `9bd6ef5` | The plan and the acquisition-observer proposal, recorded before code |
+| `7287705` | Finding 1: doctor recognises the installer's exact invocation |
+| `46ef21e` | Finding 2: the measured actor observes its own lock |
+| `565e64d` | Two stale lines: A47's per-run report path and STATE's stop sentence (docs) |
+| `23756cd` | A46's harness bounds every child it waits for and journals the run as it goes |
+
+### Evidence retained
+
+The four files named in the dispatch were copied, not moved, into a fresh private directory outside the worktree and ignored by the repository — `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review24-2f8f13e/copy-1/` (directory `700`, files `600`), refusing any occupied destination:
+
+| File | SHA-256 | Check |
+|---|---|---|
+| `full-2f8f13e.json` | `852f70a7…3a080da5` | equals the reviewer's value and the original |
+| `full-2f8f13e.json.samples.json` | `b5644e0d…acb83776ac` | equals the reviewer's value and the original |
+| `full-2f8f13e.log` | `f106307a…a41344e5` | equals the reviewer's value and the original |
+| `b6ysd2scr.output` | `af2d9bf1…c511a1be9` | no reviewer value given; equals its original |
+
+The originals remain where they were. No other task output, transcript or credential was collected.
+
+### 1. Doctor: position, not presence
+
+**Reproduced.** With genuine Node and this build's real bridge, `args = ["--version", "<bridge>"]` prints a version and exits without a bridge; with genuine Node and CLI, `"<node>" "<cli>" bogus hook <sub>` exits with usage and runs no hook. Doctor reported both installations OK: it looked for the bridge anywhere in `args`, and checked only argv[1] and the last two hook arguments. Both are now red regressions asserting the named rows.
+
+**Corrected.** Doctor recognises exactly what the installer writes, and nothing else: a hook command of exactly four arguments in order — runtime, this CLI, `hook`, the event's own subcommand; a Claude MCP `args` of exactly one string, the bridge; a Codex `command` that is a single quoted literal and an `args` that is a one-element string array, read as literals rather than by collecting quoted strings. Runtime identity (this build's Node `ok`, another real `node` `unknown`) is unchanged, and nothing configured is executed. **Mutation:** restoring presence checks builds cleanly and turns both rows `OK` again. Reviews 23 and 24's decoys and a real install of both clients still pass (12 doctor cases).
+
+### 2. A46: the lock, observed by the measured actor
+
+**Reproduced.** Review 24 moved the timer into the measured child, but the timer spanned all of `acquireLease` — directory, database open, `chmod`, pragmas and `BEGIN IMMEDIATE`. The reviewer delayed only that child's `chmod`, inside the timed call and before its first lock attempt, released the lease and resumed it: it met a free lock, reported 261 ms and was counted.
+
+**Corrected, as proposed in `9bd6ef5` before the dependent code.** `acquireLease` takes an optional observer used only by tests. **With no observer — every production caller — the path is unchanged:** one `BEGIN IMMEDIATE` under the full busy timeout. With an observer, the same lock is first asked with a zero busy timeout, and whether it refused THIS actor is recorded as `firstAttemptBusy`; the same `BEGIN IMMEDIATE` then continues under what remains of the bound, so the total wait, the busy fallback, fencing, recovery and output ordering are unchanged. The outcome now carries **`acquireElapsedMs`** — the whole call, setup included, on a monotonic clock, which is latency and never proof — and **`lockWaitMs`** — from that busy first attempt to the acquisition. **Contention counts only when the measured actor's own first attempt was refused.** No elapsed threshold, gate name or other process's outcome enters the decision.
+
+**Five controls** in their own suite (`apps/server/test/collab-lease.integration.ts`): genuine contention (first attempt busy, then a real wait); the documented busy fallback (refused, bound kept at about two seconds); review 23's pause at `prefetched`; review 24's late start after another child met the lease; and **review 25's delay inside setup**, reproduced by a synchronous test-only wrapper around the child's `chmod` of `lease.sqlite` that never touches the lock — the call's elapsed time exceeds the imposed delay, but the first attempt meets a free lock and the window counts zero. **Mutation:** putting the elapsed-time proof back turns that last control green. The adapters suite (175) and the M5/M6 delivery suite (49) are unchanged and pass.
+
+**The `2f8f13e` lease series is qualified:** its 34 samples are **measured acquisition-call elapsed times** (setup included), not proven lock waits. Its audited feedback, queue, execution, context, save, addressed-delivery and drain results stand.
+
+The capacity harness drops the separate `busy` probe — it was never the measured actor's evidence — and records every window raw, before derivation: the actor and its session, `firstAttemptBusy`, `lockWaitMs`, `acquireElapsedMs`, prefetch-to-release, release-to-acquired, the child's exit code and outcome.
+
+**A mistake in the one-minute check, recorded:** its first run failed because a re-edited import did not apply, and the harness itself caught it — both lease windows became typed misses (`leaseObservationOf is not defined`) and the test failed rather than reporting zero contention. The corrected second run passed: two windows, both with the actor's own `firstAttemptBusy: true`.
+
+### A47 and the genuine installations
+
+`scripts/m8/a47-clean-clone.mjs` at `565e64d` on a fresh clone: **72 checks, 0 failures** (report `…/m8e/a47-565e64d/run-1/a47-evidence.json`). Under the stricter recogniser, doctor still reads both genuine installations written by the clone's own installer as installed, and CASE R and CASE V pass unchanged. A47's report placement was not reopened.
+
+### Gates, on the clean committed tree at `23756cd`
+
+Run twice: at `565e64d` (the product changes plus two documentation lines) and again at **`23756cd`**, after the capacity harness was bounded and journalled. Both runs gave the same counts below; `23756cd` is the tested clean implementation SHA.
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint | 0 |
+| contracts / context / analysis / adapters / server units | 391 / 117 / 173 / 175 / 179 |
+| integration | 19 files, **335** (two further lease controls: busy fallback and delayed setup) |
+| companion | 44 / 44 |
+| runner | 266 / 266 |
+| `test:e2e` (M4, M7, A48, doctor) | 4 files, **27** (the two positional doctor schedules are new) |
+| `git diff --check 11a1315..HEAD` | clean |
+| touched-file formatting | clean, 16 files, none in the baseline |
+
+**1,707 committed tests.** **Baselines, reported and not fixed:** `pnpm format:check` fails on the same 108 pre-existing files, none touched here; `validate_pack` fails on the same one pre-existing error, "Missing top-level guide website".
+
+### A46: a failed full run, kept, and what it changed
+
+**The first fifteen-minute run at `565e64d` FAILED.** It stopped making progress about 3.8 minutes in — the database holds 92 admitted saves and 28 messages, all between 15:12 and 15:15 — and then waited until the test's own 27-minute timeout (`Test timed out in 1620000ms`, log `…/m8e/a46/full-565e64d.log`). It left no evidence file: raw samples were written only after the workload, drain and fallback had all finished, and several waits (a delivery child's exit, a hook process, the context read) had no bound, so one process that never exited froze the run silently. No lingering harness process survived the timeout.
+
+**Its cause is not established.** A five-minute diagnostic at `23756cd` (`…/m8e/a46/diag5.json`, with its journal) ran 116 saves and 12 lease windows, past the point where the failed run stalled, with no hang, no timeout, no miss, and every lease window proven by the actor's own busy first attempt (lock wait p95 267 ms).
+
+**`23756cd` makes a recurrence visible instead of silent:** every delivery-child exit, every hook process and the context read are bounded; a child that does not exit is killed and recorded as a typed miss with its last gates and stderr; and an append-only journal (`<evidence>.journal.jsonl`) records every tick, lease window and later phase the moment it happens.
+
+### A46: the full fifteen minutes at `23756cd`
+
+`apps/server/test/collab-m8-capacity.capacity.ts` at `23756cd`, its own project and its own disposable database, run alone. **Test exit 0** (`Tests 1 passed`), and the launcher now ends on the test's own status. Five participants, five linked worktrees, one labelled fixture room, five real companions, five built bridges, the authenticated routes, PostgreSQL and the real constrained Docker runner. No model was called.
+
+**Machine:** darwin 27.0.0, arm64, 15 cores, 24 GiB. **Workload:** 901.24 s, 346 ticks, 346 saves attempted and 346 admitted, 163 built hook processes, 225 participant-addressed events (45 per party), 348 candidates prepared.
+
+| Measurement (warm) | p50 | p95 | max | Target |
+|---|---|---|---|---|
+| Stable save → lightweight feedback | 551 ms | **569 ms** | 591 ms | ≤ 3 s |
+| of which watcher debounce and capture | 537 ms | 555 ms | 576 ms | reported separately |
+| Queue delay, idle runner | 31 ms | **39 ms** | 555 ms | ≤ 5 s |
+| Execution, small profile | 713 ms | **843 ms** | 1,034 ms | ≤ 60 s |
+| Context resolution | 27 ms | **34 ms** | 48 ms | ≤ 1 s |
+
+**Cold:** first save 602 ms, first execution 689 ms.
+
+**Lease contention: 38 windows, every one with the measured actor's own `firstAttemptBusy: true`, none unproven**; every child exited 0 with outcome `written`; one busy-fallback proof.
+
+| Boundary (child's monotonic clock unless noted) | p50 | p95 | max |
+|---|---|---|---|
+| `lockWaitMs` — busy first attempt → acquisition. **The wait.** | 262.0 ms | **351.8 ms** | 360.0 ms |
+| `acquireElapsedMs` — the whole acquisition call, setup included | 262.2 ms | 352.0 ms | 360.2 ms |
+| prefetch → release (the imposed hold, parent wall clock) | 252.2 ms | 255.3 ms | 255.8 ms |
+| release → `lease-acquired` marker (parent wall clock) | 11.7 ms | 96.7 ms | 105.4 ms |
+
+In this workload setup costs about 0.2 ms, so elapsed and lock wait almost coincide; they are now measured separately rather than assumed equal, and only the observed busy attempt decides.
+
+**Denominators and honesty.** Feedback and debounce: 345 warm samples of 346 admitted saves. Queue and execution: 348 of 348 prepared candidates, all dispatched and measured; 346 ended `failed` (this workload's content) and 2 `cancelled` (superseded mid-run). Context: 346 reads. Every addressed message reached its addressee by message id; all five sessions drained to the room's head in 16 iterations with no stall. `lost` 0, `unreached` 0, `misses` 0, post-processing errors 0. The journal recorded every tick and lease window as it happened; no hook timed out.
+
+**Retained outside `/tmp`**, private (`700`/`600`), copied without moving the originals and hash-verified, with the failed run's log beside it: `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review25-23756cd/copy-1/` — `full-23756cd.json` (`58e0be38…58ab0dcd`), `full-23756cd.json.samples.json` (`1722a604…6b489edb`), `full-23756cd.json.journal.jsonl` (`890c398b…6b0e026`), `full-23756cd.log` (`9b1999a5…23a43b8`), `full-565e64d.log` (`71e5ea63…36dce62c7`).
+
+**Earlier series, restated:** `2f8f13e`'s 34 lease samples are measured acquisition-call elapsed times, not proven lock waits; `bbbe369`'s were another child's `busy`. Their feedback, queue, execution, context, save, delivery and drain results stand.
+
+
+### What this round does not claim
+
+The cause of `565e64d`'s stalled run is not established; a recurrence would now be bounded and journalled, and none occurred in the diagnostic or the full run. Unchanged: A40-A45 and S1-S5 NOT_RUN — no native session, nothing billable, no real client or trust change; HD-A to HD-E and U1 to U3 undecided; production joins closed; the A47 fixture server wires no verification runner. M8 automatic and isolated readiness is resubmitted for review; it is not M8 acceptance and not production readiness.
+
+## Next step: independent review of the review-25 corrections
+
 
 
 
