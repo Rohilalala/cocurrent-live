@@ -841,6 +841,22 @@ function existingFile(candidate: string): boolean {
   }
 }
 
+/**
+ * Whether a configured interpreter is a Node runtime this diagnosis can support.
+ *
+ * Review 24: an existing, executable file is NOT proof of a runtime — `/usr/bin/false` satisfies
+ * that and will never start a connector. The installer writes `process.execPath`, so THIS build's
+ * own runtime is `ok`; another real `node` binary is `unknown`, because this process cannot vouch
+ * for a runtime it is not running in; anything else is `missing`. Nothing is executed to find out:
+ * running a configured command as a health probe would be a remote-code path in a diagnostic.
+ */
+function runtimeHealth(configured: string): Health {
+  if (configured === "" || !existingFile(configured)) return "missing";
+  const resolved = path.resolve(configured);
+  if (resolved === path.resolve(process.execPath)) return "ok";
+  return /^node(\.exe)?$/.test(path.basename(resolved)) ? "unknown" : "missing";
+}
+
 /** This build's own CLI and bridge: what an installation written by THIS build points at. */
 function ownPaths(): { cli: string; bridge: string } {
   const selfPath = process.argv[1] ?? "";
@@ -905,10 +921,13 @@ function hooksInstalledIn(
         const argv = argvOf(command);
         if (argv.length < 4) return "missing" as Health;
         if (argv[argv.length - 2] !== "hook" || argv[argv.length - 1] !== sub) return "missing";
-        // `<interpreter> <this cli> hook <sub>`: both have to be real files, and the script has to
-        // be a pilot CLI. `echo pilot-cli.js hook session-start` is neither.
-        if (!existingFile(argv[0] as string)) return "missing";
-        return scriptHealth(argv[1] as string, own, HOOK_MARKER);
+        // `<node> <this cli> hook <sub>`: the interpreter has to be a supported runtime and the
+        // script this connector's own CLI. `echo pilot-cli.js hook session-start` is neither, and
+        // `/usr/bin/false <this cli> hook session-start` runs nothing whatever the path says.
+        const runtime = runtimeHealth(argv[0] as string);
+        if (runtime === "missing") return "missing";
+        const script = scriptHealth(argv[1] as string, own, HOOK_MARKER);
+        return script === "missing" ? "missing" : worst([runtime, script]);
       });
       return states.includes("ok")
         ? ("ok" as Health)
@@ -933,15 +952,17 @@ function mcpInstalledIn(file: string): Health {
   const entry = (servers as Record<string, unknown>)["cocurrent-pilot"];
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return "missing";
   const { command, args } = entry as { command?: unknown; args?: unknown };
-  // The command has to be a file that exists; `/usr/bin/false` does, which is why the bridge
-  // argument below is what actually decides.
-  if (typeof command !== "string" || !existingFile(command)) return "missing";
+  if (typeof command !== "string") return "missing";
+  const runtime = runtimeHealth(command);
+  if (runtime === "missing") return "missing";
   const own = ownPaths().bridge;
+  // ONLY the argument array may supply the bridge. A path that happens to appear in some other
+  // field is not an invocation (review 24).
   const candidates = (Array.isArray(args) ? args : []).filter(
     (a): a is string => typeof a === "string" && path.basename(a) === "pilot-mcp-server.js",
   );
   if (candidates.length === 0) return "missing";
-  return worst(candidates.map((a) => scriptHealth(a, own, "pilot-mcp-server.js")));
+  return worst([runtime, ...candidates.map((a) => scriptHealth(a, own, "pilot-mcp-server.js"))]);
 }
 
 /** The same, for Codex: our own `[mcp_servers.cocurrent-pilot]` table, not the word anywhere. */
@@ -970,18 +991,24 @@ function codexMcpInstalledIn(file: string): Health {
       continue;
     }
     if (!inside) continue;
-    const isCommand = /^\s*command\s*=/.exec(line);
-    if (isCommand !== null)
-      command = (/"((?:[^"\\]|\\.)*)"/.exec(line)?.[1] ?? "").replaceAll("\\\\", "\\");
-    for (const quoted2 of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
-      const value = (quoted2[1] ?? "").replaceAll("\\\\", "\\");
-      if (path.basename(value) === "pilot-mcp-server.js") bridges.push(value);
-    }
+    // Key by key. Review 24: gathering every quoted string in the table let a bridge path sitting
+    // in an unrelated `review_debug` field stand in for the argument array that was never written.
+    const assignment = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$/.exec(line);
+    if (assignment === null) continue;
+    const key = assignment[1] as string;
+    const value = assignment[2] as string;
+    const strings = [...value.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) =>
+      (m[1] ?? "").replaceAll("\\\\", "\\"),
+    );
+    if (key === "command") command = strings[0] ?? "";
+    else if (key === "args") bridges.push(...strings);
   }
-  if (!existingFile(command)) return "missing";
-  if (bridges.length === 0) return "missing";
+  const runtime = runtimeHealth(command);
+  if (runtime === "missing") return "missing";
+  const named = bridges.filter((b) => path.basename(b) === "pilot-mcp-server.js");
+  if (named.length === 0) return "missing";
   const own = ownPaths().bridge;
-  return worst(bridges.map((b) => scriptHealth(b, own, "pilot-mcp-server.js")));
+  return worst([runtime, ...named.map((b) => scriptHealth(b, own, "pilot-mcp-server.js"))]);
 }
 
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */

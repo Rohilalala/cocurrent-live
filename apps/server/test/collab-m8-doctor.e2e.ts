@@ -17,7 +17,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createPool } from "../src/pool.js";
 import { registerPilot } from "../src/pilot/routes.js";
-import { CLI } from "./support/e2e-harness.js";
+import { BRIDGE, CLI } from "./support/e2e-harness.js";
 import {
   FIXTURE_JOIN_POLICY,
   member,
@@ -124,6 +124,9 @@ function runCli(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv) {
  * One doctor line's health, e.g. `health("server", stdout) === "OK"`. The name is matched whole,
  * so `room` never reads `room setup`'s line.
  */
+/** A hook command that names this build's real CLI but runs it with an unusable interpreter. */
+const hookCommand = (sub: string) => `"/usr/bin/false" ${JSON.stringify(CLI)} hook ${sub}`;
+
 function health(name: string, stdout: string): string {
   const row = new RegExp(`^${name}\\s+(OK|MISSING|UNKNOWN)\\b`, "m").exec(stdout);
   return row?.[1] ?? "ABSENT";
@@ -416,6 +419,74 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout), run.stdout).toBe("OK");
     expect(health("codex install", run.stdout), run.stdout).toBe("OK");
     writeFileSync(bindingsFile, saved, { mode: 0o600 });
+  });
+
+  test("review 24: an unsupported interpreter is not an installation", async () => {
+    // The reviewer's schedule A: every hook and both MCP entries name THIS build's real CLI and
+    // real bridge — but run them with /usr/bin/false, which exists, is executable, and will never
+    // start a connector. An "is it a file?" check accepts all of it.
+    const hooks = {
+      hooks: Object.fromEntries(
+        [
+          ["SessionStart", "session-start"],
+          ["UserPromptSubmit", "user-prompt-submit"],
+          ["PreToolUse", "pre-tool-use"],
+          ["SessionEnd", "session-end"],
+        ].map(([event, sub]) => [
+          event,
+          [{ hooks: [{ type: "command", command: hookCommand(sub as string), timeout: 20 }] }],
+        ]),
+      ),
+    };
+    mkdirSync(join(workspace, ".claude", "skills", "co-current"), { recursive: true });
+    writeFileSync(join(workspace, ".claude", "settings.local.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".claude", "skills", "co-current", "SKILL.md"), "# decoy\n");
+    writeFileSync(
+      join(workspace, ".mcp.json"),
+      `${JSON.stringify({
+        mcpServers: { "cocurrent-pilot": { command: "/usr/bin/false", args: [BRIDGE] } },
+      })}\n`,
+    );
+    mkdirSync(join(workspace, ".codex"), { recursive: true });
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      `[mcp_servers.cocurrent-pilot]\ncommand = "/usr/bin/false"\nargs = [${JSON.stringify(BRIDGE)}]\n`,
+    );
+
+    const run = await doctorWith();
+    expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+  });
+
+  test("review 24: a bridge path in an unrelated field is not an argument", async () => {
+    // The reviewer's schedule B: genuine Node, correctly shaped hooks, and a Codex table with NO
+    // `args` at all — the real bridge path appears only in an unrelated `review_debug` string.
+    const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)}`;
+    const hooks = {
+      hooks: Object.fromEntries(
+        [
+          ["SessionStart", "session-start"],
+          ["UserPromptSubmit", "user-prompt-submit"],
+          ["PreToolUse", "pre-tool-use"],
+          ["SessionEnd", "session-end"],
+        ].map(([event, sub]) => [
+          event,
+          [{ hooks: [{ type: "command", command: `${runner} hook ${sub}`, timeout: 20 }] }],
+        ]),
+      ),
+    };
+    mkdirSync(join(workspace, ".codex"), { recursive: true });
+    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nreview_debug = ${JSON.stringify(BRIDGE)}\n`,
+    );
+
+    const run = await doctorWith(["--client", "codex"]);
+    expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
+    // The hooks themselves are genuine here, so the row must not fail for the wrong reason.
+    expect(run.stdout).toContain("hooks ok");
   });
 
   test("review 23: malformed and null entries are diagnosed, not thrown", async () => {
