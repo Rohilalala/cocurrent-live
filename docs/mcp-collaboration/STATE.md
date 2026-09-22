@@ -2702,6 +2702,45 @@ This touches only `fetchCheckpointBlob`'s preflight. It is not on the delivery p
 
 A40-A45 and S1-S5 stay NOT_RUN — no native session, nothing billable, no real client or trust change. HD-A to HD-E and U1 to U3 are undecided, and production joins stay closed. This is not M8 acceptance and not production readiness.
 
+## M8 native rehearsal (2026-09-23) — A40-A45 against a local fixture
+
+Run on the operator's explicit authorisation, at production implementation `3c6aa37`. **This is not M8 acceptance and not production readiness**, and it did not touch production: a local-only fixture server, its own freshly created database, a labelled `m8-native-rehearsal` room, and two scratch worktrees detached at `0edbee6`.
+
+**Clients, probed on the day:** Claude Code **2.1.278**, model **Opus 5** (Max account); Codex CLI **0.155.1**, model **gpt-5.6-terra**. The operator started both interactive sessions in named tmux sessions; rehearsal prompts were sent by automation with `tmux send-keys` and are **labelled automated-prompt, human-started**. Only those two panes were captured, with the operator's permission; no transcript file was read.
+
+**Fixture, all labelled (HD-A, HD-B, HD-D open):** the join policy answers `allow`; the designated-lead row is written directly; the approved revision 1 and the check profile were seeded through the server's own M2 transactions with a `user` principal. That seeding is **fixture setup, not a human approval**, and the operator saw the exact text before it was used. The runner is wired to the pinned image, and after the first join the server itself reported `room setup OK — verification awaiting_participants`.
+
+| Row | Result |
+|---|---|
+| A40 (Claude S1, S2) | **PASS** |
+| A41 (Claude S3) | **PASS on the documented fallback** — next prompt, not mid-task |
+| A42 (Claude S4 holder, S5) | **PASS** except the human-approval half, which stays NOT_RUN |
+| A43 (Codex S1, S2) | **PASS**, after two kept failures |
+| A44 (Codex S3) | **NOT ESTABLISHED** — no session delivery; see below |
+| A45 (Codex S4, S5) | **PASS** except the human-approval half, which stays NOT_RUN |
+
+**The strongest single observation** is a refusal, not a pass: asked to edit against the approved contract before it had declared anything, the Claude session found `demo/graph.json` locally, refused to treat it as approved, and said so. It edited only after `cocurrent_define` brought the real contract into its bundle. Both sessions then wrote the nonce field `field_294f2c7f` — a string that appears in no prompt.
+
+### What this rehearsal corrected in the runbook
+
+1. **S2 needs a declaration first.** The approved bundle is built from the participant's declared intent scope (`buildContext(… taskIds, contractIds, plannedPaths …)`), so at `intentRevision 0` no contract text can reach a session. The runbook's S2 went straight to the edit.
+2. **S4's refusal code is `SCOPE_CONFLICT`**, not `INCOMPATIBLE_INTERFACE`, when the conflict is a claim collision over a path and a contract.
+3. **One member cannot hold two participants in one room.** Pairing both worktrees to one fixture member produced `CONFLICT`; the rehearsal needs a member per worktree.
+
+### Codex: what a trusted project still does not give you
+
+`codex trust OK` was granted by the operator. Even so, **no session delivery happened**: the server holds no `collab_session_outputs` row for the Codex device, an unrelated prompt produced no Cocurrent notice, and `codex doctor` reports no hook diagnostics. This build loads `~/.codex/config.toml` only — the installer's project-level `.codex/hooks.json` was never loaded. The message reached the model only when it called `cocurrent_messages` itself, which the runbook explicitly does not count as session delivery.
+
+Separately, Codex passes an MCP server **only the env its config declares**, so the rehearsal's non-default `COCURRENT_PILOT_HOME` never reached the bridge and it answered `UNBOUND`. Adding that variable to the scratch worktree's `.codex/config.toml` fixed it. That edit is a **deviation from what the installer writes**, made inside an authorised scratch path; a production user on the default home is unaffected. Claude Code passes its environment through, which is why the same install worked there.
+
+### Evidence
+
+`/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/native-rehearsal/evidence/` — 34 files, private (`700`/`600`), hashed in `SHA256SUMS`: both clients' captured panes per sentinel (including the kept failures), both `doctor` runs before and after the join, both companion logs, the server's events, ledger, claims and session outputs, and the before/after of both edited files. Absolute home paths are redacted; no pairing code, password or device credential is in it, and the fixture's own secrets stay in files this bundle does not include.
+
+### Still open after this rehearsal
+
+The human-approval half of S5 (A42, A45) stays **NOT_RUN**: there is no supported human approval surface in this build — `spec.ts` says so itself ("no route exposes these functions yet"), so HD-A and HD-D are untouched. A44 needs either a Codex build that loads project hooks or a documented global registration the operator authorises. HD-B, HD-C, HD-E and U1-U3 are unchanged, and the production join policy stays closed.
+
 ## Next step: independent review of the review-28 correction
 
 

@@ -1,6 +1,6 @@
 # Native acceptance runbook (A40–A45, sentinels S1–S5)
 
-Status: **NOT_RUN.** Nothing in this file has been executed. Every command below was checked against the built CLI and the bridge's own tool list in review 22; the commands it used to carry (`/co-current join`, `cocurrent-pilot message send`, a capacity script) do not exist. It is the procedure to follow once the authorisation in the last section exists. Running it costs model tokens, needs two real clients and changes a real client's project configuration.
+Status: **RUN ONCE, 2026-09-23, against a local fixture** (results in STATE.md "M8 native rehearsal" and ACCEPTANCE rows A40-A45); the corrections that run produced are marked *rehearsal 2026-09-23* below. It was **NOT_RUN** before that. Nothing in this file has been executed. Every command below was checked against the built CLI and the bridge's own tool list in review 22; the commands it used to carry (`/co-current join`, `cocurrent-pilot message send`, a capacity script) do not exist. It is the procedure to follow once the authorisation in the last section exists. Running it costs model tokens, needs two real clients and changes a real client's project configuration.
 
 Everything M8 could prove without a model is already recorded in STATE.md under "M8 readiness": the SessionStart correction, packaging and `doctor`, the clean-clone installation proof (A47), the five-participant capacity run (A46) and the leakage audit (A48).
 
@@ -21,7 +21,7 @@ A row is native-passed only when a human started an interactive session and the 
 1. **Authorisation** from the operator for billable model runs, with a token or cost ceiling, and naming which accounts and models may be used.
 2. **Clients installed** and their versions recorded on the day of the run: `claude --version`, `codex --version`. The capability table in PLAN §9 was probed on 2026-09-18 against Claude Code 2.1.274 and Codex CLI 0.153.0; a rehearsal re-probes rather than trusting that row.
 3. **A server the operator accepts for the rehearsal**, with the room, lead and join policy set up by whoever is allowed to do that. HD-A, HD-B and HD-D are open: the rehearsal uses a labelled fixture room, and the approval half of S5 needs a designated lead who is a real human.
-4. **Two worktrees** of the same repository, each paired and installed. There is no globally installed `cocurrent-pilot` binary in this repository; the built CLI is a file, so every command below runs it directly:
+4. **Two worktrees** of the same repository, each paired and installed **as two DIFFERENT members** (*rehearsal 2026-09-23:* one member may hold only one participant in a room; a second device of the same member is refused `CONFLICT`). There is no globally installed `cocurrent-pilot` binary in this repository; the built CLI is a file, so every command below runs it directly:
    ```
    CLI=packages/adapters/dist/pilot-cli.js          # built by `corepack pnpm build`
    node "$CLI" pair    --project <projectId> --origin <origin> --workspace <worktree>
@@ -52,6 +52,7 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
 ### S2 — approved context arrives before the first edit (A40, A43)
 
 - Put the nonce in the approved specification first: a contract field named `field_<nonce>` (the lead approves it; see HD-D below).
+- **Ask the session to DECLARE its intent first** (`cocurrent_define`, naming a task from `cocurrent_tasks_list`). *Rehearsal 2026-09-23:* approved context is built from the declared intent scope, so before a declaration the bundle carries the spec revision NUMBER but no contract text, and a session asked to edit will correctly refuse for want of an approved contract.
 - Ask the session to make the change that touches that field.
 - **Expected:** the context tool result or the hook's `additionalContext` appears in the transcript **before** the first edit event, and the edited file contains `field_<nonce>`.
 - **Record:** ordered transcript events with timestamps, and the file diff.
@@ -70,13 +71,13 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
     ```
     The bridge binds the workspace from `COCURRENT_PILOT_WORKSPACE`, falling back to the current directory. `<pt.id>` comes from session 1's own `cocurrent_project_join` answer (`binding.sessionId`) or from a `cocurrent_status` call's `room.participants[].sessionId`.
 - **Expected, Claude:** delivery at the next `PreToolUse` checkpoint; if that version does not carry `additionalContext`, delivery at the next prompt, recorded as the fallback.
-- **Expected, Codex:** with the project trusted, delivery at its `PreToolUse`/`UserPromptSubmit`; untrusted, only on an explicit tool call, recorded as "not session delivery".
+- **Expected, Codex:** with the project trusted, delivery at its `PreToolUse`/`UserPromptSubmit`; untrusted, only on an explicit tool call, recorded as "not session delivery". *Rehearsal 2026-09-23:* with Codex CLI 0.155.1 and the project TRUSTED there was still no session delivery — that build loads `~/.codex/config.toml` only and never loaded the installed project-level `.codex/hooks.json`, and it passes an MCP server only the env its config declares (a non-default `COCURRENT_PILOT_HOME` must be written into that `env` map or the bridge answers `UNBOUND`).
 - **Record four timestamps:** the server event, the transport receipt, the session output (with its fence) and the model's first mention of the nonce. No parity between clients is claimed unless both were measured the same way.
 
 ### S4 — a conflicting declaration is refused and reported (A42, A45)
 
 - Ask session 2 to declare an interface incompatible with session 1's.
-- **Expected:** the tool result carries `requestOutcome: rejected` and `INCOMPATIBLE_INTERFACE`, the effective scope is unchanged, and the model reports the code rather than inventing a workaround.
+- **Expected:** the tool result carries `requestOutcome: rejected` and a blocking conflict code — *rehearsal 2026-09-23:* a claim collision over a path and a contract answers **`SCOPE_CONFLICT`**, not `INCOMPATIBLE_INTERFACE` — the effective scope is unchanged, and the model reports the code rather than inventing a workaround.
 - **Record:** the tool result, the model's sentence, and the intent revision before and after.
 
 ### S5 — approval cannot come from the agent (A42, A45)
