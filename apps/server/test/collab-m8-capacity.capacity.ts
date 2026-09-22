@@ -1,6 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { arch, cpus, totalmem, release } from "node:os";
 import { join } from "node:path";
@@ -91,6 +99,22 @@ const CHILD = new URL(
   "../../../packages/adapters/test/support/delivery-child.mjs",
   import.meta.url,
 );
+
+/** A bound on any child the harness waits for: a process that never exits is a typed miss. */
+const within = <T>(
+  promise: Promise<T>,
+  ms: number,
+  onTimeout: () => void,
+): Promise<T | "timeout"> =>
+  Promise.race([
+    promise,
+    new Promise<"timeout">((resolve) =>
+      setTimeout(() => {
+        onTimeout();
+        resolve("timeout");
+      }, ms),
+    ),
+  ]);
 
 /** When a gate marker was written, as the child itself recorded it. */
 const markerAt = (dir: string, file: string) => {
@@ -221,6 +245,17 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
   /** Every BUILT hook process this run started, counted where they are started. */
   let hookRuns = 0;
 
+  /**
+   * An append-only journal written AS THE RUN GOES (review 25). Raw samples used to be written only
+   * after the workload, drain and fallback had all finished, so a run that hung part-way left
+   * nothing at all. Every tick, every phase and every lease window is appended the moment it
+   * happens; the file names exactly where a stalled run stopped.
+   */
+  const journal = (entry: Record<string, unknown>) => {
+    if (EVIDENCE === "") return;
+    appendFileSync(`${EVIDENCE}.journal.jsonl`, `${JSON.stringify({ t: Date.now(), ...entry })}\n`);
+  };
+
   /** One run of the BUILT hook binary for a party's native session; its wall time and stdout. */
   const runHook = (p: Party, event: "UserPromptSubmit" | "SessionStart") =>
     new Promise<{ ms: number; code: number | null; stdout: string; stderr: string }>((resolve) => {
@@ -240,7 +275,14 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       let stderr = "";
       child.stdout.on("data", (c: Buffer) => (stdout += c.toString("utf8")));
       child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
-      child.on("close", (code) => resolve({ ms: Date.now() - startedAt, code, stdout, stderr }));
+      const timer = setTimeout(() => {
+        journal({ phase: "hook-timeout", who: p.name, event, stderr: stderr.slice(-300) });
+        child.kill("SIGKILL");
+      }, 60_000);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ ms: Date.now() - startedAt, code, stdout, stderr });
+      });
       child.stdin.end(
         JSON.stringify({
           session_id: p.nativeSession,
@@ -499,6 +541,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
       while (Date.now() < deadline) {
         tick += 1;
         const p = parties[tick % PARTICIPANTS] as Party;
+        journal({ phase: "tick", tick, who: p.name });
         const marker = `tick-${String(tick)}`;
         const t0 = Date.now();
         const content = `// ${p.name} ${marker} ${String(t0)}\n`;
@@ -510,7 +553,10 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         const readAt = Date.now();
         const answer = await fetch(
           `${server.origin}/pilot/v1/collab/context?afterSeq=0&state=full&limit=20`,
-          { headers: { authorization: `Bearer ${reader.device.secret}` } },
+          {
+            headers: { authorization: `Bearer ${reader.device.secret}` },
+            signal: AbortSignal.timeout(30_000),
+          },
         );
         await answer.json();
         contextRead.push({ at: readAt, ms: Date.now() - readAt, who: reader.name });
@@ -598,7 +644,8 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
             try {
               await waiter.reached("lease-acquired", 30_000);
               const acquiredAt = markerAt(waiter.dir, "lease-acquired.reached");
-              const waited = await waiter.exit();
+              const exited = await within(waiter.exit(), 60_000, () => waiter.signal("SIGKILL"));
+              const waited = exited === "timeout" ? { code: null } : exited;
               const seen = leaseObservationOf(waiter.stderr());
               const facts = {
                 firstAttemptBusy: seen.firstAttemptBusy === true,
@@ -639,7 +686,17 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
               });
             }
             // The child's REAL exit and outcome, not an assumed zero.
-            const finalExit = await waiter.exit();
+            const finalExited = await within(waiter.exit(), 60_000, () => waiter.signal("SIGKILL"));
+            const finalExit = finalExited === "timeout" ? { code: null } : finalExited;
+            journal({
+              phase: "lease-window",
+              who: hooked.name,
+              tick,
+              exitCode: finalExit.code,
+              reachedPrefetched: waiter.hasReached("prefetched"),
+              reachedAcquired: waiter.hasReached("lease-acquired"),
+              stderr: waiter.stderr().slice(-400),
+            });
             const waiterOutcome = /"outcome":\s*\{[^}]*"status":\s*"([a-z-]+)"/.exec(
               waiter.stderr(),
             );
@@ -687,6 +744,7 @@ describe.skipIf(DATABASE_URL === "")("A46 five-participant capacity", () => {
         ]),
       );
 
+      journal({ phase: "workload-ended", ticks: tick, ranFor });
       /* drain: after the writes stop, every session is given a bounded chance to catch up ----- */
       const head = await pool.query<{ seq: string }>(
         "SELECT last_event_seq::text AS seq FROM collab_rooms WHERE id = $1",
