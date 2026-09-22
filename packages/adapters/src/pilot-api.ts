@@ -86,7 +86,7 @@ export async function readCapped(response: Response, maxBytes: number): Promise<
  * (review 26: the timer used to stop when the headers arrived, and a stalled body then kept the
  * call pending with no deadline at all). Our own refusals, such as the byte cap, pass through.
  */
-function transportRefusal(
+export function transportRefusal(
   cause: unknown,
   deadline: AbortSignal,
   timeout: string,

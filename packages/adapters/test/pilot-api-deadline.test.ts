@@ -23,6 +23,7 @@ import {
   pilotRequest,
 } from "../src/pilot-api.js";
 import { PilotRefusal } from "../src/pilot-client.js";
+import { uploadFile } from "../src/pilot-commands.js";
 
 /** The deadline under test, and the watchdog that decides "still pending". */
 const DEADLINE_MS = 150;
@@ -228,5 +229,92 @@ describe("the raw download routes read their bodies under the same deadline", ()
     });
     const result = await settle(readBlob(origin));
     expect(result, JSON.stringify(result)).toMatchObject({ kind: "rejected", code: "TIMEOUT" });
+  });
+});
+
+const upload = (origin: string, timeoutMs = DEADLINE_MS) =>
+  uploadFile({ origin, credential: "c", timeoutMs }, "p1", "notes.md", Buffer.from("# notes\n"));
+const accepted = {
+  ok: true,
+  data: { file: { id: "f1", filename: "notes.md" }, contextRevision: 3 },
+};
+
+describe("uploadFile (review 27): the same one deadline, and the reader released on every ending", () => {
+  it("control: an accepted upload resolves with its data", async () => {
+    const origin = await serve((req, res) => {
+      req.resume();
+      req.on("end", () => json(res, 201, accepted));
+    });
+    const result = await settle(upload(origin));
+    expect(result).toMatchObject({ kind: "resolved", value: accepted.data });
+    expect(result.ms).toBeLessThan(DEADLINE_MS);
+  });
+
+  it("no headers at all: TIMEOUT at the deadline", async () => {
+    const origin = await serve(() => undefined);
+    const result = await settle(upload(origin));
+    expect(result).toMatchObject({ kind: "rejected", code: "TIMEOUT" });
+    expect(result.ms).toBeGreaterThanOrEqual(DEADLINE_MS - 20);
+  });
+
+  it("headers, then a stalled body: TIMEOUT at the deadline, not pending", async () => {
+    const origin = await serve(stallAfter('{"ok":true,"data":'));
+    const result = await settle(upload(origin));
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: "rejected", code: "TIMEOUT" });
+    expect(result.ms).toBeLessThan(WATCHDOG_MS);
+  });
+
+  it("a body that keeps arriving but never ends: the TOTAL deadline still ends it", async () => {
+    const origin = await serve(trickle('{"ok":true,"data":{"pad":"'));
+    const result = await settle(upload(origin));
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: "rejected", code: "TIMEOUT" });
+    expect(result.ms).toBeLessThan(WATCHDOG_MS);
+  });
+
+  it("the connection dropped mid-body: UNREACHABLE, not a raw transport error", async () => {
+    const origin = await serve((_req, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.write('{"ok":true,"data":');
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    const result = await settle(upload(origin));
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: "rejected", code: "UNREACHABLE" });
+  });
+
+  it("a refusal envelope keeps its own code", async () => {
+    const origin = await serve((_req, res) =>
+      json(res, 403, { ok: false, error: { code: "FORBIDDEN", message: "not yours" } }),
+    );
+    expect(await settle(upload(origin))).toMatchObject({ kind: "rejected", code: "FORBIDDEN" });
+  });
+
+  it("a body that is not JSON is MALFORMED_RESPONSE", async () => {
+    const origin = await serve((_req, res) => {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end("not json");
+    });
+    expect(await settle(upload(origin))).toMatchObject({
+      kind: "rejected",
+      code: "MALFORMED_RESPONSE",
+    });
+  });
+
+  it("over the byte cap with EOF withheld: RESPONSE_TOO_LARGE, and the connection is let go", async () => {
+    const closed = Promise.withResolvers<boolean>();
+    const origin = await serve((_req, res) => {
+      res.on("close", () => closed.resolve(true));
+      res.writeHead(201, { "content-type": "application/json" });
+      res.write(Buffer.alloc(PILOT_MAX_RESPONSE_BYTES + 1, 0x20)); // and never ends
+    });
+    // A roomier deadline: this case is about the cap and the release, not the clock.
+    const result = await settle(upload(origin, 2_000), 4_000);
+    expect(result).toMatchObject({ kind: "rejected", code: "RESPONSE_TOO_LARGE" });
+    expect(result.ms, "refused as the excess arrived, not at the deadline").toBeLessThan(2_000);
+    // The reader cancelled the body, so the client closed the connection itself.
+    const released = await Promise.race([
+      closed.promise,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1_000)),
+    ]);
+    expect(released, "the client released the response").toBe(true);
   });
 });

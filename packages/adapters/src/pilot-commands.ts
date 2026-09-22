@@ -15,6 +15,8 @@ import {
   PILOT_MAX_RESPONSE_BYTES,
   PILOT_REQUEST_TIMEOUT_MS,
   pilotRequest,
+  readCapped,
+  transportRefusal,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import type {
@@ -229,9 +231,11 @@ export async function uploadFile(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS);
   const doFetch = options.fetchImpl ?? fetch;
-  let response: Response;
+  // Review 27: one deadline over the whole answer, body included, as for every other request
+  // (the timer used to stop at the headers). No retry: the server may already hold the upload.
+  let raw: string;
   try {
-    response = await doFetch(target, {
+    const response = await doFetch(target, {
       method: "POST",
       headers: {
         "content-type": declaredType,
@@ -244,29 +248,18 @@ export async function uploadFile(
       redirect: "error",
       signal: controller.signal,
     });
-  } catch {
-    if (controller.signal.aborted) throw new PilotRefusal("TIMEOUT", "the upload timed out");
-    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+    raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      "the upload timed out",
+      "the Cocurrent server could not be reached",
+    );
   } finally {
     clearTimeout(timer);
   }
 
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const body = response.body;
-  if (body !== null) {
-    const reader = body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > PILOT_MAX_RESPONSE_BYTES)
-        throw new PilotRefusal("RESPONSE_TOO_LARGE", "oversized response");
-      chunks.push(Buffer.from(value));
-    }
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
