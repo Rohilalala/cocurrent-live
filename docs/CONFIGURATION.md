@@ -36,7 +36,7 @@ as a configuration problem and the fallback is used.
 |---|---|---|
 | `COCURRENT_PILOT_ENABLED` | `0` | `1` mounts `/pilot/v1`. Off means those routes do not exist, so upgrading a binary alone adds no routes to an existing deployment. |
 | `COCURRENT_PILOT_DATA_DIR` | — | **required when enabled, and must be absolute.** Private directory for uploaded bytes. Never point it at a source worktree. |
-| `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/web`. Unset means the dashboard is not served, and the API still works. |
+| `COCURRENT_PILOT_WEB_DIR` | — | absolute path to the built dashboard, `apps/dashboard/dist`. Unset means the dashboard is not served, and the API still works. |
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only. Must be an integer in 1–65535. `demo-cli.js` takes its port from its config file. |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | `1` forces `Secure` on the session cookie. Set it behind HTTPS; leaving it on over plain loopback HTTP prevents the cookie from being stored. |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | comma-separated extra origins accepted by the CSRF check. |
@@ -44,10 +44,10 @@ as a configuration problem and the fallback is used.
 
 `pilot-serve-cli.js` always listens on `127.0.0.1`; that is not overridable.
 
-The dashboard is plain ES modules with **no build step** — the directory is
-served exactly as it is on disk. `apps/web/index.html` must keep
-`connect-src 'self'` and `form-action 'self'` in its meta CSP, or the browser
-blocks login and polling regardless of what the server sends.
+The dashboard is built with `corepack pnpm --filter @cocurrent/dashboard build`
+and its `dist/` is served as it is on disk, under the server's CSP header
+(same-origin scripts, styles, fonts and requests only). Nothing may be inlined
+into the build: an inline style or script is blocked.
 
 ## Approved-verification demo (`/demo/*`)
 

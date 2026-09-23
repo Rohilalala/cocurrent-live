@@ -42,12 +42,12 @@ corepack pnpm --filter @cocurrent/context   test    # 106 tests
 corepack pnpm --filter @cocurrent/analysis  test    # 167 tests
 ```
 
-The dashboard suite is not part of the pnpm workspace recursion — `apps/web` is
-plain ES modules with no manifest of its own:
+The company dashboard (`apps/dashboard`) is a workspace package, so the
+recursive `test`, `typecheck` and `build` above include it:
 
 ```sh
-corepack pnpm exec vitest run --root apps/web       # 96 tests
-corepack pnpm exec tsc -p apps/web --noEmit
+corepack pnpm --filter @cocurrent/dashboard test
+corepack pnpm --filter @cocurrent/dashboard build   # -> apps/dashboard/dist
 ```
 
 The server integration suite needs a **dedicated, empty** PostgreSQL database.

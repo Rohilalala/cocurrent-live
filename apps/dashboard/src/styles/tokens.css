@@ -1,0 +1,25 @@
+/* Design tokens of the approved sample (docs/company-dashboard/SPEC.md D16). */
+:root {
+  --bg: #ffffff;
+  --text: #1f1f1f;
+  --text-2: #474747;
+  --text-3: #6f6f6f;
+  --muted: #8b8b8b;
+  --label: #7c7c7c;
+  --icon: #525252;
+  --rule: #ebebeb;
+  --border: #e8e8e8;
+  --line: #eeeeee;
+  --tray: #f6f6f6;
+  --hover: #f4f4f4;
+  --focus: #8b8bff;
+  --danger: #c43d4f;
+  --dash-yellow: #ecc94b;
+  --dash-pink: #e77f8f;
+  --dash-green: #a3d65a;
+  --radius-card: 15px;
+  --radius-item: 8px;
+  --sans: "Geist Variable", system-ui, -apple-system, sans-serif;
+  --mono: "Geist Mono Variable", ui-monospace, "SF Mono", monospace;
+  --brand: "Lexend Giga Variable", "Geist Variable", sans-serif;
+}

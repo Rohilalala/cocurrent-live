@@ -1,0 +1,25 @@
+# apps/dashboard
+
+## Purpose
+The company dashboard of docs/company-dashboard/SPEC.md: a hand-built React app (no component library) that reads and acts only through `/pilot/v1`. It is built to `dist/` and served by the pilot server's static handler.
+
+## Run / test
+```sh
+corepack pnpm --filter @cocurrent/dashboard test        # router, api client
+corepack pnpm --filter @cocurrent/dashboard typecheck
+corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
+# serve it: COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js
+```
+
+## Debug
+- Blank page with CSP errors in the console: something was inlined. The server CSP allows `'self'` only; no `style={}` attributes, no inline scripts, fonts as files (`assetsInlineLimit: 0`).
+- Every fetch 401: the session cookie is HttpOnly and same-origin; the page must be served by the pilot server, not opened from disk.
+
+## Landmines
+- No credential or content is kept client-side (a test scans for storage APIs). Every screen re-reads the server; state is keyed by project so switching company never shows another company's data.
+- Server messages are not UI copy; map error codes in `ui/States.tsx`.
+- Out-of-scope reads are NOT_FOUND by design: never tell a user a project exists that they cannot read.
+- Fonts: Geist, Geist Mono, Lexend Giga (wordmark only). Icons: Hugeicons, `strokeWidth` 1.5.
+
+## Last updated
+2026-09-24

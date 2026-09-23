@@ -4,11 +4,11 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import type { FastifyInstance } from "fastify";
 
 /**
- * Serve the plain-ES-module dashboard from the same origin as the API.
+ * Serve the built dashboard (apps/dashboard/dist) from the same origin as the API.
  *
- * There is no build step and no bundler: apps/web is served as it is. Only a
- * short allow list of extensions is served, no directory is listed, and any
- * path that resolves outside the configured root is refused.
+ * Only a short allow list of extensions is served, no directory is listed, and
+ * any path that resolves outside the configured root is refused. Extensionless
+ * paths fall back to index.html so the dashboard's History API routes load.
  */
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({

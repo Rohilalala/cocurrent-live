@@ -1,7 +1,7 @@
 /**
  * Frozen wire contract for the pilot demo platform (`/pilot/v1`).
  *
- * This file is the single source of truth shared by apps/server, apps/web and
+ * This file is the single source of truth shared by apps/server, apps/dashboard and
  * the local connector. Types here describe the JSON on the wire, nothing else:
  * no database rows, no secrets, no server-internal state.
  *

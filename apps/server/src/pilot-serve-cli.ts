@@ -21,7 +21,7 @@ import { registerStatic } from "./pilot/static.js";
  *   COCURRENT_DATABASE_URL=postgresql://... \
  *   COCURRENT_PILOT_ENABLED=1 \
  *   COCURRENT_PILOT_DATA_DIR=/absolute/private/dir \
- *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/web \
+ *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/dashboard/dist \
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
  *   node apps/server/dist/pilot-serve-cli.js

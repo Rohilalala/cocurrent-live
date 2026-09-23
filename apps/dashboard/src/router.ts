@@ -1,0 +1,77 @@
+import { useSyncExternalStore } from "react";
+
+/** The dashboard's routes (docs/company-dashboard/SPEC.md §8). Slices add their own. */
+export type Route =
+  | { name: "signIn" }
+  | { name: "pick" }
+  | { name: "overview"; projectId: string }
+  | { name: "collection"; projectId: string; key: string }
+  | { name: "record"; projectId: string; recordId: string }
+  | { name: "notFound" };
+
+const NOT_FOUND: Route = { name: "notFound" };
+
+export function matchRoute(pathname: string): Route {
+  let parts: string[];
+  try {
+    parts = pathname
+      .split("/")
+      .filter((p) => p !== "")
+      .map(decodeURIComponent);
+  } catch {
+    return NOT_FOUND;
+  }
+  const [a, projectId, kind, id, ...rest] = parts;
+  if (rest.length > 0) return NOT_FOUND;
+  if (a === undefined) return { name: "pick" };
+  if (a === "sign-in" && projectId === undefined) return { name: "signIn" };
+  if (a !== "p" || projectId === undefined) return NOT_FOUND;
+  if (kind === undefined) return { name: "overview", projectId };
+  if (id === undefined) return NOT_FOUND;
+  if (kind === "c") return { name: "collection", projectId, key: id };
+  if (kind === "r") return { name: "record", projectId, recordId: id };
+  return NOT_FOUND;
+}
+
+export function pathOf(route: Route): string {
+  const e = encodeURIComponent;
+  switch (route.name) {
+    case "signIn":
+      return "/sign-in";
+    case "pick":
+    case "notFound":
+      return "/";
+    case "overview":
+      return `/p/${e(route.projectId)}`;
+    case "collection":
+      return `/p/${e(route.projectId)}/c/${e(route.key)}`;
+    case "record":
+      return `/p/${e(route.projectId)}/r/${e(route.recordId)}`;
+  }
+}
+
+const listeners = new Set<() => void>();
+
+function subscribe(fn: () => void): () => void {
+  listeners.add(fn);
+  window.addEventListener("popstate", fn);
+  return () => {
+    listeners.delete(fn);
+    window.removeEventListener("popstate", fn);
+  };
+}
+
+export function navigate(to: Route | string, replace = false): void {
+  const path = typeof to === "string" ? to : pathOf(to);
+  if (path === window.location.pathname) return;
+  if (replace) window.history.replaceState(null, "", path);
+  else window.history.pushState(null, "", path);
+  window.scrollTo(0, 0);
+  for (const fn of listeners) fn();
+}
+
+/** The current route; re-renders on navigation and on back/forward. */
+export function useRoute(): Route {
+  const path = useSyncExternalStore(subscribe, () => window.location.pathname);
+  return matchRoute(path);
+}
