@@ -326,12 +326,15 @@ async function performJoin(
     }
     throw cause;
   }
-  await db.query("UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1", [roomId]);
+  const bumped = await db.query<{ revision: string }>(
+    "UPDATE collab_rooms SET revision = revision + 1 WHERE id = $1 RETURNING revision",
+    [roomId],
+  );
   await appendEvent(db, roomId, {
     type: "participant.joined",
     audience: { kind: "all" },
     subjectRef: `participant:${wireId.participant(participantId)}`,
-    revision: 1,
+    revision: toSeq(bumped.rows[0]?.revision),
     summary: "A participant joined the room",
     payload: { participantId: wireId.participant(participantId) },
   });

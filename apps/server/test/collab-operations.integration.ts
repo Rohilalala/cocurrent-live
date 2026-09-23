@@ -377,6 +377,23 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       ).toHaveLength(1);
     });
 
+    test("review 32: participant.joined carries the room revision its join produced", async () => {
+      await joinAs("d1", room.R1);
+      await define("d1", { plannedPaths: ["src/a/**"] });
+      const second = await joinAs("d2", room.R1);
+      expect(second.status, JSON.stringify(second.body)).toBe(200);
+      const roomRevision = await count("SELECT revision AS n FROM collab_rooms WHERE id = $1", [
+        roomUuid.R1,
+      ]);
+      expect(roomRevision, "a declaration moved the room past its first join").toBeGreaterThan(2);
+      const joined = await pool.query<{ revision: string }>(
+        `SELECT revision::text FROM collab_events
+          WHERE room_id = $1 AND type = 'participant.joined' ORDER BY seq`,
+        [roomUuid.R1],
+      );
+      expect(joined.rows.map((r) => Number(r.revision))).toEqual([1, roomRevision]);
+    });
+
     test("six concurrent joins of one device across two rooms leave one participant; the others are CONFLICT naming it", async () => {
       const results = await Promise.all(
         Array.from({ length: 6 }, (_, i) => joinAs("d1", i % 2 === 0 ? room.R1 : room.R2)),
