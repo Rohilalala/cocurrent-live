@@ -1,0 +1,73 @@
+# Company dashboard: state and evidence
+
+The evidence record for [SPEC.md](SPEC.md) and [PLAN.md](PLAN.md). Each slice adds what was built, how it was checked, and what it deliberately leaves open. Nothing here is deployed, pushed to main or merged, and nothing here claims the product is ready to run as a public multi-tenant service.
+
+## Slices
+
+| Slice | Status | Commits |
+|---|---|---|
+| 1. Navigation, authenticated access, one collection end to end | Built and checked | `550d800`..(this entry) |
+| 2. Drafts, comparison and human approval | Not started | |
+| 3. Native sessions on the same approved context | Not started | |
+| 4. Members, teams, approver appointment, settings, operator console | Not started | |
+| 5. Conversations, teammate sharing, rooms and verification views | Not started | |
+| 6. Usability, accessibility, isolation suite, readiness notes | Not started | |
+
+## Slice 1
+
+### What exists
+
+- Migration `0015_company.sql`: company membership, the `viewer` project role, disabled accounts, teams, access requests, settings at four scopes with history, approver appointment history, approval and rejection metadata on spec revisions and proposals, stored reference documents, drafts, conversations and operator actions. Tables for later slices exist but have no routes yet.
+- `apps/server/src/company/access.ts`: one authorization check. `resolveAccess` reads who the caller is in a project; `can` decides every action from that alone. Unit tests cover the whole permission matrix.
+- The existing pilot routes enforce D4 and D5: the operator and a company admin who is not a project member read no project content (NOT_FOUND), projects are created by company admins, PMs add engineers and viewers, only company admins add PMs, a company is created with its first admin, and a disabled account stops at once.
+- Read routes: `GET /me`, `GET /projects/:id/overview`, `/collections/:key`, `/records/:id` and `/search?q=`, for a browser session or a device confined to its project. Collections are views of the one approved-spec lineage (D1); no second store exists.
+- `apps/dashboard` replaces `apps/web`: sign-in, company and project picker, overview, the six collections, record pages with approval, relations and history, and a cmd+k palette. Hand-built to the approved sample; no component library.
+- `scripts/dashboard/seed-demo.mjs`: a labelled fixture for checking it by hand.
+
+### How it was checked
+
+Automated, on the slice's last commit:
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build` | pass |
+| `corepack pnpm typecheck` | pass |
+| `corepack pnpm lint` (oxlint, deny warnings) | pass |
+| Unit: dashboard 9, runner 266, contracts 391, analysis 173, context 117, server 201, adapters 244, companion 44 | all pass |
+| Integration (`corepack pnpm test:integration`, disposable PostgreSQL) | 370 / 370 |
+
+New suites: `company-migration.integration.ts` (5), `company-access.test.ts` (15), `company-isolation.integration.ts` (10), `company-routes.integration.ts` (16), `apps/dashboard/test` (9).
+
+In a browser, against `pilot-serve-cli.js` serving `apps/dashboard/dist` with the seed data (screenshots in [evidence/slice-1](evidence/slice-1)):
+
+| Who | Observed |
+|---|---|
+| Signed out | Any URL shows sign-in ([01](evidence/slice-1/01-sign-in.png)); `/me` is 401. |
+| PM | Picker lists North Labs' two projects ([02](evidence/slice-1/02-pick-pm.png)); overview shows revision 2, approved by the approver, and collection counts ([03](evidence/slice-1/03-overview-pm.png)); a collection ([04](evidence/slice-1/04-collection-requirements.png)); a record reads "Active revision 2, approved by Priya Shah on …" with history Added then Changed ([05](evidence/slice-1/05-record-req-email.png)); the reference document with its stored text ([06](evidence/slice-1/06-record-reference.png)); cmd+k search over approved records ([07](evidence/slice-1/07-palette-search.png)). An unknown project id shows "Nothing here". |
+| Person in two companies | Each company lists only its own project ([08](evidence/slice-1/08-pick-two-companies.png)). Searching "Zanzibar" returns nothing in North's project and one record in South's. |
+| Company admin, not a member | Both projects listed as "Not a member" and not openable ([09](evidence/slice-1/09-pick-admin-not-member.png)); the overview route answers 404. |
+| Operator | No companies; told the operator account doesn't see company content ([10](evidence/slice-1/10-pick-operator.png)). |
+| Viewer | Reads the overview (200). |
+| Engineer, project with nothing approved, 390 px wide | "Not approved yet", approver "Not appointed", empty collections ([11](evidence/slice-1/11-phone-overview-unapproved.png)). |
+| Everyone | Sign-out revokes the server session. No CSP violation in the console; every console error was an expected 401 or 404. |
+
+### Tests whose asserted behaviour changed on purpose
+
+- `pilot.integration.ts`: creating an organization now requires `firstAdminUserId` (D4); the publication authority reported for a PM is `pm`, not `admin`.
+- `pilot-proposals.integration.ts`, `pilot-context-order.integration.ts`: fixtures now make the organization's creator a company admin.
+- `collab-delivery.integration.ts` (A24): the fixture lead manages members as a company admin rather than as the operator (D4).
+- `collab-spec.integration.ts`: a rejected proposal now records who rejected it, when and why (new constraint).
+- `collab-authority.test.ts`: "nothing outside src/collab imports the approval module" became "only `readApprovedSpec` and `specProjectId` are imported outside src/collab". Proposing and approving stay unreachable until slice 2 changes the guard deliberately.
+- `apps/web/test` (96 tests) was deleted with `apps/web` (D16).
+
+### Open in slice 1, on purpose
+
+- The overview has no "needs your attention", health or activity panels yet; they arrive with slice 5, when threads and rooms can feed them.
+- Search covers approved records and reference documents; conversations join in slice 5.
+- Viewer write-guards on older member routes (file upload, pilot proposal submit) are deferred to 5.2 and 6.2, where those routes are rewritten or retired.
+- On a phone the full sidebar sits above the content; slice 6 handles usability.
+- The Docker image was not rebuilt; the Dockerfile change is a build filter and a path.
+
+### Human decisions this slice did not take
+
+None. Approver rows in fixtures and the seed are inserted directly and labelled as fixtures; production appointment arrives in slice 4.
