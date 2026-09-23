@@ -118,7 +118,7 @@ async function requireActive(db: Db, projectId: string): Promise<Active> {
   return active;
 }
 
-async function approverOf(db: Db, projectId: string): Promise<Person | null> {
+export async function approverOf(db: Db, projectId: string): Promise<Person | null> {
   const res = await db.query<{ id: string; display_name: string }>(
     `SELECT u.id, u.display_name
        FROM collab_project_leads l

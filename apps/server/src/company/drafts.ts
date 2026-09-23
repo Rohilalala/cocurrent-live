@@ -195,7 +195,8 @@ function checkGraph(graph: RequirementsGraph): void {
   if (JSON.stringify(graph).length > MAX_DRAFT_CHARS) throw invalid("the draft is too large");
 }
 
-function principalOf(access: Access): SpecPrincipal {
+/** The engine principal for a dashboard or device caller. */
+export function principalOf(access: Access): SpecPrincipal {
   const a = access.actor;
   return a.kind === "device"
     ? { kind: "device", deviceId: a.deviceId, userId: a.userId, projectId: a.projectId }
