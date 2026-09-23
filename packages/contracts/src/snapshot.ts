@@ -66,6 +66,29 @@ export function comparePaths(a: string, b: string): number {
   }
 }
 
+const TRANSPORT_EXCLUDED_SEGMENTS = new Set([
+  "node_modules",
+  ".cocurrent-local",
+  "dist",
+  "coverage",
+]);
+
+/**
+ * A path source transport never carries (docs/PRODUCT-RULES.md R12, docs/SECURITY.md "Source
+ * admission"): the companion's own capture exclusion (`isExcludedPath` in
+ * apps/companion/proof/lib/capture.mjs), re-checked wherever a path crosses a trust boundary.
+ * `.git` and the `.env` family match in any letter case, because a case-insensitive file system
+ * treats `.GIT` as `.git`; a Git directory planted in a materialized checkpoint runs its config.
+ */
+export function isTransportExcludedPath(path: string): boolean {
+  const segments = path.split("/");
+  if (segments.some((s) => s.toLowerCase() === ".git" || TRANSPORT_EXCLUDED_SEGMENTS.has(s))) {
+    return true;
+  }
+  const base = (segments.at(-1) ?? "").toLowerCase();
+  return base === ".env" || (base.startsWith(".env.") && base !== ".env.example");
+}
+
 /**
  * Reject a manifest the server must not normalise on the submitter's behalf.
  * Silently reordering or de-duplicating would make the two sides disagree about

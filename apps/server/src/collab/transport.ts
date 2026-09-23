@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
   describeIssues,
+  isTransportExcludedPath,
   manifestHash,
   validateDef,
   validateSnapshot,
@@ -175,6 +176,16 @@ export async function admitSnapshot(
     assertCanonicalManifest(manifest as never);
   } catch {
     throw refuse("INVALID_INPUT", "SNAPSHOT_NOT_CANONICAL", "the manifest is not canonical");
+  }
+  // Re-checked here, not trusted from the companion: a participant can post a manifest directly.
+  const excluded = m.files.map((f) => f.path).filter((p) => isTransportExcludedPath(p));
+  if (excluded.length > 0) {
+    throw refuse(
+      "INVALID_INPUT",
+      "SNAPSHOT_PATH_REFUSED",
+      "source transport never carries .git, .env, dependency or build-output paths",
+      excluded.slice(0, 5),
+    );
   }
   const derived = manifestHash(manifest as never);
   if (m.manifestHash !== derived) {

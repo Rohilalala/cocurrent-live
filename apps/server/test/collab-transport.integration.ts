@@ -466,4 +466,82 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
     expect(unconfigured.pins).toBeNull();
     expect(unconfigured.setup.map((p) => p.code)).toEqual(["SETUP_REQUIRED"]);
   });
+
+  test("review 32: a manifest carrying .git, .env or dependency paths is refused with nothing written; near-names are admitted", async () => {
+    // A participant can post a manifest directly with its own credential, bypassing its
+    // companion's capture policy, so the server re-checks every path (R12, SECURITY.md).
+    const body = "[core]\n\tfsmonitor = echo planted\n";
+    await put(fx.devices.p3, R2.ws, body);
+    const latest = (
+      await call(server.origin, fx.devices.p3, "GET", `/rooms/${R2.ws}/snapshots/latest`)
+    ).json.data as Record<string, any>;
+    const p3 = pt.p3 as string;
+    const pins = { intentRevision: latest.intentRevision, specRevision: latest.intentSpecRevision };
+    const snapshotsBefore = await pool.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM session_snapshots",
+    );
+    const eventsBefore = await eventCount(pool, R2.id, "snapshot.accepted");
+    for (const [path, content] of [
+      ["src/.git/config", body],
+      [".git/HEAD", body],
+      ["src/.GIT/config", body],
+      ["a/b/.Git/c", body],
+      [".env", body],
+      ["src/.env.local", body],
+      [".ENV", body],
+      ["node_modules/x/index.js", body],
+      [".cocurrent-local/state.json", body],
+      ["dist/a.js", body],
+      ["coverage/lcov.info", body],
+      ["src/.git/config", null],
+    ] as [string, string | null][]) {
+      const res = await post(
+        fx.devices.p3,
+        R2.ws,
+        manifest(
+          R2.ws,
+          p3,
+          900,
+          [
+            [path, content],
+            ["src/consumer.ts", body],
+          ],
+          pins,
+        ),
+      );
+      expect([path, content === null, res.status, res.json.error?.details?.[0]]).toEqual([
+        path,
+        content === null,
+        400,
+        "SNAPSHOT_PATH_REFUSED",
+      ]);
+      expect(res.json.error?.details).toContain(path);
+    }
+    const snapshotsAfter = await pool.query<{ n: string }>(
+      "SELECT count(*)::text AS n FROM session_snapshots",
+    );
+    expect(snapshotsAfter.rows[0]?.n).toBe(snapshotsBefore.rows[0]?.n);
+    expect(await eventCount(pool, R2.id, "snapshot.accepted")).toBe(eventsBefore);
+
+    // Names that only resemble an excluded one are ordinary source.
+    const near = await post(
+      fx.devices.p3,
+      R2.ws,
+      manifest(
+        R2.ws,
+        p3,
+        901,
+        [
+          [".env.example", body],
+          [".github/workflows/ci.yml", body],
+          [".gitignore", body],
+          ["a.git.md", body],
+          ["src/git.ts", body],
+        ],
+        pins,
+      ),
+    );
+    expect(near.status, JSON.stringify(near.json)).toBe(200);
+    expect(near.json.data?.status).toBe("accepted");
+  });
 });

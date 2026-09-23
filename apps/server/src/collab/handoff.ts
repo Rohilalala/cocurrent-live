@@ -4,11 +4,12 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { scopeDifference, scopeDigest, scopeEntries } from "@cocurrent/analysis";
-import type {
-  DataHandoff,
-  DataHandoffAccept,
-  HandoffOffer,
-  SnapshotFile,
+import {
+  isTransportExcludedPath,
+  type DataHandoff,
+  type DataHandoffAccept,
+  type HandoffOffer,
+  type SnapshotFile,
 } from "@cocurrent/contracts";
 import { verifyBlobs } from "../demo-runtime.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
@@ -1122,6 +1123,16 @@ export function registerCheckpointRoutes(app: FastifyInstance, pool: Pool): void
       );
       const inScope = new Set(scopeEntries(checkpoint.files, row.scope_paths).map((e) => e.path));
       const files = checkpoint.files.filter((f) => inScope.has(f.path));
+      // A row admitted before admission re-checked paths (review 32) is refused whole, not trimmed:
+      // a partial listing would materialize as if it were the offer.
+      const excluded = files.map((f) => f.path).filter((p) => isTransportExcludedPath(p));
+      if (excluded.length > 0) {
+        throw new PilotError(
+          "CONFLICT",
+          "this checkpoint holds paths source transport never carries; the offerer must re-save and offer again",
+          ["CHECKPOINT_PATH_REFUSED", ...excluded.slice(0, 5)],
+        );
+      }
       return reply.code(200).send({
         ok: true,
         data: {
@@ -1151,7 +1162,11 @@ export function registerCheckpointRoutes(app: FastifyInstance, pool: Pool): void
       const { row, checkpoint } = await openFor(actor, req.params.roomId, req.params.handoffId);
       const inScope = new Set(scopeEntries(checkpoint.files, row.scope_paths).map((e) => e.path));
       const referenced = checkpoint.files.some(
-        (f) => inScope.has(f.path) && f.operation === "upsert" && f.sha256 === req.params.sha256,
+        (f) =>
+          inScope.has(f.path) &&
+          !isTransportExcludedPath(f.path) &&
+          f.operation === "upsert" &&
+          f.sha256 === req.params.sha256,
       );
       if (!referenced) throw notFound("that blob is not part of this checkpoint's scope");
       let bytes: Buffer;

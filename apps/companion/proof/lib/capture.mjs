@@ -181,8 +181,10 @@ export function isSafeRepoPath(p) {
  */
 export function isExcludedPath(p) {
   const segments = p.split('/');
-  if (segments.some((s) => EXCLUDED_SEGMENTS.has(s))) return true;
-  const base = segments[segments.length - 1];
+  // `.git` and the `.env` family in any letter case: a case-insensitive file system (macOS) opens
+  // `.ENV` as `.env`, and the server refuses them in any case (isTransportExcludedPath, review 32).
+  if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
+  const base = segments[segments.length - 1].toLowerCase();
   return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
 }
 

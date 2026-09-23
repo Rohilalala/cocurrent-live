@@ -331,3 +331,132 @@ describe("the built checkpoint materialize command (review 28): no request after
     expect(fs.readFileSync(path.join(into, "src", "a.bin")).equals(blob)).toBe(true);
   }, 30_000);
 });
+
+/** A materialize target that does not exist yet, inside a fresh temporary directory. */
+const target = () =>
+  path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), "offer");
+
+describe("the built checkpoint materialize command (review 32): paths source transport never carries", () => {
+  const LISTING = "/pilot/v1/rooms/rm/handoffs/ho.1/checkpoint";
+  const content = Buffer.from("[core]\n\tfsmonitor = echo planted\n");
+  const digest = createHash("sha256").update(content).digest("hex");
+
+  /** Lists `paths` as upserts of one blob (and `deletions` as deletions), recording every request. */
+  async function listingServer(paths: readonly string[], deletions: readonly string[] = []) {
+    const requests: string[] = [];
+    const origin = await serve((req, res) => {
+      const url = req.url ?? "";
+      requests.push(url);
+      if (url === LISTING) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            data: {
+              handoffId: "ho.1",
+              revision: 1,
+              availability: "available_not_ready",
+              missingPaths: [],
+              scopePaths: ["src"],
+              scopeDigest: "d".repeat(64),
+              files: paths.map((p) => ({
+                path: p,
+                operation: "upsert",
+                sha256: digest,
+                size: content.byteLength,
+                mode: "100644",
+              })),
+              deletions,
+            },
+          }),
+        );
+      } else if (url === `${LISTING}/blobs/${digest}`) {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(content);
+      } else {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no" } }));
+      }
+    });
+    return { origin, requests };
+  }
+
+  const materialize = (into: string) =>
+    run([
+      "checkpoint",
+      "materialize",
+      "--handoff",
+      "ho.1",
+      "--room",
+      "rm",
+      "--into",
+      into,
+      "--workspace",
+      workspace,
+    ]);
+  for (const [label, files, deletions] of [
+    ["a nested Git config", ["src/.git/config", "src/producer.ts"], []],
+    ["a top-level Git directory in another case", [".GIT/HEAD"], []],
+    ["a deep mixed-case Git path", ["a/b/.Git/c"], []],
+    ["an environment file", [".env"], []],
+    ["a local environment file", ["src/.env.local"], []],
+    ["a dependency directory", ["node_modules/x/index.js"], []],
+    ["a listed Git deletion", ["src/producer.ts"], [".git/config"]],
+    // No `.git` segment at all: Git still discovers a directory holding HEAD, objects/ and refs/
+    // (a bare layout), or HEAD and a commondir, and runs its config; every form needs HEAD.
+    [
+      "a bare Git repository layout",
+      ["src/HEAD", "src/config", "src/objects/info/packs", "src/producer.ts", "src/refs/heads/x"],
+      [],
+    ],
+    ["a lowercase head file", ["src/head"], []],
+    ["a commondir-form Git directory", ["src/Head", "src/commondir"], []],
+  ] as [string, string[], string[]][]) {
+    it(`${label}: refused after the listing, no blob requested, nothing written`, async () => {
+      const server = await listingServer(files, deletions);
+      bind(server.origin);
+      const into = target();
+      const before = inventory(workspace);
+      const result = await materialize(into);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("refused: unsafe checkpoint paths");
+      expect(server.requests, "the listing is the only request").toEqual([LISTING]);
+      expect(fs.existsSync(into), "the target directory was never created").toBe(false);
+      expect(inventory(workspace), "the receiver's worktree is unchanged").toEqual(before);
+    }, 30_000);
+  }
+
+  it("control: names that only resemble an excluded one are materialized", async () => {
+    const near = [
+      ".env.example",
+      ".github/ci.yml",
+      ".gitignore",
+      "a.git.md",
+      "config/app.json",
+      "src/HEAD.md",
+      "src/config",
+      "src/git.ts",
+      "src/header.ts",
+      "src/heads/main.ts",
+    ];
+    const server = await listingServer(near);
+    bind(server.origin);
+    const into = target();
+    const result = await materialize(into);
+    expect(result.code, result.stderr).toBe(0);
+    for (const p of near) expect(fs.readFileSync(path.join(into, p)).equals(content)).toBe(true);
+  }, 30_000);
+
+  it("a target inside a Git directory spelled in another case is refused before any request", async () => {
+    const server = await listingServer(["src/producer.ts"]);
+    bind(server.origin);
+    const parent = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), ".GIT");
+    fs.mkdirSync(parent);
+    const into = path.join(parent, "offer");
+    const result = await materialize(into);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("outside your bound worktree and any Git directory");
+    expect(server.requests).toEqual([]);
+    expect(fs.existsSync(into)).toBe(false);
+  }, 30_000);
+});

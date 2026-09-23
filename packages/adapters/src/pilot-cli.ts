@@ -36,7 +36,7 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
-import { validateKnowledgeImport } from "@cocurrent/contracts";
+import { isTransportExcludedPath, validateKnowledgeImport } from "@cocurrent/contracts";
 import {
   deviceIdentity,
   listFiles,
@@ -1723,7 +1723,7 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
   }
   const workspace = fs.realpathSync(binding.workspaceRoot);
   const within = (root: string) => parent === root || parent.startsWith(`${root}${path.sep}`);
-  if (within(workspace) || parent.split(path.sep).includes(".git")) {
+  if (within(workspace) || parent.split(path.sep).some((s) => s.toLowerCase() === ".git")) {
     err("refused: the target must be outside your bound worktree and any Git directory");
     return EXIT_ERROR;
   }
@@ -1746,12 +1746,17 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
       err(`refused: CHECKPOINT_BLOBS_MISSING: ${listing.missingPaths.join(", ")}`);
       return EXIT_ERROR;
     }
-    // Paths are relative, safe and inside the target, or nothing is written.
+    // Paths are relative, safe and inside the target, or nothing is written. A path source
+    // transport never carries (a `.git` directory would run its config here) is refused whole, and
+    // so is any file named HEAD in any letter case: Git recognizes a directory as a repository,
+    // bare or through a commondir, only when it holds HEAD, so without one no planted config runs.
     const safe = (relative: string) =>
       relative !== "" &&
       !path.isAbsolute(relative) &&
       !relative.split("/").some((part) => part === "" || part === "." || part === "..") &&
       !relative.includes("\\") &&
+      !isTransportExcludedPath(relative) &&
+      path.posix.basename(relative).toLowerCase() !== "head" &&
       path.resolve(target, relative).startsWith(`${target}${path.sep}`);
     const unsafe = [...listing.files.map((f) => f.path), ...listing.deletions].filter(
       (p) => !safe(p),

@@ -14,6 +14,7 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { contributionView, scopeDigest } from "@cocurrent/analysis";
+import { signManifest } from "@cocurrent/contracts";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
 import { createPool } from "../src/pool.js";
@@ -1121,6 +1122,88 @@ describe.skipIf(DATABASE_URL === "")(
           ([who, paths]) => who === a.pt && (paths as string[]).includes("src/producer.ts"),
         ),
       ).toEqual([]);
+    });
+
+    test("review 32: a checkpoint holding a .git path is never listed and its blob never served", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const p1 = await party(room, "backend", "task.api", ["src/producer.ts", "src/.git/config"]);
+      const p3 = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
+      const producer = "export const producer = 1;\n";
+      const planted = "[core]\n\tfsmonitor = echo planted\n";
+      await save(p1, room, [["src/producer.ts", producer]]);
+      // A row admitted BEFORE review 32 (the route refuses it now): the same pins as P1's
+      // admitted snapshot, one sequence later, with a planted Git config beside the source.
+      const put = await call(
+        server.origin,
+        p1.device,
+        "PUT",
+        `/rooms/${room.ws}/blobs/${sha(planted)}`,
+        Buffer.from(planted),
+      );
+      expect(put.status, JSON.stringify(put.json)).toBe(200);
+      const admitted = (
+        await pool.query<{ manifest: Record<string, any>; blobs_dir: string }>(
+          `SELECT manifest, blobs_dir FROM session_snapshots
+            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+          [room.ws, p1.pt],
+        )
+      ).rows[0]!;
+      const { manifestHash: _old, ...unsigned } = admitted.manifest;
+      const legacy = signManifest({
+        ...unsigned,
+        sequence: unsigned["sequence"] + 1,
+        files: [
+          {
+            path: "src/.git/config",
+            operation: "upsert",
+            sha256: sha(planted),
+            size: Buffer.byteLength(planted),
+            mode: "100644",
+          },
+          ...unsigned["files"],
+        ],
+      } as never) as unknown as Record<string, any>;
+      await pool.query(
+        `INSERT INTO session_snapshots
+           (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
+            spec_revision, intent_revision, manifest, blobs_dir)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+        [
+          room.ws,
+          p1.pt,
+          String(legacy["sequence"]),
+          legacy["manifestHash"],
+          legacy["epochId"],
+          legacy["baseCommit"],
+          legacy["specRevision"],
+          legacy["intentRevision"],
+          JSON.stringify(legacy),
+          admitted.blobs_dir,
+        ],
+      );
+      const claims = [await claimId(p1, "src/producer.ts"), await claimId(p1, "src/.git/config")];
+      const offered = await offer(p1, toParticipant(p3), claims);
+      expect(offered.status, JSON.stringify(offered.json)).toBe(200);
+      const h = offered.json.data.handoff;
+      const base = `${server.origin}/pilot/v1/rooms/${room.ws}/handoffs/${h.handoffId}/checkpoint`;
+      const get = (url: string) =>
+        fetch(url, { headers: { authorization: `Bearer ${p3.device.secret}` } });
+
+      const listing = await get(base);
+      const listed = (await listing.json()) as Record<string, any>;
+      expect([listing.status, listed.error?.code, listed.error?.details?.[0]]).toEqual([
+        409,
+        "CONFLICT",
+        "CHECKPOINT_PATH_REFUSED",
+      ]);
+      expect(listed.error?.details).toContain("src/.git/config");
+      const plantedBlob = await get(`${base}/blobs/${sha(planted)}`);
+      expect(plantedBlob.status).toBe(404);
+      await plantedBlob.body?.cancel();
+      // The ordinary file of the same checkpoint is still served.
+      const producerBlob = await get(`${base}/blobs/${sha(producer)}`);
+      expect(producerBlob.status).toBe(200);
+      expect(Buffer.from(await producerBlob.arrayBuffer()).toString("utf8")).toBe(producer);
     });
   },
 );
