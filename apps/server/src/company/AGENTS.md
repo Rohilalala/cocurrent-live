@@ -1,0 +1,18 @@
+# Purpose
+The company dashboard's server side (docs/company-dashboard/SPEC.md): one authorization check (`access.ts`) and the routes for companies, teams, projects, collections, drafts, review and approval, conversations, settings, rooms and the operator console, all under `/pilot/v1` and all reusing the approved-specification engine in `../collab/spec.ts`.
+
+# Run / test
+From `apps/server`: `corepack pnpm exec vitest run --project unit test/company-access.test.ts` (offline). Route suites: `COCURRENT_TEST_DATABASE_URL=… corepack pnpm exec vitest run --project integration test/company-*.integration.ts` against a disposable database (run `corepack pnpm build` at the root first; the tests import built workspace packages).
+
+# Debug
+A refused request answers NOT_FOUND when the caller may not know the thing exists, and FORBIDDEN only to a caller who can already see it. `can()` is pure: read the failing cell in `test/company-access.test.ts` before touching a route.
+
+# Landmines
+- Every route calls `resolveAccess` then `can`. Never check a role inline in a route; the matrix lives in one place.
+- A device acts for its owner in ONE project (`actor.projectId`). `resolveAccess` refuses any other project, and `can` refuses every authority change, decision, room close and thread post for a device, whatever the owner's role.
+- Stored project authority `'member'` is the engineer role (migration 0015 kept the name). Map it with `roleOf`; never compare against `"engineer"` in SQL.
+- The approver flag holds only while the holder is a PM or engineer of the project; a viewer or non-member approver decides nothing.
+- The operator (`is_product_admin`) gets no project access here; operator actions live in `operator.ts`.
+
+# Last updated
+2026-09-24
