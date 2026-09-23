@@ -108,7 +108,8 @@ export async function resolveProjectActor(
       kind: "user",
       userId: actor.user.id,
       username: actor.user.username,
-      isProductAdmin: actor.user.is_product_admin,
+      // Operator authority never applies inside a project (D4).
+      isProductAdmin: false,
       access: await requireProjectAccess(pool, actor.user, projectId),
       deviceId: null,
     };
@@ -150,7 +151,7 @@ export async function resolveProjectActor(
     kind: "user",
     userId: actor.user.id,
     username: actor.user.username,
-    isProductAdmin: actor.user.is_product_admin,
+    isProductAdmin: false,
     access: await requireProjectAccess(pool, actor.user, projectId),
     deviceId: null,
   };

@@ -65,7 +65,7 @@ export const PILOT_STATUS_BY_CODE: Readonly<Record<PilotErrorCode, number>> = Ob
 /* -------------------------------------------------------------- authority */
 
 /** Project-scoped authority. Global Product Admin is a user flag, not this. */
-export const PILOT_AUTHORITIES = ["pm", "member"] as const;
+export const PILOT_AUTHORITIES = ["pm", "member", "viewer"] as const;
 export type PilotAuthority = (typeof PILOT_AUTHORITIES)[number];
 
 /**

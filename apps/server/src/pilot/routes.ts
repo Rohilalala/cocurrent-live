@@ -39,6 +39,7 @@ import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.j
 import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
+import { can, resolveAccess, type Actor } from "../company/access.js";
 import type { CollabVerification } from "../collab/verification.js";
 
 export interface PilotDeps {
@@ -239,8 +240,8 @@ function registerAuthRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const bucket = `login:${username}:${clientKey(req)}`;
     await consumeRateLimit(pool, bucket, 5, 900, 900, "too many sign-in attempts; try again later");
 
-    const res = await pool.query<PilotUserRow & { password_hash: string }>(
-      `SELECT id, username, display_name, is_product_admin, created_at, password_hash
+    const res = await pool.query<PilotUserRow & { password_hash: string; disabled_at: Date | null }>(
+      `SELECT id, username, display_name, is_product_admin, created_at, password_hash, disabled_at
          FROM pilot_users WHERE username_key = $1`,
       [username],
     );
@@ -250,6 +251,10 @@ function registerAuthRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const rejection = new PilotError("UNAUTHENTICATED", "the username or password is incorrect");
     if (row === undefined) throw rejection;
     if (!(await verifyPassword(password, row.password_hash))) throw rejection;
+    // Said only after the password matched, so it discloses nothing to a guesser.
+    if (row.disabled_at !== null) {
+      throw new PilotError("UNAUTHENTICATED", "this account is disabled; ask your company admin");
+    }
 
     await clearRateLimit(pool, bucket);
 
@@ -351,18 +356,14 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
   app.get("/organizations", async (req, reply) => {
     const actor = await requireBrowserUser(pool, req);
-    const res = actor.user.is_product_admin
-      ? await pool.query<{ id: string; name: string; created_at: Date }>(
-          "SELECT id, name, created_at FROM pilot_organizations ORDER BY name_key",
-        )
-      : await pool.query<{ id: string; name: string; created_at: Date }>(
-          `SELECT DISTINCT o.id, o.name, o.created_at
-             FROM pilot_organizations o
-             JOIN pilot_projects p ON p.organization_id = o.id
-             JOIN pilot_memberships m ON m.project_id = p.id AND m.user_id = $1
-            ORDER BY o.name`,
-          [actor.user.id],
-        );
+    // Only the caller's own companies; the operator's company overview is its own console (D4).
+    const res = await pool.query<{ id: string; name: string; created_at: Date }>(
+      `SELECT o.id, o.name, o.created_at
+         FROM pilot_organizations o
+         JOIN pilot_company_members cm ON cm.organization_id = o.id AND cm.user_id = $1
+        ORDER BY o.name_key`,
+      [actor.user.id],
+    );
     return ok(
       reply,
       res.rows.map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at.toISOString() })),
@@ -374,49 +375,77 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const actor = await requireBrowserUser(pool, req);
     requireProductAdmin(actor.user);
     const body = bodyObject(req);
-    rejectUnknown(body, ["name"]);
+    rejectUnknown(body, ["name", "firstAdminUserId"]);
     const name = requireString(body, "name", 120);
-    const res = await pool
-      .query<{ id: string; name: string; created_at: Date }>(
-        `INSERT INTO pilot_organizations (id, name, name_key, created_by)
-         VALUES ($1, $2, lower($2), $3) RETURNING id, name, created_at`,
-        [randomUUID(), name, actor.user.id],
-      )
-      .catch((err: unknown) => {
-        if (isUniqueViolation(err)) throw conflict("that organization name is already used");
-        throw err;
-      });
-    const row = res.rows[0];
-    if (row === undefined) throw new PilotError("INTERNAL", "internal error");
-    return ok(reply, { id: row.id, name: row.name, createdAt: row.created_at.toISOString() }, 201);
+    // A company is born with its first admin, who is not the operator (D4, D13).
+    const firstAdminUserId = requireUuid(body.firstAdminUserId, "firstAdminUserId");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const admin = await client.query("SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL", [
+        firstAdminUserId,
+      ]);
+      if (admin.rowCount === 0) throw notFound("no such user");
+      const res = await client
+        .query<{ id: string; name: string; created_at: Date }>(
+          `INSERT INTO pilot_organizations (id, name, name_key, created_by)
+           VALUES ($1, $2, lower($2), $3) RETURNING id, name, created_at`,
+          [randomUUID(), name, firstAdminUserId],
+        )
+        .catch((err: unknown) => {
+          if (isUniqueViolation(err)) throw conflict("that organization name is already used");
+          throw err;
+        });
+      const row = res.rows[0];
+      if (row === undefined) throw new PilotError("INTERNAL", "internal error");
+      await client.query(
+        `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
+         VALUES ($1, $2, 'admin', $3)`,
+        [row.id, firstAdminUserId, actor.user.id],
+      );
+      await client.query(
+        `INSERT INTO pilot_operator_actions (id, organization_id, actor_user_id, target_user_id, action)
+         VALUES ($1, $2, $3, $4, 'company.created')`,
+        [randomUUID(), row.id, actor.user.id, firstAdminUserId],
+      );
+      await client.query("COMMIT");
+      return ok(reply, { id: row.id, name: row.name, createdAt: row.created_at.toISOString() }, 201);
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
   });
 
   app.get("/projects", async (req, reply) => {
     const actor = await requireBrowserUser(pool, req);
-    const res = actor.user.is_product_admin
-      ? await pool.query<ProjectRow>(`${PROJECT_SELECT} ORDER BY o.name, p.name`)
-      : await pool.query<ProjectRow>(
-          `${PROJECT_SELECT}
-             JOIN pilot_memberships m ON m.project_id = p.id AND m.user_id = $1
-            ORDER BY o.name, p.name`,
-          [actor.user.id],
-        );
+    const res = await pool.query<ProjectRow>(
+      `${PROJECT_SELECT}
+         JOIN pilot_memberships m ON m.project_id = p.id AND m.user_id = $1
+        ORDER BY o.name, p.name`,
+      [actor.user.id],
+    );
     return ok(reply, res.rows.map(projectPayload));
   });
 
   app.post("/projects", async (req, reply) => {
     assertBrowserOrigin(req, config);
     const actor = await requireBrowserUser(pool, req);
-    requireProductAdmin(actor.user);
     const body = bodyObject(req);
     rejectUnknown(body, ["organizationId", "name"]);
     const organizationId = requireUuid(body.organizationId, "organizationId");
     const name = requireString(body, "name", 120);
 
-    const org = await pool.query("SELECT 1 FROM pilot_organizations WHERE id = $1", [
-      organizationId,
-    ]);
-    if (org.rowCount === 0) throw notFound("no such organization");
+    // Only the company's admins create its projects (D12); anyone outside it cannot tell the
+    // company exists.
+    const org = await pool.query<{ role: string }>(
+      "SELECT role FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+      [organizationId, actor.user.id],
+    );
+    const role = org.rows[0]?.role;
+    if (role === undefined) throw notFound("no such organization");
+    if (role !== "admin") throw forbidden("only a company admin creates projects");
 
     const created = await pool
       .query<{ id: string }>(
@@ -460,22 +489,40 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
     async (req, reply) => {
       assertBrowserOrigin(req, config);
       const actor = await requireBrowserUser(pool, req);
-      requireProductAdmin(actor.user);
       const projectId = requireUuid(req.params.projectId, "projectId");
+      const access = await resolveAccess(pool, companyActor(actor), projectId);
       const body = bodyObject(req);
       rejectUnknown(body, ["userId", "authority", "taskRole"]);
       const userId = requireUuid(body.userId, "userId");
       const authority = body.authority;
-      if (authority !== "pm" && authority !== "member") {
-        throw invalid('authority must be "pm" or "member"');
+      if (authority !== "pm" && authority !== "member" && authority !== "viewer") {
+        throw invalid('authority must be "pm", "member" or "viewer"');
+      }
+      // A PM adds engineers and viewers; only a company admin makes someone a PM (D12).
+      if (!can(access, authority === "pm" ? "members.manage.pms" : "members.manage.engineers")) {
+        throw forbidden(
+          authority === "pm" ? "only a company admin makes someone a PM" : "only a PM or company admin adds members",
+        );
       }
       const taskRole = normaliseTaskRole(body.taskRole);
       if (taskRole === null) throw invalid("taskRole is required");
 
-      const project = await pool.query("SELECT 1 FROM pilot_projects WHERE id = $1", [projectId]);
-      if (project.rowCount === 0) throw notFound("no such project");
-      const user = await pool.query("SELECT 1 FROM pilot_users WHERE id = $1", [userId]);
-      if (user.rowCount === 0) throw notFound("no such user");
+      // Project members come from the project's company. Only a company admin adds a person to
+      // the company (D12), so an admin's addition of an outside account makes them a company
+      // member too; a PM can only add people who are already in it.
+      const inCompany = await pool.query(
+        "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+        [access.organizationId, userId],
+      );
+      if (inCompany.rowCount === 0) {
+        const user = await pool.query("SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL", [userId]);
+        if (access.companyRole !== "admin" || user.rowCount === 0) throw notFound("no such company member");
+        await pool.query(
+          `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
+           VALUES ($1, $2, 'member', $3) ON CONFLICT DO NOTHING`,
+          [access.organizationId, userId, actor.user.id],
+        );
+      }
 
       const created = await pool
         .query<{ id: string }>(
@@ -515,18 +562,24 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const actor = await requireBrowserUser(pool, req);
       const projectId = requireUuid(req.params.projectId, "projectId");
       const memberId = requireUuid(req.params.memberId, "memberId");
-      const access = await requireProjectAccess(pool, actor.user, projectId);
+      const access = await resolveAccess(pool, companyActor(actor), projectId);
       const body = bodyObject(req);
       rejectUnknown(body, ["taskRole", "authority"]);
 
-      const isAdmin = access.isProductAdmin;
-      const isPm = access.membership?.authority === "pm";
-      if (!isAdmin && !isPm) throw forbidden("only a PM or Product Admin may change a membership");
-
-      // A PM does not manage the authority axis AT ALL — not even downwards, and
-      // not to "member". Only a Product Admin may grant or remove PM.
-      if (body.authority !== undefined && !isAdmin) {
-        throw forbidden("only a Product Admin may change membership authority");
+      if (!can(access, "members.manage.engineers")) {
+        throw forbidden("only a PM or company admin may change a membership");
+      }
+      // A PM switches engineers and viewers; making or unmaking a PM is a company admin's (D12).
+      if (body.authority !== undefined && !can(access, "members.manage.pms")) {
+        const current = await pool.query<{ authority: string }>(
+          "SELECT authority FROM pilot_memberships WHERE id = $1 AND project_id = $2",
+          [memberId, projectId],
+        );
+        const from = current.rows[0]?.authority;
+        if (from === undefined) throw notFound("no such member in this project");
+        if (from === "pm" || body.authority === "pm") {
+          throw forbidden("only a company admin makes or unmakes a PM");
+        }
       }
 
       const updates: string[] = [];
@@ -540,8 +593,8 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
       }
       let authority: string | null = null;
       if (body.authority !== undefined) {
-        if (body.authority !== "pm" && body.authority !== "member") {
-          throw invalid('authority must be "pm" or "member"');
+        if (body.authority !== "pm" && body.authority !== "member" && body.authority !== "viewer") {
+          throw invalid('authority must be "pm", "member" or "viewer"');
         }
         authority = body.authority;
         values.push(authority);
@@ -589,6 +642,11 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
       return ok(reply, memberPayload(row));
     },
   );
+}
+
+/** The company dashboard's view of a signed-in browser user. */
+export function companyActor(actor: { sessionId: string; user: PilotUserRow }): Actor {
+  return { kind: "user", userId: actor.user.id, isOperator: actor.user.is_product_admin, sessionId: actor.sessionId };
 }
 
 /* ------------------------------------------------------- shared SQL bits */

@@ -156,10 +156,11 @@ describe.skipIf(DATABASE_URL === "")("pilot proposals", () => {
     await app.ready();
 
     const adminName = `admin-${tag}`;
+    const adminId = randomUUID();
     await pool.query(
       `INSERT INTO pilot_users (id, username, username_key, display_name, password_hash, is_product_admin)
        VALUES ($1, $2, lower($2), $3, $4, true)`,
-      [randomUUID(), adminName, "Admin", await hashPassword(PASSWORD)],
+      [adminId, adminName, "Admin", await hashPassword(PASSWORD)],
     );
     const adminCookie = await login(adminName);
     const admin = { cookie: adminCookie, origin: ORIGIN, host: HOST };
@@ -168,7 +169,8 @@ describe.skipIf(DATABASE_URL === "")("pilot proposals", () => {
       method: "POST",
       url: "/pilot/v1/organizations",
       headers: admin,
-      payload: { name: `org-${tag}` },
+      // The operator names the company's first admin: here the same bootstrap account (D4, D12).
+      payload: { name: `org-${tag}`, firstAdminUserId: adminId },
     });
     const project = await app.inject({
       method: "POST",

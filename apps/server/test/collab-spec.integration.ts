@@ -921,9 +921,13 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
 
     test("a rejected or approved proposal never claims it can be approved", async () => {
       const rejected = await propose(X, "rejected");
-      await pool.query("UPDATE collab_spec_proposals SET state = 'rejected' WHERE id = $1", [
-        rejected.proposalId,
-      ]);
+      // Migration 0015: a rejection records who, when and why.
+      await pool.query(
+        `UPDATE collab_spec_proposals
+            SET state = 'rejected', rejected_by = $2, rejected_at = now(), rejection_reason = 'not wanted'
+          WHERE id = $1`,
+        [rejected.proposalId, ids.lead],
+      );
       expect(await review(rejected.proposalId)).toMatchObject({
         state: "rejected",
         stale: false,
