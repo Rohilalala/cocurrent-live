@@ -4,7 +4,12 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { reviewSpecProposal } from "../src/collab/spec.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
-import { companyFixture, type CompanyFixture, type Person } from "./support/company-fixture.js";
+import {
+  PASSWORD,
+  companyFixture,
+  type CompanyFixture,
+  type Person,
+} from "./support/company-fixture.js";
 
 /**
  * Slice 2 review and decision routes (docs/company-dashboard/SPEC.md D2, D3): every member reads a
@@ -167,6 +172,220 @@ describe.skipIf(DATABASE_URL === "")("company dashboard review", () => {
       expect(
         (await fx.get("approver", `${base()}/spec/proposals/${p.proposalId}`)).json.data.canDecide,
       ).toBe(true);
+    });
+  });
+
+  describe("deciding", () => {
+    const decide = (
+      who: Person,
+      verb: "approve" | "reject",
+      p: { proposalId: string; proposalDigest: string },
+      body: Record<string, unknown>,
+    ) =>
+      fx.send(who, "POST", `${base()}/spec/proposals/${p.proposalId}/${verb}`, {
+        expectedProposalDigest: p.proposalDigest,
+        ...body,
+      });
+    const current = async () =>
+      (await fx.get("pm", `${base()}/overview`)).json.data.activeRevision.revision as number;
+    const state = async (id: string) =>
+      (
+        await pool.query<{ state: string }>(
+          "SELECT state FROM collab_spec_proposals WHERE id = $1",
+          [id],
+        )
+      ).rows[0]?.state;
+
+    test("the approver approves with a password; the revision records the browser session", async () => {
+      const revision = await current();
+      const p = await proposal("approver", "Approved in the browser.");
+      const res = await decide("approver", "approve", p, {
+        expectedRevision: revision,
+        password: PASSWORD,
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(res.json.data).toMatchObject({ revision: revision + 1, replayed: false });
+      const row = await pool.query<{ approval_surface: string; user_id: string }>(
+        `SELECT r.approval_surface, s.user_id
+           FROM collab_spec_revisions r JOIN pilot_sessions s ON s.id = r.approval_session_id
+          WHERE r.proposal_id = $1`,
+        [p.proposalId],
+      );
+      expect(row.rows).toEqual([{ approval_surface: "browser", user_id: fx.ids.approver }]);
+      expect(await current()).toBe(revision + 1);
+      const activity = await pool.query(
+        "SELECT action, actor_id FROM pilot_activity WHERE project_id = $1 AND subject_ref = $2",
+        [fx.billing, `spec:proposal:${p.proposalId}`],
+      );
+      expect(activity.rows).toContainEqual({ action: "spec.approved", actor_id: fx.ids.approver });
+    });
+
+    test("a wrong password, another member and a device are refused, and nothing is stored", async () => {
+      const revision = await current();
+      const p = await proposal("approver", "Refused attempts.");
+      const wrong = await decide("approver", "approve", p, {
+        expectedRevision: revision,
+        password: "not the password",
+      });
+      expect(wrong.status).toBe(403);
+      expect(
+        (await decide("pm", "approve", p, { expectedRevision: revision, password: PASSWORD }))
+          .status,
+      ).toBe(403);
+      const credential = await fx.device("approver", fx.billing);
+      const byDevice = await fx.sendAsDevice(
+        credential,
+        "POST",
+        `${base()}/spec/proposals/${p.proposalId}/approve`,
+        {
+          expectedProposalDigest: p.proposalDigest,
+          expectedRevision: revision,
+          password: PASSWORD,
+        },
+      );
+      expect(byDevice.status).toBe(403);
+      expect(
+        (await decide("outsider", "approve", p, { expectedRevision: revision, password: PASSWORD }))
+          .status,
+      ).toBe(404);
+      expect(await current()).toBe(revision);
+      expect(await state(p.proposalId)).toBe("pending");
+    });
+
+    test("a mismatched digest and a newer approved revision are refused with the engine's reason", async () => {
+      const revision = await current();
+      const first = await proposal("approver", "Racing one.");
+      const second = await proposal("approver", "Racing two.");
+      const mismatch = await decide(
+        "approver",
+        "approve",
+        { proposalId: first.proposalId, proposalDigest: "0".repeat(64) },
+        { expectedRevision: revision, password: PASSWORD },
+      );
+      expect(mismatch.status).toBe(409);
+      expect(mismatch.json.error.details[0]).toBe("DIGEST_MISMATCH");
+      expect(
+        (
+          await decide("approver", "approve", first, {
+            expectedRevision: revision,
+            password: PASSWORD,
+          })
+        ).status,
+      ).toBe(200);
+      const stale = await decide("approver", "approve", second, {
+        expectedRevision: revision,
+        password: PASSWORD,
+      });
+      expect(stale.status).toBe(409);
+      expect(stale.json.error.details[0]).toBe("REVISION_CONFLICT");
+      const review = await fx.get("approver", `${base()}/spec/proposals/${second.proposalId}`);
+      expect(review.json.data.proposal).toMatchObject({ stale: true, approvable: false });
+    });
+
+    test("the approver rejects with a password and a reason; the rejection is shown", async () => {
+      const p = await proposal("approver", "To be rejected.");
+      expect(
+        (await decide("approver", "reject", p, { reason: "", password: PASSWORD })).status,
+      ).toBe(400);
+      expect(
+        (await decide("approver", "reject", p, { reason: "No", password: "nope" })).status,
+      ).toBe(403);
+      const res = await decide("approver", "reject", p, {
+        reason: "Split this into two proposals.",
+        password: PASSWORD,
+      });
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(await state(p.proposalId)).toBe("rejected");
+      const review = await fx.get("viewer", `${base()}/spec/proposals/${p.proposalId}`);
+      expect(review.json.data.proposal.rejection).toMatchObject({
+        by: { id: fx.ids.approver },
+        reason: "Split this into two proposals.",
+      });
+    });
+
+    test("anyone who drafts may request approval, from a session too; a viewer may not", async () => {
+      const p = await proposal("pm", "Please look.");
+      const credential = await fx.device("engineer", fx.billing);
+      const res = await fx.sendAsDevice(
+        credential,
+        "POST",
+        `${base()}/spec/proposals/${p.proposalId}/request-approval`,
+        {},
+      );
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(res.json.data).toEqual({
+        proposalId: p.proposalId,
+        proposalDigest: p.proposalDigest,
+        link: `/p/${fx.billing}/review/${p.proposalId}`,
+        approver: expect.objectContaining({ id: fx.ids.approver }),
+      });
+      const activity = await pool.query(
+        "SELECT action, actor_kind FROM pilot_activity WHERE project_id = $1 AND subject_ref = $2",
+        [fx.billing, `spec:proposal:${p.proposalId}`],
+      );
+      expect(activity.rows).toContainEqual({
+        action: "spec.approval_requested",
+        actor_kind: "device",
+      });
+      expect(
+        (
+          await fx.send(
+            "viewer",
+            "POST",
+            `${base()}/spec/proposals/${p.proposalId}/request-approval`,
+            {},
+          )
+        ).status,
+      ).toBe(403);
+    });
+
+    test("when the approver is no longer a PM or engineer, the slot reads empty and nothing is approved", async () => {
+      const revision = await current();
+      const p = await proposal("approver", "Orphaned.");
+      await pool.query(
+        "UPDATE pilot_memberships SET authority = 'viewer' WHERE project_id = $1 AND user_id = $2",
+        [fx.billing, fx.ids.approver],
+      );
+      try {
+        const review = await fx.get("pm", `${base()}/spec/proposals/${p.proposalId}`);
+        expect(review.json.data.approver).toBeNull();
+        const res = await decide("approver", "approve", p, {
+          expectedRevision: revision,
+          password: PASSWORD,
+        });
+        expect(res.status).toBe(409);
+        expect(res.json.error.details[0]).toBe("NO_DESIGNATED_LEAD");
+      } finally {
+        await pool.query(
+          "UPDATE pilot_memberships SET authority = 'member' WHERE project_id = $1 AND user_id = $2",
+          [fx.billing, fx.ids.approver],
+        );
+      }
+      expect(await current()).toBe(revision);
+    });
+
+    // Last: it locks the approver's password re-check for the rest of the suite.
+    test("repeated wrong passwords are rate limited", async () => {
+      const revision = await current();
+      const p = await proposal("approver", "Locked out.");
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        statuses.push(
+          (
+            await decide("approver", "approve", p, {
+              expectedRevision: revision,
+              password: "wrong",
+            })
+          ).status,
+        );
+      }
+      expect(statuses).toContain(429);
+      const locked = await decide("approver", "approve", p, {
+        expectedRevision: revision,
+        password: PASSWORD,
+      });
+      expect(locked.status).toBe(429);
+      expect(await state(p.proposalId)).toBe("pending");
     });
   });
 });

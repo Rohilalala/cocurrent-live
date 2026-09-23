@@ -1,8 +1,23 @@
 import type { GraphNode, RequirementsGraph } from "@cocurrent/context";
-import type { FastifyInstance } from "fastify";
-import { readApprovedSpec, reviewSpecProposal } from "../collab/spec.js";
-import { requireUuid, ok, type PilotDeps } from "../pilot/routes.js";
-import { can } from "./access.js";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import {
+  approveSpecProposal,
+  readApprovedSpec,
+  rejectSpecProposal,
+  reviewSpecProposal,
+} from "../collab/spec.js";
+import { clearRateLimit, consumeRateLimit } from "../pilot/auth.js";
+import { verifyPassword } from "../pilot/crypto.js";
+import { PilotError, conflict, forbidden, invalid } from "../pilot/errors.js";
+import {
+  bodyObject,
+  ok,
+  recordActivity,
+  rejectUnknown,
+  requireUuid,
+  type PilotDeps,
+} from "../pilot/routes.js";
+import { can, type Access } from "./access.js";
 import { collectionOf } from "./collections.js";
 import { principalOf } from "./drafts.js";
 import { approverOf, people, projectAccess, specError, type Person } from "./routes.js";
@@ -125,6 +140,66 @@ async function sessionsOn(db: Db, projectId: string, taskIds: readonly string[])
   }));
 }
 
+/**
+ * The decider, re-checked: a signed-in human who is the project's approver, whose password is
+ * right now. A slot whose holder is no longer a PM or engineer reads as no approver. Password
+ * attempts share one budget per person (5 in 15 minutes), cleared by a correct one.
+ */
+async function requireDecider(pool: Db, access: Access, password: unknown): Promise<string> {
+  if (access.actor.kind !== "user") {
+    throw forbidden("approving and rejecting are human acts in the dashboard");
+  }
+  if (!can(access, "approval.decide")) {
+    if ((await approverOf(pool, access.projectId)) === null) {
+      throw new PilotError("CONFLICT", "this project has no approver", ["NO_DESIGNATED_LEAD"]);
+    }
+    throw forbidden("only the project's approver decides");
+  }
+  if (typeof password !== "string" || password === "") throw invalid("password is required");
+  const userId = access.actor.userId;
+  const bucket = `decide:${userId}`;
+  await consumeRateLimit(pool, bucket, 5, 900, 900, "too many password attempts; try again later");
+  const res = await pool.query<{ password_hash: string }>(
+    "SELECT password_hash FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+    [userId],
+  );
+  const hash = res.rows[0]?.password_hash;
+  // A wrong password is FORBIDDEN, not UNAUTHENTICATED: the session is still valid.
+  if (hash === undefined || !(await verifyPassword(password, hash))) {
+    throw forbidden("the password is incorrect");
+  }
+  await clearRateLimit(pool, bucket);
+  return userId;
+}
+
+async function actorLabel(pool: Db, access: Access): Promise<string> {
+  const res = await pool.query<{ username: string }>(
+    "SELECT username FROM pilot_users WHERE id = $1",
+    [access.actor.userId],
+  );
+  return res.rows[0]?.username ?? "unknown";
+}
+
+async function logDecision(
+  pool: Db,
+  access: Access,
+  action: string,
+  proposalId: string,
+  detail: Record<string, string | number>,
+) {
+  await recordActivity(pool, {
+    projectId: access.projectId,
+    action,
+    actorKind: access.actor.kind,
+    actorId: access.actor.kind === "device" ? access.actor.deviceId : access.actor.userId,
+    actorLabel: await actorLabel(pool, access),
+    subjectRef: `spec:proposal:${proposalId}`,
+    detail,
+  });
+}
+
+type ProposalRoute = { Params: { projectId: string; proposalId: string } };
+
 export function registerReviewRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool } = deps;
 
@@ -189,6 +264,91 @@ export function registerReviewRoutes(app: FastifyInstance, deps: PilotDeps): voi
         })),
         approver: await approverOf(pool, access.projectId),
         canDecide: can(access, "approval.decide"),
+      });
+    },
+  );
+
+  const decisionContext = async (req: FastifyRequest<ProposalRoute>) => {
+    const access = await projectAccess(deps, req, req.params.projectId, "project.read", true);
+    return { access, proposalId: requireUuid(req.params.proposalId, "proposalId") };
+  };
+
+  app.post<ProposalRoute>(
+    "/projects/:projectId/spec/proposals/:proposalId/approve",
+    async (req, reply) => {
+      const { access, proposalId } = await decisionContext(req);
+      const body = bodyObject(req);
+      rejectUnknown(body, ["expectedProposalDigest", "expectedRevision", "password"]);
+      const userId = await requireDecider(pool, access, body.password);
+      const result = await approveSpecProposal(
+        pool,
+        { kind: "user", userId },
+        {
+          pilotProjectId: access.projectId,
+          proposalId,
+          expectedProposalDigest: body.expectedProposalDigest,
+          expectedRevision: body.expectedRevision,
+        },
+        {
+          surface: "browser",
+          sessionId: access.actor.kind === "user" ? access.actor.sessionId : "",
+        },
+      ).catch((cause: unknown) => {
+        throw specError(cause);
+      });
+      if (!result.replayed) {
+        await logDecision(pool, access, "spec.approved", proposalId, { revision: result.revision });
+      }
+      return ok(reply, result);
+    },
+  );
+
+  app.post<ProposalRoute>(
+    "/projects/:projectId/spec/proposals/:proposalId/reject",
+    async (req, reply) => {
+      const { access, proposalId } = await decisionContext(req);
+      const body = bodyObject(req);
+      rejectUnknown(body, ["expectedProposalDigest", "reason", "password"]);
+      if (typeof body.reason !== "string" || body.reason.trim() === "")
+        throw invalid("reason is required");
+      const userId = await requireDecider(pool, access, body.password);
+      const result = await rejectSpecProposal(
+        pool,
+        { kind: "user", userId },
+        {
+          pilotProjectId: access.projectId,
+          proposalId,
+          expectedProposalDigest: body.expectedProposalDigest,
+          reason: body.reason,
+        },
+      ).catch((cause: unknown) => {
+        throw specError(cause);
+      });
+      await logDecision(pool, access, "spec.rejected", proposalId, {});
+      return ok(reply, result);
+    },
+  );
+
+  /** A session or a person asks the approver to look: the digest to bind and where to look. */
+  app.post<ProposalRoute>(
+    "/projects/:projectId/spec/proposals/:proposalId/request-approval",
+    async (req, reply) => {
+      const access = await projectAccess(deps, req, req.params.projectId, "approval.request", true);
+      const proposalId = requireUuid(req.params.proposalId, "proposalId");
+      rejectUnknown(req.body === undefined || req.body === null ? {} : bodyObject(req), []);
+      const res = await pool.query<{ state: string; proposal_digest: string }>(
+        "SELECT state, proposal_digest FROM collab_spec_proposals WHERE id = $1 AND pilot_project_id = $2",
+        [proposalId, access.projectId],
+      );
+      const row = res.rows[0];
+      if (row === undefined) throw new PilotError("NOT_FOUND", "no such proposal");
+      if (row.state !== "pending") throw conflict(`this proposal is ${row.state}`);
+      await logDecision(pool, access, "spec.approval_requested", proposalId, {});
+      return ok(reply, {
+        proposalId,
+        proposalDigest: row.proposal_digest,
+        link: `/p/${access.projectId}/review/${proposalId}`,
+        approver: await approverOf(pool, access.projectId),
       });
     },
   );
