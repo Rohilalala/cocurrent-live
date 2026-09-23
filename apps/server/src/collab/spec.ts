@@ -258,7 +258,7 @@ function validateAgainst(graph: unknown, base: Base, manifest: SourceManifest): 
 }
 
 /** Revision 0 holds nothing: an initial proposal's diff adds every record. */
-function emptyGraph(projectId: string): RequirementsGraph {
+export function emptyGraph(projectId: string): RequirementsGraph {
   return {
     schemaVersion: "0.2.0",
     projectId,
@@ -273,15 +273,16 @@ function emptyGraph(projectId: string): RequirementsGraph {
 }
 
 /**
- * The review diff: `diffGraphs` and `computeImpact` against the proposal's own base, summarized
- * in the shared `Diff` shape. `changedIds` also carries the endpoints of changed edges, so an
- * edge-only change stays visible; added and newly retired IDs are listed only where they belong.
+ * The review diff: `diffGraphs` and `computeImpact` against a base graph (null: revision 0),
+ * summarized in the shared `Diff` shape. `changedIds` also carries the endpoints of changed edges,
+ * so an edge-only change stays visible; added and newly retired IDs are listed only where they
+ * belong. Drafts show the same diff their proposal's review will.
  */
-function diffAgainst(
-  base: Base,
+export function diffForReview(
+  previousGraph: RequirementsGraph | null,
   graph: RequirementsGraph,
 ): { diff: DataSpecReview["diff"]; graphDiff: GraphDiff; impact: ImpactResult } {
-  const previous = base.graph ?? emptyGraph(graph.projectId);
+  const previous = previousGraph ?? emptyGraph(graph.projectId);
   const graphDiff = diffGraphs(previous, graph);
   const impact = computeImpact(previous, graph);
   const retiredIds = graph.retiredIds.filter((id) => !previous.retiredIds.includes(id)).toSorted();
@@ -296,6 +297,13 @@ function diffAgainst(
     graphDiff,
     impact,
   };
+}
+
+function diffAgainst(
+  base: Base,
+  graph: RequirementsGraph,
+): { diff: DataSpecReview["diff"]; graphDiff: GraphDiff; impact: ImpactResult } {
+  return diffForReview(base.graph, graph);
 }
 
 const diagnosticCodes = (diagnostics: readonly { code: string }[]): string[] =>

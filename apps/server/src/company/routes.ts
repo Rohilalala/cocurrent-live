@@ -1,8 +1,8 @@
 import { canonicalJson, type GraphNode, type RequirementsGraph } from "@cocurrent/context";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { readApprovedSpec } from "../collab/spec.js";
+import { SpecRefusal, readApprovedSpec } from "../collab/spec.js";
 import { assertBrowserOrigin, requireBrowserUser, requireDevice } from "../pilot/auth.js";
-import { forbidden, invalid, notFound } from "../pilot/errors.js";
+import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { hasBearer, hasSessionCookie } from "../pilot/project-routes.js";
 import { companyActor, ok, publicUser, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can, resolveAccess, roleOf, type Access, type Action, type Actor } from "./access.js";
@@ -52,12 +52,33 @@ export async function projectAccess(
   return access;
 }
 
-interface Person {
+/**
+ * An approved-spec refusal as a /pilot/v1 error. The engine's own code (REVISION_CONFLICT,
+ * DIGEST_MISMATCH, NO_DESIGNATED_LEAD…) travels as the first detail of a CONFLICT, so a client can
+ * tell "review again" from "nobody can approve" without a new wire code.
+ */
+export function specError(cause: unknown): unknown {
+  if (!(cause instanceof SpecRefusal)) return cause;
+  switch (cause.code) {
+    case "INVALID_INPUT":
+      return new PilotError("INVALID_INPUT", cause.message, cause.details);
+    case "NOT_FOUND":
+      return new PilotError("NOT_FOUND", cause.message);
+    case "FORBIDDEN":
+      return new PilotError("FORBIDDEN", cause.message);
+    case "INTEGRITY_FAILURE":
+      return new PilotError("INTERNAL", "stored content failed its integrity check");
+    default:
+      return new PilotError("CONFLICT", cause.message, [cause.code, ...cause.details]);
+  }
+}
+
+export interface Person {
   readonly id: string;
   readonly name: string;
 }
 
-async function people(db: Db, ids: readonly string[]): Promise<Map<string, Person>> {
+export async function people(db: Db, ids: readonly string[]): Promise<Map<string, Person>> {
   const res = await db.query<{ id: string; display_name: string }>(
     "SELECT id, display_name FROM pilot_users WHERE id = ANY($1::uuid[])",
     [[...new Set(ids)]],
@@ -73,7 +94,7 @@ interface Active {
 }
 
 /** The newest approved revision, re-hashed on read; null before the first approval. */
-async function activeRevision(db: Db, projectId: string): Promise<Active | null> {
+export async function activeRevision(db: Db, projectId: string): Promise<Active | null> {
   const head = await db.query<{ revision: number; approved_at: Date }>(
     `SELECT revision, approved_at FROM collab_spec_revisions
       WHERE pilot_project_id = $1 ORDER BY revision DESC LIMIT 1`,

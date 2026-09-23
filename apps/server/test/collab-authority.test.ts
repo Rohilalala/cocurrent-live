@@ -3,10 +3,10 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * M2 authority boundary, checked offline. Who appoints a designated lead is HD-A and the human
- * approval surface is HD-D; until those are decided, no production code may write a lead row and
- * nothing outside src/collab may reach the approval functions. Tests insert leads with labelled
- * SQL fixtures only. When HD-A or HD-D is decided, change this test deliberately.
+ * M2 authority boundary, checked offline. Who appoints a designated lead is HD-A (closed by
+ * docs/company-dashboard D3; its writer arrives in slice 4) and the human approval surface is HD-D
+ * (closed by D2: the dashboard's review routes). No production code writes a lead row yet, and only
+ * company/review.ts reaches the deciding functions. Tests insert leads with labelled SQL fixtures.
  */
 
 const SRC = join(import.meta.dirname, "../src");
@@ -22,26 +22,30 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
     expect(writers.map((f) => f.path)).toEqual([]);
   });
 
-  it("nothing outside src/collab imports more than the approved-spec reads", () => {
-    // The company dashboard reads approved revisions (slice 1); proposing and approving stay
-    // unreachable from outside src/collab until the dashboard approval surface (D2) exists.
-    const READS = new Set(["readApprovedSpec", "specProjectId"]);
-    const reached = files
+  it("only the company dashboard reaches the approved-spec module, and only its review routes decide", () => {
+    // D2 (docs/company-dashboard/SPEC.md) closes HD-D: a human approves or rejects in the
+    // dashboard, with a password, through company/review.ts. Nothing else outside src/collab may
+    // import spec.ts, and nothing else may import a deciding function.
+    const imports = files
       .filter((f) => !f.path.startsWith("collab/"))
       .flatMap((f) =>
         [...f.text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'][./]*collab\/spec(?:\.js)?["']/g)]
           .flatMap((m) => (m[1] ?? "").split(","))
           .map((name) => name.replace(/^\s*type\s+/, "").trim())
-          .filter((name) => name !== "" && !READS.has(name))
-          .map((name) => `${f.path}: ${name}`),
+          .filter((name) => name !== "")
+          .map((name) => ({ path: f.path, name })),
       );
+    expect(imports.filter((i) => !i.path.startsWith("company/"))).toEqual([]);
+    const deciding = imports.filter((i) =>
+      ["approveSpecProposal", "rejectSpecProposal", "approveCheckProfile"].includes(i.name),
+    );
+    expect(deciding.filter((i) => i.path !== "company/review.ts")).toEqual([]);
     const otherImports = files.filter(
       (f) =>
         !f.path.startsWith("collab/") &&
         /collab\/spec(\.js)?["']/.test(f.text) &&
         !/import\s*\{[^}]*\}\s*from\s*["'][./]*collab\/spec(\.js)?["']/.test(f.text),
     );
-    expect(reached).toEqual([]);
     expect(otherImports.map((f) => f.path)).toEqual([]);
   });
 });

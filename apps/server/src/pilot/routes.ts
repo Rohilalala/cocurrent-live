@@ -40,6 +40,7 @@ import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
+import { registerDraftRoutes } from "../company/drafts.js";
 import { registerCompanyRoutes } from "../company/routes.js";
 import type { CollabVerification } from "../collab/verification.js";
 
@@ -168,6 +169,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerPairingRoutes(scope, deps);
       registerProjectRoutes(scope, deps);
       registerCompanyRoutes(scope, deps);
+      registerDraftRoutes(scope, deps);
       registerCollabOperations(scope, {
         pool: deps.pool,
         joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
