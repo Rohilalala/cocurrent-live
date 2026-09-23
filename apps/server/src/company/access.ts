@@ -12,8 +12,18 @@ export type ProjectRole = "pm" | "engineer" | "viewer";
 export type CompanyRole = "admin" | "member";
 
 export type Actor =
-  | { readonly kind: "user"; readonly userId: string; readonly isOperator: boolean; readonly sessionId: string }
-  | { readonly kind: "device"; readonly userId: string; readonly deviceId: string; readonly projectId: string };
+  | {
+      readonly kind: "user";
+      readonly userId: string;
+      readonly isOperator: boolean;
+      readonly sessionId: string;
+    }
+  | {
+      readonly kind: "device";
+      readonly userId: string;
+      readonly deviceId: string;
+      readonly projectId: string;
+    };
 
 export interface Access {
   readonly actor: Actor;
@@ -57,7 +67,8 @@ export function can(access: Access, action: Action): boolean {
   const human = actor.kind === "user";
   const contributor = role === "pm" || role === "engineer";
   // Fixed rule: a viewer never gets a configurable write, whatever a setting lists.
-  const configured = (list: readonly string[]) => contributor && role !== null && list.includes(role);
+  const configured = (list: readonly string[]) =>
+    contributor && role !== null && list.includes(role);
 
   switch (action) {
     case "project.read":
@@ -98,7 +109,11 @@ type Queryable = Pick<Pool | PoolClient, "query">;
  * project, or the operator without a membership. A company admin who is not a project member
  * gets an Access with no project role: they manage, and read nothing (D5).
  */
-export async function resolveAccess(db: Queryable, actor: Actor, projectId: string): Promise<Access> {
+export async function resolveAccess(
+  db: Queryable,
+  actor: Actor,
+  projectId: string,
+): Promise<Access> {
   if (actor.kind === "device" && actor.projectId !== projectId) throw notFound("no such project");
   const res = await db.query<{
     organization_id: string;

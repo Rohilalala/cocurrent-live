@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { can, type Access, type Action, type Actor, type CompanyRole, type ProjectRole } from "../src/company/access.js";
+import {
+  can,
+  type Access,
+  type Action,
+  type Actor,
+  type CompanyRole,
+  type ProjectRole,
+} from "../src/company/access.js";
 import { DEFAULT_PROJECT_SETTINGS, type ProjectSettings } from "../src/company/settings.js";
 
 /**
@@ -95,7 +102,9 @@ describe("the permission matrix, for a signed-in person", () => {
   });
 
   test("an approver who is now a viewer or no longer a member decides nothing", () => {
-    expect(can(access(human, "member", "viewer", { approver: true }), "approval.decide")).toBe(false);
+    expect(can(access(human, "member", "viewer", { approver: true }), "approval.decide")).toBe(
+      false,
+    );
     expect(can(access(human, "admin", null, { approver: true }), "approval.decide")).toBe(false);
   });
 
@@ -164,7 +173,11 @@ describe("project settings move only the configurable cells", () => {
   test("engineers may be allowed to create rooms, and sessions may be kept from creating them", () => {
     const settings: ProjectSettings = {
       ...DEFAULT_PROJECT_SETTINGS,
-      rooms: { ...DEFAULT_PROJECT_SETTINGS.rooms, create: ["pm", "engineer"], sessionsMayCreate: false },
+      rooms: {
+        ...DEFAULT_PROJECT_SETTINGS.rooms,
+        create: ["pm", "engineer"],
+        sessionsMayCreate: false,
+      },
     };
     expect(can(access(human, "member", "engineer", { settings }), "room.create")).toBe(true);
     expect(can(access(device, "member", "pm", { settings }), "room.create")).toBe(false);
@@ -181,7 +194,12 @@ describe("project settings move only the configurable cells", () => {
 
   test("no setting lets a viewer join, create a room or share", () => {
     const settings: ProjectSettings = {
-      rooms: { create: ["pm", "engineer", "viewer"], close: ["pm", "engineer", "viewer"], join: ["pm", "engineer", "viewer"], sessionsMayCreate: true },
+      rooms: {
+        create: ["pm", "engineer", "viewer"],
+        close: ["pm", "engineer", "viewer"],
+        join: ["pm", "engineer", "viewer"],
+        sessionsMayCreate: true,
+      },
       sharing: { roles: ["pm", "engineer", "viewer"], deliverToSessions: true },
     };
     const viewer = access(human, "member", "viewer", { settings });

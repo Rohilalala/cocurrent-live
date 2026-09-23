@@ -70,12 +70,12 @@ export interface ProjectActor {
 
 type Allow = "either" | "browser" | "device";
 
-function hasBearer(req: FastifyRequest): boolean {
+export function hasBearer(req: FastifyRequest): boolean {
   const header = req.headers.authorization;
   return typeof header === "string" && /^Bearer\s+\S+$/.test(header);
 }
 
-function hasSessionCookie(req: FastifyRequest): boolean {
+export function hasSessionCookie(req: FastifyRequest): boolean {
   return (
     typeof req.headers.cookie === "string" &&
     req.headers.cookie.includes("cocurrent_pilot_session=")

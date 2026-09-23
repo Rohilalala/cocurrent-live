@@ -67,9 +67,15 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
   }
 
   const as = (name: string) => ({ cookie: cookies[name] ?? "", origin: ORIGIN, host: HOST });
-  const get = (name: string, url: string) => app.inject({ method: "GET", url: `/pilot/v1${url}`, headers: as(name) });
+  const get = (name: string, url: string) =>
+    app.inject({ method: "GET", url: `/pilot/v1${url}`, headers: as(name) });
   const post = (name: string, url: string, payload: unknown) =>
-    app.inject({ method: "POST", url: `/pilot/v1${url}`, headers: as(name), payload: payload as never });
+    app.inject({
+      method: "POST",
+      url: `/pilot/v1${url}`,
+      headers: as(name),
+      payload: payload as never,
+    });
 
   beforeAll(async () => {
     const created = createPool(DATABASE_URL);
@@ -98,7 +104,8 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
     await app.ready();
 
     await user("operator", true);
-    for (const name of ["admin", "pm", "engineer", "viewer", "joiner", "outsider", "disabled"]) await user(name);
+    for (const name of ["admin", "pm", "engineer", "viewer", "joiner", "outsider", "disabled"])
+      await user(name);
     await pool.query(
       "INSERT INTO pilot_organizations (id, name, name_key, created_by) VALUES ($1, $2, lower($2), $3), ($4, $5, lower($5), $6)",
       [orgA, `North-${tag}`, ids["admin"], orgB, `South-${tag}`, ids["outsider"]],
@@ -107,7 +114,17 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
       `INSERT INTO pilot_company_members (organization_id, user_id, role) VALUES
          ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'member'), ($1, $5, 'member'),
          ($1, $6, 'member'), ($1, $7, 'member'), ($8, $9, 'admin')`,
-      [orgA, ids["admin"], ids["pm"], ids["engineer"], ids["viewer"], ids["joiner"], ids["disabled"], orgB, ids["outsider"]],
+      [
+        orgA,
+        ids["admin"],
+        ids["pm"],
+        ids["engineer"],
+        ids["viewer"],
+        ids["joiner"],
+        ids["disabled"],
+        orgB,
+        ids["outsider"],
+      ],
     );
     await pool.query(
       `INSERT INTO pilot_projects (id, organization_id, name, name_key, created_by)
@@ -167,7 +184,10 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
 
   test("project members still read their project, a viewer included", async () => {
     for (const name of ["pm", "engineer", "viewer"]) {
-      expect([name, (await get(name, `/projects/${projectA}/members`)).statusCode]).toEqual([name, 200]);
+      expect([name, (await get(name, `/projects/${projectA}/members`)).statusCode]).toEqual([
+        name,
+        200,
+      ]);
     }
   });
 
@@ -181,11 +201,20 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
   });
 
   test("a company admin creates a project; the operator and a PM cannot", async () => {
-    const byAdmin = await post("admin", "/projects", { organizationId: orgA, name: `Mobile-${tag}` });
+    const byAdmin = await post("admin", "/projects", {
+      organizationId: orgA,
+      name: `Mobile-${tag}`,
+    });
     expect(byAdmin.statusCode).toBe(201);
-    expect((await post("operator", "/projects", { organizationId: orgA, name: "Nope" })).statusCode).toBe(404);
-    expect((await post("pm", "/projects", { organizationId: orgA, name: "Nope" })).statusCode).toBe(403);
-    expect((await post("outsider", "/projects", { organizationId: orgA, name: "Nope" })).statusCode).toBe(404);
+    expect(
+      (await post("operator", "/projects", { organizationId: orgA, name: "Nope" })).statusCode,
+    ).toBe(404);
+    expect((await post("pm", "/projects", { organizationId: orgA, name: "Nope" })).statusCode).toBe(
+      403,
+    );
+    expect(
+      (await post("outsider", "/projects", { organizationId: orgA, name: "Nope" })).statusCode,
+    ).toBe(404);
   });
 
   test("the PM adds engineers and viewers; only a company admin adds a PM", async () => {
@@ -238,17 +267,26 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
   test("the operator creates a company with its first admin", async () => {
     const missing = await post("operator", "/organizations", { name: `East-${tag}` });
     expect(missing.statusCode).toBe(400);
-    const res = await post("operator", "/organizations", { name: `East-${tag}`, firstAdminUserId: ids["joiner"] });
+    const res = await post("operator", "/organizations", {
+      name: `East-${tag}`,
+      firstAdminUserId: ids["joiner"],
+    });
     expect(res.statusCode, res.payload).toBe(201);
     const org = body(res).data.id as string;
-    const admins = await pool.query("SELECT role FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2", [
-      org,
-      ids["joiner"],
-    ]);
+    const admins = await pool.query(
+      "SELECT role FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+      [org, ids["joiner"]],
+    );
     expect(admins.rows).toEqual([{ role: "admin" }]);
-    const actions = await pool.query("SELECT action FROM pilot_operator_actions WHERE organization_id = $1", [org]);
+    const actions = await pool.query(
+      "SELECT action FROM pilot_operator_actions WHERE organization_id = $1",
+      [org],
+    );
     expect(actions.rows).toEqual([{ action: "company.created" }]);
-    expect((await post("admin", "/organizations", { name: "Nope", firstAdminUserId: ids["admin"] })).statusCode).toBe(403);
+    expect(
+      (await post("admin", "/organizations", { name: "Nope", firstAdminUserId: ids["admin"] }))
+        .statusCode,
+    ).toBe(403);
   });
 
   test("a disabled account stops at once: its session and its sign-in are refused", async () => {

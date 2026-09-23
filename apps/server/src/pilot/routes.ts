@@ -40,6 +40,7 @@ import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
+import { registerCompanyRoutes } from "../company/routes.js";
 import type { CollabVerification } from "../collab/verification.js";
 
 export interface PilotDeps {
@@ -166,6 +167,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
       registerProjectRoutes(scope, deps);
+      registerCompanyRoutes(scope, deps);
       registerCollabOperations(scope, {
         pool: deps.pool,
         joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
@@ -240,7 +242,9 @@ function registerAuthRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const bucket = `login:${username}:${clientKey(req)}`;
     await consumeRateLimit(pool, bucket, 5, 900, 900, "too many sign-in attempts; try again later");
 
-    const res = await pool.query<PilotUserRow & { password_hash: string; disabled_at: Date | null }>(
+    const res = await pool.query<
+      PilotUserRow & { password_hash: string; disabled_at: Date | null }
+    >(
       `SELECT id, username, display_name, is_product_admin, created_at, password_hash, disabled_at
          FROM pilot_users WHERE username_key = $1`,
       [username],
@@ -382,9 +386,10 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      const admin = await client.query("SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL", [
-        firstAdminUserId,
-      ]);
+      const admin = await client.query(
+        "SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+        [firstAdminUserId],
+      );
       if (admin.rowCount === 0) throw notFound("no such user");
       const res = await client
         .query<{ id: string; name: string; created_at: Date }>(
@@ -409,7 +414,11 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         [randomUUID(), row.id, actor.user.id, firstAdminUserId],
       );
       await client.query("COMMIT");
-      return ok(reply, { id: row.id, name: row.name, createdAt: row.created_at.toISOString() }, 201);
+      return ok(
+        reply,
+        { id: row.id, name: row.name, createdAt: row.created_at.toISOString() },
+        201,
+      );
     } catch (err) {
       await client.query("ROLLBACK");
       throw err;
@@ -501,7 +510,9 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
       // A PM adds engineers and viewers; only a company admin makes someone a PM (D12).
       if (!can(access, authority === "pm" ? "members.manage.pms" : "members.manage.engineers")) {
         throw forbidden(
-          authority === "pm" ? "only a company admin makes someone a PM" : "only a PM or company admin adds members",
+          authority === "pm"
+            ? "only a company admin makes someone a PM"
+            : "only a PM or company admin adds members",
         );
       }
       const taskRole = normaliseTaskRole(body.taskRole);
@@ -515,8 +526,12 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         [access.organizationId, userId],
       );
       if (inCompany.rowCount === 0) {
-        const user = await pool.query("SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL", [userId]);
-        if (access.companyRole !== "admin" || user.rowCount === 0) throw notFound("no such company member");
+        const user = await pool.query(
+          "SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+          [userId],
+        );
+        if (access.companyRole !== "admin" || user.rowCount === 0)
+          throw notFound("no such company member");
         await pool.query(
           `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
            VALUES ($1, $2, 'member', $3) ON CONFLICT DO NOTHING`,
@@ -646,7 +661,12 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
 /** The company dashboard's view of a signed-in browser user. */
 export function companyActor(actor: { sessionId: string; user: PilotUserRow }): Actor {
-  return { kind: "user", userId: actor.user.id, isOperator: actor.user.is_product_admin, sessionId: actor.sessionId };
+  return {
+    kind: "user",
+    userId: actor.user.id,
+    isOperator: actor.user.is_product_admin,
+    sessionId: actor.sessionId,
+  };
 }
 
 /* ------------------------------------------------------- shared SQL bits */

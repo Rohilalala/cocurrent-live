@@ -658,7 +658,9 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
       payload: {
         name: `other-org-${tag}`,
         firstAdminUserId: (
-          await pool.query<{ id: string }>("SELECT id FROM pilot_users WHERE username_key = $1", [adminName])
+          await pool.query<{ id: string }>("SELECT id FROM pilot_users WHERE username_key = $1", [
+            adminName,
+          ])
         ).rows[0]?.id,
       },
     });

@@ -36,7 +36,8 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = Object.freeze({
 const ROLES = new Set<ConfigurableRole>(["pm", "engineer", "viewer"]);
 
 function roles(value: unknown, fallback: readonly ConfigurableRole[]): readonly ConfigurableRole[] {
-  if (!Array.isArray(value) || !value.every((r) => ROLES.has(r as ConfigurableRole))) return fallback;
+  if (!Array.isArray(value) || !value.every((r) => ROLES.has(r as ConfigurableRole)))
+    return fallback;
   return [...new Set(value as ConfigurableRole[])];
 }
 

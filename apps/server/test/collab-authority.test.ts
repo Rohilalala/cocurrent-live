@@ -22,11 +22,27 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
     expect(writers.map((f) => f.path)).toEqual([]);
   });
 
-  it("nothing outside src/collab imports the approval module", () => {
-    const importers = files.filter(
-      (f) => !f.path.startsWith("collab/") && /collab\/spec(\.js)?["']/.test(f.text),
+  it("nothing outside src/collab imports more than the approved-spec reads", () => {
+    // The company dashboard reads approved revisions (slice 1); proposing and approving stay
+    // unreachable from outside src/collab until the dashboard approval surface (D2) exists.
+    const READS = new Set(["readApprovedSpec", "specProjectId"]);
+    const reached = files
+      .filter((f) => !f.path.startsWith("collab/"))
+      .flatMap((f) =>
+        [...f.text.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'][./]*collab\/spec(?:\.js)?["']/g)]
+          .flatMap((m) => (m[1] ?? "").split(","))
+          .map((name) => name.replace(/^\s*type\s+/, "").trim())
+          .filter((name) => name !== "" && !READS.has(name))
+          .map((name) => `${f.path}: ${name}`),
+      );
+    const otherImports = files.filter(
+      (f) =>
+        !f.path.startsWith("collab/") &&
+        /collab\/spec(\.js)?["']/.test(f.text) &&
+        !/import\s*\{[^}]*\}\s*from\s*["'][./]*collab\/spec(\.js)?["']/.test(f.text),
     );
-    expect(importers.map((f) => f.path)).toEqual([]);
+    expect(reached).toEqual([]);
+    expect(otherImports.map((f) => f.path)).toEqual([]);
   });
 });
 

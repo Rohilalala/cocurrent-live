@@ -77,7 +77,7 @@ async function device(pool: Pool, project: string, userId: string, name: string)
 }
 
 /** The source manifest of demo/account-demo.md that the account graph cites. */
-function accountSourceManifest() {
+export function accountSourceManifest() {
   const source = readFileSync(join(ROOT, "demo/account-demo.md"));
   return {
     entries: [
