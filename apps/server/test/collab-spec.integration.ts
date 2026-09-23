@@ -13,6 +13,7 @@ import {
   proposeCheckProfile,
   proposeSpec,
   readApprovedSpec,
+  rejectSpecProposal,
   reviewSpecProposal,
   specProjectId,
   type SpecPrincipal,
@@ -334,7 +335,7 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
       expect(await count("SELECT count(*) AS n FROM collab_spec_proposals")).toBe(0);
     });
 
-    test("review is readable by the designated lead and the submitter only, and reports staleness", async () => {
+    test("review is readable by every project member and reports staleness; outsiders get NOT_FOUND", async () => {
       const p = await propose(X);
       const asLead = await reviewSpecProposal(pool, user(ids.lead), {
         pilotProjectId: X,
@@ -350,11 +351,14 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         stale: false,
       });
       expect(asSubmitter.graphHash).toBe(p.graphHash);
+      // The company dashboard's review list (docs/company-dashboard/SPEC.md §5): any member reads.
+      const asOtherMember = await reviewSpecProposal(pool, user(ids.otherMember), {
+        pilotProjectId: X,
+        proposalId: p.proposalId,
+      });
+      expect(asOtherMember.proposalDigest).toBe(p.proposalDigest);
       await expect(
-        reviewSpecProposal(pool, user(ids.otherMember), {
-          pilotProjectId: X,
-          proposalId: p.proposalId,
-        }),
+        reviewSpecProposal(pool, user(ids.leadY), { pilotProjectId: X, proposalId: p.proposalId }),
       ).rejects.toMatchObject({ code: "NOT_FOUND" });
       await expect(
         reviewSpecProposal(pool, user(ids.lead), { pilotProjectId: Y, proposalId: p.proposalId }),
@@ -424,6 +428,117 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         );
       }
       expect(await revisions(X)).toBe(0);
+    });
+  });
+
+  describe("dashboard approval and rejection (docs/company-dashboard, slice 2)", () => {
+    const reject = (
+      project: string,
+      proposal: { proposalId: string; proposalDigest: string },
+      reason = "The contract change breaks the mobile client.",
+      principal = user(ids.lead),
+    ) =>
+      rejectSpecProposal(pool, principal, {
+        pilotProjectId: project,
+        proposalId: proposal.proposalId,
+        expectedProposalDigest: proposal.proposalDigest,
+        reason,
+      });
+    const rejection = async (id: string) =>
+      (
+        await pool.query<{
+          state: string;
+          rejected_by: string | null;
+          rejection_reason: string | null;
+          rejected_at: Date | null;
+        }>(
+          "SELECT state, rejected_by, rejection_reason, rejected_at FROM collab_spec_proposals WHERE id = $1",
+          [id],
+        )
+      ).rows[0];
+
+    test("an approval made in the dashboard records its surface and session", async () => {
+      const p = await propose(X);
+      const session = randomUUID();
+      await approveSpecProposal(
+        pool,
+        user(ids.lead),
+        {
+          pilotProjectId: X,
+          proposalId: p.proposalId,
+          expectedProposalDigest: p.proposalDigest,
+          expectedRevision: 0,
+        },
+        { surface: "browser", sessionId: session },
+      );
+      const row = await pool.query(
+        "SELECT approval_surface, approval_session_id FROM collab_spec_revisions WHERE proposal_id = $1",
+        [p.proposalId],
+      );
+      expect(row.rows).toEqual([{ approval_surface: "browser", approval_session_id: session }]);
+    });
+
+    test("the approver rejects a pending proposal with a reason; it is recorded and can no longer be approved", async () => {
+      const p = await propose(X);
+      const result = await reject(X, p, "  Needs a migration plan.  ");
+      expect(result).toMatchObject({ proposalId: p.proposalId, state: "rejected" });
+      const row = await rejection(p.proposalId);
+      expect(row).toMatchObject({
+        state: "rejected",
+        rejected_by: ids.lead,
+        rejection_reason: "Needs a migration plan.",
+      });
+      expect(row?.rejected_at).toBeInstanceOf(Date);
+      await expect(approve(X, p)).rejects.toMatchObject({ code: "PROPOSAL_NOT_PENDING" });
+      await expect(reject(X, p)).rejects.toMatchObject({ code: "PROPOSAL_NOT_PENDING" });
+      expect(await revisions(X)).toBe(0);
+    });
+
+    test("rejection is refused for a non-approver, a device, a stale digest, a bad reason and a project without an approver", async () => {
+      const p = await propose(X);
+      await expect(reject(X, p, "no", user(ids.pmNotLead))).rejects.toMatchObject({
+        code: "FORBIDDEN",
+      });
+      await expect(reject(X, p, "no", leadDevice)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(
+        reject(X, { proposalId: p.proposalId, proposalDigest: "0".repeat(64) }),
+      ).rejects.toMatchObject({ code: "DIGEST_MISMATCH" });
+      for (const reason of ["", "   ", "x".repeat(2001)]) {
+        await expect(reject(X, p, reason)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      }
+      await expect(
+        rejectSpecProposal(pool, user(ids.lead), {
+          pilotProjectId: X,
+          proposalId: p.proposalId,
+          expectedProposalDigest: p.proposalDigest,
+          reason: "no",
+          approved: true,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      const inZ = await propose(Z);
+      await expect(reject(Z, inZ)).rejects.toMatchObject({ code: "NO_DESIGNATED_LEAD" });
+      await expect(reject(Y, p, "no", user(ids.leadY))).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+      expect((await rejection(p.proposalId))?.state).toBe("pending");
+    });
+
+    test("an approver who holds the slot as a viewer can neither approve nor reject (D3)", async () => {
+      const p = await propose(X);
+      await pool.query(
+        "UPDATE pilot_memberships SET authority = 'viewer' WHERE project_id = $1 AND user_id = $2",
+        [X, ids.lead],
+      );
+      try {
+        await expect(approve(X, p)).rejects.toMatchObject({ code: "FORBIDDEN" });
+        await expect(reject(X, p)).rejects.toMatchObject({ code: "FORBIDDEN" });
+      } finally {
+        await pool.query(
+          "UPDATE pilot_memberships SET authority = 'member' WHERE project_id = $1 AND user_id = $2",
+          [X, ids.lead],
+        );
+      }
+      expect(await proposalState(p.proposalId)).toBe("pending");
     });
   });
 

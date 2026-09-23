@@ -71,3 +71,28 @@ In a browser, against `pilot-serve-cli.js` serving `apps/dashboard/dist` with th
 ### Human decisions this slice did not take
 
 None. Approver rows in fixtures and the seed are inserted directly and labelled as fixtures; production appointment arrives in slice 4.
+
+## Slice 2
+
+### Detail, written before building
+
+- `collab/spec.ts`
+  - `approveSpecProposal(pool, principal, input, approval?)`: `approval` is `{ surface: "browser", sessionId }`, taken from the server-authenticated session and never from `input`; it is stored on the revision.
+  - `authorizeLead` also requires the approver to be a PM or engineer (D3); a viewer who holds the slot is refused.
+  - New `rejectSpecProposal(pool, principal, { pilotProjectId, proposalId, expectedProposalDigest, reason })`, in the same transaction style and lock order; the reason is 1-2000 characters.
+  - `reviewSpecProposal` becomes readable by every project member, not only the approver and the submitter: the dashboard's review list needs it, and proposals are no more private than history.
+- `company/documents.ts`: `anchorsOf(text)` follows the demo prepare rule (a line `[ANCHOR]`); `manifestFor(db, projectId, graph, baseRevision)` builds the prepared source manifest from stored documents, falling back to the base revision's manifest entry for an unchanged source.
+- `company/drafts.ts` and routes:
+  - `POST /projects/:id/drafts {title}` copies the active revision.
+  - `GET /projects/:id/drafts` lists them; `GET .../drafts/:draftId` returns the draft with its diff and diagnostics.
+  - `PATCH .../drafts/:draftId {title}` renames it.
+  - `PUT .../drafts/:draftId/records/:recordId {node, edges}` replaces a record and its outgoing edges; `DELETE .../records/:recordId` retires it.
+  - `PUT .../drafts/:draftId/documents {sourceId, path, content}` stores reference text by sha256.
+  - `POST .../drafts/:draftId/submit` calls `proposeSpec`.
+  - Only the author edits. Requirement and acceptance records need `draft.write.requirements`, the rest `draft.write.technical`. Every edit keeps the draft schema-valid.
+- `company/review.ts` and routes:
+  - `GET /projects/:id/proposals` and `GET .../proposals/:proposalId` return the review: diff, the records before and after, affected tasks, and the open-room sessions whose intents hold those tasks.
+  - `POST .../approve {expectedProposalDigest, expectedRevision, password}` and `POST .../reject {expectedProposalDigest, reason, password}` are browser-only and rate limited per person. A wrong password is FORBIDDEN, not 401: the session is valid, and the client treats 401 as signed out.
+  - `POST .../request-approval` (any contributor, device allowed) returns the digest and a dashboard link, and records an activity row.
+  - Engine refusals map to `CONFLICT` with the engine code as the first detail.
+- Dashboard: sidebar "Changes" group with Drafts and Review; the draft editor with a record form per kind and a reference-document editor; the review page with the diff, affected tasks and sessions, and approve/reject dialogs asking for the password.
