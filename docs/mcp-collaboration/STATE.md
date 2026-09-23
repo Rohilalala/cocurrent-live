@@ -2797,6 +2797,110 @@ The first `interfaces` attempt is retained as a refusal, not deleted: a bare sym
 
 **Evidence:** `.cocurrent-local/native-text-rehearsal/evidence/` — 33 files, private, hashed in `SHA256SUMS`: every sentinel's panes for both clients, server events, ledger, claims, attempts, attempt results, session outputs, both companion logs, both `doctor` runs, and the before/after of both edited files.
 
+## M8 corrections (2026-09-23) — coordinator review 32 at `fd6f9df`
+
+The coordinator verified `fd6f9df` as documentation-only and reran all 1,772 tests green on it. It then pushed the branch and opened **PR #7**, marked not for merge. Next it ran a code review and a security review over `a31d8bb..fd6f9df`, with independent readers per area. Two defects survived, and the user asked the coordinator to fix them itself. The plan was the dispatch `32-M8-REVIEW-32-SOURCE-ADMISSION-DENYLIST.md`, written before any code, and every item below was reproduced red first. **Tested implementation: `5728740`.**
+
+| Commit | Item |
+|---|---|
+| `ba1b65e` | [P3] `participant.joined` carries the room revision its join produced |
+| `5728740` | [P2] Source transport refuses `.git` and `.env` paths end to end, plus the `HEAD` refusal and the companion case fix |
+| this commit | Evidence (docs) |
+
+### [P2] Paths R12 forbids were admitted, served and materialized
+
+PRODUCT-RULES R12 says "Never transfer .env, .git, credentials, native transcripts or unrelated files". SECURITY.md says "Deny .git, .env* … Re-check server-side". At `fd6f9df` only the companion's capture policy excluded those paths.
+
+**Reproduced red at `fd6f9df`:**
+- A manifest posted directly with the participant's own credential was **admitted** (200). It carried `src/.git/config` holding `core.fsmonitor`.
+- A checkpoint row with that path was **listed** (200), and its blob was **served**.
+- The built `checkpoint materialize` **wrote** eight listings: nested and top-level `.git` in any case, `.env`, `.env.local`, `node_modules`, a `.git` deletion, and a `.GIT` target parent. Each exited 0 and wrote the paths.
+
+**Corrected (`5728740`):**
+- **One rule.** `isTransportExcludedPath` in `@cocurrent/contracts` matches a path when:
+  - any segment is `.git` in any letter case;
+  - its basename is `.env` or `.env.<name>` other than `.env.example`, in any letter case;
+  - any segment is `node_modules`, `.cocurrent-local`, `dist` or `coverage`.
+- **Collab admission** refuses such a manifest as INVALID_INPUT `SNAPSHOT_PATH_REFUSED`, naming up to five paths, and nothing is written. This check runs before identity, so an exact retry of such a manifest is refused, not replayed.
+- **Checkpoint listing** refuses a checkpoint that holds such a path, rather than trimming it: 409 CONFLICT `CHECKPOINT_PATH_REFUSED`. This covers rows admitted before the fix.
+- **Blob route** never serves a blob that only such a path references (404). The ordinary blobs of the same checkpoint are still served.
+- **`materialize`** refuses such entries before any blob request, and its target-parent `.git` check now ignores case.
+- **Controls pass unchanged:** `.env.example`, `.gitignore`, `.github/…`, `a.git.md` and `src/git.ts` are admitted and materialized byte for byte.
+
+### Found by the adversarial review: a bare Git layout needs no `.git` segment
+
+A four-lens review of the fix, with two refuting skeptics per finding, confirmed a bypass:
+- A checkpoint holding `src/HEAD`, `src/config` (with `bare = false`, `worktree = .` and `core.fsmonitor`), `src/objects/…` and `src/refs/…` passed every new check.
+- The built CLI materialized it, and `git status` inside it ran the planted command.
+
+An experiment on this machine (Apple Git 2.54.0, `safe.bareRepository` unset, APFS) showed:
+- Git recognizes a directory as a repository, bare or through a `commondir`, **only when it holds a file that opens as `HEAD`**.
+- On APFS, files named `head` and `Head` also count.
+
+**Corrected:** `materialize` also refuses any entry whose basename lowercases to `head`. It is red first for three forms (the bare layout, `src/head`, and `src/Head` plus `commondir`). Near names still materialize: `src/header.ts`, `src/heads/…`, `src/HEAD.md`, and files named `config`.
+
+The same review found that the server matched `.git` and `.env*` in any letter case while the companion matched exact case. A genuine companion that captured a macOS `.ENV` would therefore have been refused on every later save.
+- **Corrected:** the companion's `isExcludedPath` now ignores case for those names.
+- `test/transport-exclusion.test.ts` pins the two rules to each other on every sample. It was red against the original companion rule on `.GIT/HEAD`.
+- The review compared the two rules on 52,059 generated paths, including Unicode lookalikes, and found 0 disagreements.
+- A previously captured `.ENV` now becomes an omission (`excluded_path`) instead of an upsert, which is how a lowercase `.env` was already treated.
+
+A second adversarial round targeted the `HEAD` rule and the companion change. It demonstrated nothing through the built CLI. It tried a `HEAD` directory, trailing space and trailing dot, fullwidth and zero-width lookalikes, commondir without a local `HEAD`, and reftable without a `HEAD` stub. The companion suites passed: 44 plus 131 proof.
+
+### [P3] The join event's revision
+
+`performJoin` bumped the room revision, discarded the result and appended `participant.joined` with a literal `revision: 1`. A second join after a declaration recorded `[1, 1]` instead of `[1, 3]`.
+- **Corrected** (`ba1b65e`) with `UPDATE … RETURNING revision`, matching `participant.paused` and `participant.left`.
+- Nothing decided on the wrong value, because delivery vectors read `collab_rooms.revision`.
+
+### Mutation controls
+
+Each control removed exactly one check, then the source was restored and its hash compared:
+- **M1** (admission check removed): only the admission row goes red; the 6 other transport tests pass.
+- **M2** (listing check removed): only the checkpoint row goes red, with the listing answering 200.
+- **M3** (blob-route check removed): the checkpoint row goes red, with the planted blob answering 200.
+- **M4** (literal `revision: 1` restored): only the join row goes red.
+- **M5** (client `safe()` check removed): 7 client rows go red, and the controls pass. The build reported the now-unused import and still emitted JS, and the red rows show the mutated code ran.
+- **M6** (target-parent check made case-sensitive): only the `.GIT` target row goes red.
+- **M7** (rule made case-sensitive): the unit case row, 2 client case rows and the admission row go red.
+- **M8** (`HEAD` refusal removed): only the three `HEAD` rows go red.
+
+### Gates
+
+| Gate | Result |
+|---|---|
+| build, typecheck, lint on the clean committed tree at `5728740` | 0 |
+| contracts / context / analysis / server / adapters units at `5728740` | 391 / 117 / 173 / **186** / **244** |
+| companion / runner | 44 / 266 |
+| integration (fresh disposable DB `cc_r32_gates2_20260923`) | 19 files, **339** |
+| `test:e2e` (Docker) | 4 files, 29 |
+| companion proof node suites | 131 / 131 (the script's Python validator step is NOT_RUN: this worktree has no `.venv-planning`) |
+| `git diff --check fd6f9df` | clean |
+| touched-file formatting | clean, except `apps/companion/proof/lib/capture.mjs`, which was already unformatted at `fd6f9df` and is outside the `format:check` globs |
+
+- **1,789 committed tests** (1,772 + 17).
+- Integration and e2e ran on a working tree whose code is identical to `5728740`; only two AGENTS.md files changed before the commit.
+- **Baselines, unchanged:** `format:check` fails on 108 files, and `validate_pack` fails only with "Missing top-level guide website".
+- **A46 stays attributed to `8740312`.** Admission gains one pure path scan, and nothing on the delivery or lease path changed. **A47 not rerun:** install and doctor are untouched.
+- **Disposable databases created (none dropped):** `cc_gate_maint_20260923`, `cc_r32_red_20260923`, `cc_r32_green_20260923`, `cc_r32_mutation_20260923`, `cc_r32_mutation2_20260923`, `cc_r32_gates1_20260923`, `cc_r32_gates2_20260923`.
+
+**Retained**, private (`700`/`600`), with `SHA256SUMS` over 37 files: `/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/review-evidence/m8-review32-5728740/copy-1/`. It holds:
+- the red, green and mutation logs;
+- both gate runs;
+- both adversarial-review results (`adversarial-round1.json`, `adversarial-round2.json`);
+- `git-discovery-experiment.txt`.
+
+No connection URL or credential is included.
+
+### Decided here, and left open for the human
+
+- **Server admission does not refuse `HEAD` files**, and the companion still captures them. A genuine repository can contain one, so excluding them from capture is a product-policy question. The receiver's filesystem is protected by `materialize` today. **Open:** should capture exclude Git control files (`HEAD`, or a whole bare-repository layout) and the server refuse them?
+- **`.envrc`, `.env-local` and `.env_prod` are still transferred.** The companion's rule, kept byte-compatible here, excludes only `.env` and `.env.<name>`, while SECURITY.md says `.env*`. **Open:** widen both rules to every `.env*` basename except `.env.example`?
+- **`DemoRuntime.ingestSnapshot` still has no path check.** It predates this branch and is wired only into the opt-in local demo (`demo-cli.ts`, `demo/service/start.mjs`), never `pilot-serve-cli.ts`. It is unchanged.
+- **The verification runner already refuses `.git` segments** when it materializes a candidate (`CONTROL_SEGMENTS`), in private runner storage. It is unchanged.
+
+A40-A45 and S1-S5 keep their recorded status. HD-A to HD-E and U1 to U3 are undecided, and production joins stay closed. This is not M8 acceptance and not production readiness.
+
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
 
@@ -2804,4 +2908,4 @@ The first `interfaces` attempt is retained as a refusal, not deleted: a bare sym
 
 
 
-Stopped here for independent review of the latest correction round (see the most recent dated section above). Nothing is pushed, nothing is deployed, no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
+Stopped here for independent review of the latest correction round (see the most recent dated section above). The branch is pushed and PR #7 is open, not for merge; nothing is deployed and no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
