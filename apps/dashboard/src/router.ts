@@ -7,6 +7,10 @@ export type Route =
   | { name: "overview"; projectId: string }
   | { name: "collection"; projectId: string; key: string }
   | { name: "record"; projectId: string; recordId: string }
+  | { name: "drafts"; projectId: string }
+  | { name: "draft"; projectId: string; draftId: string }
+  | { name: "reviews"; projectId: string }
+  | { name: "review"; projectId: string; proposalId: string }
   | { name: "notFound" };
 
 const NOT_FOUND: Route = { name: "notFound" };
@@ -27,6 +31,14 @@ export function matchRoute(pathname: string): Route {
   if (a === "sign-in" && projectId === undefined) return { name: "signIn" };
   if (a !== "p" || projectId === undefined) return NOT_FOUND;
   if (kind === undefined) return { name: "overview", projectId };
+  if (kind === "drafts")
+    return id === undefined
+      ? { name: "drafts", projectId }
+      : { name: "draft", projectId, draftId: id };
+  if (kind === "review")
+    return id === undefined
+      ? { name: "reviews", projectId }
+      : { name: "review", projectId, proposalId: id };
   if (id === undefined) return NOT_FOUND;
   if (kind === "c") return { name: "collection", projectId, key: id };
   if (kind === "r") return { name: "record", projectId, recordId: id };
@@ -47,6 +59,14 @@ export function pathOf(route: Route): string {
       return `/p/${e(route.projectId)}/c/${e(route.key)}`;
     case "record":
       return `/p/${e(route.projectId)}/r/${e(route.recordId)}`;
+    case "drafts":
+      return `/p/${e(route.projectId)}/drafts`;
+    case "draft":
+      return `/p/${e(route.projectId)}/drafts/${e(route.draftId)}`;
+    case "reviews":
+      return `/p/${e(route.projectId)}/review`;
+    case "review":
+      return `/p/${e(route.projectId)}/review/${e(route.proposalId)}`;
   }
 }
 

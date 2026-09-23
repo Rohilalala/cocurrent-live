@@ -20,6 +20,18 @@ describe("router", () => {
     });
   });
 
+  test("matches the slice 2 drafts and review routes", () => {
+    const D = "0a1b2c3d-1111-4222-8333-444455556666";
+    expect(matchRoute(`/p/${P}/drafts`)).toEqual({ name: "drafts", projectId: P });
+    expect(matchRoute(`/p/${P}/drafts/${D}`)).toEqual({ name: "draft", projectId: P, draftId: D });
+    expect(matchRoute(`/p/${P}/review`)).toEqual({ name: "reviews", projectId: P });
+    expect(matchRoute(`/p/${P}/review/${D}`)).toEqual({
+      name: "review",
+      projectId: P,
+      proposalId: D,
+    });
+  });
+
   test("tolerates a trailing slash and decodes path segments", () => {
     expect(matchRoute(`/p/${P}/`)).toEqual({ name: "overview", projectId: P });
     expect(matchRoute(`/p/${P}/r/a%20b`)).toEqual({
@@ -49,6 +61,10 @@ describe("router", () => {
       { name: "overview", projectId: P },
       { name: "collection", projectId: P, key: "tasks" },
       { name: "record", projectId: P, recordId: "a/b c" },
+      { name: "drafts", projectId: P },
+      { name: "draft", projectId: P, draftId: "d1" },
+      { name: "reviews", projectId: P },
+      { name: "review", projectId: P, proposalId: "p1" },
     ];
     for (const r of routes) expect(matchRoute(pathOf(r))).toEqual(r);
     expect(pathOf({ name: "record", projectId: P, recordId: "a/b c" })).toBe(`/p/${P}/r/a%2Fb%20c`);

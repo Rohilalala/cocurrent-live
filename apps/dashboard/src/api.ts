@@ -8,8 +8,14 @@ export class ApiError extends Error {
     readonly code: string,
     message: string,
     readonly status: number,
+    readonly details: readonly string[] = [],
   ) {
     super(message);
+  }
+
+  /** The approved-spec engine's own code (REVISION_CONFLICT…), which rides as the first detail. */
+  get reason(): string | undefined {
+    return this.details[0];
   }
 }
 
@@ -31,7 +37,11 @@ export async function api<T>(
     headers: init.body === undefined ? {} : { "content-type": "application/json" },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
-  let envelope: { ok?: boolean; data?: T; error?: { code?: string; message?: string } };
+  let envelope: {
+    ok?: boolean;
+    data?: T;
+    error?: { code?: string; message?: string; details?: string[] };
+  };
   try {
     envelope = (await res.json()) as typeof envelope;
   } catch {
@@ -40,5 +50,10 @@ export async function api<T>(
   if (envelope.ok === true) return envelope.data as T;
   const code = envelope.error?.code ?? "NETWORK";
   if (code === "UNAUTHENTICATED") for (const fn of signedOut) fn();
-  throw new ApiError(code, envelope.error?.message ?? "The request failed.", res.status);
+  throw new ApiError(
+    code,
+    envelope.error?.message ?? "The request failed.",
+    res.status,
+    envelope.error?.details ?? [],
+  );
 }

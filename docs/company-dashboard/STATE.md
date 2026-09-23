@@ -6,8 +6,8 @@ The evidence record for [SPEC.md](SPEC.md) and [PLAN.md](PLAN.md). Each slice ad
 
 | Slice | Status | Commits |
 |---|---|---|
-| 1. Navigation, authenticated access, one collection end to end | Built and checked | `550d800`..(this entry) |
-| 2. Drafts, comparison and human approval | Not started | |
+| 1. Navigation, authenticated access, one collection end to end | Built and checked | `550d800`..`938af22` |
+| 2. Drafts, comparison and human approval | Built and checked | `0a0f504`..(this entry) |
 | 3. Native sessions on the same approved context | Not started | |
 | 4. Members, teams, approver appointment, settings, operator console | Not started | |
 | 5. Conversations, teammate sharing, rooms and verification views | Not started | |
@@ -96,3 +96,39 @@ None. Approver rows in fixtures and the seed are inserted directly and labelled 
   - `POST .../request-approval` (any contributor, device allowed) returns the digest and a dashboard link, and records an activity row.
   - Engine refusals map to `CONFLICT` with the engine code as the first detail.
 - Dashboard: sidebar "Changes" group with Drafts and Review; the draft editor with a record form per kind and a reference-document editor; the review page with the diff, affected tasks and sessions, and approve/reject dialogs asking for the password.
+
+### What was built, and where it differs from the detail above
+
+- Built as detailed, with two changes. The document helpers (`anchorsOf`, `manifestFor`) live in `company/drafts.ts`, their only user. Spec proposals are served at `/projects/:id/spec/proposals`, because `/projects/:id/proposals` is the frozen pilot-knowledge wire contract.
+- `spec.ts` also exports `diffForReview` and `emptyGraph`, so a draft shows the same diff its review will.
+- The review page lets the approver reject an out-of-date proposal (it can never be approved, and rejecting closes it); approving is offered only while the proposal is current.
+- `test/collab-authority.test.ts` now allows `src/company` to import `spec.ts`, and only `company/review.ts` to import a deciding function (mutation-checked both ways).
+
+### How it was checked
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build`, `typecheck`, `lint` | pass |
+| Unit: dashboard 11, runner 266, contracts 391, analysis 173, context 117, server 201, adapters 244 | all pass |
+| Integration (disposable PostgreSQL) | 392 / 392 |
+
+New or changed suites: `collab-spec.integration.ts` (+4 tests, one widened), `company-drafts.integration.ts` (9), `company-review.integration.ts` (9), `collab-authority.test.ts` (guard rewritten), `apps/dashboard/test` (+2).
+
+In a browser, against the seed data (screenshots in [evidence/slice-2](evidence/slice-2)):
+
+| Who | Observed |
+|---|---|
+| Engineer | Created a draft from the Drafts page; requirement and acceptance rows have no edit buttons and those kinds are disabled in the record form ([12](evidence/slice-2/12-record-editor.png)); edited the contract and saw "1 change, nothing blocks approval" ([13](evidence/slice-2/13-draft-editor.png)); submitted and landed on the review, with the field diff, affected tasks and a Request approval button ([14](evidence/slice-2/14-review-engineer.png)); requesting approval named the approver. |
+| Approver | A wrong password answered "The password is incorrect." and left the session signed in ([15](evidence/slice-2/15-approve-wrong-password.png)); the right one approved it as revision 3, which the overview then reported ([16](evidence/slice-2/16-approved.png)). |
+| Approver, two proposals on one revision | After approving one, the other read "Out of date" with only Reject offered; rejecting it with a reason recorded who and why ([17](evidence/slice-2/17-review-list.png)). |
+
+### Tests whose asserted behaviour changed on purpose
+
+- `collab-spec.integration.ts`: review is readable by every project member (was approver and submitter only).
+- `collab-authority.test.ts`: see above.
+
+### Open in slice 2, on purpose
+
+- A proposal submitted through `proposeSpec` commits before its draft row is marked; a crash in between leaves the draft open, and resubmitting makes a second proposal (a `ponytail:` note in `drafts.ts`).
+- The draft editor starts a replaced document's text empty; the previous text is on the reference record page.
+- Anchors in stored documents follow the demo rule only (a line that is exactly `[ANCHOR]`).

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, onSignedOut } from "./api.js";
-import type { Me } from "./types.js";
+import type { Me, ProjectSummary } from "./types.js";
 
 type Session =
   | { readonly status: "loading" }
@@ -64,4 +64,14 @@ export function useMe(): Me {
   const { session } = useSession();
   if (session.status !== "signedIn") throw new Error("useMe before sign-in");
   return session.me;
+}
+
+/** The caller's own summary of a project: role and approver flag, as /me reported them. */
+export function useProject(projectId: string): ProjectSummary | null {
+  const me = useMe();
+  for (const c of me.companies) {
+    const p = c.projects.find((x) => x.id === projectId);
+    if (p !== undefined) return p;
+  }
+  return null;
 }

@@ -8,9 +8,13 @@ import type { Company, Me, ProjectSummary } from "./types.js";
 import { Link } from "./ui/Link.js";
 import { Empty, ErrorState, Loading } from "./ui/States.js";
 import { Collection } from "./pages/Collection.js";
+import { Draft } from "./pages/Draft.js";
+import { Drafts } from "./pages/Drafts.js";
 import { Overview } from "./pages/Overview.js";
 import { Pick } from "./pages/Pick.js";
 import { Record } from "./pages/Record.js";
+import { Review } from "./pages/Review.js";
+import { Reviews } from "./pages/Reviews.js";
 import { SignIn } from "./pages/SignIn.js";
 
 function Centered({ children }: { children: ReactNode }) {
@@ -40,6 +44,16 @@ function page(route: Route) {
       return <Collection key={route.key} projectId={route.projectId} collectionKey={route.key} />;
     case "record":
       return <Record key={route.recordId} projectId={route.projectId} recordId={route.recordId} />;
+    case "drafts":
+      return <Drafts projectId={route.projectId} />;
+    case "draft":
+      return <Draft key={route.draftId} projectId={route.projectId} draftId={route.draftId} />;
+    case "reviews":
+      return <Reviews projectId={route.projectId} />;
+    case "review":
+      return (
+        <Review key={route.proposalId} projectId={route.projectId} proposalId={route.proposalId} />
+      );
     default:
       return null;
   }

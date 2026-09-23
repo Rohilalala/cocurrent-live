@@ -39,6 +39,22 @@ describe("api client", () => {
     expect(err).toMatchObject({ code: "NOT_FOUND", status: 404, message: "no such project" });
   });
 
+  test("carries the server's details, where the engine's reason travels", async () => {
+    respond(409, {
+      ok: false,
+      error: {
+        code: "CONFLICT",
+        message: "the approved revision moved",
+        details: ["REVISION_CONFLICT", "current 2"],
+      },
+    });
+    await expect(api("/x", { method: "POST", body: {} })).rejects.toMatchObject({
+      code: "CONFLICT",
+      reason: "REVISION_CONFLICT",
+      details: ["REVISION_CONFLICT", "current 2"],
+    });
+  });
+
   test("UNAUTHENTICATED also tells the session it is signed out", async () => {
     const seen = vi.fn();
     const off = onSignedOut(seen);

@@ -1,4 +1,10 @@
-import { DashboardSpeed02Icon, Logout01Icon, UnfoldMoreIcon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSpeed02Icon,
+  FileEditIcon,
+  GitPullRequestIcon,
+  Logout01Icon,
+  UnfoldMoreIcon,
+} from "@hugeicons/core-free-icons";
 import { useState, type ReactNode } from "react";
 import { COLLECTIONS } from "../collections.js";
 import { navigate, pathOf, useRoute, type Route } from "../router.js";
@@ -10,8 +16,12 @@ import { Brand, initials } from "../ui/Marks.js";
 
 function NavLink({ to, icon, label }: { to: Route; icon: IconSvgElement; label: string }) {
   const route = useRoute();
+  // A draft or a proposal keeps its section highlighted; the overview only on its own page.
+  const here =
+    pathOf(route) === pathOf(to) ||
+    (to.name !== "overview" && pathOf(route).startsWith(`${pathOf(to)}/`));
   return (
-    <Link className="nav-item" to={to} current={pathOf(route) === pathOf(to)}>
+    <Link className="nav-item" to={to} current={here}>
       <span className="ic">
         <Icon icon={icon} />
       </span>
@@ -79,6 +89,14 @@ export function Sidebar({ company, project }: { company: Company; project: Proje
               label={c.title}
             />
           ))}
+        </Group>
+        <Group label="Changes" dash="pink">
+          <NavLink to={{ name: "drafts", projectId: p }} icon={FileEditIcon} label="Drafts" />
+          <NavLink
+            to={{ name: "reviews", projectId: p }}
+            icon={GitPullRequestIcon}
+            label="Review"
+          />
         </Group>
       </nav>
       <div className="side-foot">

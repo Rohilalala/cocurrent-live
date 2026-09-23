@@ -1,4 +1,10 @@
-import { DashboardSpeed02Icon, Folder01Icon, Search01Icon } from "@hugeicons/core-free-icons";
+import {
+  DashboardSpeed02Icon,
+  FileEditIcon,
+  Folder01Icon,
+  GitPullRequestIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
 import { COLLECTIONS, collectionMeta } from "../collections.js";
@@ -90,6 +96,13 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           icon: c.icon,
           to: { name: "collection", projectId, key: c.key } as Route,
         })),
+        { group: "Pages", label: "Drafts", icon: FileEditIcon, to: { name: "drafts", projectId } },
+        {
+          group: "Pages",
+          label: "Review",
+          icon: GitPullRequestIcon,
+          to: { name: "reviews", projectId },
+        },
       ];
       out.push(...pages.filter((o) => matches(o.label, q)));
     }

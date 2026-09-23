@@ -75,6 +75,33 @@ export function explain(error: ApiError): { title: string; text: string; retry: 
   }
 }
 
+/** One line for a failed action in a form: the engine's reason first, then the error code. */
+export function problem(error: ApiError): string {
+  switch (error.reason) {
+    case "REVISION_CONFLICT":
+      return "A newer revision was approved. Review again.";
+    case "DIGEST_MISMATCH":
+      return "This isn't the proposal you reviewed. Reload and review again.";
+    case "NO_DESIGNATED_LEAD":
+      return "This project has no approver, so nothing can be approved.";
+    case "PROPOSAL_NOT_PENDING":
+      return "This proposal was already decided.";
+    case "NOT_APPROVABLE":
+      return "This proposal has blocking problems and can't be approved.";
+  }
+  if (error.code === "FORBIDDEN") {
+    return /password/i.test(error.message)
+      ? "The password is incorrect."
+      : "Your role doesn't allow this.";
+  }
+  if (error.code === "RATE_LIMITED") return "Too many attempts. Wait 15 minutes, then try again.";
+  if (error.code === "INVALID_INPUT" || error.code === "CONFLICT") {
+    const detail = error.details.length > 0 ? ` ${error.details.slice(0, 3).join("; ")}` : "";
+    return `${error.message}.${detail}`;
+  }
+  return explain(error).text;
+}
+
 export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () => void }) {
   const { title, text, retry } = explain(error);
   return (
