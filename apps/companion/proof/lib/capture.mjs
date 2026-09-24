@@ -191,9 +191,10 @@ export function isExcludedPath(p) {
   const segments = p.split('/').map(transportName);
   // `.git` and the `.env` family in any letter case: a case-insensitive file system (macOS) opens
   // `.ENV` as `.env`, and the server refuses them in any case (isTransportExcludedPath, review 32).
+  // Decided 2026-09-24: every `.env*` name except `.env.example`, and any file named HEAD.
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
   const base = segments[segments.length - 1].toLowerCase();
-  return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
+  return base === 'head' || (base.startsWith('.env') && base !== '.env.example');
 }
 
 const isExcluded = isExcludedPath;

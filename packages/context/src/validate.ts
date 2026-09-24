@@ -38,9 +38,9 @@ const APPROVAL_ONLY_CODES = new Set([
   'EMPTY_GRAPH',
   'SOURCE_MANIFEST_REQUIRED',
   'PREVIOUS_REVISION_REQUIRED',
-  'RETIREMENT_REVERSAL_UNDECIDED',
-  'ID_KIND_CHANGE_UNDECIDED',
-  'SOURCE_RETARGET_UNDECIDED',
+  'RETIRED_ID_REINSTATED',
+  'ID_KIND_CHANGED',
+  'SOURCE_RETARGETED',
 ]);
 
 /** Repository-relative POSIX patterns only: no absolute, traversal or machine paths. */
@@ -80,9 +80,10 @@ function error(code: string, message: string, path: string, ids: string[] = []):
  *
  * Deterministic checks cannot show that a kept ID still means the same thing,
  * nor that new IDs are not a wholesale re-ID: the diff makes both visible and
- * the lead decides. Changes the documents do not settle are refused with an
- * `*_UNDECIDED` code naming the options, so only the proposals that depend on
- * them stop.
+ * the lead decides. The three update policies the documents left open were
+ * decided on 2026-09-24 (docs/mcp-collaboration/STATE.md, U1-U3, option a):
+ * retirement is permanent, an ID keeps its kind, and a source ID keeps its
+ * path. A proposal that breaks one is not approvable; nothing else stops.
  */
 function updateDiagnostics(
   graph: RequirementsGraph,
@@ -189,8 +190,8 @@ function updateDiagnostics(
   if (reversed.length > 0) {
     out.push(
       error(
-        'RETIREMENT_REVERSAL_UNDECIDED',
-        `Undecided policy: ${reversed.join(', ')} ${reversed.length === 1 ? 'was' : 'were'} retired and ${reversed.length === 1 ? 'is' : 'are'} no longer listed in retiredIds. The documents do not say whether retirement is permanent. Options: (a) retirement is permanent and a retired ID is never reused; (b) a retired ID may be reinstated with its original meaning after lead review; (c) reinstated meaning must use a new ID.`,
+        'RETIRED_ID_REINSTATED',
+        `Retirement is permanent (U1, decided): ${reversed.join(', ')} ${reversed.length === 1 ? 'was' : 'were'} retired and must stay listed in retiredIds. A retired ID is never reused; declare the meaning again under a new ID.`,
         '/retiredIds',
         reversed,
       ),
@@ -203,8 +204,8 @@ function updateDiagnostics(
   if (kindChanged.length > 0) {
     out.push(
       error(
-        'ID_KIND_CHANGE_UNDECIDED',
-        `Undecided policy: ${kindChanged.join(', ')} now ${kindChanged.length === 1 ? 'denotes' : 'denote'} a different kind of record. The documents require stable IDs but do not say whether a kind may change under one. Options: (a) forbidden: retire the ID and declare the new record under a new ID; (b) allowed after lead review, with impact keeping both kinds.`,
+        'ID_KIND_CHANGED',
+        `An ID keeps its kind (U2, decided): ${kindChanged.join(', ')} now ${kindChanged.length === 1 ? 'denotes' : 'denote'} a different kind of record. Retire the ID and declare the new record under a new ID.`,
         '/nodes',
         kindChanged,
       ),
@@ -218,8 +219,8 @@ function updateDiagnostics(
   if (retargeted.length > 0) {
     out.push(
       error(
-        'SOURCE_RETARGET_UNDECIDED',
-        `Undecided policy: source ${retargeted.join(', ')} now ${retargeted.length === 1 ? 'names' : 'name'} a different path, so kept citations would point at another document without any record changing. Stable source IDs are required, but a moved document is not addressed. Options: (a) a source ID is bound to its path; a moved document gets a new ID and its citations change visibly; (b) a path change is accepted as a move after lead review.`,
+        'SOURCE_RETARGETED',
+        `A source ID keeps its path (U3, decided): source ${retargeted.join(', ')} now ${retargeted.length === 1 ? 'names' : 'name'} a different path, so kept citations would point at another document without any record changing. Give the moved document a new source ID so its citations change visibly.`,
         '/sources',
         retargeted,
       ),

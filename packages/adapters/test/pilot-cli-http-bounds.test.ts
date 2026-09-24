@@ -416,6 +416,8 @@ describe("the built checkpoint materialize command (review 32): paths source tra
     ["a Git stream name", [".git::$INDEX_ALLOCATION/config"], []],
     ["an environment file with a trailing dot", [".env."], []],
     ["a head file with a trailing space", ["src/HEAD "], []],
+    // Decided 2026-09-24: every `.env*` name except `.env.example` (SECURITY.md).
+    ["a direnv file", ["src/.envrc", "src/producer.ts"], []],
   ] as [string, string[], string[]][]) {
     it(`${label}: refused after the listing, no blob requested, nothing written`, async () => {
       const server = await listingServer(files, deletions);

@@ -350,11 +350,12 @@ itself.
 Source hashes and anchors of every record, carried or new, are re-verified
 against the new prepared manifest by the existing `SOURCE_*` checks; a changed
 document under the same source ID and path is an ordinary update. Three
-changes the documents do not settle are refused with an `*_UNDECIDED` code whose
-message lists the options, so only proposals that make them stop:
-`RETIREMENT_REVERSAL_UNDECIDED` (a retired ID leaves `retiredIds`),
-`ID_KIND_CHANGE_UNDECIDED` (one ID now denotes another kind) and
-`SOURCE_RETARGET_UNDECIDED` (one source ID now names another path).
+update rules, decided on 2026-09-24 (U1-U3, option a, in
+docs/mcp-collaboration/STATE.md), make only the proposals that break them
+unapprovable: `RETIRED_ID_REINSTATED` (retirement is permanent: a retired ID
+stays in `retiredIds` and is never reused), `ID_KIND_CHANGED` (an ID keeps its
+kind; a new kind needs a new ID) and `SOURCE_RETARGETED` (a source ID keeps its
+path; a moved document gets a new source ID).
 
 Deterministic checks do not show that a kept ID still means the same thing, nor
 that a regeneration did not re-ID wholesale; `UNRETIRED_REMOVAL` makes a re-ID

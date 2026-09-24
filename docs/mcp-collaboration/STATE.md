@@ -731,6 +731,8 @@ Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead ap
 | HD-C | May anyone other than the contributor force-release an absent participant's claims, withdraw its required contribution, or end its participation, and who? | Forced-release half of A39; any removal or third-party withdrawal path | Everything else |
 | HD-D | Approval surface: browser session (pilot precedent) or native interactive confirmation (COMMANDS.md, NOT_TESTED)? R04 requires proven native human confirmation and DECISIONS.md forbids a silent web fallback. | The approval route; A01/A02 surface rows | Approval transaction logic |
 
+**HD-C and HD-E were decided by the owner on 2026-09-24;** see "Owner decisions (2026-09-24)" near the end of this file.
+
 **Open specification-update policies** (raised by the M2 corrections; each blocks only proposals that make that change, via its `*_UNDECIDED` code):
 
 | ID | Question | Options |
@@ -738,6 +740,8 @@ Review `10-M4-INDEPENDENT-REVIEW.md` at `e4f03bb`, finding P1. After the lead ap
 | U1 | May a retired ID leave `retiredIds` (reinstated or forgotten)? | (a) retirement is permanent and an ID is never reused; (b) reinstatement with the original meaning after lead review; (c) reinstated meaning needs a new ID |
 | U2 | May an ID keep its identity while its node kind changes? | (a) no: retire it and declare the new record under a new ID; (b) yes, after lead review, impact keeping both kinds |
 | U3 | May a source ID be re-pointed at another path? | (a) no: a moved document gets a new source ID and its citations change visibly; (b) yes, as a move after lead review |
+
+**Decided 2026-09-24: option (a) for U1, U2 and U3.** The refusals are now the rule, under the codes `RETIRED_ID_REINSTATED`, `ID_KIND_CHANGED` and `SOURCE_RETARGETED`.
 
 **Prerequisites (not product decisions):** Docker Desktop running from M4; explicit authorization, accounts and models for billable native rehearsals before M8; two distinct pilot member accounts for the participants.
 
@@ -2920,6 +2924,46 @@ Still recorded as the reviewer found them, unchanged:
 - R12's credentials beyond the `.env` family (`*.pem`, `id_rsa`, `.npmrc`) are not claimed by these commits.
 
 **Gates, with the fixes: 1,797 tests pass.** contracts 391, analysis 173, context 117, server 187, adapters 251, companion 44, runner 266, integration 339 (new disposable DB `cc_r33_gates_20260925`, not dropped), Docker e2e 29; typecheck and lint (`--deny-warnings`) pass. The first runner run had one failure among 266 whose name was not kept; the runner suite rerun alone passed 266/266.
+
+## M8 A44 diagnosis (2026-09-24): Codex reads a linked worktree's hooks from the main worktree
+
+The owner asked for the remaining M8 items. This is the `/hooks` discriminator the handoff named, run by the coordinator. **Nothing was trusted, enabled, bypassed or registered;** `~/.codex/config.toml` was last written before the first session started and has the same time afterwards. No prompt reached a model, and every update prompt was answered "Skip", so the client stayed at Codex CLI 0.155.1.
+
+| Step | Observation |
+|---|---|
+| `codex features list` | `hooks  stable  true`: the hook system is on |
+| Codex in the text rehearsal's Codex worktree (a linked worktree of its baseline) | No hook-review prompt. `/mcp`: `cocurrent-pilot: connected (24 tools)`, a server defined only in that worktree's `.codex/config.toml`, so the project layer loaded. `/hooks`: **Installed 0** for every event |
+| Codex in the first rehearsal's Codex worktree (a linked worktree of this repository, with its own explicit project trust) | The same: **Installed 0** |
+| A plain folder (no `.git`) under the trusted repository folder, holding one harmless SessionStart hook (`true`) | "Hooks need review · 1 hook is new or changed"; "Continue without trusting"; `/hooks`: SessionStart **Installed 1, Active 0, Review 1** |
+| A `git init` folder | Codex asked for folder trust; the session was killed unanswered |
+| The same harmless file at the MAIN worktree's `.codex/hooks.json` (the text rehearsal's baseline, untracked, removed afterwards), Codex started in the linked Codex worktree | "1 hook is new or changed"; SessionStart **Installed 1** (not 2); detail `Source  Project config - …/native-text/baseline/.codex/hooks.json` |
+
+**Finding.** Started in a linked git worktree, Codex CLI 0.155.1 takes project hooks from the main worktree's `.codex/hooks.json` and ignores the linked worktree's own, while it loads the linked worktree's `.codex/config.toml`. Both rehearsals installed Codex into linked worktrees, so Codex never discovered the three Cocurrent hooks. That is A44's cause. The snake_case lead is withdrawn: a correctly placed file is discovered with the installer's CamelCase keys. The per-hook trust gate is real but comes second: a discovered hook runs only after the operator trusts it in Codex's own review.
+
+**What changed.** RUNBOOK prerequisite 4 now requires a main worktree (its own clone) for a Codex participant, and a `/hooks` check before S1; its S3 note no longer claims that 0.155.1 ignores project hook files. ACCEPTANCE A44 carries the diagnosis; its status stays NOT ESTABLISHED until a Codex session in a main worktree, with its hooks trusted by the operator, shows delivery. **Not changed, for the owner:** `install --client codex` and `doctor` still report `codex trust OK` in a linked worktree without saying that Codex will not read those hooks there. Not tested: Codex 0.156.1 or later, and the desktop app's bundled Codex.
+
+Captures (0600, home paths shown as `~`, outside every manifest): `.cocurrent-local/native-rehearsal/a44-runtime-2026-09-24/` (`README.md`, three pane captures, `SHA256SUMS`). The plain-folder table was seen on screen before its pane was captured; that folder's capture holds only its final screen.
+
+## Owner decisions (2026-09-24)
+
+The owner was given each open decision with a recommendation and answered "take the recommended decision". Each decision below took the smallest safe option. The implementation follows it and was test-first: the failing tests were run and watched fail before the code changed.
+
+| Decision | Taken | What changed |
+|---|---|---|
+| **HD-C** forced release | A **PM of the project** may release an **absent** participant (no companion heartbeat within the 90 s absence window) **in the company dashboard only**, with a stated reason. The release is exactly the participant's own `project.leave`: its exclusive claims are released, its latest admitted snapshot stays as its retained contribution, and its participation ends. No device, session or agent tool can do it. Nobody withdraws another participant's contribution, and an open handoff offer is still decided only by its target. | Built on the company-dashboard branch (PR #8), where the PM surface lives; RUNBOOK's row names it. The PLAN rows that say "waits on HD-C" change only through a reviewed plan revision. |
+| **HD-E** diagnosis and the liveness stamp | Accept it. `doctor` authenticates like every command, and that stamps this device's own `last_seen_at`. That is liveness data, not project state, and there is no separate read-only authentication path. | RUNBOOK wording only; the CLI already says what happens. |
+| **U1** retired IDs | (a) Retirement is permanent; a retired ID is never reused. | `RETIREMENT_REVERSAL_UNDECIDED` → `RETIRED_ID_REINSTATED` |
+| **U2** kind under one ID | (a) An ID keeps its kind; a new kind needs a new ID. | `ID_KIND_CHANGE_UNDECIDED` → `ID_KIND_CHANGED` |
+| **U3** source path | (a) A source ID keeps its path; a moved document gets a new source ID. | `SOURCE_RETARGET_UNDECIDED` → `SOURCE_RETARGETED` |
+| Review 32, question 1: Git control files | Yes. A file named `HEAD` (any letter case, any Windows spelling) joins the one transport rule: the companion never captures it, admission and the checkpoint routes refuse it, and `materialize`'s separate HEAD check folds into the rule. | `isTransportExcludedPath` and its companion mirror |
+| Review 32, question 2: `.env*` | Yes. The `.env` family is SECURITY.md's `.env*` (every name starting `.env`, `.envrc` included) except `.env.example`. | Same rule |
+| Codex S3 rerun from its own clone | Recommended, but it needs the operator's own trust acts in Codex (the folder, then its hooks). They are prepared for the operator; nothing is trusted on their behalf. | — |
+
+The three update rules stay approval-only diagnostics: `valid` stays true, and `approvable` is false only for a proposal that breaks one. A file named `HEAD`, or an `.envrc`, can no longer be shared through a room. A snapshot admitted before this change that holds one is refused by the checkpoint listing (409 `CHECKPOINT_PATH_REFUSED`), as review 32 did for `.git`.
+
+Tests, each seen failing first: the context U1-U3 test (`RETIRED_ID_REINSTATED` expected, `RETIREMENT_REVERSAL_UNDECIDED` produced); the pin test's new case, `.envrc`, `HEAD` and their spellings on both mirrors; a `materialize` refusal row for `src/.envrc`. The server spec suite's `ID_KIND_CHANGED` row was renamed with the code.
+
+**Gates with the decisions: 1,800 tests pass.** contracts 391, analysis 173, context 117, server 188, adapters 252, companion 44, runner 266, integration 339 (new disposable DB `cc_dec_gates_20260925`), Docker e2e 29 (DB `cc_dec_e2e_20260925`); companion proof node suites 131/131 (its Python validator NOT_RUN: this worktree has no venv); typecheck and lint pass. The first e2e run, just before the machine rebooted, reported 4 failures whose log was lost with the scratchpad; the rerun after the reboot passed 29/29.
 
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
