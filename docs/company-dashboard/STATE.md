@@ -388,3 +388,11 @@ Not proven, and not claimed:
 - An operator password reset or new account is not delivered to the person; the operator passes it on out of band.
 - No load or concurrency testing beyond the engine's existing races; thread and share posting have no rate limit.
 - The independent review of 5728740 and 3cefa7f, and a fresh-context review of this branch, have not happened. The final review of this branch is a self-review.
+
+### Final review
+
+This was a self-review: no reviewer subagent, because additional agents were ruled out for this work. It covered, in passes: authorization on every company route (each one found calling the permission matrix, the company caller or the operator check), origin checks on every mutation, unique constraints the new routes can hit, the new audience variant's consumers, and raw HTML in the UI (none).
+
+One defect was found and fixed. A room's verification-scope row took the room title as its name, and `projects.name` is unique across the whole server. A second room with the same title anywhere, even in another company, failed with a 500 that also revealed another tenant had used the title. The row is now named by the room's own id. Test "room titles are free text" went from RED (500) to GREEN; full integration 462/462.
+
+Deferred minors are listed in the ledger (`.superpowers/sdd/PLAN/progress.md`, lines starting "Final: minor").
