@@ -3,8 +3,8 @@ import { pilotRequest, type PilotHttpOptions } from "./pilot-api.js";
 
 /**
  * The company dashboard's context and change tools for a native session (docs/company-dashboard
- * SPEC §6, D14): collections, search, one record, drafts, proposals, approval requests and reading
- * threads, each a call to the same `/pilot/v1` route the dashboard uses, answered for the device's
+ * SPEC §6, D14): collections, search, one record, drafts, proposals, approval requests, reading
+ * threads and sharing notes with teammates, each a call to the same `/pilot/v1` route the dashboard uses, answered for the device's
  * own owner.
  * There is deliberately no approve, reject, member, role or settings call here.
  */
@@ -130,6 +130,21 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
       additionalProperties: false,
     },
   },
+  {
+    name: "cocurrent_share",
+    description:
+      "Share a note with teammates: the whole project, or your team. Delivered labelled as shared by a teammate, never as approved context.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 200 },
+        body: { type: "string", minLength: 1, maxLength: 8000 },
+        audience: { type: "string", enum: ["project", "team"] },
+      },
+      required: ["title", "body"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 function text(value: unknown, field: string): string {
@@ -194,6 +209,23 @@ async function search(c: CompanyContext, query: unknown): Promise<string> {
 type Subject = { kind: string; id: string; title: string | null } | null;
 const about = (s: Subject) =>
   s === null ? "" : ` about ${s.kind} ${s.id}${s.title === null ? " (no longer there)" : ""}`;
+
+async function share(c: CompanyContext, args: Record<string, unknown>): Promise<string> {
+  const r = await pilotRequest<{ id: string; audience: { kind: string } }>(
+    c.http,
+    "POST",
+    `${project(c)}/shares`,
+    {
+      title: text(args.title, "title"),
+      body: text(args.body, "body"),
+      ...(args.audience === undefined ? {} : { audience: args.audience }),
+    },
+  );
+  return [
+    `shared note ${r.id} with ${r.audience.kind === "team" ? "your team" : "the project"}`,
+    "Delivered as shared by a teammate, not approved context.",
+  ].join("\n");
+}
 
 async function threads(c: CompanyContext, threadId: unknown): Promise<string> {
   if (threadId === undefined) {
@@ -393,6 +425,8 @@ export async function callCompanyTool(
       return requestApproval(c, args.proposalId);
     case "cocurrent_threads":
       return threads(c, args.threadId);
+    case "cocurrent_share":
+      return share(c, args);
     default:
       return null;
   }

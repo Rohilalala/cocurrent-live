@@ -9,6 +9,7 @@ import {
   type PilotAudience,
   type PilotAuthority,
   type PilotContextBundle,
+  type PilotNoteAuthority,
   type PilotPublisherAuthority,
   type PilotSessionEvent,
   storedDocument,
@@ -27,6 +28,8 @@ import {
 } from "./auth.js";
 import { approvedContext } from "../company/delivery.js";
 import { assertKnowledgeOpen } from "../company/knowledge.js";
+import { effectiveProjectSettings } from "../company/settings.js";
+import { teamShareReaders, teamShareVisible } from "../company/sharing.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
 import { registerProposalRoutes } from "./proposal-routes.js";
 import {
@@ -191,8 +194,13 @@ export function parseAudience(raw: unknown): PilotAudience {
   return { kind: "roles", roleKeys: [...new Set(roleKeys)].toSorted() };
 }
 
-function audienceOf(kind: string | null, roleKeys: readonly string[]): PilotAudience | null {
+function audienceOf(
+  kind: string | null,
+  roleKeys: readonly string[],
+  teamId: string | null = null,
+): PilotAudience | null {
   if (kind === null) return null;
+  if (kind === "team" && teamId !== null) return { kind: "team", teamId };
   return kind === "project" ? { kind: "project" } : { kind: "roles", roleKeys: [...roleKeys] };
 }
 
@@ -268,19 +276,32 @@ export async function loadContextSources(
   const approved = await approvedContext(pool, projectId);
   // Pilot knowledge is delivered only while nothing is approved (D7); skip reading it otherwise.
   const knowledgeRow = approved === null ? await currentKnowledge(pool, projectId) : null;
+  // Teammate shares stay in the dashboard when the project says so (D7, sharing.deliverToSessions).
+  const settingsRes = await pool.query<{ company: unknown; project: unknown }>(
+    `SELECT (SELECT settings FROM pilot_settings WHERE scope = 'company' AND scope_id = p.organization_id) AS company,
+            (SELECT settings FROM pilot_settings WHERE scope = 'project' AND scope_id = p.id) AS project
+       FROM pilot_projects p WHERE p.id = $1`,
+    [projectId],
+  );
+  const deliverShares = effectiveProjectSettings(
+    settingsRes.rows[0]?.company,
+    settingsRes.rows[0]?.project,
+  ).sharing.deliverToSessions;
   const notesRes = await pool.query<{
     id: string;
     title: string;
     body: string;
-    audience_kind: "project" | "roles";
+    audience_kind: "project" | "roles" | "team";
     audience_role_keys: string[];
-    author_authority: PilotPublisherAuthority;
+    audience_team_id: string | null;
+    author_authority: PilotNoteAuthority;
     created_at: Date;
   }>(
-    `SELECT id, title, body, audience_kind, audience_role_keys, author_authority, created_at
-       FROM pilot_notes WHERE project_id = $1 ORDER BY created_at, id`,
-    [projectId],
+    `SELECT id, title, body, audience_kind, audience_role_keys, audience_team_id, author_authority, created_at
+       FROM pilot_notes WHERE project_id = $1 AND $2::boolean ORDER BY created_at, id`,
+    [projectId, deliverShares],
   );
+  const teamReaders = await teamShareReaders(pool, projectId);
   const filesRes = await pool.query<{
     id: string;
     filename: string;
@@ -291,9 +312,9 @@ export async function loadContextSources(
   }>(
     `SELECT id, filename, storage_name, audience_kind, audience_role_keys, shared_by_authority
        FROM pilot_files
-      WHERE project_id = $1 AND visibility = 'shared'
+      WHERE project_id = $1 AND visibility = 'shared' AND $2::boolean
       ORDER BY filename, id`,
-    [projectId],
+    [projectId, deliverShares],
   );
 
   const notes: ContextNoteSource[] = notesRes.rows.map((r) => ({
@@ -302,6 +323,9 @@ export async function loadContextSources(
     body: r.body,
     audienceKind: r.audience_kind,
     audienceRoleKeys: r.audience_role_keys,
+    ...(r.audience_team_id === null
+      ? {}
+      : { audienceTeamId: r.audience_team_id, audienceMemberIds: teamReaders.get(r.id) ?? [] }),
     authorAuthority: r.author_authority,
     createdAt: r.created_at.toISOString(),
   }));
@@ -1229,9 +1253,10 @@ export interface NoteRow {
   readonly body: string;
   readonly audience_kind: string;
   readonly audience_role_keys: string[];
+  readonly audience_team_id: string | null;
   readonly author_id: string;
   readonly author_username: string;
-  readonly author_authority: PilotPublisherAuthority;
+  readonly author_authority: PilotNoteAuthority;
   readonly created_at: Date;
 }
 
@@ -1241,7 +1266,7 @@ export function notePayload(r: NoteRow): Record<string, unknown> {
     projectId: r.project_id,
     title: r.title,
     body: r.body,
-    audience: audienceOf(r.audience_kind, r.audience_role_keys),
+    audience: audienceOf(r.audience_kind, r.audience_role_keys, r.audience_team_id),
     authorUserId: r.author_id,
     authorUsername: r.author_username,
     authorAuthority: r.author_authority,
@@ -1251,7 +1276,8 @@ export function notePayload(r: NoteRow): Record<string, unknown> {
 
 export const NOTE_SELECT = `
   SELECT n.id, n.project_id, n.title, n.body, n.audience_kind, n.audience_role_keys,
-         n.author_id, u.username AS author_username, n.author_authority, n.created_at
+         n.audience_team_id, n.author_id, u.username AS author_username, n.author_authority,
+         n.created_at
     FROM pilot_notes n JOIN pilot_users u ON u.id = n.author_id
    WHERE n.project_id = $1`;
 
@@ -1265,10 +1291,11 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const res = await pool.query<NoteRow>(
       `${NOTE_SELECT}
          AND (n.audience_kind = 'project'
-              OR $2 = ANY (n.audience_role_keys)
+              OR (n.audience_kind = 'roles' AND $2 = ANY (n.audience_role_keys))
+              OR ${teamShareVisible("$4::uuid")}
               OR $3::boolean)
        ORDER BY n.created_at DESC, n.id`,
-      [projectId, role, actor.isProductAdmin],
+      [projectId, role, actor.isProductAdmin, actor.userId],
     );
     return ok(reply, res.rows.map(notePayload));
   });

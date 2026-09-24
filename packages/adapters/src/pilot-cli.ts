@@ -2076,6 +2076,21 @@ function audienceFrom(
 
 /** `share` — publish an existing file to an explicit audience. PM/Admin, enforced server-side. */
 async function commandShare(argv: readonly string[]): Promise<number> {
+  // `share note "<body>" --title "<t>" [--with project|team]`: a teammate share (D7).
+  if (argv[1] === "note") {
+    const title = flag(argv, "title");
+    const body = argv[2];
+    const audience = flag(argv, "with");
+    if (title === undefined || body === undefined || body.startsWith("--")) {
+      err('usage: cocurrent-pilot share note "<body>" --title "<title>" [--with project|team]');
+      return EXIT_ERROR;
+    }
+    return company(argv, "cocurrent_share", {
+      title,
+      body,
+      ...(audience === undefined ? {} : { audience }),
+    });
+  }
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const fileId = argv[1];
   const audience = audienceFrom(argv);
@@ -2556,6 +2571,7 @@ Write  (the server enforces authority; PM/Admin where required)
   publish --body-file <path> --title "<t>"     exact bytes, never retyped
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
+  share note "<body>" --title "<t>" [--with project|team]   a note for teammates, not approved context
   propose "<change>" --title "<t>" --rationale "<why>"
   draft new "<title>"                          a draft of the approved context, on the server
   draft edit <draftId> <record.json | ->       replace or add one record (its edges kept if omitted)

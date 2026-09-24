@@ -27,6 +27,7 @@ const NEW_TOOLS = [
   "cocurrent_propose",
   "cocurrent_request_approval",
   "cocurrent_threads",
+  "cocurrent_share",
 ];
 
 describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge", () => {
@@ -197,6 +198,32 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     expect(post.status).toBe(403);
   });
 
+  test("a session shares a note with teammates as its owner, labelled as not approved context", async () => {
+    const b = await bridge("engineer");
+    const shared = await b.tool("cocurrent_share", {
+      title: "Local setup",
+      body: "Run the seed before the tests.",
+    });
+    expect(shared.isError, shared.text).toBe(false);
+    expect(shared.text).toContain("not approved context");
+    const id = /note ([0-9a-f-]{36})/.exec(shared.text)?.[1] ?? "";
+    const listed = await fx.get("viewer", `/projects/${fx.billing}/shares`);
+    expect(listed.json.data.shares).toContainEqual(
+      expect.objectContaining({
+        id,
+        title: "Local setup",
+        author: expect.objectContaining({ id: fx.ids.engineer }),
+      }),
+    );
+    // A viewer's session shares nothing: the same route refuses it.
+    const viewer = await fx.device("viewer", fx.billing);
+    const refused = await fx.sendAsDevice(viewer, "POST", `/projects/${fx.billing}/shares`, {
+      title: "x",
+      body: "y",
+    });
+    expect(refused.status).toBe(403);
+  });
+
   test("the cocurrent-pilot CLI reads and changes the same context, with the same text", async () => {
     // Asynchronous: the server answering the CLI runs in this same process.
     const cli = (args: string[], input?: string) =>
@@ -236,6 +263,9 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     const asked = await cli(["request-approval", proposalId]);
     expect(asked.code, asked.err).toBe(0);
     expect(asked.out).toContain(`${origin}/p/${fx.billing}/review/${proposalId}`);
+    const note = await cli(["share", "note", "Pairing at ten.", "--title", "From the terminal"]);
+    expect(note.code, note.err).toBe(0);
+    expect(note.out).toContain("not approved context");
     const threads = await cli(["threads"]);
     expect(threads.code, threads.err).toBe(0);
     expect(threads.out).toContain("Quasar rollout");

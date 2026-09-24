@@ -7,6 +7,7 @@ import {
   Logout01Icon,
   Settings01Icon,
   Settings02Icon,
+  Share08Icon,
   UnfoldMoreIcon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
@@ -124,6 +125,11 @@ export function Sidebar({
                 to={{ name: "threads", projectId: project.id }}
                 icon={Comment01Icon}
                 label="Threads"
+              />
+              <NavLink
+                to={{ name: "shares", projectId: project.id }}
+                icon={Share08Icon}
+                label="Shared"
               />
             </Group>
           </>

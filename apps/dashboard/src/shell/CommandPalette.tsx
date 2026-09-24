@@ -8,6 +8,7 @@ import {
   Search01Icon,
   Settings01Icon,
   Settings02Icon,
+  Share08Icon,
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -113,6 +114,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           label: "Threads",
           icon: Comment01Icon,
           to: { name: "threads", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Shared",
+          icon: Share08Icon,
+          to: { name: "shares", projectId },
         },
         {
           group: "Pages",

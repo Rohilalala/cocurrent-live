@@ -389,3 +389,27 @@ export interface ThreadView {
   }[];
   readonly canReply: boolean;
 }
+
+/* ------------------------------------------------------ slice 5: teammate shares */
+
+export interface Share {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly author: Person | null;
+  readonly authority: "admin" | "pm" | "engineer";
+  readonly audience:
+    | { readonly kind: "project" }
+    | { readonly kind: "roles"; readonly roleKeys: readonly string[] }
+    | {
+        readonly kind: "team";
+        readonly team: { readonly id: string; readonly name: string | null };
+      };
+  readonly createdAt: string;
+}
+
+export interface ShareList {
+  readonly shares: readonly Share[];
+  readonly canShare: boolean;
+  readonly deliverToSessions: boolean;
+}

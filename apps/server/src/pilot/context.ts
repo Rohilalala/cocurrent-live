@@ -5,6 +5,7 @@ import {
   type PilotContextItem,
   type PilotInclusionReason,
   type PilotKnowledgeImport,
+  type PilotNoteAuthority,
   type PilotOmittedItem,
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
@@ -30,9 +31,13 @@ export interface ContextNoteSource {
   readonly id: string;
   readonly title: string;
   readonly body: string;
-  readonly audienceKind: "project" | "roles";
+  readonly audienceKind: "project" | "roles" | "team";
   readonly audienceRoleKeys: readonly string[];
-  readonly authorAuthority: PilotPublisherAuthority;
+  /** For a team share: its team, and the project memberships that may read it (resolved on load). */
+  readonly audienceTeamId?: string;
+  readonly audienceMemberIds?: readonly string[];
+  /** A PM or admin note is required context; an engineer's share is optional and bounded (D7). */
+  readonly authorAuthority: PilotNoteAuthority;
   /** ISO string, used only for ordering. Never enters the hash. */
   readonly createdAt: string;
 }
@@ -109,10 +114,13 @@ function describeReason(reason: PilotInclusionReason): string {
       return `your task role is ${reason.roleKey}`;
     case "relationship_endpoints_included":
       return "both endpoints are in your context";
+    // Notes are teammate shares (D7); the wording is short because every note repeats it.
     case "note_audience_project":
-      return "published to the whole project";
+      return "shared with the project";
     case "note_audience_role":
-      return `published to task role ${reason.roleKey}`;
+      return `shared with task role ${reason.roleKey}`;
+    case "note_audience_team":
+      return "shared with your team";
     case "file_shared_project":
       return "shared with the whole project";
     case "file_shared_role":
@@ -127,9 +135,13 @@ function describeReason(reason: PilotInclusionReason): string {
 /**
  * Build the bundle.
  *
- * Approved records, knowledge, relationships and notes are MANDATORY: they are never shortened
- * and never dropped. If they alone exceed the render budget the call fails with
+ * Approved records, knowledge, relationships and PM or admin notes are MANDATORY: they are never
+ * shortened and never dropped. If they alone exceed the render budget the call fails with
  * CONTEXT_TOO_LARGE rather than delivering a quietly incomplete context.
+ *
+ * An engineer's share (company dashboard, D7) is OPTIONAL: whole when it fits in what is left,
+ * otherwise named with where to read it, and reported in omittedOptionalItems. A teammate can
+ * never make another member's context refuse.
  *
  * File excerpts are OPTIONAL: they may be shortened with an explicit marker or
  * omitted, and every shortening or omission is reported with an authorised file
@@ -268,16 +280,23 @@ export function buildContextBundle(
   const notes = sources.notes.toSorted(
     (a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id),
   );
+  // Engineers' shares are optional: placed after the required context, within what is left.
+  const shareItems: PilotContextItem[] = [];
   for (const note of notes) {
-    const reason = matchRole(
-      note.audienceKind,
-      note.audienceRoleKeys,
-      taskRole,
-      { rule: "note_audience_project" },
-      (roleKey) => ({ rule: "note_audience_role", roleKey }),
-    );
+    const reason: PilotInclusionReason | null =
+      note.audienceKind === "team"
+        ? (note.audienceMemberIds ?? []).includes(member.memberId)
+          ? { rule: "note_audience_team", teamId: note.audienceTeamId ?? "" }
+          : null
+        : matchRole(
+            note.audienceKind,
+            note.audienceRoleKeys,
+            taskRole,
+            { rule: "note_audience_project" },
+            (roleKey) => ({ rule: "note_audience_role", roleKey }),
+          );
     if (reason === null) continue;
-    noteItems.push({
+    (note.authorAuthority === "engineer" ? shareItems : noteItems).push({
       id: note.id,
       kind: "note",
       title: note.title,
@@ -361,8 +380,10 @@ export function buildContextBundle(
     }
     rendered += "\n";
   }
+  // D7's label, kept to one line: it shares the connector budget with room notices.
+  const sharesHeader = `## Shared by teammates, not approved context\n\n`;
   if (noteItems.length > 0) {
-    rendered += `## Shared notes\n\n`;
+    rendered += sharesHeader;
     for (const item of noteItems) rendered += knowledgeBlock(item);
   }
 
@@ -385,8 +406,45 @@ export function buildContextBundle(
     );
   }
 
-  const fileHeader = `## Shared file excerpts\n\n`;
   const omitted: PilotOmittedItem[] = [];
+
+  // Optional teammate shares: whole when they fit, otherwise named with where to read them.
+  const includedShares: PilotContextItem[] = [];
+  let shareSection = "";
+  let shareRefs = "";
+  for (const item of shareItems) {
+    const headerCost = noteItems.length === 0 && shareSection === "" ? sharesHeader.length : 0;
+    const remaining =
+      PILOT_RENDER_LIMIT_CHARS -
+      rendered.length -
+      shareSection.length -
+      shareRefs.length -
+      headerCost;
+    const full = knowledgeBlock(item);
+    if (full.length <= remaining) {
+      includedShares.push(item);
+      shareSection += full;
+      continue;
+    }
+    omitted.push({
+      id: item.id,
+      kind: "note",
+      title: item.title,
+      sourceRef: item.sourceRef,
+      reason: "render_budget",
+      fileId: null,
+    });
+    const ref = `- ${item.title} (${item.sourceRef}): not included for space; read it with \`cocurrent-pilot notes\`\n`;
+    // The newline that closes the list is counted too; a reference that cannot fit is only listed
+    // in omittedOptionalItems.
+    if (ref.length + 1 <= remaining) shareRefs += ref;
+  }
+  if (shareSection !== "" || shareRefs !== "") {
+    if (noteItems.length === 0) rendered += sharesHeader;
+    rendered += shareSection + (shareRefs === "" ? "" : `${shareRefs}\n`);
+  }
+
+  const fileHeader = `## Shared file excerpts\n\n`;
   const includedFiles: PilotContextItem[] = [];
   let fileSection = "";
 
@@ -443,6 +501,7 @@ export function buildContextBundle(
     ...knowledgeItems,
     ...edgeItems,
     ...noteItems,
+    ...includedShares,
     ...includedFiles,
   );
 
