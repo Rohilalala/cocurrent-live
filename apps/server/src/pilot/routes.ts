@@ -40,7 +40,8 @@ import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
-import { registerApproverRoutes } from "../company/approver.js";
+import { clearApproverIfHeldBy, registerApproverRoutes } from "../company/approver.js";
+import { addMembership, registerMemberRoutes } from "../company/members.js";
 import { registerDraftRoutes } from "../company/drafts.js";
 import { registerKnowledgeImport } from "../company/knowledge.js";
 import { registerReviewRoutes } from "../company/review.js";
@@ -174,6 +175,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerCompanyRoutes(scope, deps);
       registerDraftRoutes(scope, deps);
       registerApproverRoutes(scope, deps);
+      registerMemberRoutes(scope, deps);
       registerKnowledgeImport(scope, deps);
       registerReviewRoutes(scope, deps);
       registerCollabOperations(scope, {
@@ -547,18 +549,8 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         );
       }
 
-      const created = await pool
-        .query<{ id: string }>(
-          `INSERT INTO pilot_memberships (id, project_id, user_id, authority, task_role)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-          [randomUUID(), projectId, userId, authority, taskRole],
-        )
-        .catch((err: unknown) => {
-          if (isUniqueViolation(err)) throw conflict("that user is already a member");
-          throw err;
-        });
-      const memberId = created.rows[0]?.id;
-      if (memberId === undefined) throw new PilotError("INTERNAL", "internal error");
+      // A person removed earlier gets their own record back (migration 0016).
+      const { id: memberId } = await addMembership(pool, projectId, userId, authority, taskRole);
       await recordActivity(pool, {
         projectId,
         action: "member.added",
@@ -624,6 +616,15 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         updates.push(`authority = $${String(values.length)}`);
       }
       if (updates.length === 0) throw invalid("nothing to change");
+      // An approver who becomes a viewer holds the slot no longer (D3).
+      if (authority === "viewer") {
+        const target = await pool.query<{ user_id: string }>(
+          "SELECT user_id FROM pilot_memberships WHERE id = $1 AND project_id = $2",
+          [memberId, projectId],
+        );
+        const targetUser = target.rows[0]?.user_id;
+        if (targetUser !== undefined) await clearApproverIfHeldBy(pool, projectId, targetUser);
+      }
       // Orders context deliveries across role or authority changes at an unchanged
       // contextRevision (docs/mcp-collaboration/PLAN.md §2.3 D2).
       updates.push("generation = generation + 1");
