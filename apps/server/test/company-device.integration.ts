@@ -144,6 +144,51 @@ describe.skipIf(DATABASE_URL === "")(
       expect(state.rows).toEqual([{ state: "pending" }]);
     });
 
+    test("session delivery outside a room carries the approved revision in its text and its vector", async () => {
+      const credential = await fx.device("twoCo", fx.billing);
+      const before = await fx.getAsDevice(credential, "/collab/context");
+      expect(before.status, JSON.stringify(before.json)).toBe(200);
+      const revision = (await fx.get("pm", `${p()}/overview`)).json.data.activeRevision
+        .revision as number;
+      expect(before.json.data.vector.specRevision).toBe(revision);
+      expect(before.json.data.stable.renderedContext).toContain(
+        `## Approved context (revision ${String(revision)})`,
+      );
+
+      const created = await fx.send("approver", "POST", `${p()}/drafts`, {
+        title: "Move the vector",
+      });
+      const draft = created.json.data;
+      const node = structuredClone(draft.graph.nodes.find((n: Node) => n.id === "cmp.api"));
+      node.description = `${node.description} Now versioned.`;
+      await fx.send("approver", "PUT", `${p()}/drafts/${draft.draft.id}/records/cmp.api`, {
+        node,
+        edges: draft.graph.edges.filter((e: Node) => e.from === "cmp.api"),
+      });
+      const submitted = await fx.send(
+        "approver",
+        "POST",
+        `${p()}/drafts/${draft.draft.id}/submit`,
+        {},
+      );
+      const approved = await fx.send(
+        "approver",
+        "POST",
+        `${p()}/spec/proposals/${submitted.json.data.proposalId}/approve`,
+        {
+          expectedProposalDigest: submitted.json.data.proposalDigest,
+          expectedRevision: revision,
+          password: PASSWORD,
+        },
+      );
+      expect(approved.status, JSON.stringify(approved.json)).toBe(200);
+
+      const after = await fx.getAsDevice(credential, "/collab/context");
+      expect(after.json.data.vector.specRevision).toBe(revision + 1);
+      expect(after.json.data.stable.renderedContext).toContain("Now versioned.");
+      expect(after.json.data.bundleHash).not.toBe(before.json.data.bundleHash);
+    });
+
     test("reaches no other project, and stops when revoked or when its owner leaves", async () => {
       for (const url of [
         `/projects/${fx.payroll}/overview`,

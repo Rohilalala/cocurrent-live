@@ -25,6 +25,7 @@ import {
   requireDevice,
   requireProjectAccess,
 } from "./auth.js";
+import { approvedContext } from "../company/delivery.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
 import { registerProposalRoutes } from "./proposal-routes.js";
 import {
@@ -263,7 +264,9 @@ export async function loadContextSources(
   const contextRevision = project.rows[0]?.context_revision;
   if (contextRevision === undefined) throw notFound("no such project");
 
-  const knowledgeRow = await currentKnowledge(pool, projectId);
+  const approved = await approvedContext(pool, projectId);
+  // Pilot knowledge is delivered only while nothing is approved (D7); skip reading it otherwise.
+  const knowledgeRow = approved === null ? await currentKnowledge(pool, projectId) : null;
   const notesRes = await pool.query<{
     id: string;
     title: string;
@@ -319,6 +322,7 @@ export async function loadContextSources(
   return {
     projectId,
     contextRevision,
+    approved,
     knowledge:
       knowledgeRow === null
         ? null

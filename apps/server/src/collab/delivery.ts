@@ -9,6 +9,7 @@ import {
   validateDef,
   type DeliveryFacts,
   type DeliveryVector,
+  type PilotContextBundle,
   type SessionDelivery,
   type SessionOutputReport,
 } from "@cocurrent/contracts";
@@ -359,10 +360,11 @@ export async function readDelivery(
   );
   const memberRow = member.rows[0];
   if (memberRow === undefined) throw unauthenticated("the device no longer identifies a member");
-  const pilot = buildContextBundle(await loadContextSources(db, config, actor.projectId), {
-    memberId: actor.memberId,
-    taskRole: memberRow.task_role,
-  });
+  const sources = await loadContextSources(db, config, actor.projectId);
+  const contextReader = { memberId: actor.memberId, taskRole: memberRow.task_role };
+  // Outside a room the project bundle carries the approved records; inside one it points to the
+  // room's approved task context, so they never arrive twice (company dashboard D8).
+  let pilot: PilotContextBundle;
 
   const found = await activeParticipant(db, actor);
   let task: Awaited<ReturnType<typeof deliveryTaskAndRoom>>["task"] = null;
@@ -371,6 +373,7 @@ export async function readDelivery(
   let participantGeneration: number | null = null;
   let page: SessionDelivery["page"];
   if (found === null) {
+    pilot = buildContextBundle(sources, contextReader);
     page = {
       afterSeq: after,
       nextCursor: 0,
@@ -389,6 +392,7 @@ export async function readDelivery(
     participantGeneration = generation.rows[0]?.generation ?? 1;
     const built = await deliveryTaskAndRoom(db, participant, room);
     task = built.task;
+    pilot = buildContextBundle(sources, { ...contextReader, inRoom: true });
     const binding = await bindingOf(db, participant, room);
     const retained = await db.query<{ session_id: string; final_sequence: string }>(
       `SELECT session_id, final_sequence::text FROM collab_contributions
@@ -491,7 +495,9 @@ export async function readDelivery(
   const vector: DeliveryVector = {
     memberGeneration: memberRow.generation,
     contextRevision: pilot.contextRevision,
-    specRevision: found?.room.spec_revision ?? 0,
+    // Outside a room the project's approved revision is in the stable context, so it is in the
+    // vector too; an approval advances every open room to the same revision in one transaction.
+    specRevision: found?.room.spec_revision ?? sources.approved?.revision ?? 0,
     roomRevision: found === null ? 0 : toSeq(found.room.revision),
   };
   const sections = [pilot.renderedContext, taskText(task), roomText].filter((text) => text !== "");

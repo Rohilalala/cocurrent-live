@@ -457,6 +457,10 @@ export const PILOT_CONTEXT_ITEM_KINDS = [
   "relationship",
   "note",
   "file-excerpt",
+  /** A record of the project's active approved revision (company dashboard, D8). */
+  "approved",
+  /** A reference document of that revision, listed by title; read with cocurrent_record. */
+  "reference",
 ] as const;
 
 export type PilotContextItemKind = (typeof PILOT_CONTEXT_ITEM_KINDS)[number];
@@ -472,7 +476,11 @@ export type PilotInclusionReason =
   | { readonly rule: "note_audience_project" }
   | { readonly rule: "note_audience_role"; readonly roleKey: string }
   | { readonly rule: "file_shared_project" }
-  | { readonly rule: "file_shared_role"; readonly roleKey: string };
+  | { readonly rule: "file_shared_role"; readonly roleKey: string }
+  /** An approved record with no `role:` tag. */
+  | { readonly rule: "approved_project_wide" }
+  /** An approved record tagged `role:<task role>`. */
+  | { readonly rule: "approved_role"; readonly roleKey: string };
 
 export interface PilotContextItem {
   readonly id: string;
@@ -484,7 +492,7 @@ export interface PilotContextItem {
    * Publishing authority recorded at publication time. For a file excerpt this
    * is the authority of the actor who SHARED the file, not of its uploader.
    */
-  readonly authority: PilotPublisherAuthority;
+  readonly authority: PilotPublisherAuthority | "approver";
   readonly inclusionReason: PilotInclusionReason;
   readonly body: string;
   /** True when `body` was shortened; the marker is also inside `body`. */
