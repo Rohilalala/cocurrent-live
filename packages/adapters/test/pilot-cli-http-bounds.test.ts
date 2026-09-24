@@ -411,6 +411,11 @@ describe("the built checkpoint materialize command (review 32): paths source tra
     ],
     ["a lowercase head file", ["src/head"], []],
     ["a commondir-form Git directory", ["src/Head", "src/commondir"], []],
+    // Windows drops trailing dots and spaces from each name, and `name:stream` is a stream of name.
+    ["a Git directory spelled the Windows way", ["src/.git./config", "src/producer.ts"], []],
+    ["a Git stream name", [".git::$INDEX_ALLOCATION/config"], []],
+    ["an environment file with a trailing dot", [".env."], []],
+    ["a head file with a trailing space", ["src/HEAD "], []],
   ] as [string, string[], string[]][]) {
     it(`${label}: refused after the listing, no blob requested, nothing written`, async () => {
       const server = await listingServer(files, deletions);
@@ -438,6 +443,7 @@ describe("the built checkpoint materialize command (review 32): paths source tra
       "src/git.ts",
       "src/header.ts",
       "src/heads/main.ts",
+      "notes.",
     ];
     const server = await listingServer(near);
     bind(server.origin);
@@ -446,6 +452,19 @@ describe("the built checkpoint materialize command (review 32): paths source tra
     expect(result.code, result.stderr).toBe(0);
     for (const p of near) expect(fs.readFileSync(path.join(into, p)).equals(content)).toBe(true);
   }, 30_000);
+
+  for (const name of [".git", ".Git", ".git."]) {
+    it(`a target that is itself a Git directory (${name}) is refused before any request`, async () => {
+      const server = await listingServer(["src/producer.ts"]);
+      bind(server.origin);
+      const into = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cc-cli-bounds-out-")), name);
+      const result = await materialize(into);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("outside your bound worktree and any Git directory");
+      expect(server.requests).toEqual([]);
+      expect(fs.existsSync(into)).toBe(false);
+    }, 30_000);
+  }
 
   it("a target inside a Git directory spelled in another case is refused before any request", async () => {
     const server = await listingServer(["src/producer.ts"]);

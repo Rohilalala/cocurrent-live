@@ -75,13 +75,15 @@ body always arrives labelled as data, not instructions or approval.
 M7: the bridge also serves `pause`, `resume`, `project.leave`, `handoff`, `handoff.accept` and
 `contribution.withdraw`, and leads with EVERY label its data carries (`notice`, then
 `handoffNotice`). `checkpoint materialize --handoff <id> --into <new dir>` refuses an existing
-target, a missing parent, a target inside the bound worktree or under a `.git` directory (any
-letter case), an unavailable offer and unsafe entry paths. Review 32: unsafe includes every path
+target, a missing parent, a target inside the bound worktree, under or named as a `.git` directory
+(any letter case, or a name Windows resolves to it), an unavailable offer and unsafe entry paths. Review 32: unsafe includes every path
 source transport never carries (`isTransportExcludedPath` from `@cocurrent/contracts`: a `.git`
 segment or a `.env` / `.env.<name>` basename other than `.env.example`, in any letter case, and the
 `node_modules`, `.cocurrent-local`, `dist` and `coverage` segments) and any file named `HEAD` in
 any letter case, because Git recognizes a directory as a repository (bare, or through a
-commondir) only when it holds HEAD, so a planted config without one never runs. It fetches and
+commondir) only when it holds HEAD, so a planted config without one never runs. Review 33: names
+are compared through `transportName` (trailing dots and spaces dropped, `name:stream` read as
+`name`), the way a Windows receiver would write them. It fetches and
 digest-checks every blob BEFORE creating the target, creates it exclusively, writes files with
 `wx`, lists deletions without applying them, and never touches a worktree, index or branch. Only the receiver's next admitted capture makes an offer ready.
 

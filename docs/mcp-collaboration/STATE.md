@@ -2901,6 +2901,26 @@ No connection URL or credential is included.
 
 A40-A45 and S1-S5 keep their recorded status. HD-A to HD-E and U1 to U3 are undecided, and production joins stay closed. This is not M8 acceptance and not production readiness.
 
+## Review 33: the independent review of `ba1b65e`, `5728740` and `3cefa7f` (2026-09-25)
+
+The owner authorized an independent review. One fresh reviewer read the three commits, read-only, and ran the review-32 tests and their host suites. It confirmed the rule is one function used by admission, both checkpoint routes and the CLI, and that the pin test imports the companion's real `capture.mjs`. It also confirmed that admission refuses before identity and before any write, and that on this Mac (Apple Git 2.54.0, APFS) Git discovers a directory only when it holds `HEAD` (or `head`). It confirmed `ba1b65e`'s revision under the room lock and on replay. **No critical or important finding.** The owner asked for its three minor points to be fixed:
+
+| Finding | Correction (TDD, red first) |
+|---|---|
+| `checkpoint materialize --into <dir>/.git` passed: the guard checked the target's parent, not the target, so the checkpoint's `config`, `objects/`, `refs/` and hooks were written into a fresh `.git` that a later `git init` keeps | The target's own name counts. `--into` a path ending in `.git`, `.Git` or `.git.` is refused before any request (three new client tests). |
+| Windows drops trailing dots and spaces from each path component, and `name:stream` opens a stream of `name` on NTFS, so `src/.git./config` or `.git::$INDEX_ALLOCATION/config` was admitted, served and would be written as `src\.git\…` on a Windows receiver | `transportName` (`@cocurrent/contracts`) resolves a component the way Windows does before comparison, in `isTransportExcludedPath`, in the companion's `isExcludedPath` (the pin test covers seven such spellings and five near-names on both), and in materialize's `HEAD` check. Four new client rows. Windows 8.3 short names (`GIT~1`) are not resolved; the first supported clients are macOS and Linux. |
+| This record was inaccurate in two places | Corrected below. |
+
+**Corrections to the review-32 record above:**
+- **M5 and M7 counts.** They were measured on the test file before the `HEAD` rule existed. At `5728740`, removing only the client `safe()` check turns **6** client rows red, not 7, because `.GIT/HEAD` is still refused by the `HEAD` rule. Making the rule case-sensitive turns **1** client case row red (`a/b/.Git/c`), not 2, for the same reason. The mutations themselves stand; the counts belong to the pre-`HEAD` iteration.
+- **"Trailing space and trailing dot … demonstrated nothing"** holds on APFS only. On Windows, both resolve to the plain name, which is the second finding above.
+
+Still recorded as the reviewer found them, unchanged:
+- The runner's `materialize-tree.ts` refuses only `.git` segments, so a pre-fix snapshot holding a bare layout reaches a job tree. No escalation: the trusted process never runs `git` inside that tree, and the job runs candidate code in the container anyway.
+- R12's credentials beyond the `.env` family (`*.pem`, `id_rsa`, `.npmrc`) are not claimed by these commits.
+
+**Gates, with the fixes: 1,797 tests pass.** contracts 391, analysis 173, context 117, server 187, adapters 251, companion 44, runner 266, integration 339 (new disposable DB `cc_r33_gates_20260925`, not dropped), Docker e2e 29; typecheck and lint (`--deny-warnings`) pass. The first runner run had one failure among 266 whose name was not kept; the runner suite rerun alone passed 266/266.
+
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
 

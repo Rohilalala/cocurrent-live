@@ -37,10 +37,31 @@ const SAMPLES = [
 
 const CASE_VARIANTS = [".GIT/HEAD", "src/.Git/config", "a/.gIT/b", ".ENV", "src/.Env.Local"];
 const NEAR_NAMES = [".ENV.EXAMPLE", ".Gitignore", "src/GIT.ts", "Dist.md", "src/Dist/a.ts"];
+/**
+ * Names Windows resolves to an excluded one: it drops trailing dots and spaces from every path
+ * component, and `name:stream` opens a stream of `name` (NTFS), so `.git.` or `.git::$INDEX_ALLOCATION`
+ * is the `.git` directory on a Windows receiver.
+ */
+const WINDOWS_SPELLINGS = [
+  ".git./config",
+  "src/.git /HEAD",
+  "a/.GIT. ./b",
+  ".git::$INDEX_ALLOCATION/config",
+  ".env.",
+  "src/.env.local ",
+  "node_modules./x.js",
+];
+const WINDOWS_NEAR = [".env.example.", "notes.", "src/.gitx/a", "a:b.ts", "src/dist.md"];
 
 describe("isTransportExcludedPath", () => {
   test("agrees with the companion's capture exclusion on every sample, letter case included", () => {
-    for (const path of [...SAMPLES, ...CASE_VARIANTS, ...NEAR_NAMES]) {
+    for (const path of [
+      ...SAMPLES,
+      ...CASE_VARIANTS,
+      ...NEAR_NAMES,
+      ...WINDOWS_SPELLINGS,
+      ...WINDOWS_NEAR,
+    ]) {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, isExcludedPath(path)]);
     }
   });
@@ -50,6 +71,15 @@ describe("isTransportExcludedPath", () => {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, true]);
     }
     for (const path of NEAR_NAMES) {
+      expect([path, isTransportExcludedPath(path)]).toEqual([path, false]);
+    }
+  });
+
+  test("refuses the names Windows resolves to .git, the .env family or a dependency directory", () => {
+    for (const path of WINDOWS_SPELLINGS) {
+      expect([path, isTransportExcludedPath(path)]).toEqual([path, true]);
+    }
+    for (const path of WINDOWS_NEAR) {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, false]);
     }
   });
