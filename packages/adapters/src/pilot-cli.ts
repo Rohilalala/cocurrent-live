@@ -36,7 +36,11 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
-import { isTransportExcludedPath, validateKnowledgeImport } from "@cocurrent/contracts";
+import {
+  isTransportExcludedPath,
+  transportName,
+  validateKnowledgeImport,
+} from "@cocurrent/contracts";
 import {
   deviceIdentity,
   listFiles,
@@ -1723,7 +1727,12 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
   }
   const workspace = fs.realpathSync(binding.workspaceRoot);
   const within = (root: string) => parent === root || parent.startsWith(`${root}${path.sep}`);
-  if (within(workspace) || parent.split(path.sep).some((s) => s.toLowerCase() === ".git")) {
+  // The target itself counts: materialize creates it, and a directory named `.git` (or `.git.`,
+  // which Windows opens as `.git`) would hold the checkpoint's files as a Git directory.
+  const inGit = [...parent.split(path.sep), path.basename(target)].some(
+    (s) => transportName(s).toLowerCase() === ".git",
+  );
+  if (within(workspace) || inGit) {
     err("refused: the target must be outside your bound worktree and any Git directory");
     return EXIT_ERROR;
   }
@@ -1756,7 +1765,7 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
       !relative.split("/").some((part) => part === "" || part === "." || part === "..") &&
       !relative.includes("\\") &&
       !isTransportExcludedPath(relative) &&
-      path.posix.basename(relative).toLowerCase() !== "head" &&
+      transportName(path.posix.basename(relative)).toLowerCase() !== "head" &&
       path.resolve(target, relative).startsWith(`${target}${path.sep}`);
     const unsafe = [...listing.files.map((f) => f.path), ...listing.deletions].filter(
       (p) => !safe(p),

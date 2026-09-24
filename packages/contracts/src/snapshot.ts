@@ -80,8 +80,17 @@ const TRANSPORT_EXCLUDED_SEGMENTS = new Set([
  * `.git` and the `.env` family match in any letter case, because a case-insensitive file system
  * treats `.GIT` as `.git`; a Git directory planted in a materialized checkpoint runs its config.
  */
+/**
+ * The name a Windows receiver resolves a path component to: it drops trailing dots and spaces from
+ * every component, and `name:stream` opens a stream of `name` on NTFS. Compared this way, `.git.`
+ * and `.git::$INDEX_ALLOCATION` are the `.git` directory they would be written as there.
+ */
+export function transportName(segment: string): string {
+  return (segment.split(":")[0] ?? "").replace(/[. ]+$/, "");
+}
+
 export function isTransportExcludedPath(path: string): boolean {
-  const segments = path.split("/");
+  const segments = path.split("/").map(transportName);
   if (segments.some((s) => s.toLowerCase() === ".git" || TRANSPORT_EXCLUDED_SEGMENTS.has(s))) {
     return true;
   }

@@ -179,8 +179,16 @@ export function isSafeRepoPath(p) {
  * copies of this list would drift, and a drifted watcher filter that is mistaken
  * for capture scope is exactly how source silently stops being captured.
  */
+/**
+ * The name a Windows receiver resolves a path component to (trailing dots and spaces dropped,
+ * `name:stream` is a stream of `name`), the same as the server's `transportName`.
+ */
+function transportName(segment) {
+  return segment.split(':')[0].replace(/[. ]+$/, '');
+}
+
 export function isExcludedPath(p) {
-  const segments = p.split('/');
+  const segments = p.split('/').map(transportName);
   // `.git` and the `.env` family in any letter case: a case-insensitive file system (macOS) opens
   // `.ENV` as `.env`, and the server refuses them in any case (isTransportExcludedPath, review 32).
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
