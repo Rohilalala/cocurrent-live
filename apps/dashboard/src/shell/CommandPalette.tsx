@@ -1,4 +1,5 @@
 import {
+  Comment01Icon,
   DashboardSpeed02Icon,
   FileEditIcon,
   Folder01Icon,
@@ -109,6 +110,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
         },
         {
           group: "Pages",
+          label: "Threads",
+          icon: Comment01Icon,
+          to: { name: "threads", projectId },
+        },
+        {
+          group: "Pages",
           label: "Members",
           icon: UserGroupIcon,
           to: { name: "members", projectId },
@@ -165,6 +172,16 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
     }
     if (projectId !== null && hits.key === key) {
       for (const h of hits.hits) {
+        if (h.type === "thread") {
+          out.push({
+            group: "Threads",
+            label: h.title,
+            sub: "Conversation",
+            icon: Comment01Icon,
+            to: { name: "thread", projectId, threadId: h.id },
+          });
+          continue;
+        }
         out.push({
           group: "Approved records",
           label: h.title,

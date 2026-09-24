@@ -20,6 +20,7 @@ import { Link } from "../ui/Link.js";
 import { SectionHead } from "../ui/Section.js";
 import { Empty, ErrorState, Loading, problem } from "../ui/States.js";
 import { StatusMark, proposalStatus, proposalTitle } from "./Reviews.js";
+import { Discuss } from "./Threads.js";
 
 const FIELDS: readonly [keyof GraphNode, string][] = [
   ["title", "Title"],
@@ -83,35 +84,44 @@ export function Review({ projectId, proposalId }: { projectId: string; proposalI
         crumb={<Link to={{ name: "reviews", projectId }}>Review</Link>}
         description={`${p.submittedBy?.name ?? "A former member"}${p.submittedVia === "device" ? " from a session" : ""}, ${day(p.submittedAt)}, based on revision ${String(p.baseRevision)}`}
         actions={
-          pending && canDecide ? (
-            // An out-of-date proposal can only be rejected, which closes it.
-            <>
-              <button className="btn-line caps" onClick={() => setDeciding("reject")}>
-                Reject
-              </button>
-              {!p.stale && (
-                <button
-                  className="btn-dark caps"
-                  onClick={() => setDeciding("approve")}
-                  disabled={!p.approvable}
-                >
-                  Approve <Icon icon={Tick02Icon} size={15} />
+          <>
+            <Discuss
+              projectId={projectId}
+              subjectRef={`proposal:${p.id}`}
+              label={`the proposal ${proposalTitle(p)}`}
+            />
+            {pending && canDecide ? (
+              // An out-of-date proposal can only be rejected, which closes it.
+              <>
+                <button className="btn-line caps" onClick={() => setDeciding("reject")}>
+                  Reject
                 </button>
-              )}
-            </>
-          ) : pending && contributor && !canDecide && !p.stale && approver !== null ? (
-            <button
-              className="btn-dark caps"
-              disabled={request.busy}
-              onClick={() =>
-                void request
-                  .run()
-                  .then((r) => r !== undefined && setRequested(r.approver?.name ?? "the approver"))
-              }
-            >
-              Request approval <Icon icon={SentIcon} size={15} />
-            </button>
-          ) : undefined
+                {!p.stale && (
+                  <button
+                    className="btn-dark caps"
+                    onClick={() => setDeciding("approve")}
+                    disabled={!p.approvable}
+                  >
+                    Approve <Icon icon={Tick02Icon} size={15} />
+                  </button>
+                )}
+              </>
+            ) : pending && contributor && !canDecide && !p.stale && approver !== null ? (
+              <button
+                className="btn-dark caps"
+                disabled={request.busy}
+                onClick={() =>
+                  void request
+                    .run()
+                    .then(
+                      (r) => r !== undefined && setRequested(r.approver?.name ?? "the approver"),
+                    )
+                }
+              >
+                Request approval <Icon icon={SentIcon} size={15} />
+              </button>
+            ) : undefined}
+          </>
         }
       />
       {requested !== null && (

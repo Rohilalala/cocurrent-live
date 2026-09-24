@@ -13,6 +13,7 @@ import { Link } from "../ui/Link.js";
 import { Dot } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
 import { Empty, ErrorState, Loading } from "../ui/States.js";
+import { Discuss } from "./Threads.js";
 
 export function Record({ projectId, recordId }: { projectId: string; recordId: string }) {
   const load = useApi<RecordView>(`/projects/${projectId}/records/${encodeURIComponent(recordId)}`);
@@ -38,6 +39,13 @@ export function Record({ projectId, recordId }: { projectId: string; recordId: s
       <PageHead
         title={record.title}
         description={<span className="mono">{record.id}</span>}
+        actions={
+          <Discuss
+            projectId={projectId}
+            subjectRef={`record:${record.id}`}
+            label={`the record ${record.title}`}
+          />
+        }
         crumb={
           <Link to={{ name: "collection", projectId, key: record.collection }}>
             {meta?.title ?? record.collection}

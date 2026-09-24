@@ -11,6 +11,8 @@ export type Route =
   | { name: "draft"; projectId: string; draftId: string }
   | { name: "reviews"; projectId: string }
   | { name: "review"; projectId: string; proposalId: string }
+  | { name: "threads"; projectId: string }
+  | { name: "thread"; projectId: string; threadId: string }
   | { name: "members"; projectId: string }
   | { name: "projectSettings"; projectId: string }
   | { name: "people"; companyId: string }
@@ -53,6 +55,10 @@ export function matchRoute(pathname: string): Route {
     return id === undefined
       ? { name: "drafts", projectId }
       : { name: "draft", projectId, draftId: id };
+  if (kind === "threads")
+    return id === undefined
+      ? { name: "threads", projectId }
+      : { name: "thread", projectId, threadId: id };
   if (kind === "review")
     return id === undefined
       ? { name: "reviews", projectId }
@@ -85,6 +91,10 @@ export function pathOf(route: Route): string {
       return `/p/${e(route.projectId)}/review`;
     case "review":
       return `/p/${e(route.projectId)}/review/${e(route.proposalId)}`;
+    case "threads":
+      return `/p/${e(route.projectId)}/threads`;
+    case "thread":
+      return `/p/${e(route.projectId)}/threads/${e(route.threadId)}`;
     case "members":
       return `/p/${e(route.projectId)}/members`;
     case "projectSettings":

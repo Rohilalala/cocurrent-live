@@ -1847,6 +1847,8 @@ async function main(): Promise<number> {
       return commandDraft(argv);
     case "request-approval":
       return company(argv, "cocurrent_request_approval", { proposalId: argv[1] });
+    case "threads":
+      return company(argv, "cocurrent_threads", argv[1] === undefined ? {} : { threadId: argv[1] });
     case "help":
       return commandHelp();
     case "doctor":
@@ -2546,6 +2548,7 @@ Read
   notes                                  Authorized notes
   proposals                              Proposals visible to this member
   changes --session-key <key>            What moved since this session's previous delivery
+  threads [<threadId>]                   The project's conversations, or one thread (read only)
 
 Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph

@@ -26,6 +26,7 @@ const NEW_TOOLS = [
   "cocurrent_draft",
   "cocurrent_propose",
   "cocurrent_request_approval",
+  "cocurrent_threads",
 ];
 
 describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge", () => {
@@ -167,6 +168,35 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     expect(refused.text).toContain("FORBIDDEN");
   });
 
+  test("a session reads its people's threads, labelled as conversation and never as approved context", async () => {
+    const opened = await fx.send("pm", "POST", `/projects/${fx.billing}/threads`, {
+      title: "Quasar rollout",
+      body: "Who owns the quasar flag?",
+      subjectRef: "record:req.email",
+    });
+    const threadId = opened.json.data.id as string;
+    const b = await bridge("engineer");
+    const listed = await b.tool("cocurrent_threads", {});
+    expect(listed.isError, listed.text).toBe(false);
+    expect(listed.text).toContain("not approved context");
+    expect(listed.text).toContain(`${threadId}  Quasar rollout`);
+    const shown = await b.tool("cocurrent_threads", { threadId });
+    expect(shown.text).toContain("Who owns the quasar flag?");
+    expect(shown.text).toContain("about record req.email");
+    const found = await b.tool("cocurrent_search", { query: "quasar" });
+    expect(found.text).toContain("Conversations");
+    expect(found.text).toContain(`thread ${threadId}`);
+    expect(found.text).not.toContain("Approved context from the Cocurrent server");
+    // Read only: there is no posting tool, and the route refuses a device.
+    const post = await fx.sendAsDevice(
+      await fx.device("engineer", fx.billing),
+      "POST",
+      `/projects/${fx.billing}/threads/${threadId}/messages`,
+      { body: "from a session" },
+    );
+    expect(post.status).toBe(403);
+  });
+
   test("the cocurrent-pilot CLI reads and changes the same context, with the same text", async () => {
     // Asynchronous: the server answering the CLI runs in this same process.
     const cli = (args: string[], input?: string) =>
@@ -206,6 +236,9 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     const asked = await cli(["request-approval", proposalId]);
     expect(asked.code, asked.err).toBe(0);
     expect(asked.out).toContain(`${origin}/p/${fx.billing}/review/${proposalId}`);
+    const threads = await cli(["threads"]);
+    expect(threads.code, threads.err).toBe(0);
+    expect(threads.out).toContain("Quasar rollout");
     // There is no approving command.
     expect((await cli(["approve", proposalId])).code).not.toBe(0);
   });

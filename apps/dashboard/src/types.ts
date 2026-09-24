@@ -352,3 +352,40 @@ export interface OperatorAction {
   readonly target: Person | null;
   readonly at: string;
 }
+
+/* ------------------------------------------------------------ slice 5: threads */
+
+export interface ThreadSubject {
+  readonly kind: "record" | "draft" | "proposal" | "room";
+  readonly id: string;
+  /** null: the subject is no longer there. */
+  readonly title: string | null;
+}
+
+export interface ThreadSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly subject: ThreadSubject | null;
+  readonly createdBy: Person | null;
+  readonly lastMessageAt: string;
+  readonly lastAuthor: Person | null;
+  readonly messages: number;
+  readonly unread: boolean;
+}
+
+export interface ThreadView {
+  readonly thread: {
+    readonly id: string;
+    readonly title: string;
+    readonly subject: ThreadSubject | null;
+    readonly createdBy: Person | null;
+    readonly createdAt: string;
+  };
+  readonly messages: readonly {
+    readonly id: string;
+    readonly author: Person | null;
+    readonly body: string;
+    readonly at: string;
+  }[];
+  readonly canReply: boolean;
+}

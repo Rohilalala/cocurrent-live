@@ -22,6 +22,8 @@ import { Record } from "./pages/Record.js";
 import { Review } from "./pages/Review.js";
 import { Reviews } from "./pages/Reviews.js";
 import { SignIn } from "./pages/SignIn.js";
+import { Thread } from "./pages/Thread.js";
+import { Threads } from "./pages/Threads.js";
 
 function Centered({ children }: { children: ReactNode }) {
   return (
@@ -63,6 +65,10 @@ function page(route: Route, company: Company) {
       return (
         <Review key={route.proposalId} projectId={route.projectId} proposalId={route.proposalId} />
       );
+    case "threads":
+      return <Threads projectId={route.projectId} />;
+    case "thread":
+      return <Thread key={route.threadId} projectId={route.projectId} threadId={route.threadId} />;
     case "members":
       return <Members projectId={route.projectId} company={company} />;
     case "projectSettings":

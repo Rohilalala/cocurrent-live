@@ -233,3 +233,16 @@ fieldset.card { margin: 0; padding: 0; min-width: 0; }
   .setting { grid-template-columns: 1fr; }
   .setting .origin { grid-column: 1; grid-row: auto; justify-self: start; }
 }
+
+/* ----------------------------------------------------------------- threads */
+.row-title.strong { font-weight: 600; }
+.inline-link { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.messages { list-style: none; margin: 0; padding: 0; }
+.message { display: flex; gap: 14px; padding: 16px 18px; border-top: 1px solid var(--line); }
+.message:first-child { border-top: 0; }
+.message .avatar { margin-top: 1px; }
+.message-main { min-width: 0; flex: 1; }
+.message-head { display: flex; align-items: baseline; gap: 10px; }
+.message-body { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; color: var(--text-2); max-width: 72ch; }
+.reply { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 16px; border-top: 1px solid var(--line); background: var(--surface-2); }
+.reply-actions { display: flex; justify-content: flex-end; }

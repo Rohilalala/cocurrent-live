@@ -21,5 +21,7 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - A draft is edited only by its author, under its row lock (`edit` in drafts.ts). Every edit must leave the graph schema-valid; approval-readiness is reported as diagnostics, not enforced.
 - Stored documents are content-addressed and immutable (a trigger refuses changes). Anchors are lines that are exactly `[ANCHOR]` (`anchorsOf`).
 
+- Threads (`threads.ts`, D15): PMs and engineers post in a browser; viewers and devices read. A subject (`record:`, `draft:`, `proposal:`, `room:`) is checked against this project when the thread opens and resolved again on every read. Only a browser read marks a thread read. Thread text is never delivered to sessions and search labels it `type: "thread"`.
+
 # Last updated
-2026-09-24 (slice 4)
+2026-09-24 (slice 5)

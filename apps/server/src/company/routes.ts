@@ -6,6 +6,7 @@ import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { hasBearer, hasSessionCookie } from "../pilot/project-routes.js";
 import { companyActor, ok, publicUser, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can, resolveAccess, roleOf, type Access, type Action, type Actor } from "./access.js";
+import { searchThreads } from "./threads.js";
 import {
   COLLECTIONS,
   collectionOf,
@@ -386,10 +387,11 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
       if (q === "" || q.length > MAX_QUERY)
         throw invalid(`q must be 1 to ${String(MAX_QUERY)} characters`);
       const active = await activeRevision(pool, access.projectId);
-      if (active === null) return ok(reply, { hits: [] });
       const needle = q.toLowerCase();
+      const nodes = active?.graph.nodes ?? [];
+      const sources = active?.graph.sources ?? [];
       const hits = [
-        ...active.graph.nodes
+        ...nodes
           .filter((n) =>
             `${n.id}\n${n.title}\n${n.description}\n${n.tags.join(" ")}`
               .toLowerCase()
@@ -402,7 +404,7 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
             snippet: n.description.slice(0, 160),
             collection: collectionOf(n.kind),
           })),
-        ...active.graph.sources
+        ...sources
           .filter((s) => `${s.id}\n${s.path}`.toLowerCase().includes(needle))
           .map((s) => ({
             type: "document",
@@ -411,6 +413,8 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
             snippet: "",
             collection: "reference",
           })),
+        // Conversations are found too, and always labelled as threads, never as context.
+        ...(await searchThreads(pool, access.projectId, q, MAX_HITS)),
       ].slice(0, MAX_HITS);
       return ok(reply, { hits });
     },

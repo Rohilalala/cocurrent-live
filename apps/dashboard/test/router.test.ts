@@ -51,6 +51,16 @@ describe("router", () => {
     }
   });
 
+  test("matches the slice 5 thread routes", () => {
+    const T = "1a2b3c4d-1111-4222-8333-444455556666";
+    expect(matchRoute(`/p/${P}/threads`)).toEqual({ name: "threads", projectId: P });
+    expect(matchRoute(`/p/${P}/threads/${T}`)).toEqual({
+      name: "thread",
+      projectId: P,
+      threadId: T,
+    });
+  });
+
   test("tolerates a trailing slash and decodes path segments", () => {
     expect(matchRoute(`/p/${P}/`)).toEqual({ name: "overview", projectId: P });
     expect(matchRoute(`/p/${P}/r/a%20b`)).toEqual({
@@ -90,6 +100,8 @@ describe("router", () => {
       { name: "companySettings", companyId: "c1" },
       { name: "mySettings" },
       { name: "operator" },
+      { name: "threads", projectId: P },
+      { name: "thread", projectId: P, threadId: "t1" },
     ];
     for (const r of routes) expect(matchRoute(pathOf(r))).toEqual(r);
     expect(pathOf({ name: "record", projectId: P, recordId: "a/b c" })).toBe(`/p/${P}/r/a%2Fb%20c`);

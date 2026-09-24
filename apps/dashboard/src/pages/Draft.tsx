@@ -22,6 +22,7 @@ import { Link } from "../ui/Link.js";
 import { Dot } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
 import { ErrorState, Loading, problem } from "../ui/States.js";
+import { Discuss } from "./Threads.js";
 
 const KINDS = [
   "requirement",
@@ -139,22 +140,29 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
         crumb={<Link to={{ name: "drafts", projectId }}>Drafts</Link>}
         description={`${draft.author.name}'s draft from revision ${String(draft.baseRevision)}, updated ${day(draft.updatedAt)}`}
         actions={
-          view.canEdit ? (
-            <button
-              className="btn-dark caps"
-              onClick={() => void onSubmit()}
-              disabled={submit.busy}
-            >
-              Submit for review <Icon icon={SentIcon} size={15} />
-            </button>
-          ) : draft.proposalId !== null ? (
-            <Link
-              className="btn-line caps"
-              to={{ name: "review", projectId, proposalId: draft.proposalId }}
-            >
-              Open review
-            </Link>
-          ) : undefined
+          <>
+            <Discuss
+              projectId={projectId}
+              subjectRef={`draft:${draft.id}`}
+              label={`the draft ${draft.title}`}
+            />
+            {view.canEdit ? (
+              <button
+                className="btn-dark caps"
+                onClick={() => void onSubmit()}
+                disabled={submit.busy}
+              >
+                Submit for review <Icon icon={SentIcon} size={15} />
+              </button>
+            ) : draft.proposalId !== null ? (
+              <Link
+                className="btn-line caps"
+                to={{ name: "review", projectId, proposalId: draft.proposalId }}
+              >
+                Open review
+              </Link>
+            ) : undefined}
+          </>
         }
       />
       {submit.error !== null && (

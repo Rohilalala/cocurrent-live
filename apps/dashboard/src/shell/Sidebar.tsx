@@ -1,4 +1,5 @@
 import {
+  Comment01Icon,
   DashboardSpeed02Icon,
   FileEditIcon,
   GitPullRequestIcon,
@@ -40,7 +41,7 @@ function Group({
   children,
 }: {
   label: string;
-  dash: "yellow" | "pink" | "green" | "grey";
+  dash: "yellow" | "pink" | "green" | "grey" | "blue";
   children: ReactNode;
 }) {
   return (
@@ -116,6 +117,13 @@ export function Sidebar({
                 to={{ name: "reviews", projectId: project.id }}
                 icon={GitPullRequestIcon}
                 label="Review"
+              />
+            </Group>
+            <Group label="Together" dash="blue">
+              <NavLink
+                to={{ name: "threads", projectId: project.id }}
+                icon={Comment01Icon}
+                label="Threads"
               />
             </Group>
           </>
