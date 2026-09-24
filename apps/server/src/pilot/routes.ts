@@ -42,6 +42,7 @@ import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
 import { clearApproverIfHeldBy, registerApproverRoutes } from "../company/approver.js";
 import { addMembership, registerMemberRoutes } from "../company/members.js";
+import { registerTeamRoutes } from "../company/teams.js";
 import { registerDraftRoutes } from "../company/drafts.js";
 import { registerKnowledgeImport } from "../company/knowledge.js";
 import { registerReviewRoutes } from "../company/review.js";
@@ -176,6 +177,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerDraftRoutes(scope, deps);
       registerApproverRoutes(scope, deps);
       registerMemberRoutes(scope, deps);
+      registerTeamRoutes(scope, deps);
       registerKnowledgeImport(scope, deps);
       registerReviewRoutes(scope, deps);
       registerCollabOperations(scope, {

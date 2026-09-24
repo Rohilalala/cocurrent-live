@@ -25,7 +25,7 @@ import { projectAccess } from "./routes.js";
 
 type Db = Pool | PoolClient;
 
-interface CompanyCaller {
+export interface CompanyCaller {
   readonly userId: string;
   readonly username: string;
   readonly organizationId: string;
@@ -33,7 +33,7 @@ interface CompanyCaller {
 }
 
 /** The signed-in caller as a member of `orgId`; NOT_FOUND to anyone outside the company. */
-async function companyCaller(
+export async function companyCaller(
   deps: PilotDeps,
   req: FastifyRequest,
   orgId: string,
@@ -55,7 +55,10 @@ function requireAdmin(caller: CompanyCaller): void {
   if (caller.role !== "admin") throw forbidden("only a company admin does that");
 }
 
-async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): Promise<T> {
+export async function inTransaction<T>(
+  pool: Pool,
+  work: (db: PoolClient) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
