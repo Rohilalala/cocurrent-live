@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { notFound } from "../pilot/errors.js";
-import { projectSettings, type ProjectSettings } from "./settings.js";
+import { effectiveProjectSettings, type ProjectSettings } from "./settings.js";
 
 /**
  * The one authorization check of the company dashboard (docs/company-dashboard/SPEC.md §5).
@@ -121,13 +121,16 @@ export async function resolveAccess(
     authority: string | null;
     lead_user_id: string | null;
     settings: unknown;
+    company_settings: unknown;
   }>(
-    `SELECT p.organization_id, cm.role AS company_role, m.authority, l.lead_user_id, s.settings
+    `SELECT p.organization_id, cm.role AS company_role, m.authority, l.lead_user_id, s.settings,
+            cs.settings AS company_settings
        FROM pilot_projects p
        LEFT JOIN pilot_company_members cm ON cm.organization_id = p.organization_id AND cm.user_id = $2
        LEFT JOIN pilot_memberships m ON m.project_id = p.id AND m.user_id = $2
        LEFT JOIN collab_project_leads l ON l.pilot_project_id = p.id
        LEFT JOIN pilot_settings s ON s.scope = 'project' AND s.scope_id = p.id
+       LEFT JOIN pilot_settings cs ON cs.scope = 'company' AND cs.scope_id = p.organization_id
       WHERE p.id = $1`,
     [projectId, actor.userId],
   );
@@ -144,6 +147,6 @@ export async function resolveAccess(
     projectRole,
     isApprover:
       row.lead_user_id === actor.userId && (projectRole === "pm" || projectRole === "engineer"),
-    settings: projectSettings(row.settings),
+    settings: effectiveProjectSettings(row.company_settings, row.settings),
   };
 }

@@ -52,7 +52,10 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
   });
 });
 
-describe("room join policy stays undecided in production (HD-B)", () => {
+// HD-B is closed by docs/company-dashboard D9: production joins follow the project's room
+// settings (settingsJoinPolicy). No entry point may pass another policy, and none answers "allow"
+// without looking.
+describe("room joins in production follow the project's settings (HD-B, D9)", () => {
   it("no production entry point passes a join policy to registerPilot", () => {
     const entryPoints = files.filter(
       (f) => f.path !== join("pilot", "routes.ts") && /registerPilot\(/.test(f.text),

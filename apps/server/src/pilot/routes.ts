@@ -35,13 +35,14 @@ import {
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerCollabOperations } from "../collab/operations.js";
-import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
+import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
 import { clearApproverIfHeldBy, registerApproverRoutes } from "../company/approver.js";
 import { addMembership, registerMemberRoutes } from "../company/members.js";
+import { registerSettingsRoutes, settingsJoinPolicy } from "../company/settings-routes.js";
 import { registerTeamRoutes } from "../company/teams.js";
 import { registerDraftRoutes } from "../company/drafts.js";
 import { registerKnowledgeImport } from "../company/knowledge.js";
@@ -53,8 +54,8 @@ export interface PilotDeps {
   readonly pool: Pool;
   readonly config: PilotConfig;
   /**
-   * Collaboration settings. Who may join a room is undecided (HD-B), so when this is absent, as in
-   * every production entry point, no new join is admitted.
+   * Collaboration settings. When `joinPolicy` is absent, as in every production entry point, a
+   * room join follows the project's room settings (company dashboard D9, closing HD-B).
    */
   readonly collab?: {
     readonly joinPolicy?: JoinPolicy;
@@ -178,11 +179,13 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerApproverRoutes(scope, deps);
       registerMemberRoutes(scope, deps);
       registerTeamRoutes(scope, deps);
+      registerSettingsRoutes(scope, deps);
       registerKnowledgeImport(scope, deps);
       registerReviewRoutes(scope, deps);
       registerCollabOperations(scope, {
         pool: deps.pool,
-        joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
+        // Room joins follow the project's settings (company dashboard D9, closing HD-B).
+        joinPolicy: deps.collab?.joinPolicy ?? settingsJoinPolicy(deps.pool),
         verification: deps.collab?.verification,
       });
       registerCollabDelivery(scope, { pool: deps.pool, config: deps.config });

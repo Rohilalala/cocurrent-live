@@ -67,3 +67,106 @@ export function projectSettings(stored: unknown): ProjectSettings {
     },
   };
 }
+
+/* --------------------------------------------- the four scopes (D10) */
+
+export type SettingsScope = "company" | "project" | "team" | "user";
+
+type Check = (value: unknown, path: string, problems: string[]) => void;
+
+const roleList: Check = (v, path, problems) => {
+  if (
+    !Array.isArray(v) ||
+    !v.every((r) => r === "pm" || r === "engineer") ||
+    new Set(v).size !== v.length
+  ) {
+    // Viewers are read only (a fixed rule), so no list may name them.
+    problems.push(`${path} must list "pm" and/or "engineer", each once`);
+  }
+};
+const bool: Check = (v, path, problems) => {
+  if (typeof v !== "boolean") problems.push(`${path} must be true or false`);
+};
+const oneOf =
+  (...allowed: string[]): Check =>
+  (v, path, problems) => {
+    if (typeof v !== "string" || !allowed.includes(v))
+      problems.push(`${path} must be one of ${allowed.join(", ")}`);
+  };
+const shape =
+  (fields: Record<string, Check>): Check =>
+  (v, path, problems) => {
+    if (typeof v !== "object" || v === null || Array.isArray(v)) {
+      problems.push(`${path} must be an object`);
+      return;
+    }
+    for (const [key, value] of Object.entries(v)) {
+      const check = fields[key];
+      if (check === undefined) problems.push(`${path}.${key} is not a setting`);
+      else check(value, `${path}.${key}`, problems);
+    }
+  };
+
+const PROJECT_SCHEMA = shape({
+  rooms: shape({ create: roleList, close: roleList, join: roleList, sessionsMayCreate: bool }),
+  sharing: shape({ roles: roleList, deliverToSessions: bool }),
+});
+
+/** Closed schemas: every key optional, no other key accepted. */
+const SCHEMAS: Record<SettingsScope, Check> = {
+  project: PROJECT_SCHEMA,
+  company: shape({ projectDefaults: PROJECT_SCHEMA }),
+  team: shape({ sharing: shape({ defaultAudience: oneOf("project", "team") }) }),
+  user: shape({ theme: oneOf("system", "light", "dark") }),
+};
+
+export function settingsProblems(scope: SettingsScope, value: unknown): string[] {
+  const problems: string[] = [];
+  SCHEMAS[scope](value, "settings", problems);
+  return problems;
+}
+
+type Json = Record<string, unknown>;
+const asObject = (v: unknown): Json =>
+  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Json) : {};
+
+function merge(base: Json, over: Json): Json {
+  const out: Json = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    const inner = asObject(value);
+    out[key] =
+      Object.keys(inner).length > 0 && !Array.isArray(value)
+        ? merge(asObject(base[key]), inner)
+        : value;
+  }
+  return out;
+}
+
+/** A project's settings: its own over its company's `projectDefaults` over the fixed defaults. */
+export function effectiveProjectSettings(
+  companyStored: unknown,
+  projectStored: unknown,
+): ProjectSettings {
+  return projectSettings(
+    merge(asObject(asObject(companyStored).projectDefaults), asObject(projectStored)),
+  );
+}
+
+/** What a scope's settings amount to after its defaults. */
+export function effectiveSettings(
+  scope: SettingsScope,
+  stored: unknown,
+  companyStored?: unknown,
+): unknown {
+  const s = asObject(stored);
+  switch (scope) {
+    case "project":
+      return effectiveProjectSettings(companyStored, s);
+    case "company":
+      return { projectDefaults: projectSettings(asObject(s.projectDefaults)) };
+    case "team":
+      return { sharing: { defaultAudience: asObject(s.sharing).defaultAudience ?? "project" } };
+    case "user":
+      return { theme: s.theme ?? "system" };
+  }
+}
