@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 
 /**
  * M2 authority boundary, checked offline. Who appoints a designated lead is HD-A (closed by
- * docs/company-dashboard D3; its writer arrives in slice 4) and the human approval surface is HD-D
- * (closed by D2: the dashboard's review routes). No production code writes a lead row yet, and only
- * company/review.ts reaches the deciding functions. Tests insert leads with labelled SQL fixtures.
+ * docs/company-dashboard D3: company/approver.ts is the one writer of a lead row) and the human
+ * approval surface is HD-D (closed by D2: only company/review.ts reaches the deciding functions).
+ * Tests still insert leads with labelled SQL fixtures.
  */
 
 const SRC = join(import.meta.dirname, "../src");
@@ -15,11 +15,13 @@ const files = (readdirSync(SRC, { recursive: true }) as string[])
   .map((f) => ({ path: relative(SRC, join(SRC, f)), text: readFileSync(join(SRC, f), "utf8") }));
 
 describe("designated-lead authority has no production writer or surface (HD-A, HD-D)", () => {
-  it("no source file inserts, updates or deletes a lead row", () => {
+  it("only the company approver module inserts, updates or deletes a lead row", () => {
+    // HD-A is closed by docs/company-dashboard D3: a company admin appoints the approver in the
+    // dashboard, and a membership change clears the slot, both through company/approver.ts.
     const writers = files.filter((f) =>
       /\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+collab_project_leads\b/i.test(f.text),
     );
-    expect(writers.map((f) => f.path)).toEqual([]);
+    expect(writers.map((f) => f.path)).toEqual(["company/approver.ts"]);
   });
 
   it("only the company dashboard reaches the approved-spec module, and only its review routes decide", () => {

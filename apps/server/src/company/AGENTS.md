@@ -13,6 +13,8 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - Stored project authority `'member'` is the engineer role (migration 0015 kept the name). Map it with `roleOf`; never compare against `"engineer"` in SQL.
 - The approver flag holds only while the holder is a PM or engineer of the project; a viewer or non-member approver decides nothing.
 - The operator (`is_product_admin`) gets no project access here; operator actions live in `operator.ts`.
+- A company admin who is not a project member may MANAGE it (members, the approver, settings) but reads nothing (D5): `projectAccess` answers FORBIDDEN, not NOT_FOUND, only for those management actions. Reads stay NOT_FOUND.
+- `company/approver.ts` is the only writer of `collab_project_leads` (`clearApproverIfHeldBy` for membership changes). Take the project row, then the lead row: approval takes the lead row first and never the project row.
 - Every route calls `projectAccess` (routes.ts), which is `resolveAccess` + `can` for a browser session or a device. Engine refusals go through `specError`: the engine code rides as the first detail of a CONFLICT.
 - Spec proposals are `/projects/:id/spec/proposals`. `/projects/:id/proposals` is the frozen pilot-knowledge contract; never route there.
 - Only `review.ts` may import `approveSpecProposal`/`rejectSpecProposal` (`test/collab-authority.test.ts`). A decision needs a human session, `can(approval.decide)` and the password right now (`requireDecider`); a wrong password is FORBIDDEN, never 401, because the dashboard treats 401 as signed out.

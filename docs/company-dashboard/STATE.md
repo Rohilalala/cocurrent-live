@@ -168,3 +168,33 @@ New suites: `company-device.integration.ts` (5), `company-delivery.test.ts` (6),
 ### Environment note
 
 The Mac restarted during this slice. Docker Desktop was started again to reach the disposable test database. The M8 tmux sessions, companions and fixture servers from before the restart are gone; this work did not stop them.
+
+## Slice 4
+
+### Detail, written before building
+
+- Migration 0016 (membership removal that keeps history):
+  - `pilot_memberships` becomes `pilot_membership_records` with `removed_at` and `removed_by`.
+  - A simple updatable view named `pilot_memberships` shows current rows only. Every existing query then excludes removed members without change, and room, delivery and proposal history keep their foreign keys.
+  - Re-adding a removed person restores their record.
+- Build order: 4.3 before 4.1, because member removal clears the approver slot.
+- `company/approver.ts` (Task 4.3):
+  - `PUT /projects/:id/approver {userId | null}`, company admin in a browser; the target must be a current PM or engineer. Every change is recorded in `collab_lead_appointments`.
+  - `GET /projects/:id/approver` returns the approver and the history.
+  - `clearApprover(db, projectId, by)` is the only other writer, called when the holder leaves or becomes a viewer. `collab-authority.test.ts` names this module as the one writer of `collab_project_leads`.
+- `company/members.ts` (Task 4.1):
+  - Company members: list (members), add by username, change role and remove (admin; the last admin cannot be removed or demoted). Removal also removes the person's project memberships, team places and approver slots in that company.
+  - Project members: `DELETE /projects/:id/members/:memberId` (PM for engineers and viewers, admin for PMs). A PM who becomes a viewer or leaves loses the approver slot.
+  - `GET /companies/:id/projects` lists project names for a company member, so they can ask to join.
+  - Access requests: request (a company member who is not in the project), list, approve with a task role, and decline (PM or admin).
+- `company/teams.ts` (Task 4.2):
+  - Tree read, create, rename, move and delete a team, move a person, and appoint or remove managers (admin).
+  - Managers act only inside their subtree, cycles are refused, and teams grant nothing (D6).
+- Settings (Task 4.4), each scope with a closed schema, a revision, history rows and optimistic `expectedRevision`:
+  - Project: room and sharing policy. Company: `projectDefaults`, which new and unset projects inherit. Team: sharing default audience. User: theme.
+  - The project policy feeds `can()`, and room joins in production follow it instead of `JOIN_POLICY_UNDECIDED` (HD-B; the collab-authority test changes on purpose).
+- `company/operator.ts` (Task 4.5):
+  - Per-company counts only, never content.
+  - Actions: restore an admin, reset a password (which signs the user out), sign out everywhere, revoke devices, disable and enable.
+  - Every action is recorded in `pilot_operator_actions`, which that company's admins can read.
+- Dashboard (Task 4.6): People and teams (tree with drag and drop and a keyboard "Move to…"), project Members with requests and the approver, Settings at four levels, and the Operator console.

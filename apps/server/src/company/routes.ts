@@ -24,11 +24,10 @@ import {
 type Db = PilotDeps["pool"];
 
 /** The caller in `projectId`: a device credential (confined to its project) or a browser session. */
-export async function projectAccess(
+export async function callerAccess(
   deps: PilotDeps,
   req: FastifyRequest,
   projectId: string,
-  action: Action,
   mutation = false,
 ): Promise<Access> {
   let actor: Actor;
@@ -46,10 +45,34 @@ export async function projectAccess(
     if (mutation) assertBrowserOrigin(req, deps.config);
     actor = companyActor(await requireBrowserUser(deps.pool, req));
   }
-  const access = await resolveAccess(deps.pool, actor, requireUuid(projectId, "projectId"));
-  if (!can(access, "project.read")) throw notFound("no such project");
-  if (!can(access, action)) throw forbidden("your role in this project does not allow that");
-  return access;
+  return resolveAccess(deps.pool, actor, requireUuid(projectId, "projectId"));
+}
+
+/** What a company admin may do to a project without reading it (D5). */
+const MANAGEMENT: ReadonlySet<Action> = new Set([
+  "members.manage.engineers",
+  "members.manage.pms",
+  "approver.appoint",
+  "settings.project.write",
+]);
+
+/**
+ * `callerAccess`, then `can(action)`. A refusal is NOT_FOUND to anyone who may not know the
+ * project, and FORBIDDEN to a reader, or to a company admin asking for a management action.
+ */
+export async function projectAccess(
+  deps: PilotDeps,
+  req: FastifyRequest,
+  projectId: string,
+  action: Action,
+  mutation = false,
+): Promise<Access> {
+  const access = await callerAccess(deps, req, projectId, mutation);
+  if (can(access, action)) return access;
+  if (can(access, "project.read") || (access.companyRole === "admin" && MANAGEMENT.has(action))) {
+    throw forbidden("your role in this project does not allow that");
+  }
+  throw notFound("no such project");
 }
 
 /**
