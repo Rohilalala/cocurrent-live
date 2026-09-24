@@ -2921,6 +2921,25 @@ Still recorded as the reviewer found them, unchanged:
 
 **Gates, with the fixes: 1,797 tests pass.** contracts 391, analysis 173, context 117, server 187, adapters 251, companion 44, runner 266, integration 339 (new disposable DB `cc_r33_gates_20260925`, not dropped), Docker e2e 29; typecheck and lint (`--deny-warnings`) pass. The first runner run had one failure among 266 whose name was not kept; the runner suite rerun alone passed 266/266.
 
+## M8 A44 diagnosis (2026-09-24): Codex reads a linked worktree's hooks from the main worktree
+
+The owner asked for the remaining M8 items. This is the `/hooks` discriminator the handoff named, run by the coordinator. **Nothing was trusted, enabled, bypassed or registered;** `~/.codex/config.toml` was last written before the first session started and has the same time afterwards. No prompt reached a model, and every update prompt was answered "Skip", so the client stayed at Codex CLI 0.155.1.
+
+| Step | Observation |
+|---|---|
+| `codex features list` | `hooks  stable  true`: the hook system is on |
+| Codex in the text rehearsal's Codex worktree (a linked worktree of its baseline) | No hook-review prompt. `/mcp`: `cocurrent-pilot: connected (24 tools)`, a server defined only in that worktree's `.codex/config.toml`, so the project layer loaded. `/hooks`: **Installed 0** for every event |
+| Codex in the first rehearsal's Codex worktree (a linked worktree of this repository, with its own explicit project trust) | The same: **Installed 0** |
+| A plain folder (no `.git`) under the trusted repository folder, holding one harmless SessionStart hook (`true`) | "Hooks need review · 1 hook is new or changed"; "Continue without trusting"; `/hooks`: SessionStart **Installed 1, Active 0, Review 1** |
+| A `git init` folder | Codex asked for folder trust; the session was killed unanswered |
+| The same harmless file at the MAIN worktree's `.codex/hooks.json` (the text rehearsal's baseline, untracked, removed afterwards), Codex started in the linked Codex worktree | "1 hook is new or changed"; SessionStart **Installed 1** (not 2); detail `Source  Project config - …/native-text/baseline/.codex/hooks.json` |
+
+**Finding.** Started in a linked git worktree, Codex CLI 0.155.1 takes project hooks from the main worktree's `.codex/hooks.json` and ignores the linked worktree's own, while it loads the linked worktree's `.codex/config.toml`. Both rehearsals installed Codex into linked worktrees, so Codex never discovered the three Cocurrent hooks. That is A44's cause. The snake_case lead is withdrawn: a correctly placed file is discovered with the installer's CamelCase keys. The per-hook trust gate is real but comes second: a discovered hook runs only after the operator trusts it in Codex's own review.
+
+**What changed.** RUNBOOK prerequisite 4 now requires a main worktree (its own clone) for a Codex participant, and a `/hooks` check before S1; its S3 note no longer claims that 0.155.1 ignores project hook files. ACCEPTANCE A44 carries the diagnosis; its status stays NOT ESTABLISHED until a Codex session in a main worktree, with its hooks trusted by the operator, shows delivery. **Not changed, for the owner:** `install --client codex` and `doctor` still report `codex trust OK` in a linked worktree without saying that Codex will not read those hooks there. Not tested: Codex 0.156.1 or later, and the desktop app's bundled Codex.
+
+Captures (0600, home paths shown as `~`, outside every manifest): `.cocurrent-local/native-rehearsal/a44-runtime-2026-09-24/` (`README.md`, three pane captures, `SHA256SUMS`). The plain-folder table was seen on screen before its pane was captured; that folder's capture holds only its final screen.
+
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
 
