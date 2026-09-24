@@ -71,6 +71,15 @@ describe.skipIf(DATABASE_URL === "")("rooms in the dashboard", () => {
     expect((await fx.get("outsider", `${p()}/${room.id}`)).status).toBe(404);
   });
 
+  test("room titles are free text: the same title opens in two projects and twice in one", async () => {
+    const again = await fx.send("pm", "POST", p(), { title: "Checkout" });
+    expect(again.status, JSON.stringify(again.json)).toBe(201);
+    const south = await fx.send("outsider", "POST", `/projects/${fx.payroll}/rooms`, {
+      title: "checkout",
+    });
+    expect(south.status, JSON.stringify(south.json)).toBe(201);
+  });
+
   test("nothing approved, no room", async () => {
     await pool.query(
       `INSERT INTO pilot_memberships (id, project_id, user_id, authority, task_role)

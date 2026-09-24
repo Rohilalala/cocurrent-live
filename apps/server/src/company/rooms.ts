@@ -94,10 +94,10 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      // The room's own verification scope (0001), led by the member who opened it.
-      await client.query("INSERT INTO projects (id, name, lead_member_id) VALUES ($1, $2, $3)", [
+      // The room's own verification scope (0001), led by the member who opened it. Its name is
+      // the room id: `projects.name` is unique server-wide, and a title is free text per project.
+      await client.query("INSERT INTO projects (id, name, lead_member_id) VALUES ($1, $1, $2)", [
         ws,
-        title,
         wireId.member(memberId),
       ]);
       await client.query(
