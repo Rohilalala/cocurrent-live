@@ -1756,16 +1756,15 @@ async function commandCheckpoint(argv: readonly string[]): Promise<number> {
       return EXIT_ERROR;
     }
     // Paths are relative, safe and inside the target, or nothing is written. A path source
-    // transport never carries (a `.git` directory would run its config here) is refused whole, and
-    // so is any file named HEAD in any letter case: Git recognizes a directory as a repository,
-    // bare or through a commondir, only when it holds HEAD, so without one no planted config runs.
+    // transport never carries is refused whole: a `.git` directory would run its config here, and
+    // so would a file named HEAD in any letter case, because Git recognizes a directory as a
+    // repository, bare or through a commondir, only when it holds HEAD.
     const safe = (relative: string) =>
       relative !== "" &&
       !path.isAbsolute(relative) &&
       !relative.split("/").some((part) => part === "" || part === "." || part === "..") &&
       !relative.includes("\\") &&
       !isTransportExcludedPath(relative) &&
-      transportName(path.posix.basename(relative)).toLowerCase() !== "head" &&
       path.resolve(target, relative).startsWith(`${target}${path.sep}`);
     const unsafe = [...listing.files.map((f) => f.path), ...listing.deletions].filter(
       (p) => !safe(p),

@@ -79,6 +79,9 @@ const TRANSPORT_EXCLUDED_SEGMENTS = new Set([
  * apps/companion/proof/lib/capture.mjs), re-checked wherever a path crosses a trust boundary.
  * `.git` and the `.env` family match in any letter case, because a case-insensitive file system
  * treats `.GIT` as `.git`; a Git directory planted in a materialized checkpoint runs its config.
+ * Decided 2026-09-24: the `.env` family is SECURITY.md's `.env*` (every name starting `.env`,
+ * `.envrc` included) except `.env.example`, and a file named HEAD is never carried, because Git
+ * recognizes a directory as a repository (bare, or through a commondir) only when it holds HEAD.
  */
 /**
  * The name a Windows receiver resolves a path component to: it drops trailing dots and spaces from
@@ -95,7 +98,7 @@ export function isTransportExcludedPath(path: string): boolean {
     return true;
   }
   const base = (segments.at(-1) ?? "").toLowerCase();
-  return base === ".env" || (base.startsWith(".env.") && base !== ".env.example");
+  return base === "head" || (base.startsWith(".env") && base !== ".env.example");
 }
 
 /**

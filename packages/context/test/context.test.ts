@@ -2713,7 +2713,7 @@ test('an update stays in its project and names the revision it was authored agai
   assert.deepEqual(codes(validateProposal(updateOf(), null, manifest).diagnostics), ['PREVIOUS_REVISION_REQUIRED']);
 });
 
-test('rules the documents leave open stop only the proposals that depend on them', () => {
+test('the decided update rules (U1-U3, option a) stop only the proposals that break them', () => {
   const manifest = preparedManifest();
   const cases: [string, RequirementsGraph, RequirementsGraph, SourceManifest][] = [];
 
@@ -2721,11 +2721,11 @@ test('rules the documents leave open stop only the proposals that depend on them
   const retired = updateOf(retireLead);
   const reinstated = structuredClone(REVISION_1);
   reinstated.baseRevision = 2;
-  cases.push(['RETIREMENT_REVERSAL_UNDECIDED', retired, reinstated, manifest]);
+  cases.push(['RETIRED_ID_REINSTATED', retired, reinstated, manifest]);
 
   // One ID now denotes another kind of record.
   cases.push([
-    'ID_KIND_CHANGE_UNDECIDED',
+    'ID_KIND_CHANGED',
     REVISION_1,
     updateOf((graph) => {
       const lead = graph.nodes.find((node) => node.id === 'con.lead');
@@ -2740,7 +2740,7 @@ test('rules the documents leave open stop only the proposals that depend on them
   const movedManifest = structuredClone(manifest);
   (movedManifest.entries[0] as { path: string }).path = moved;
   cases.push([
-    'SOURCE_RETARGET_UNDECIDED',
+    'SOURCE_RETARGETED',
     REVISION_1,
     updateOf((graph) => {
       (graph.sources[0] as { path: string }).path = moved;
@@ -2752,7 +2752,8 @@ test('rules the documents leave open stop only the proposals that depend on them
     const result = validateProposal(next, previous, sourceManifest, previous === retired ? 2 : 1);
     assert.deepEqual(codes(result.diagnostics), [code], code);
     assert.equal(result.approvable, false, code);
-    assert.match(result.diagnostics[0]?.message ?? '', /Undecided/, `${code} names itself as undecided policy`);
+    assert.match(result.diagnostics[0]?.message ?? '', /\(U[123], decided\)/, `${code} names the decided rule`);
+    assert.doesNotMatch(result.diagnostics[0]?.message ?? '', /Undecided|Options:/, `${code} offers no options`);
   }
 });
 

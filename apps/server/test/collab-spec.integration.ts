@@ -464,7 +464,7 @@ describe.skipIf(DATABASE_URL === "")("approved specification and check profiles 
         ],
         ["SOURCE_HASH_MISMATCH", (graph) => void (edit(graph).sources[0]!.sha256 = "f".repeat(64))],
         [
-          "ID_KIND_CHANGE_UNDECIDED",
+          "ID_KIND_CHANGED",
           (graph) =>
             void (edit(graph).nodes.find((node) => node.id === "con.lead")!.kind = "decision"),
         ],

@@ -77,9 +77,9 @@ M7: the bridge also serves `pause`, `resume`, `project.leave`, `handoff`, `hando
 target, a missing parent, a target inside the bound worktree, under or named as a `.git` directory
 (any letter case, or a name Windows resolves to it), an unavailable offer and unsafe entry paths. Review 32: unsafe includes every path
 source transport never carries (`isTransportExcludedPath` from `@cocurrent/contracts`: a `.git`
-segment or a `.env` / `.env.<name>` basename other than `.env.example`, in any letter case, and the
-`node_modules`, `.cocurrent-local`, `dist` and `coverage` segments) and any file named `HEAD` in
-any letter case, because Git recognizes a directory as a repository (bare, or through a
+segment, a `.env*` basename other than `.env.example`, or a file named `HEAD`, in any letter case,
+and the `node_modules`, `.cocurrent-local`, `dist` and `coverage` segments). HEAD joined the one
+rule on 2026-09-24 (with `.env*`): Git recognizes a directory as a repository (bare, or through a
 commondir) only when it holds HEAD, so a planted config without one never runs. Review 33: names
 are compared through `transportName` (trailing dots and spaces dropped, `name:stream` read as
 `name`), the way a Windows receiver would write them. It fetches and

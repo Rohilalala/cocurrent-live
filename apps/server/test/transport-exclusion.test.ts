@@ -52,6 +52,29 @@ const WINDOWS_SPELLINGS = [
   "node_modules./x.js",
 ];
 const WINDOWS_NEAR = [".env.example.", "notes.", "src/.gitx/a", "a:b.ts", "src/dist.md"];
+/**
+ * Decided 2026-09-24 (review-32 policy questions): the `.env` rule follows SECURITY.md's `.env*`
+ * (every name that starts `.env`, `.envrc` included) except `.env.example`, and a file named HEAD
+ * in any letter case is never carried, because Git treats a directory holding HEAD as a repository.
+ */
+const DECIDED_EXCLUDED = [
+  ".envrc",
+  "src/.envrc",
+  ".env-local",
+  "src/.ENVRC",
+  "HEAD",
+  "a/b/head",
+  "refs/Head.",
+  "logs/HEAD ",
+];
+const DECIDED_NEAR = [
+  ".env.example",
+  "src/.env.example",
+  "HEADER.md",
+  "src/head.ts",
+  "ahead",
+  "env.ts",
+];
 
 describe("isTransportExcludedPath", () => {
   test("agrees with the companion's capture exclusion on every sample, letter case included", () => {
@@ -61,6 +84,8 @@ describe("isTransportExcludedPath", () => {
       ...NEAR_NAMES,
       ...WINDOWS_SPELLINGS,
       ...WINDOWS_NEAR,
+      ...DECIDED_EXCLUDED,
+      ...DECIDED_NEAR,
     ]) {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, isExcludedPath(path)]);
     }
@@ -80,6 +105,15 @@ describe("isTransportExcludedPath", () => {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, true]);
     }
     for (const path of WINDOWS_NEAR) {
+      expect([path, isTransportExcludedPath(path)]).toEqual([path, false]);
+    }
+  });
+
+  test("refuses every .env* name except .env.example, and any file named HEAD (decided 2026-09-24)", () => {
+    for (const path of DECIDED_EXCLUDED) {
+      expect([path, isTransportExcludedPath(path)]).toEqual([path, true]);
+    }
+    for (const path of DECIDED_NEAR) {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, false]);
     }
   });
