@@ -1,10 +1,13 @@
 .app { display: grid; grid-template-columns: 262px 1fr; min-height: 100vh; }
 
 .side {
-  position: sticky; top: 0; height: 100vh;
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
   display: flex; flex-direction: column;
   padding: 26px 22px 22px 34px;
 }
+.side-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.menu-toggle { display: none; }
+.side-menu { display: flex; flex-direction: column; flex: 1; }
 .brand { display: flex; align-items: center; gap: 10px; font-family: var(--brand); font-weight: 500; font-size: 15px; letter-spacing: 0.02em; color: var(--ink); }
 .brand svg { width: 20px; height: 20px; }
 
@@ -85,8 +88,13 @@
 .palette .empty { padding: 18px 12px; color: var(--muted); font-size: 13.5px; }
 
 @media (max-width: 960px) {
-  .app { grid-template-columns: 1fr; }
-  .side { position: static; height: auto; padding: 20px; }
+  .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .side { position: static; height: auto; overflow: visible; padding: 16px 16px 12px; border-bottom: 1px solid var(--line); }
+  .menu-toggle { display: inline-flex; }
+  .side .side-menu { display: none; }
+  .side.open .side-menu { display: flex; }
+  .side .workspace { margin-top: 14px; }
+  .side-foot { margin-top: 18px; }
   .main { padding: 20px 16px 48px; }
   .page-head { flex-direction: column; }
   .page-actions { margin-left: 0; }

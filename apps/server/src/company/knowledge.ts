@@ -41,6 +41,16 @@ async function imported(db: Db, projectId: string): Promise<boolean> {
   return (res.rowCount ?? 0) > 0;
 }
 
+/** Whether the project still has pilot knowledge, and whether it was moved into a draft yet. */
+export async function knowledgeStatus(
+  db: Db,
+  projectId: string,
+): Promise<{ revision: number; imported: boolean } | null> {
+  const knowledge = await currentKnowledge(db, projectId);
+  if (knowledge === null) return null;
+  return { revision: knowledge.revision, imported: await imported(db, projectId) };
+}
+
 /** Refuse a new knowledge or pilot-proposal write once approved context has replaced them. */
 export async function assertKnowledgeOpen(db: Db, projectId: string): Promise<void> {
   if ((await currentRevision(db, projectId)) > 0 || (await imported(db, projectId))) {

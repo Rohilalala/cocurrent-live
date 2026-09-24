@@ -16,8 +16,23 @@ import { Empty, ErrorState, Loading, problem } from "../ui/States.js";
 export function Drafts({ projectId }: { projectId: string }) {
   const project = useProject(projectId);
   const canDraft = project?.role === "pm" || project?.role === "engineer";
-  const load = useApi<{ drafts: DraftSummary[] }>(`/projects/${projectId}/drafts`);
+  const load = useApi<{
+    drafts: DraftSummary[];
+    knowledge: { revision: number; imported: boolean } | null;
+  }>(`/projects/${projectId}/drafts`);
   const [open, setOpen] = useState(false);
+  // Pilot knowledge moves into a draft once, by someone who may edit requirements (D7).
+  const mayImport = project?.role === "pm" || project?.isApprover === true;
+  const importKnowledge = useAction(
+    useCallback(
+      () =>
+        api<DraftView>(`/projects/${projectId}/drafts/from-knowledge`, {
+          method: "POST",
+          body: {},
+        }),
+      [projectId],
+    ),
+  );
 
   return (
     <>
@@ -33,6 +48,42 @@ export function Drafts({ projectId }: { projectId: string }) {
         }
       />
       <div className="page-body">
+        {load.state === "ready" &&
+          mayImport &&
+          load.data.knowledge !== null &&
+          !load.data.knowledge.imported && (
+            <section className="card knowledge-move">
+              <div className="item">
+                <div>
+                  <div className="item-title">
+                    This project still has pilot knowledge (revision{" "}
+                    {String(load.data.knowledge.revision)})
+                  </div>
+                  <div className="item-sub">
+                    Move it into a draft once, so it is reviewed and approved like everything else.
+                    After that, pilot knowledge takes no new writes.
+                  </div>
+                  {importKnowledge.error !== null && (
+                    <p className="error-text" role="alert">
+                      {problem(importKnowledge.error)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  className="btn-dark caps"
+                  disabled={importKnowledge.busy}
+                  onClick={() =>
+                    void importKnowledge.run().then((made) => {
+                      if (made !== undefined)
+                        navigate({ name: "draft", projectId, draftId: made.draft.id });
+                    })
+                  }
+                >
+                  Move into a draft
+                </button>
+              </div>
+            </section>
+          )}
         {load.state === "loading" && <Loading />}
         {load.state === "error" && <ErrorState error={load.error} onRetry={load.reload} />}
         {load.state === "ready" && load.data.drafts.length === 0 && (

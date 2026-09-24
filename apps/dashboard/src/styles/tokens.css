@@ -4,8 +4,8 @@
   --text: #1f1f1f;
   --text-2: #474747;
   --text-3: #6f6f6f;
-  --muted: #8b8b8b;
-  --label: #7c7c7c;
+  --muted: #707070; /* 4.5:1 on the hover surface (WCAG AA) */
+  --label: #707070;
   --icon: #525252;
   --rule: #ebebeb;
   --border: #e8e8e8;
@@ -57,7 +57,7 @@
   :root:not([data-theme="light"]) {
     --bg: #131313; --surface: #1a1a1a; --surface-2: #202020; --hover-soft: #1f1f1f;
     --text: #ececec; --ink: #e2e2e2; --text-2: #c9c9c9; --text-3: #a3a3a3;
-    --muted: #7f7f7f; --label: #8c8c8c; --icon: #b3b3b3;
+    --muted: #8c8c8c; --label: #8c8c8c; --icon: #b3b3b3;
     --rule: #2a2a2a; --border: #2b2b2b; --border-strong: #353535; --line: #252525;
     --tray: #171717; --hover: #262626; --focus: #9a9aff; --focus-soft: #4a4a8c; --drop: #1d1d33;
     --accent: #e0e0e0; --btn: #e8e8e8; --btn-edge: #d0d0d0; --btn-hover: #ffffff; --btn-text: #151515;
@@ -70,7 +70,7 @@
 :root[data-theme="dark"] {
   --bg: #131313; --surface: #1a1a1a; --surface-2: #202020; --hover-soft: #1f1f1f;
   --text: #ececec; --ink: #e2e2e2; --text-2: #c9c9c9; --text-3: #a3a3a3;
-  --muted: #7f7f7f; --label: #8c8c8c; --icon: #b3b3b3;
+  --muted: #8c8c8c; --label: #8c8c8c; --icon: #b3b3b3;
   --rule: #2a2a2a; --border: #2b2b2b; --border-strong: #353535; --line: #252525;
   --tray: #171717; --hover: #262626; --focus: #9a9aff; --focus-soft: #4a4a8c; --drop: #1d1d33;
   --accent: #e0e0e0; --btn: #e8e8e8; --btn-edge: #d0d0d0; --btn-hover: #ffffff; --btn-text: #151515;

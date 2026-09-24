@@ -29,6 +29,7 @@ import {
 } from "../pilot/routes.js";
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
+import { knowledgeStatus } from "./knowledge.js";
 
 /**
  * Drafts (docs/company-dashboard/SPEC.md §4): an editable copy of the active approved revision
@@ -254,7 +255,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         ORDER BY d.updated_at DESC LIMIT 200`,
       [access.projectId],
     );
-    return ok(reply, { drafts: res.rows.map(summary) });
+    return ok(reply, {
+      drafts: res.rows.map(summary),
+      knowledge: await knowledgeStatus(pool, access.projectId),
+    });
   });
 
   app.post<{ Params: { projectId: string } }>("/projects/:projectId/drafts", async (req, reply) => {

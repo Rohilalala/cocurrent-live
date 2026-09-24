@@ -329,3 +329,62 @@ In a browser, against the seed data (screenshots in [evidence/slice-5](evidence/
 - Engineers share notes only. Sharing files stays with PMs through the frozen pilot file route.
 - A share cannot be withdrawn yet.
 - The thread list has no unread count in the sidebar; the overview shows it.
+
+## Slice 6
+
+### What was built
+
+- Accessibility:
+  - Dialogs give focus back to whatever opened them, whether they close or are removed.
+  - Muted and label text meet 4.5:1 contrast on every surface, hover included, in both themes (light `#707070`, dark `#8c8c8c`; measured from the tokens).
+  - On a phone the navigation folds behind a Menu button (`aria-expanded`) and closes after each move. On a desktop the sidebar scrolls when it outgrows the window.
+- Isolation sweep (`company-isolation-sweep.integration.ts`) over every dashboard read path, for:
+  - the operator
+  - another company's admin
+  - a company admin outside the project
+  - a session paired to another project
+  - a viewer and a viewer's session
+- Pilot knowledge: the drafts list reports whether knowledge can still be moved into a draft, and the Drafts page offers "Move into a draft" to PMs and the approver.
+- R04 in `docs/PRODUCT-RULES.md` and `docs/DECISIONS.md` are amended for D2, D3 and D9.
+
+### How it was checked
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build`, `typecheck`, `lint` | pass |
+| Unit: dashboard 13, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44, runner 266 | all pass |
+| Integration (disposable PostgreSQL) | 461 / 461 |
+| `git diff --check` | clean |
+| `python3 scripts/validate_pack.py` | fails with "Missing top-level guide website", exactly as at the branch base (`website/` has no guide there either); not touched here |
+
+In a browser (screenshots in [evidence/slice-6](evidence/slice-6)). All 23 checks passed, and a second run was also clean:
+
+- axe-core (WCAG 2.0/2.1 A and AA), no violations on 16 pages: sign-in, project picker, overview, requirements, drafts, review, threads, shared, rooms, members, project settings, your settings, people and teams, company settings, operator console, and threads at phone width.
+- The same axe scan in the dark theme found no violations on seven pages: picker, overview, drafts, members, settings, threads and rooms.
+- Keyboard checks:
+  - Sign-in works with the keyboard alone; username has focus on arrival.
+  - The first Tab is "Skip to content", and it moves focus to the page.
+  - Focus is visible.
+  - A dialog opened by keyboard takes focus, Escape closes it, and focus returns to "New draft".
+  - ⌘K, typing "members" and Enter navigates.
+- Reduced motion stops the loading pulse.
+- Phone: the menu is folded, opens with `aria-expanded="true"`, and folds again after choosing Threads.
+- Regression: the slice 4 walk (27 checks) and the slice 5 walk (17 checks) still pass against this build. Their screenshots in evidence/slice-4 and evidence/slice-5 were retaken by those runs, so they show the final look.
+
+### Pilot readiness: what is proven and what is not
+
+Proven here, by the tests and walks above:
+- Every dashboard route is authorized server-side by one matrix (`access.ts`), and the isolation sweep answers NOT_FOUND to everyone outside a project on every read path.
+- Approval is human-only, in the browser, with a password re-check, bound to digest and revision. No MCP tool, CLI command or device credential approves, rejects, or changes members, roles, the approver or settings.
+- The dashboard, the MCP bridge and the CLI use the same routes and the one approved-specification engine; there is no second store of authoritative context.
+- Shares and threads are never approved context. An engineer's share cannot make anyone's delivery refuse.
+
+Not proven, and not claimed:
+- **Not a secure public multi-tenant SaaS.** Nothing was deployed, and no hosting, TLS, backup, rate-limit or abuse review was done for public use. Deploying needs its own review and the owner's authorization.
+- The new MCP tools ran through the real built bridge and CLI in tests. They have not run in a native Claude Code or Codex session; that needs an authorized native rehearsal.
+- M8 items stay open exactly as before: the S2 rerun, A44 `/hooks`, S3, the human-approval half of S5, HD-C/E/U1-U3, and the review-32 policy questions.
+- Rooms have no pins and production has no room runner, so every room reads "Checks not set up". Forced release (HD-C) is not built; closing a busy room is refused.
+- Engineers share notes, not files. Shares and threads cannot be withdrawn or deleted.
+- An operator password reset or new account is not delivered to the person; the operator passes it on out of band.
+- No load or concurrency testing beyond the engine's existing races; thread and share posting have no rate limit.
+- The independent review of 5728740 and 3cefa7f, and a fresh-context review of this branch, have not happened. The final review of this branch is a self-review.

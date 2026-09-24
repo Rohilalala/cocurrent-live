@@ -23,6 +23,8 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - Colours are tokens in `styles/tokens.css`, with a dark set under `data-theme` and `prefers-color-scheme`. A literal colour in a stylesheet breaks the dark theme; only the brand mark and avatar keep literals.
 - The stylesheets are hand-compacted. Never run prettier on `src/styles/`: it rewrites every line.
 - Siblings need distinct keys even when they are different components. Two siblings both keyed by a revision number left stale copies of a form after a save.
+- `Dialog` gives focus back to its opener when it closes or unmounts; most dialogs here are unmounted, not closed, so keep that in the component.
+- Muted and label greys are the lightest that pass 4.5:1 on the hover surface. Measure before lightening any text token.
 - `useApi(null)` reads nothing. Use it when a page must not ask the server, for example a join list that an admin does not need.
 
 ## Last updated

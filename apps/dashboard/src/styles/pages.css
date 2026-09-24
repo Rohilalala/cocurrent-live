@@ -259,3 +259,7 @@ fieldset.card { margin: 0; padding: 0; min-width: 0; }
 .claims { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .claims li { padding: 2px 8px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; color: var(--text-2); }
 .row-sub.conflict { color: var(--danger); margin-top: 4px; }
+.knowledge-move { margin-bottom: 12px; }
+.knowledge-move .item { justify-content: space-between; }
+.knowledge-move .btn-dark { flex-shrink: 0; }
+@media (max-width: 960px) { .knowledge-move .item { flex-direction: column; align-items: flex-start; } }

@@ -1,10 +1,12 @@
 import {
+  Cancel01Icon,
   Comment01Icon,
   DashboardSpeed02Icon,
   FileEditIcon,
   GitPullRequestIcon,
   HierarchySquare01Icon,
   Logout01Icon,
+  Menu01Icon,
   Settings01Icon,
   Settings02Icon,
   Share08Icon,
@@ -12,7 +14,7 @@ import {
   UserGroupIcon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { COLLECTIONS } from "../collections.js";
 import { navigate, pathOf, useRoute, type Route } from "../router.js";
 import { useMe, useSession } from "../session.js";
@@ -71,10 +73,25 @@ export function Sidebar({
   const me = useMe();
   const { signOut } = useSession();
   const [signOutFailed, setSignOutFailed] = useState(false);
+  // On a phone the navigation folds behind a Menu button and closes after every move.
+  const [menuOpen, setMenuOpen] = useState(false);
+  const route = useRoute();
+  const here = pathOf(route);
+  useEffect(() => setMenuOpen(false), [here]);
   const c = company.id;
   return (
-    <aside className="side">
-      <Brand />
+    <aside className={`side${menuOpen ? " open" : ""}`}>
+      <div className="side-top">
+        <Brand />
+        <button
+          className="btn-line caps menu-toggle"
+          aria-expanded={menuOpen}
+          aria-controls="side-menu"
+          onClick={() => setMenuOpen((o) => !o)}
+        >
+          <Icon icon={menuOpen ? Cancel01Icon : Menu01Icon} size={14} /> Menu
+        </button>
+      </div>
       <button
         className="workspace"
         onClick={() => navigate({ name: "pick" })}
@@ -91,109 +108,111 @@ export function Sidebar({
           <Icon icon={UnfoldMoreIcon} size={16} />
         </span>
       </button>
-      <nav className="nav" aria-label="Project and company">
-        {project !== null && project.role !== null && (
-          <>
-            <NavLink
-              to={{ name: "overview", projectId: project.id }}
-              icon={DashboardSpeed02Icon}
-              label="Overview"
-            />
-            <Group label="Context" dash="yellow">
-              {COLLECTIONS.map((col) => (
+      <div className="side-menu" id="side-menu">
+        <nav className="nav" aria-label="Project and company">
+          {project !== null && project.role !== null && (
+            <>
+              <NavLink
+                to={{ name: "overview", projectId: project.id }}
+                icon={DashboardSpeed02Icon}
+                label="Overview"
+              />
+              <Group label="Context" dash="yellow">
+                {COLLECTIONS.map((col) => (
+                  <NavLink
+                    key={col.key}
+                    to={{ name: "collection", projectId: project.id, key: col.key }}
+                    icon={col.icon}
+                    label={col.title}
+                  />
+                ))}
+              </Group>
+              <Group label="Changes" dash="pink">
                 <NavLink
-                  key={col.key}
-                  to={{ name: "collection", projectId: project.id, key: col.key }}
-                  icon={col.icon}
-                  label={col.title}
+                  to={{ name: "drafts", projectId: project.id }}
+                  icon={FileEditIcon}
+                  label="Drafts"
                 />
-              ))}
+                <NavLink
+                  to={{ name: "reviews", projectId: project.id }}
+                  icon={GitPullRequestIcon}
+                  label="Review"
+                />
+              </Group>
+              <Group label="Together" dash="blue">
+                <NavLink
+                  to={{ name: "rooms", projectId: project.id }}
+                  icon={UserMultiple02Icon}
+                  label="Rooms"
+                />
+                <NavLink
+                  to={{ name: "threads", projectId: project.id }}
+                  icon={Comment01Icon}
+                  label="Threads"
+                />
+                <NavLink
+                  to={{ name: "shares", projectId: project.id }}
+                  icon={Share08Icon}
+                  label="Shared"
+                />
+              </Group>
+            </>
+          )}
+          {project !== null && (
+            <Group label="Project" dash="green">
+              <NavLink
+                to={{ name: "members", projectId: project.id }}
+                icon={UserGroupIcon}
+                label="Members"
+              />
+              <NavLink
+                to={{ name: "projectSettings", projectId: project.id }}
+                icon={Settings02Icon}
+                label="Project settings"
+              />
             </Group>
-            <Group label="Changes" dash="pink">
-              <NavLink
-                to={{ name: "drafts", projectId: project.id }}
-                icon={FileEditIcon}
-                label="Drafts"
-              />
-              <NavLink
-                to={{ name: "reviews", projectId: project.id }}
-                icon={GitPullRequestIcon}
-                label="Review"
-              />
-            </Group>
-            <Group label="Together" dash="blue">
-              <NavLink
-                to={{ name: "rooms", projectId: project.id }}
-                icon={UserMultiple02Icon}
-                label="Rooms"
-              />
-              <NavLink
-                to={{ name: "threads", projectId: project.id }}
-                icon={Comment01Icon}
-                label="Threads"
-              />
-              <NavLink
-                to={{ name: "shares", projectId: project.id }}
-                icon={Share08Icon}
-                label="Shared"
-              />
-            </Group>
-          </>
-        )}
-        {project !== null && (
-          <Group label="Project" dash="green">
+          )}
+          <Group label="Company" dash="grey">
             <NavLink
-              to={{ name: "members", projectId: project.id }}
-              icon={UserGroupIcon}
-              label="Members"
+              to={{ name: "people", companyId: c }}
+              icon={HierarchySquare01Icon}
+              label="People and teams"
             />
             <NavLink
-              to={{ name: "projectSettings", projectId: project.id }}
-              icon={Settings02Icon}
-              label="Project settings"
+              to={{ name: "companySettings", companyId: c }}
+              icon={Settings01Icon}
+              label="Company settings"
             />
           </Group>
-        )}
-        <Group label="Company" dash="grey">
-          <NavLink
-            to={{ name: "people", companyId: c }}
-            icon={HierarchySquare01Icon}
-            label="People and teams"
-          />
-          <NavLink
-            to={{ name: "companySettings", companyId: c }}
-            icon={Settings01Icon}
-            label="Company settings"
-          />
-        </Group>
-      </nav>
-      <div className="side-foot">
-        <span className="me">
-          <span className="avatar" aria-hidden="true">
-            {initials(me.user.displayName)}
+        </nav>
+        <div className="side-foot">
+          <span className="me">
+            <span className="avatar" aria-hidden="true">
+              {initials(me.user.displayName)}
+            </span>
+            <span className="name">{me.user.displayName}</span>
           </span>
-          <span className="name">{me.user.displayName}</span>
-        </span>
-        <Link className="btn-icon" to={{ name: "mySettings" }} label="Your settings">
-          <Icon icon={Settings02Icon} size={17} />
-        </Link>
-        <button
-          className="btn-icon"
-          aria-label="Sign out"
-          title="Sign out"
-          onClick={() => {
-            setSignOutFailed(false);
-            signOut().catch(() => setSignOutFailed(true));
-          }}
-        >
-          <Icon icon={Logout01Icon} size={17} />
-        </button>
+          <Link className="btn-icon" to={{ name: "mySettings" }} label="Your settings">
+            <Icon icon={Settings02Icon} size={17} />
+          </Link>
+          <button
+            className="btn-icon"
+            aria-label="Sign out"
+            title="Sign out"
+            onClick={() => {
+              setSignOutFailed(false);
+              signOut().catch(() => setSignOutFailed(true));
+            }}
+          >
+            <Icon icon={Logout01Icon} size={17} />
+          </button>
+        </div>
+        {signOutFailed && (
+          <p className="error-text" role="alert">
+            Couldn't sign out. Try again.
+          </p>
+        )}
       </div>
-      {signOutFailed && (
-        <p className="error-text" role="alert">
-          Couldn't sign out. Try again.
-        </p>
-      )}
     </aside>
   );
 }

@@ -91,6 +91,11 @@ describe.skipIf(DATABASE_URL === "")("pilot knowledge retires into the approved 
       rationale: "Fewer codes to type.",
     });
     expect(proposal.status, JSON.stringify(proposal.json)).toBe(201);
+    // The drafts list says the knowledge can still be moved into a draft.
+    expect((await fx.get("pm", `${mobile()}/drafts`)).json.data.knowledge).toEqual({
+      revision: 1,
+      imported: false,
+    });
   });
 
   test("only someone who may edit requirements imports, and the import keeps provenance", async () => {
@@ -146,6 +151,11 @@ describe.skipIf(DATABASE_URL === "")("pilot knowledge retires into the approved 
     expect(again.status).toBe(409);
     expect(reason(again)).toBe("KNOWLEDGE_RETIRED");
     expect((await fx.get("engineer", `${mobile()}/knowledge`)).status).toBe(200);
+    expect((await fx.get("pm", `${mobile()}/drafts`)).json.data.knowledge).toEqual({
+      revision: 1,
+      imported: true,
+    });
+    expect((await fx.get("pm", `/projects/${fx.billing}/drafts`)).json.data.knowledge).toBeNull();
     expect((await fx.get("engineer", `${mobile()}/proposals`)).status).toBe(200);
   });
 

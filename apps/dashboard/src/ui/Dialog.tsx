@@ -17,17 +17,31 @@ export function Dialog({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Where focus was before the dialog opened; it goes back there when the dialog closes or is
+  // removed, so keyboard users are not dropped at the top of the page.
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(
+    () => () => {
+      if (opener.current?.isConnected === true) opener.current.focus();
+    },
+    [],
+  );
   useEffect(() => {
     const d = ref.current;
     if (d === null) return;
     if (open && !d.open) {
+      opener.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       d.showModal();
       // Start where the person types, not on the close button.
       d.querySelector<HTMLElement>(
         ".modal-body input:not([disabled]), .modal-body textarea, .modal-body select",
       )?.focus();
     }
-    if (!open && d.open) d.close();
+    if (!open && d.open) {
+      d.close();
+      if (opener.current?.isConnected === true) opener.current.focus();
+    }
   }, [open]);
   return (
     <dialog
