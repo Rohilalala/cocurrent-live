@@ -95,11 +95,11 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
   - whatever the session itself edited — S2 asks the model to change a file on purpose;
   - outside the worktrees: the connector's private home (`bindings.json`, `credentials/<deviceId>.credential`, `state/<digest>/`, `sessions/`);
   - on the server: the fixture room's participant, intent, message, event, snapshot and ledger rows.
-- **Inspect before deciding anything:** `git status` and `git diff` in each worktree, `ls -la` of the two client directories, and `node "$CLI" doctor --workspace <dir>` (which writes no file here and no project state on the server, but is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time — see the qualification below and **HD-E**). Recovery is the operator's own act; nothing here deletes or restores automatically:
+- **Inspect before deciding anything:** `git status` and `git diff` in each worktree, `ls -la` of the two client directories, and `node "$CLI" doctor --workspace <dir>` (which writes no file here and no project state on the server, but is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time — accepted, **HD-E**, below). Recovery is the operator's own act; nothing here deletes or restores automatically:
   - to undo an installation, remove the Cocurrent entries from `.claude/settings.local.json`, `.mcp.json` or `.codex/{hooks.json,config.toml}`, or restore the backup written beside each of them, then delete the backups you no longer want;
   - `node "$CLI" logout --workspace <dir>` forgets that workspace's pairing and deletes its stored credential;
   - the server's fixture rows stay until whoever runs that server removes them. Retained data is a decision, not a cleanup step (U1-U3).
-- If a session behaves oddly, run `doctor` first. It writes no file and no project state - no room, lead, approval, join, companion, delivery or context record - but it is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time. Whether a diagnosis should avoid even that is open decision **HD-E**.
+- If a session behaves oddly, run `doctor` first. It writes no file and no project state - no room, lead, approval, join, companion, delivery or context record - but it is not literally side-effect free: like every authenticated command it makes the server stamp this device's own last-seen time. **HD-E, decided 2026-09-24:** that stamp is accepted, because it is the device's own liveness data and not project state; there is no separate read-only authentication path for diagnosis.
 
 ## What is still NOT_RUN, and the authorisation needed
 
@@ -109,7 +109,7 @@ Each sentinel names its evidence file under `evidence/native/<date>/`. Record th
 | A43, A44, A45 (Codex: S1-S5) | The same for Codex, plus a decision on trust: either the operator trusts the two test projects in Codex (their own act, in Codex) or the rehearsal records the untrusted fallback |
 | The approval half of S5 | HD-A (who appoints the designated lead) and HD-D (what the approval surface is) |
 | A production room, join or approval | HD-B (rooms and joins) and HD-D. The production join policy is closed: `JOIN_POLICY_UNDECIDED` refuses every new join, and no environment variable or flag opens it |
-| Forced release of another participant's claim | HD-C |
+| Forced release of another participant's claim | HD-C, decided 2026-09-24: a project PM releases an ABSENT participant in the company dashboard, with a reason, exactly as that participant's own leave. Built on the company-dashboard branch (PR #8), not here |
 
 Concretely, an authorisation that unblocks A40-A45 states: the accounts and models to use; a cost or token ceiling per sentinel; that two named scratch worktrees may be paired and installed; which server and room the rehearsal uses; and who the designated lead is for the approval half.
 
