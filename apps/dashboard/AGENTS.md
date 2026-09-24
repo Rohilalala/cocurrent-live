@@ -20,6 +20,10 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - Server messages are not UI copy; map error codes in `ui/States.tsx`.
 - Out-of-scope reads are NOT_FOUND by design: never tell a user a project exists that they cannot read.
 - Fonts: Geist, Geist Mono, Lexend Giga (wordmark only). Icons: Hugeicons, `strokeWidth` 1.5.
+- Colours are tokens in `styles/tokens.css`, with a dark set under `data-theme` and `prefers-color-scheme`. A literal colour in a stylesheet breaks the dark theme; only the brand mark and avatar keep literals.
+- The stylesheets are hand-compacted. Never run prettier on `src/styles/`: it rewrites every line.
+- Siblings need distinct keys even when they are different components. Two siblings both keyed by a revision number left stale copies of a form after a save.
+- `useApi(null)` reads nothing. Use it when a page must not ask the server, for example a join list that an admin does not need.
 
 ## Last updated
 2026-09-24

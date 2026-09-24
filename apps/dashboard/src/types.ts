@@ -219,3 +219,136 @@ export interface ReviewView {
   readonly approver: Person | null;
   readonly canDecide: boolean;
 }
+
+/* ------------------------------------------------ slice 4: people, settings, operator */
+
+export interface PersonRef extends Person {
+  readonly username: string;
+}
+
+/** Stored project authority: "member" is the engineer role. */
+export type Authority = "pm" | "member" | "viewer";
+
+export interface ProjectMember {
+  readonly memberId: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly displayName: string;
+  readonly authority: Authority;
+  readonly taskRole: string;
+  readonly createdAt: string;
+}
+
+export interface ApproverView {
+  readonly approver: Person | null;
+  readonly history: readonly {
+    readonly approver: Person | null;
+    readonly previous: Person | null;
+    readonly by: Person | null;
+    readonly reason: string;
+    readonly at: string;
+  }[];
+}
+
+export interface AccessRequest {
+  readonly id: string;
+  readonly role: ProjectRole;
+  readonly message: string | null;
+  readonly at: string;
+  readonly user: PersonRef;
+}
+
+export interface CompanyMember {
+  readonly user: PersonRef;
+  readonly role: "admin" | "member";
+  readonly since: string;
+  readonly projects: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly role: ProjectRole;
+  }[];
+}
+
+export interface CompanyProject {
+  readonly id: string;
+  readonly name: string;
+  readonly member: boolean;
+  readonly requested: boolean;
+}
+
+export interface Team {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly name: string;
+  readonly position: number;
+  readonly managers: readonly PersonRef[];
+  readonly members: readonly PersonRef[];
+}
+
+export interface TeamTree {
+  readonly canEditAll: boolean;
+  readonly editableTeamIds: readonly string[];
+  readonly teams: readonly Team[];
+  readonly unassigned: readonly PersonRef[];
+}
+
+export type ContributorRole = "pm" | "engineer";
+
+export interface ProjectSettings {
+  readonly rooms: {
+    readonly create: readonly ContributorRole[];
+    readonly close: readonly ContributorRole[];
+    readonly join: readonly ContributorRole[];
+    readonly sessionsMayCreate: boolean;
+  };
+  readonly sharing: {
+    readonly roles: readonly ContributorRole[];
+    readonly deliverToSessions: boolean;
+  };
+}
+
+export interface SettingsView<T> {
+  readonly revision: number;
+  readonly stored: Record<string, unknown>;
+  readonly effective: T;
+  readonly canEdit: boolean;
+  readonly updatedAt: string | null;
+}
+
+export interface SettingsChange {
+  readonly before: unknown;
+  readonly after: unknown;
+  readonly by: Person | null;
+  readonly at: string;
+}
+
+export interface OperatorCompany {
+  readonly id: string;
+  readonly name: string;
+  readonly members: number;
+  readonly projects: number;
+  readonly devices: number;
+  readonly lastActivityAt: string | null;
+  readonly admins: readonly PersonRef[];
+}
+
+export interface OperatorUser {
+  readonly id: string;
+  readonly username: string;
+  readonly name: string;
+  readonly operator: boolean;
+  readonly disabled: boolean;
+  readonly companies: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly role: "admin" | "member";
+  }[];
+}
+
+export interface OperatorAction {
+  readonly id: string;
+  readonly action: string;
+  readonly actor: Person | null;
+  readonly target: Person | null;
+  readonly at: string;
+}

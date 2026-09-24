@@ -163,6 +163,15 @@ describe.skipIf(DATABASE_URL === "")("company and project membership", () => {
       expect((await fx.get("twoCo", `/projects/${fx.billing}/overview`)).status).toBe(200);
     });
 
+    test("a company admin outside the project reads its members to manage them; outsiders do not", async () => {
+      const res = await fx.get("admin", `/projects/${fx.mobile}/members`);
+      expect(res.status, JSON.stringify(res.json)).toBe(200);
+      expect(Array.isArray(res.json.data)).toBe(true);
+      // Still no content.
+      expect((await fx.get("admin", `/projects/${fx.mobile}/overview`)).status).toBe(404);
+      expect((await fx.get("outsider", `/projects/${fx.mobile}/members`)).status).toBe(404);
+    });
+
     test("a PM cannot remove a PM, and an engineer removes no one", async () => {
       const pmId = await memberIdOf(fx.billing, fx.ids.pm);
       expect(

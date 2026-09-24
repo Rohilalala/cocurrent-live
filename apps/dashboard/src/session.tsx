@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, onSignedOut } from "./api.js";
+import { applyTheme, type Theme } from "./theme.js";
 import type { Me, ProjectSummary } from "./types.js";
 
 type Session =
@@ -23,7 +24,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      setSession({ status: "signedIn", me: await api<Me>("/me") });
+      const me = await api<Me>("/me");
+      setSession({ status: "signedIn", me });
+      // The person's theme; the page stays usable in the system palette if this fails.
+      api<{ effective: { theme: Theme } }>(`/settings/user/${me.user.id}`).then(
+        (s) => applyTheme(s.effective.theme),
+        () => undefined,
+      );
     } catch (e) {
       const error = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
       setSession(

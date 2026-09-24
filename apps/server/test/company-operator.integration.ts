@@ -142,11 +142,11 @@ describe.skipIf(DATABASE_URL === "")("the operator console", () => {
     ).toBe(200);
     expect((await login(usernames[fx.ids.twoCo] as string, PASSWORD)).statusCode).toBe(401);
     const users = await fx.get("operator", "/operator/users");
-    expect(
-      (users.json.data.users as { id: string; disabled: boolean }[]).find(
-        (u) => u.id === fx.ids.twoCo,
-      ),
-    ).toMatchObject({ disabled: true });
+    const twoCo = (
+      users.json.data.users as { id: string; disabled: boolean; companies: { id: string }[] }[]
+    ).find((u) => u.id === fx.ids.twoCo);
+    expect(twoCo).toMatchObject({ disabled: true });
+    expect(twoCo?.companies.map((c) => c.id).toSorted()).toEqual([fx.north, fx.south].toSorted());
     expect(
       (
         await fx.send("operator", "POST", `/operator/users/${fx.ids.twoCo}/enable`, {

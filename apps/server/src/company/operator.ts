@@ -137,10 +137,12 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
       display_name: string;
       is_product_admin: boolean;
       disabled: boolean;
-      companies: number;
+      companies: { id: string; name: string; role: string }[] | null;
     }>(
       `SELECT u.id, u.username, u.display_name, u.is_product_admin, u.disabled_at IS NOT NULL AS disabled,
-              (SELECT count(*)::int FROM pilot_company_members cm WHERE cm.user_id = u.id) AS companies
+              (SELECT json_agg(json_build_object('id', o.id, 'name', o.name, 'role', cm.role) ORDER BY o.name_key)
+                 FROM pilot_company_members cm JOIN pilot_organizations o ON o.id = cm.organization_id
+                WHERE cm.user_id = u.id) AS companies
          FROM pilot_users u ORDER BY u.username_key`,
     );
     return ok(reply, {
@@ -150,7 +152,7 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
         name: u.display_name,
         operator: u.is_product_admin,
         disabled: u.disabled,
-        companies: u.companies,
+        companies: u.companies ?? [],
       })),
     });
   });

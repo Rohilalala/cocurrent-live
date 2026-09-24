@@ -3,7 +3,11 @@ import {
   FileEditIcon,
   Folder01Icon,
   GitPullRequestIcon,
+  HierarchySquare01Icon,
   Search01Icon,
+  Settings01Icon,
+  Settings02Icon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
@@ -103,8 +107,47 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           icon: GitPullRequestIcon,
           to: { name: "reviews", projectId },
         },
+        {
+          group: "Pages",
+          label: "Members",
+          icon: UserGroupIcon,
+          to: { name: "members", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Project settings",
+          icon: Settings02Icon,
+          to: { name: "projectSettings", projectId },
+        },
       ];
       out.push(...pages.filter((o) => matches(o.label, q)));
+    }
+    for (const company of me.companies) {
+      const companyPages: Option[] = [
+        {
+          group: "Company",
+          label: "People and teams",
+          sub: company.name,
+          icon: HierarchySquare01Icon,
+          to: { name: "people", companyId: company.id },
+        },
+        {
+          group: "Company",
+          label: "Company settings",
+          sub: company.name,
+          icon: Settings01Icon,
+          to: { name: "companySettings", companyId: company.id },
+        },
+      ];
+      out.push(...companyPages.filter((o) => matches(`${o.label} ${company.name}`, q)));
+    }
+    if (matches("Your settings", q)) {
+      out.push({
+        group: "Account",
+        label: "Your settings",
+        icon: Settings02Icon,
+        to: { name: "mySettings" },
+      });
     }
     for (const company of me.companies) {
       for (const p of company.projects) {

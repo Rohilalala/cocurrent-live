@@ -170,7 +170,8 @@ describe.skipIf(DATABASE_URL === "")("company isolation on the pilot routes", ()
   });
 
   test("a company admin who is not a project member reads no project content", async () => {
-    for (const url of CONTENT) {
+    // The member list is what an admin manages (D5); company-members.integration.ts covers it.
+    for (const url of CONTENT.filter((u) => !u.endsWith("/members"))) {
       const res = await get("admin", url);
       expect([url, res.statusCode]).toEqual([url, 404]);
     }

@@ -2,8 +2,12 @@ import {
   DashboardSpeed02Icon,
   FileEditIcon,
   GitPullRequestIcon,
+  HierarchySquare01Icon,
   Logout01Icon,
+  Settings01Icon,
+  Settings02Icon,
   UnfoldMoreIcon,
+  UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { useState, type ReactNode } from "react";
 import { COLLECTIONS } from "../collections.js";
@@ -36,7 +40,7 @@ function Group({
   children,
 }: {
   label: string;
-  dash: "yellow" | "pink" | "green";
+  dash: "yellow" | "pink" | "green" | "grey";
   children: ReactNode;
 }) {
   return (
@@ -50,11 +54,21 @@ function Group({
   );
 }
 
-export function Sidebar({ company, project }: { company: Company; project: ProjectSummary }) {
+/**
+ * The project's pages when `project` is set, then the company's. A company admin who manages a
+ * project without being a member of it (D5) sees only its Members and Settings.
+ */
+export function Sidebar({
+  company,
+  project,
+}: {
+  company: Company;
+  project: ProjectSummary | null;
+}) {
   const me = useMe();
   const { signOut } = useSession();
   const [signOutFailed, setSignOutFailed] = useState(false);
-  const p = project.id;
+  const c = company.id;
   return (
     <aside className="side">
       <Brand />
@@ -68,34 +82,68 @@ export function Sidebar({ company, project }: { company: Company; project: Proje
         </span>
         <span className="names">
           <span className="company">{company.name}</span>
-          <span className="project">{project.name}</span>
+          <span className="project">{project?.name ?? "Company"}</span>
         </span>
         <span className="end">
           <Icon icon={UnfoldMoreIcon} size={16} />
         </span>
       </button>
-      <nav className="nav" aria-label="Project">
-        <NavLink
-          to={{ name: "overview", projectId: p }}
-          icon={DashboardSpeed02Icon}
-          label="Overview"
-        />
-        <Group label="Context" dash="yellow">
-          {COLLECTIONS.map((c) => (
+      <nav className="nav" aria-label="Project and company">
+        {project !== null && project.role !== null && (
+          <>
             <NavLink
-              key={c.key}
-              to={{ name: "collection", projectId: p, key: c.key }}
-              icon={c.icon}
-              label={c.title}
+              to={{ name: "overview", projectId: project.id }}
+              icon={DashboardSpeed02Icon}
+              label="Overview"
             />
-          ))}
-        </Group>
-        <Group label="Changes" dash="pink">
-          <NavLink to={{ name: "drafts", projectId: p }} icon={FileEditIcon} label="Drafts" />
+            <Group label="Context" dash="yellow">
+              {COLLECTIONS.map((col) => (
+                <NavLink
+                  key={col.key}
+                  to={{ name: "collection", projectId: project.id, key: col.key }}
+                  icon={col.icon}
+                  label={col.title}
+                />
+              ))}
+            </Group>
+            <Group label="Changes" dash="pink">
+              <NavLink
+                to={{ name: "drafts", projectId: project.id }}
+                icon={FileEditIcon}
+                label="Drafts"
+              />
+              <NavLink
+                to={{ name: "reviews", projectId: project.id }}
+                icon={GitPullRequestIcon}
+                label="Review"
+              />
+            </Group>
+          </>
+        )}
+        {project !== null && (
+          <Group label="Project" dash="green">
+            <NavLink
+              to={{ name: "members", projectId: project.id }}
+              icon={UserGroupIcon}
+              label="Members"
+            />
+            <NavLink
+              to={{ name: "projectSettings", projectId: project.id }}
+              icon={Settings02Icon}
+              label="Project settings"
+            />
+          </Group>
+        )}
+        <Group label="Company" dash="grey">
           <NavLink
-            to={{ name: "reviews", projectId: p }}
-            icon={GitPullRequestIcon}
-            label="Review"
+            to={{ name: "people", companyId: c }}
+            icon={HierarchySquare01Icon}
+            label="People and teams"
+          />
+          <NavLink
+            to={{ name: "companySettings", companyId: c }}
+            icon={Settings01Icon}
+            label="Company settings"
           />
         </Group>
       </nav>
@@ -106,6 +154,9 @@ export function Sidebar({ company, project }: { company: Company; project: Proje
           </span>
           <span className="name">{me.user.displayName}</span>
         </span>
+        <Link className="btn-icon" to={{ name: "mySettings" }} label="Your settings">
+          <Icon icon={Settings02Icon} size={17} />
+        </Link>
         <button
           className="btn-icon"
           aria-label="Sign out"

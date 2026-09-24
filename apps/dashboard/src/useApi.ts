@@ -9,14 +9,16 @@ export type Load<T> =
 /**
  * Read one route. The result is keyed by `path`: a new path starts from "loading", never from the
  * previous path's data, so a project or company switch cannot flash another project's content.
+ * A null path reads nothing and stays "loading".
  */
-export function useApi<T>(path: string): Load<T> & { reload: () => void } {
-  const [result, setResult] = useState<{ path: string; load: Load<T> }>({
+export function useApi<T>(path: string | null): Load<T> & { reload: () => void } {
+  const [result, setResult] = useState<{ path: string | null; load: Load<T> }>({
     path,
     load: { state: "loading" },
   });
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (path === null) return;
     let live = true;
     setResult({ path, load: { state: "loading" } });
     api<T>(path).then(

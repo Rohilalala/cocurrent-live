@@ -11,6 +11,12 @@ export type Route =
   | { name: "draft"; projectId: string; draftId: string }
   | { name: "reviews"; projectId: string }
   | { name: "review"; projectId: string; proposalId: string }
+  | { name: "members"; projectId: string }
+  | { name: "projectSettings"; projectId: string }
+  | { name: "people"; companyId: string }
+  | { name: "companySettings"; companyId: string }
+  | { name: "mySettings" }
+  | { name: "operator" }
   | { name: "notFound" };
 
 const NOT_FOUND: Route = { name: "notFound" };
@@ -28,9 +34,21 @@ export function matchRoute(pathname: string): Route {
   const [a, projectId, kind, id, ...rest] = parts;
   if (rest.length > 0) return NOT_FOUND;
   if (a === undefined) return { name: "pick" };
-  if (a === "sign-in" && projectId === undefined) return { name: "signIn" };
-  if (a !== "p" || projectId === undefined) return NOT_FOUND;
+  if (projectId === undefined) {
+    if (a === "sign-in") return { name: "signIn" };
+    if (a === "settings") return { name: "mySettings" };
+    if (a === "operator") return { name: "operator" };
+    return NOT_FOUND;
+  }
+  if (a === "company" && id === undefined) {
+    if (kind === "people") return { name: "people", companyId: projectId };
+    if (kind === "settings") return { name: "companySettings", companyId: projectId };
+    return NOT_FOUND;
+  }
+  if (a !== "p") return NOT_FOUND;
   if (kind === undefined) return { name: "overview", projectId };
+  if (kind === "members" && id === undefined) return { name: "members", projectId };
+  if (kind === "settings" && id === undefined) return { name: "projectSettings", projectId };
   if (kind === "drafts")
     return id === undefined
       ? { name: "drafts", projectId }
@@ -67,6 +85,18 @@ export function pathOf(route: Route): string {
       return `/p/${e(route.projectId)}/review`;
     case "review":
       return `/p/${e(route.projectId)}/review/${e(route.proposalId)}`;
+    case "members":
+      return `/p/${e(route.projectId)}/members`;
+    case "projectSettings":
+      return `/p/${e(route.projectId)}/settings`;
+    case "people":
+      return `/company/${e(route.companyId)}/people`;
+    case "companySettings":
+      return `/company/${e(route.companyId)}/settings`;
+    case "mySettings":
+      return "/settings";
+    case "operator":
+      return "/operator";
   }
 }
 

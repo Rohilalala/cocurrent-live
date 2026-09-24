@@ -29,7 +29,6 @@ import {
   normaliseTaskRole,
   requireBrowserUser,
   requireProductAdmin,
-  requireProjectAccess,
   setSessionCookie,
 } from "./auth.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
@@ -505,7 +504,11 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
   app.get<{ Params: { projectId: string } }>("/projects/:projectId/members", async (req, reply) => {
     const actor = await requireBrowserUser(pool, req);
     const projectId = requireUuid(req.params.projectId, "projectId");
-    await requireProjectAccess(pool, actor.user, projectId);
+    // Members read the list; a company admin outside the project reads it to manage it (D5).
+    const access = await resolveAccess(pool, companyActor(actor), projectId);
+    if (!can(access, "project.read") && access.companyRole !== "admin") {
+      throw notFound("no such project");
+    }
     const res = await pool.query<MemberRow>(MEMBER_SELECT, [projectId]);
     return ok(reply, res.rows.map(memberPayload));
   });

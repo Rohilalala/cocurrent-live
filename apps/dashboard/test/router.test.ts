@@ -32,6 +32,25 @@ describe("router", () => {
     });
   });
 
+  test("matches the slice 4 people, members, settings and operator routes", () => {
+    const C = "9e8d7c6b-5a49-4382-9170-615243342516";
+    expect(matchRoute(`/p/${P}/members`)).toEqual({ name: "members", projectId: P });
+    expect(matchRoute(`/p/${P}/settings`)).toEqual({ name: "projectSettings", projectId: P });
+    expect(matchRoute(`/company/${C}/people`)).toEqual({ name: "people", companyId: C });
+    expect(matchRoute(`/company/${C}/settings`)).toEqual({ name: "companySettings", companyId: C });
+    expect(matchRoute("/settings")).toEqual({ name: "mySettings" });
+    expect(matchRoute("/operator")).toEqual({ name: "operator" });
+    for (const path of [
+      `/company/${C}`,
+      `/company/${C}/x`,
+      "/settings/x",
+      "/operator/x",
+      `/p/${P}/members/x`,
+    ]) {
+      expect([path, matchRoute(path)]).toEqual([path, { name: "notFound" }]);
+    }
+  });
+
   test("tolerates a trailing slash and decodes path segments", () => {
     expect(matchRoute(`/p/${P}/`)).toEqual({ name: "overview", projectId: P });
     expect(matchRoute(`/p/${P}/r/a%20b`)).toEqual({
@@ -65,6 +84,12 @@ describe("router", () => {
       { name: "draft", projectId: P, draftId: "d1" },
       { name: "reviews", projectId: P },
       { name: "review", projectId: P, proposalId: "p1" },
+      { name: "members", projectId: P },
+      { name: "projectSettings", projectId: P },
+      { name: "people", companyId: "c1" },
+      { name: "companySettings", companyId: "c1" },
+      { name: "mySettings" },
+      { name: "operator" },
     ];
     for (const r of routes) expect(matchRoute(pathOf(r))).toEqual(r);
     expect(pathOf({ name: "record", projectId: P, recordId: "a/b c" })).toBe(`/p/${P}/r/a%2Fb%20c`);

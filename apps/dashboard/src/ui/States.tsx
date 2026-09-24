@@ -122,3 +122,13 @@ export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () =
     </div>
   );
 }
+
+/** A failed form action, said in one line under the form. */
+export function FormError({ error }: { error: ApiError | null }) {
+  if (error === null) return null;
+  return (
+    <p className="error-text" role="alert">
+      {problem(error)}
+    </p>
+  );
+}

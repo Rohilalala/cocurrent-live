@@ -198,3 +198,70 @@ The Mac restarted during this slice. Docker Desktop was started again to reach t
   - Actions: restore an admin, reset a password (which signs the user out), sign out everywhere, revoke devices, disable and enable.
   - Every action is recorded in `pilot_operator_actions`, which that company's admins can read.
 - Dashboard (Task 4.6): People and teams (tree with drag and drop and a keyboard "Move to…"), project Members with requests and the approver, Settings at four levels, and the Operator console.
+
+### What was built
+
+Server (`apps/server/src/company/`):
+
+- `approver.ts`: a company admin appoints, replaces or clears the approver in a browser. Every change, including a clearing caused by a membership change, is a row in `collab_lead_appointments`, returned newest first with the approver.
+- `members.ts`, on migration 0016:
+  - Company people: list, add by username, change role, remove. The last admin can be neither removed nor demoted.
+  - Removing someone from the company ends their project memberships, team place, manager seats, pending requests and approver slots there, and keeps their history.
+  - Project members: removal (a PM removes engineers and viewers, an admin removes anyone), re-adding restores the same record, and access requests (ask, list, approve with a work area, decline).
+  - A company admin outside a project reads its member list, because D5 has them manage it; they still read no project content.
+- `teams.ts`: the tree. Admins edit all of it; a manager edits inside their subtree and may bring in unassigned people. Cycles are refused, a team with sub-teams is not deleted, and teams grant nothing.
+- `settings.ts` and `settings-routes.ts`: four scopes with closed schemas, a revision each, `expectedRevision` on every write and a before/after history. Project rules combine the project's own values over the company's `projectDefaults` over fixed defaults. Room joins in production follow the project's `rooms.join` (HD-B closed).
+- `operator.ts`:
+  - The console: counts and admins per company, and every account with its companies and disabled state.
+  - Support actions: restore an admin (an existing member only), reset a password, sign out everywhere, revoke devices (and expire approved but unclaimed pairings), disable (which also signs out) and enable.
+  - Acts that grant access re-check the operator's own password through `confirmPassword`, which the approval decision now shares.
+  - Every act is recorded once per company the person belongs to, for that company's admins.
+
+Dashboard (`apps/dashboard`):
+
+- Routes: `/p/:id/members`, `/p/:id/settings`, `/company/:id/people`, `/company/:id/settings`, `/settings` (your settings) and `/operator`.
+- A company admin who is not a member of a project opens only its Members and Settings. The picker offers "Manage" there.
+- People and teams: the tree with drag and drop for people and teams, a "Move to…" button on every movable person and team that works by keyboard, moves announced in a live region, team editing (rename, sub-team, managers, sharing default, delete), and the company's people with role changes and removal. Move controls appear only for people who can use them.
+- Members: people with role and work area, access requests, add from the company, edit and remove, and the approver with its history.
+- Settings: the rules form for a project and for company defaults, which shows where each value comes from ("Set here", "Company default"). A save stores only what was already set at that level plus what changed. Each settings page lists its history. Company settings also show Cocurrent support actions to admins.
+- Your settings: theme (system, light, dark). The styles now use tokens, with a dark palette applied by the setting or by the system.
+- The operator console: companies, accounts, new company, new account, restore admin and the per-person actions.
+- The picker adds "Ask to join" for company projects a member is not in, "New project" for admins, and links to People and teams.
+
+### How it was checked
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build`, `typecheck`, `lint` | pass |
+| Unit: dashboard 12, runner 266, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44 | all pass |
+| Integration (disposable PostgreSQL) | 432 / 432 |
+
+New suites: `company-approver` (3), `company-members` (8), `company-teams` (5), `company-settings` (5), `company-operator` (5). Mutation-checked: removing the session revocation from `disable` fails "disabling someone mid-session".
+
+Tests whose asserted behaviour changed on purpose:
+- `collab-operations.integration.ts`: "the production join path stays closed" became "follows the project's room settings" (D9 closes HD-B).
+- `company-isolation.integration.ts`: a company admin outside a project now reads its member list (D5). Every other content route stays NOT_FOUND to them.
+
+In a browser, against the seed data, driven by a Playwright script with Chrome (screenshots in [evidence/slice-4](evidence/slice-4)). All 27 checks passed:
+
+| Who | Observed |
+|---|---|
+| Company admin outside the projects | The picker offers Manage and New project. The sidebar shows only Members, Project settings and the company pages. Appointing Maya as approver shows her at once. Letting engineers open rooms marks the rule "Set here" and adds a history line. |
+| Company admin, People and teams | Created Engineering and Payments. Dragging Maya's chip onto Engineering moved her. "Move to…" by keyboard put Victor in Payments, and the move was announced. |
+| Operator | The console shows counts and admins, and no project names. Sign out everywhere confirms. Restore admin refuses a wrong operator password, then makes Sam an admin. |
+| Company admin, afterwards | Company settings lists "made an admin: Sam Lee" and "signed out everywhere: Arjun Rao". |
+| Viewer | Asked to join Mobile App; the row then reads "Asked to join". |
+| Engineer | Members shows no Edit or Add, settings no Save, and People and teams no move controls. Choosing Dark applies the dark palette. |
+| Company admin, Mobile App | The request appears; approving with work area "mobile" adds Victor as an engineer. |
+| Phone width (390 px) | People and teams has no horizontal scroll. |
+| Every session | Console errors are only the expected ones: 401 for `/me` before sign-in, and 403 for the wrong operator password. No CSP violation. |
+
+Two defects were found in the browser and fixed before the checks above passed:
+- The settings form and its history list were siblings keyed by the same bare revision number. React then left stale copies of the form after a save. They now have distinct keys.
+- A member who manages no team was shown move buttons on unassigned people, which the server would refuse.
+
+### Open in slice 4, on purpose
+
+- The phone layout still stacks the whole sidebar above the page. Its usability is slice 6 work.
+- Drag and drop has no touch support; "Move to…" is the path on phones and keyboards.
+- `company.created` is recorded by `POST /organizations`. That route predates the dashboard and does not re-check the operator's password.

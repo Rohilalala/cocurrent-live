@@ -8,10 +8,16 @@ import type { Company, Me, ProjectSummary } from "./types.js";
 import { Link } from "./ui/Link.js";
 import { Empty, ErrorState, Loading } from "./ui/States.js";
 import { Collection } from "./pages/Collection.js";
+import { CompanySettings } from "./pages/CompanySettings.js";
 import { Draft } from "./pages/Draft.js";
 import { Drafts } from "./pages/Drafts.js";
+import { Members } from "./pages/Members.js";
+import { MySettings } from "./pages/MySettings.js";
+import { Operator } from "./pages/Operator.js";
 import { Overview } from "./pages/Overview.js";
+import { People } from "./pages/People.js";
 import { Pick } from "./pages/Pick.js";
+import { ProjectSettings } from "./pages/ProjectSettings.js";
 import { Record } from "./pages/Record.js";
 import { Review } from "./pages/Review.js";
 import { Reviews } from "./pages/Reviews.js";
@@ -30,13 +36,16 @@ function projectIn(
   projectId: string,
 ): { company: Company; project: ProjectSummary } | null {
   for (const company of me.companies) {
-    const project = company.projects.find((p) => p.id === projectId && p.role !== null);
+    const project = company.projects.find((p) => p.id === projectId);
     if (project !== undefined) return { company, project };
   }
   return null;
 }
 
-function page(route: Route) {
+/** What a company admin who is not a member of the project may open there (D5). */
+const MANAGEMENT: ReadonlySet<Route["name"]> = new Set(["members", "projectSettings"]);
+
+function page(route: Route, company: Company) {
   switch (route.name) {
     case "overview":
       return <Overview projectId={route.projectId} />;
@@ -54,6 +63,14 @@ function page(route: Route) {
       return (
         <Review key={route.proposalId} projectId={route.projectId} proposalId={route.proposalId} />
       );
+    case "members":
+      return <Members projectId={route.projectId} company={company} />;
+    case "projectSettings":
+      return <ProjectSettings projectId={route.projectId} />;
+    case "people":
+      return <People company={company} />;
+    case "companySettings":
+      return <CompanySettings company={company} />;
     default:
       return null;
   }
@@ -106,20 +123,33 @@ export function App() {
   if (session.status === "signedOut") return <SignIn />;
   if (route.name === "pick" || route.name === "signIn") return <Pick />;
   if (route.name === "notFound") return <NotFound />;
+  if (route.name === "mySettings") return <MySettings />;
+  if (route.name === "operator") return <Operator />;
 
-  const found = projectIn(session.me, route.projectId);
-  if (found === null) return <NotFound />;
-  // Keyed by project: nothing read for one project survives into another.
+  let company: Company | undefined;
+  let project: ProjectSummary | null = null;
+  if (route.name === "people" || route.name === "companySettings") {
+    company = session.me.companies.find((c) => c.id === route.companyId);
+  } else {
+    const found = projectIn(session.me, route.projectId);
+    if (found !== null && (found.project.role !== null || MANAGEMENT.has(route.name))) {
+      company = found.company;
+      project = found.project;
+    }
+  }
+  if (company === undefined) return <NotFound />;
+  const searchable = project !== null && project.role !== null ? project.id : null;
+  // Keyed by project or company: nothing read for one survives into another.
   return (
-    <div className="app" key={found.project.id}>
+    <div className="app" key={project?.id ?? company.id}>
       <a className="skip" href="#main">
         Skip to content
       </a>
-      <Sidebar company={found.company} project={found.project} />
+      <Sidebar company={company} project={project} />
       <main className="main" id="main" tabIndex={-1}>
-        <div className="page">{page(route)}</div>
+        <div className="page">{page(route, company)}</div>
       </main>
-      <CommandPalette projectId={found.project.id} />
+      <CommandPalette projectId={searchable} />
     </div>
   );
 }
