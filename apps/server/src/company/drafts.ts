@@ -100,7 +100,7 @@ const DRAFT_SELECT = `
          d.title, d.graph, d.state, d.proposal_id, d.created_at, d.updated_at
     FROM collab_spec_drafts d JOIN pilot_users u ON u.id = d.author_user_id`;
 
-async function currentRevision(db: Db, projectId: string): Promise<number> {
+export async function currentRevision(db: Db, projectId: string): Promise<number> {
   const res = await db.query<{ revision: number | null }>(
     "SELECT max(revision) AS revision FROM collab_spec_revisions WHERE pilot_project_id = $1",
     [projectId],
@@ -108,7 +108,7 @@ async function currentRevision(db: Db, projectId: string): Promise<number> {
   return res.rows[0]?.revision ?? 0;
 }
 
-async function baseGraph(
+export async function baseGraph(
   db: Db,
   projectId: string,
   revision: number,
@@ -130,7 +130,7 @@ function summary(row: DraftRow) {
 }
 
 /** The draft as the editor shows it: its graph, the diff its proposal would show, and diagnostics. */
-async function draftView(db: Db, access: Access, row: DraftRow) {
+export async function draftView(db: Db, access: Access, row: DraftRow) {
   const base = await baseGraph(db, access.projectId, row.base_revision);
   const manifest = await manifestFor(db, access.projectId, row.graph, row.base_revision);
   const validation = validateProposal(
@@ -160,7 +160,7 @@ async function draftView(db: Db, access: Access, row: DraftRow) {
   };
 }
 
-async function readDraft(
+export async function readDraft(
   db: Db,
   projectId: string,
   draftId: string,
@@ -188,7 +188,7 @@ function requireKinds(access: Access, kinds: readonly string[]): void {
 }
 
 /** A schema-valid graph within the size bound, or INVALID_INPUT naming what is wrong. */
-function checkGraph(graph: RequirementsGraph): void {
+export function checkGraph(graph: RequirementsGraph): void {
   const shape = validateRequirementsGraph(graph);
   if (!shape.ok)
     throw invalid("the change does not fit the requirements schema", describeIssues(shape.issues));

@@ -26,6 +26,7 @@ import {
   requireProjectAccess,
 } from "./auth.js";
 import { approvedContext } from "../company/delivery.js";
+import { assertKnowledgeOpen } from "../company/knowledge.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
 import { registerProposalRoutes } from "./proposal-routes.js";
 import {
@@ -1151,6 +1152,7 @@ function registerKnowledgeRoutes(app: FastifyInstance, deps: PilotDeps): void {
           [projectId],
         );
         if (locked.rowCount === 0) throw notFound("no such project");
+        await assertKnowledgeOpen(client, projectId);
         const head = await client.query<{ revision: number }>(
           `SELECT COALESCE(max(revision), 0) AS revision
              FROM pilot_knowledge_revisions WHERE project_id = $1`,
