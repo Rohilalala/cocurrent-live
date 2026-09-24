@@ -2,6 +2,12 @@ import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Icon } from "./Icon.js";
 
+/** Back to the opener, or to the page when the action removed it (an approved proposal's button). */
+function giveFocusBack(opener: HTMLElement | null): void {
+  if (opener?.isConnected === true) opener.focus();
+  else document.getElementById("main")?.focus();
+}
+
 /** A modal on the native <dialog>: focus is trapped and Escape closes it, with no library. */
 export function Dialog({
   open,
@@ -22,7 +28,7 @@ export function Dialog({
   const opener = useRef<HTMLElement | null>(null);
   useEffect(
     () => () => {
-      if (opener.current?.isConnected === true) opener.current.focus();
+      giveFocusBack(opener.current);
     },
     [],
   );
@@ -40,7 +46,7 @@ export function Dialog({
     }
     if (!open && d.open) {
       d.close();
-      if (opener.current?.isConnected === true) opener.current.focus();
+      giveFocusBack(opener.current);
     }
   }, [open]);
   return (

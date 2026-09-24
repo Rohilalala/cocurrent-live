@@ -1,8 +1,8 @@
 # Company dashboard: rulings and deferred minors
 
-Every decision the executor made on the owner's behalf while building the plan, in the order it was made, copied from the plan ledger. Each line reads: the ruling, why, and what it costs if wrong. Then the minor findings of the final self-review that were deliberately not fixed.
+Every decision the executor made on the owner's behalf while building the plan, in the order it was made, copied from the plan ledger. Each line reads: the ruling, why, and what it costs if wrong. Then the minor findings of the final reviews (the author's self-review and the independent review of 2026-09-24) that were deliberately not fixed.
 
-## Rulings (90)
+## Rulings (92)
 
 - - 4.4 → 1.2: can() reads settings.rooms; 1.2 uses DEFAULT settings until 4.4 lands. Ruling: 1.2 ships defaults inline (settings.ts minimal defaults) — spec D9 defaults — cost if wrong: move defaults later.
 - Task 1.1: Ruling: notes/teammate-share schema changes deferred to slice 5 migration — nothing needs them before 5.2 — cost if wrong: one more migration file
@@ -94,8 +94,10 @@ Every decision the executor made on the owner's behalf while building the plan, 
 - Task 6.1: Ruling: muted and label greys become #707070 (light) and #8c8c8c (dark), the lightest values at 4.5:1 on the hover surface — WCAG AA for small text; the approved sample's lighter greys failed at 3.1 and 3.8 — cost if wrong: secondary text is a shade darker than the sample
 - Task 6.1: Ruling: pilot-knowledge import status rides on the company drafts list ({revision, imported}) instead of the frozen pilot knowledge route — cost if wrong: none
 - Task 6.1: Ruling: the axe scans inject axe-core with CSP bypassed in the test browser only; the app's CSP is unchanged — cost if wrong: none
+- Final: Ruling: a removed or disabled member's room session stops blocking the close and is shown as "No longer in the project", but its claims are left in place — releasing someone's claims is forced release, which is HD-C — cost if wrong: until the room closes, those claims still block other sessions' paths in that room
+- Final: Ruling: team moves, re-parents and deletes move the context revision only of the company's projects that have team-addressed shares — nothing else in delivery depends on team placement — cost if wrong: none
 
-## Deferred minors (7)
+## Deferred minors (24)
 
 - POST /organizations (operator creates a company) does not re-check the operator's password, unlike the other access-granting operator acts
 - thread replies and teammate shares have no rate limit
@@ -104,3 +106,20 @@ Every decision the executor made on the owner's behalf while building the plan, 
 - the share.published activity row tells every member that a team share was made (no title or text)
 - dashboard pages do not refresh on their own; threads and rooms update on reload
 - muted and label text now share one grey, so the sample's lightest text step is gone
+- legacy GET /devices, POST /devices/:id/revoke and the pairing lookup still let the operator see and revoke devices across companies; the legacy revoke is not recorded in pilot_operator_actions (A4)
+- drafts cannot be discarded, so a removed member's open drafts stay listed (A5)
+- adding a company member by username tells an admin whether that username exists server-wide (A6)
+- activity rows are written after their transaction commits (A7)
+- a PM may change a peer PM's task role through the legacy PATCH (A8)
+- the optional share section can render a few dozen characters past PILOT_RENDER_LIMIT_CHARS (header not charged after the first share); never past the connector's 10,000 (B6)
+- a thread is marked read at now(), so a reply committed between the read and the mark counts as read unseen (B7)
+- an empty settings group in a project ({rooms: {}}) replaces the company default group instead of inheriting it (B9)
+- cocurrent-pilot rooms new with no title lists rooms instead of failing (B10)
+- pilot_activity records the owner's user id for device actors in rooms/threads/shares, the device id in knowledge/review (B11)
+- a team manager can drag onto teams outside their subtree and sees Delete on their root team; the server refuses both (C2)
+- the dark theme keeps the light disabled-button colours (C3)
+- the Review header overflows at phone width for the approver (C4)
+- the Thread page itself does not say "not approved context" (C5)
+- Review's "sessions working on them" list can repeat a React key for one person with two devices in one room (C6)
+- role-gated buttons follow /me as read at sign-in, until the next sign-in (C7)
+- some server sentences reach the UI as copy, e.g. the NO_TEAM refusal, and "Your team" is offered to people in no team (C8)

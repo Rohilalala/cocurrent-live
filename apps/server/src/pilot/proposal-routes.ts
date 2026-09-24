@@ -205,6 +205,10 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
       if (membership === null) {
         throw new PilotError("FORBIDDEN", "only a current member of this project may propose");
       }
+      // Viewers read only (docs/company-dashboard/SPEC.md §5 fixed rules).
+      if (membership.authority === "viewer") {
+        throw new PilotError("FORBIDDEN", "a viewer reads this project but does not propose");
+      }
       await assertKnowledgeOpen(pool, projectId);
       const body = bodyObject(req);
       rejectUnknown(body, [

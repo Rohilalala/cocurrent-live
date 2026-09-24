@@ -28,6 +28,7 @@ import {
 } from "./auth.js";
 import { approvedContext } from "../company/delivery.js";
 import { assertKnowledgeOpen } from "../company/knowledge.js";
+import { activeParticipant } from "../collab/participants.js";
 import { effectiveProjectSettings } from "../company/settings.js";
 import { teamShareReaders, teamShareVisible } from "../company/sharing.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
@@ -658,8 +659,15 @@ function registerContextRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const row = member.rows[0];
       if (row === undefined) throw unauthenticated("the device no longer identifies a member");
       const sources = await loadContextSources(db, config, device.projectId);
+      // Built exactly as the session delivery builds it (collab/delivery.ts), so the hash a
+      // session reports as prepared is one this read can confirm, in a room or not.
+      const inRoom = (await activeParticipant(db, device)) !== null;
       return {
-        bundle: buildContextBundle(sources, { memberId: device.memberId, taskRole: row.task_role }),
+        bundle: buildContextBundle(sources, {
+          memberId: device.memberId,
+          taskRole: row.task_role,
+          ...(inRoom ? { inRoom: true } : {}),
+        }),
         generation: row.generation,
       };
     });
@@ -1587,6 +1595,10 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
       async (req, reply) => {
         const projectId = requireUuid(req.params.projectId, "projectId");
         const actor = await resolveProjectActor(deps, req, projectId, "either", true);
+        // Viewers read only (docs/company-dashboard/SPEC.md §5 fixed rules).
+        if (actor.access.membership?.authority === "viewer") {
+          throw forbidden("a viewer reads this project but does not upload");
+        }
         const raw: unknown = req.body;
         const bytes = Buffer.isBuffer(raw) ? raw : Buffer.alloc(0);
         const upload = validateUpload(

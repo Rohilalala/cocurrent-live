@@ -472,6 +472,8 @@ export interface RoomView {
     readonly user: Person | null;
     readonly taskRole: string;
     readonly state: "active" | "paused" | "finished" | "left";
+    /** Removed from the project or disabled: their session can no longer act. */
+    readonly removed: boolean;
     readonly presence: "observed" | "stale" | "absent";
     readonly lastHeartbeatAt: string | null;
     readonly claims: readonly {

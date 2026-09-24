@@ -210,8 +210,10 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
       const userId = requireUuid(req.params.userId, "userId");
       const projects = await inTransaction(pool, async (db) => {
         await assertAnotherAdmin(db, caller.organizationId, userId);
+        // Lock the company row before reading project memberships: an addition in flight holds it
+        // shared (addMembership), so its membership is either visible below or refused after.
         const inCompany = await db.query(
-          "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+          "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE",
           [caller.organizationId, userId],
         );
         if (inCompany.rowCount === 0) throw notFound("no such company member");
@@ -440,6 +442,14 @@ export async function addMembership(
   authority: string,
   taskRole: string,
 ): Promise<{ id: string; restored: boolean }> {
+  // Project members come from the project's company. The share lock makes a concurrent company
+  // removal (which locks this row first) wait for this addition, or this addition wait for it.
+  const inCompany = await db.query(
+    `SELECT 1 FROM pilot_company_members cm JOIN pilot_projects p ON p.organization_id = cm.organization_id
+      WHERE p.id = $1 AND cm.user_id = $2 FOR SHARE OF cm`,
+    [projectId, userId],
+  );
+  if (inCompany.rowCount === 0) throw notFound("no such company member");
   const restored = await db.query<{ id: string }>(
     `UPDATE pilot_membership_records
         SET removed_at = NULL, removed_by = NULL, authority = $3, task_role = $4,

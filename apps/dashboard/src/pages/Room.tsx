@@ -154,7 +154,8 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                       <span className="muted">works on {x.taskRole}</span>
                     </span>
                     <span className="row-sub wrap">
-                      {STATE[x.state]}, {PRESENCE[x.presence]}
+                      {x.removed ? "No longer in the project" : STATE[x.state]},{" "}
+                      {PRESENCE[x.presence]}
                       {x.claims.length === 0 ? ", claims nothing" : ""}
                     </span>
                     {x.claims.length > 0 && (
@@ -247,7 +248,10 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
           projectId={projectId}
           roomId={room.id}
           title={room.title}
-          working={participants.filter((x) => x.state === "active" || x.state === "paused").length}
+          working={
+            participants.filter((x) => !x.removed && (x.state === "active" || x.state === "paused"))
+              .length
+          }
           onClose={() => setClosing(false)}
           onDone={() => {
             setClosing(false);

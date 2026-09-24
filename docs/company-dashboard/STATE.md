@@ -387,7 +387,7 @@ Not proven, and not claimed:
 - Engineers share notes, not files. Shares and threads cannot be withdrawn or deleted.
 - An operator password reset or new account is not delivered to the person; the operator passes it on out of band.
 - No load or concurrency testing beyond the engine's existing races; thread and share posting have no rate limit.
-- The independent review of 5728740 and 3cefa7f, and a fresh-context review of this branch, have not happened. The final review of this branch is a self-review.
+- The independent review (below) found no critical issue; its minor findings are deferred, listed in RULINGS.md.
 
 ### Final review
 
@@ -396,3 +396,30 @@ This was a self-review: no reviewer subagent, because additional agents were rul
 One defect was found and fixed. A room's verification-scope row took the room title as its name, and `projects.name` is unique across the whole server. A second room with the same title anywhere, even in another company, failed with a 500 that also revealed another tenant had used the title. The row is now named by the room's own id. Test "room titles are free text" went from RED (500) to GREEN; full integration 462/462.
 
 Deferred minors are listed in the ledger (`.superpowers/sdd/PLAN/progress.md`, lines starting "Final: minor").
+
+### Independent review (2026-09-24)
+
+The owner authorized an independent review. Four fresh reviewers ran on the most capable model, read-only, with no briefing on the author's conclusions:
+- A: server security.
+- B: engine integration and delivery.
+- C: the dashboard UI.
+- D: `ba1b65e`, `5728740` and the record in `3cefa7f`.
+
+None found a critical issue. D found nothing important in PR #7; its minor findings went to the owner and #7 was not changed.
+
+Eight important findings in this branch were fixed, each by a test in `company-review-fixes.integration.ts` (or the dashboard's `use-api.test.ts`) that failed first:
+
+| Finding | Fix |
+|---|---|
+| A removed or disabled member's live room session kept the room from ever closing | Only people who can still act keep a room open. Their sessions read "No longer in the project". Their claims stay until the room closes: releasing them is HD-C. |
+| Demoting the approver to viewer cleared the slot outside the demotion's transaction | Both run in one transaction, in the approver lock order |
+| A company removal raced additions to a project | `addMembership` holds the company row shared, and removal locks it before reading memberships |
+| Settings and team changes altered delivered content without moving the context revision (sessions saw a reset) | Project and company settings, and team moves, re-parents and deletes, move the revision of the affected projects |
+| `/context/current` built a different bundle from the in-room delivery | It builds with `inRoom` exactly as delivery does |
+| Viewers could still submit pilot proposals and upload files | Both legacy routes refuse viewers |
+| A room opened during an approval stayed one revision behind | Opening a room takes the approval's lead lock and reads the revision in the same transaction |
+| Reloading data unmounted open dialogs and dropped focus | A reload of the same path keeps its last answer. A dialog whose opener is gone returns focus to the page. |
+
+Three of these were mutation-checked after their tests changed: the room lock, the team-move bump and the upload guard.
+
+After the fixes: build, typecheck and lint pass; integration 470/470; unit dashboard 16, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44 and runner 266, all pass. The browser walks pass with 28, 17 and 23 checks; the slice 4 walk gained a check that the team dialog stays open after adding a sub-team.

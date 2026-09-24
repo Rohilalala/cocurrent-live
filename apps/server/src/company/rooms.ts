@@ -18,7 +18,8 @@ import {
   type PilotDeps,
 } from "../pilot/routes.js";
 import { can } from "./access.js";
-import { activeRevision, people, projectAccess } from "./routes.js";
+import { inTransaction } from "./members.js";
+import { people, projectAccess } from "./routes.js";
 
 /**
  * Rooms in the dashboard (docs/company-dashboard/SPEC.md D8, D9). A PM opens a room at the
@@ -30,6 +31,14 @@ import { activeRevision, people, projectAccess } from "./routes.js";
  */
 
 type RoomRoute = { Params: { projectId: string; roomId: string } };
+
+/**
+ * Participants whose person can still act: a current membership and an enabled account. Someone
+ * removed or disabled can never finish or leave (their device no longer authenticates), so they do
+ * not keep a room open. Their claims are left as they are: releasing them is HD-C.
+ */
+const STILL_HERE = `JOIN pilot_memberships sm ON sm.id = p.member_id
+  JOIN pilot_users su ON su.id = sm.user_id AND su.disabled_at IS NULL`;
 
 export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool } = deps;
@@ -47,7 +56,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       participants: number;
     }>(
       `SELECT r.id, r.project_id, r.title, r.state, r.spec_revision, r.created_at,
-              (SELECT count(*)::int FROM collab_participants p
+              (SELECT count(*)::int FROM collab_participants p ${STILL_HERE}
                 WHERE p.room_id = r.id AND p.state IN ('active', 'paused')) AS working,
               (SELECT count(*)::int FROM collab_participants p WHERE p.room_id = r.id) AS participants
          FROM collab_rooms r WHERE r.pilot_project_id = $1
@@ -75,14 +84,6 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     const body = bodyObject(req);
     rejectUnknown(body, ["title"]);
     const title = requireString(body, "title", 200);
-    const active = await activeRevision(pool, access.projectId);
-    if (active === null) {
-      throw new PilotError(
-        "CONFLICT",
-        "a room opens at an approved revision; nothing is approved yet",
-        ["NO_APPROVED_REVISION"],
-      );
-    }
     const member = await pool.query<{ id: string }>(
       "SELECT id FROM pilot_memberships WHERE project_id = $1 AND user_id = $2",
       [access.projectId, access.actor.userId],
@@ -91,27 +92,37 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     if (memberId === undefined) throw notFound("no such project");
     const id = randomUUID();
     const ws = `ws.${id}`;
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
+    const specRevision = await inTransaction(pool, async (db) => {
+      // An approval holds the lead row while it advances the open rooms; waiting on it here means
+      // a room is never inserted behind an approval that cannot see it.
+      await db.query("SELECT 1 FROM collab_project_leads WHERE pilot_project_id = $1 FOR SHARE", [
+        access.projectId,
+      ]);
+      const head = await db.query<{ revision: number | null }>(
+        "SELECT max(revision) AS revision FROM collab_spec_revisions WHERE pilot_project_id = $1",
+        [access.projectId],
+      );
+      const revision = head.rows[0]?.revision ?? null;
+      if (revision === null) {
+        throw new PilotError(
+          "CONFLICT",
+          "a room opens at an approved revision; nothing is approved yet",
+          ["NO_APPROVED_REVISION"],
+        );
+      }
       // The room's own verification scope (0001), led by the member who opened it. Its name is
       // the room id: `projects.name` is unique server-wide, and a title is free text per project.
-      await client.query("INSERT INTO projects (id, name, lead_member_id) VALUES ($1, $1, $2)", [
+      await db.query("INSERT INTO projects (id, name, lead_member_id) VALUES ($1, $1, $2)", [
         ws,
         wireId.member(memberId),
       ]);
-      await client.query(
+      await db.query(
         `INSERT INTO collab_rooms (id, project_id, pilot_project_id, title, spec_revision)
          VALUES ($1, $2, $3, $4, $5)`,
-        [id, ws, access.projectId, title, active.revision],
+        [id, ws, access.projectId, title, revision],
       );
-      await client.query("COMMIT");
-    } catch (cause) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw cause;
-    } finally {
-      client.release();
-    }
+      return revision;
+    });
     const who = await people(pool, [access.actor.userId]);
     await recordActivity(pool, {
       projectId: access.projectId,
@@ -120,9 +131,9 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       actorId: access.actor.userId,
       actorLabel: who.get(access.actor.userId)?.name ?? "someone",
       subjectRef: `room:${id}`,
-      detail: { title, specRevision: active.revision },
+      detail: { title, specRevision },
     });
-    return ok(reply, { id, roomId: ws, specRevision: active.revision }, 201);
+    return ok(reply, { id, roomId: ws, specRevision }, 201);
   });
 
   app.get<RoomRoute>("/projects/:projectId/rooms/:roomId", async (req, reply) => {
@@ -143,9 +154,12 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         task_role: string;
         state: string;
         joined_at: Date;
+        removed: boolean;
       }>(
-        `SELECT p.id, m.user_id, m.task_role, p.state, p.joined_at
+        `SELECT p.id, m.user_id, m.task_role, p.state, p.joined_at,
+                (m.removed_at IS NOT NULL OR u.disabled_at IS NOT NULL) AS removed
            FROM collab_participants p JOIN pilot_membership_records m ON m.id = p.member_id
+           JOIN pilot_users u ON u.id = m.user_id
           WHERE p.room_id = $1 ORDER BY p.joined_at, p.id`,
         [room.id],
       );
@@ -185,6 +199,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           userId: m.user_id,
           taskRole: m.task_role,
           state: m.state,
+          // Their session can no longer act: removed from the project, or their account disabled.
+          removed: m.removed,
           joinedAt: m.joined_at,
           presence: verification.presence.get(sessionId)?.presence ?? "absent",
           lastHeartbeatAt: verification.presence.get(sessionId)?.lastHeartbeatAt ?? null,
@@ -276,8 +292,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         throw new PilotError("CONFLICT", "this room is already closed", ["ROOM_CLOSED"]);
       }
       const working = await db.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM collab_participants
-          WHERE room_id = $1 AND state IN ('active', 'paused')`,
+        `SELECT count(*)::int AS n FROM collab_participants p ${STILL_HERE}
+          WHERE p.room_id = $1 AND p.state IN ('active', 'paused')`,
         [roomId],
       );
       const n = working.rows[0]?.n ?? 0;

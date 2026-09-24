@@ -20,7 +20,7 @@ export function useApi<T>(path: string | null): Load<T> & { reload: () => void }
   useEffect(() => {
     if (path === null) return;
     let live = true;
-    setResult({ path, load: { state: "loading" } });
+    setResult((prev) => whileLoading(prev, path));
     api<T>(path).then(
       (data) => live && setResult({ path, load: { state: "ready", data } }),
       (error: unknown) =>
@@ -40,6 +40,20 @@ export function useApi<T>(path: string | null): Load<T> & { reload: () => void }
   const reload = useCallback(() => setTick((t) => t + 1), []);
   const load: Load<T> = result.path === path ? result.load : { state: "loading" };
   return { ...load, reload };
+}
+
+/**
+ * What a read shows while it loads. A reload of the same path keeps its last answer, so a dialog
+ * opened from that data stays mounted (and keeps its focus) through the refresh; any other path
+ * starts from "loading".
+ */
+export function whileLoading<T>(
+  prev: { path: string | null; load: Load<T> },
+  path: string,
+): { path: string | null; load: Load<T> } {
+  return prev.path === path && prev.load.state === "ready"
+    ? prev
+    : { path, load: { state: "loading" } };
 }
 
 /** One user action against the server: `busy` while it runs, the ApiError if it failed. */

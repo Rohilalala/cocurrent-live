@@ -79,6 +79,20 @@ const person = (r: { user_id: string; display_name: string; username: string }) 
 const optionalTeam = (value: unknown, field: string): string | null =>
   value === null ? null : requireUuid(value, field);
 
+/**
+ * A team share reaches the people of a team's subtree (sharing.ts), so a change of who is where
+ * changes what those projects deliver. Moving their context revision lets sessions pick the change
+ * up as a newer context rather than an unexplained different one.
+ */
+async function teamSharesMoved(db: PoolClient, organizationId: string): Promise<void> {
+  await db.query(
+    `UPDATE pilot_projects p SET context_revision = context_revision + 1
+      WHERE p.organization_id = $1
+        AND EXISTS (SELECT 1 FROM pilot_notes n WHERE n.project_id = p.id AND n.audience_kind = 'team')`,
+    [organizationId],
+  );
+}
+
 export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool } = deps;
 
@@ -191,6 +205,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
           "UPDATE pilot_teams SET name = $2, parent_id = $3, position = $4 WHERE id = $1",
           [teamId, name, parentId, position],
         );
+        if (parentId !== team.parent_id) await teamSharesMoved(db, caller.organizationId);
       });
       return ok(reply, { id: teamId });
     },
@@ -214,6 +229,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
         await db.query("DELETE FROM pilot_team_members WHERE team_id = $1", [teamId]);
         await db.query("DELETE FROM pilot_team_managers WHERE team_id = $1", [teamId]);
         await db.query("DELETE FROM pilot_teams WHERE id = $1", [teamId]);
+        await teamSharesMoved(db, caller.organizationId);
       });
       return ok(reply, { id: teamId, removed: true });
     },
@@ -273,6 +289,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
             [teamId, caller.organizationId, userId, position],
           );
         }
+        await teamSharesMoved(db, caller.organizationId);
       });
       return ok(reply, { userId, teamId });
     },

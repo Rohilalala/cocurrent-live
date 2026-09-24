@@ -40,7 +40,7 @@ import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
 import { clearApproverIfHeldBy, registerApproverRoutes } from "../company/approver.js";
-import { addMembership, registerMemberRoutes } from "../company/members.js";
+import { addMembership, inTransaction, registerMemberRoutes } from "../company/members.js";
 import { registerOperatorRoutes } from "../company/operator.js";
 import { registerSettingsRoutes, settingsJoinPolicy } from "../company/settings-routes.js";
 import { registerTeamRoutes } from "../company/teams.js";
@@ -547,26 +547,28 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
       // Project members come from the project's company. Only a company admin adds a person to
       // the company (D12), so an admin's addition of an outside account makes them a company
       // member too; a PM can only add people who are already in it.
-      const inCompany = await pool.query(
-        "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
-        [access.organizationId, userId],
-      );
-      if (inCompany.rowCount === 0) {
-        const user = await pool.query(
-          "SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
-          [userId],
+      // One transaction, so the company row addMembership locks is the one just checked or added.
+      const { id: memberId } = await inTransaction(pool, async (db) => {
+        const inCompany = await db.query(
+          "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+          [access.organizationId, userId],
         );
-        if (access.companyRole !== "admin" || user.rowCount === 0)
-          throw notFound("no such company member");
-        await pool.query(
-          `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
-           VALUES ($1, $2, 'member', $3) ON CONFLICT DO NOTHING`,
-          [access.organizationId, userId, actor.user.id],
-        );
-      }
-
-      // A person removed earlier gets their own record back (migration 0016).
-      const { id: memberId } = await addMembership(pool, projectId, userId, authority, taskRole);
+        if (inCompany.rowCount === 0) {
+          const user = await db.query(
+            "SELECT 1 FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+            [userId],
+          );
+          if (access.companyRole !== "admin" || user.rowCount === 0)
+            throw notFound("no such company member");
+          await db.query(
+            `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
+             VALUES ($1, $2, 'member', $3) ON CONFLICT DO NOTHING`,
+            [access.organizationId, userId, actor.user.id],
+          );
+        }
+        // A person removed earlier gets their own record back (migration 0016).
+        return addMembership(db, projectId, userId, authority, taskRole);
+      });
       await recordActivity(pool, {
         projectId,
         action: "member.added",
@@ -632,24 +634,26 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         updates.push(`authority = $${String(values.length)}`);
       }
       if (updates.length === 0) throw invalid("nothing to change");
-      // An approver who becomes a viewer holds the slot no longer (D3).
-      if (authority === "viewer") {
-        const target = await pool.query<{ user_id: string }>(
-          "SELECT user_id FROM pilot_memberships WHERE id = $1 AND project_id = $2",
-          [memberId, projectId],
-        );
-        const targetUser = target.rows[0]?.user_id;
-        if (targetUser !== undefined) await clearApproverIfHeldBy(pool, projectId, targetUser);
-      }
       // Orders context deliveries across role or authority changes at an unchanged
       // contextRevision (docs/mcp-collaboration/PLAN.md §2.3 D2).
       updates.push("generation = generation + 1");
-
-      const updated = await pool.query(
-        `UPDATE pilot_memberships SET ${updates.join(", ")} WHERE id = $1 AND project_id = $2`,
-        values,
-      );
-      if (updated.rowCount === 0) throw notFound("no such member in this project");
+      // One transaction: an approver who becomes a viewer holds the slot no longer (D3), and no
+      // re-appointment can land between the clearing and the demotion (approver.ts lock order).
+      await inTransaction(pool, async (db) => {
+        if (authority === "viewer") {
+          const target = await db.query<{ user_id: string }>(
+            "SELECT user_id FROM pilot_memberships WHERE id = $1 AND project_id = $2",
+            [memberId, projectId],
+          );
+          const targetUser = target.rows[0]?.user_id;
+          if (targetUser !== undefined) await clearApproverIfHeldBy(db, projectId, targetUser);
+        }
+        const updated = await db.query(
+          `UPDATE pilot_memberships SET ${updates.join(", ")} WHERE id = $1 AND project_id = $2`,
+          values,
+        );
+        if (updated.rowCount === 0) throw notFound("no such member in this project");
+      });
 
       if (taskRole !== null) {
         await recordActivity(pool, {

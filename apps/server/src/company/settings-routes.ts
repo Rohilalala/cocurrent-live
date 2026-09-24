@@ -207,6 +207,16 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
           actor.user.id,
         ],
       );
+      // Project settings decide what sessions receive (sharing.deliverToSessions), and company
+      // defaults feed every project that has not set its own: move their context revision, so a
+      // session sees a newer context rather than an unexplained different one.
+      if (t.scope === "project" || t.scope === "company") {
+        await db.query(
+          `UPDATE pilot_projects SET context_revision = context_revision + 1
+            WHERE ${t.scope === "project" ? "id" : "organization_id"} = $1`,
+          [t.scopeId],
+        );
+      }
     });
     return ok(reply, await view(pool, t));
   });
