@@ -265,3 +265,67 @@ Two defects were found in the browser and fixed before the checks above passed:
 - The phone layout still stacks the whole sidebar above the page. Its usability is slice 6 work.
 - Drag and drop has no touch support; "Move to…" is the path on phones and keyboards.
 - `company.created` is recorded by `POST /organizations`. That route predates the dashboard and does not re-check the operator's password.
+
+## Slice 5
+
+### What was built
+
+- Threads (`company/threads.ts`, D15):
+  - PMs and engineers open threads and reply in a browser; viewers and sessions read.
+  - A thread may be about a record, draft, proposal or room of the same project. The subject is checked when the thread opens and resolved again on every read.
+  - Unread state follows browser reads only.
+  - Project search finds threads and labels them as threads; delivered context never carries them.
+  - Native: `cocurrent_threads` (read only) and `cocurrent-pilot threads`. MCP and CLI search keep conversation apart from the approved-context header.
+- Teammate sharing (`company/sharing.ts`, migration 0017, D7):
+  - PMs and engineers share notes, as `sharing.roles` allows, with the project or with their team. The team's default audience applies when none is given.
+  - Shares are pilot notes: one store, one delivery path.
+  - Delivery labels them "Shared by teammates, not approved context".
+  - An engineer's share is optional in delivery: whole when it fits, otherwise named with where to read it and listed in `omittedOptionalItems`. It can never make another member's context refuse. PM and admin notes stay required, as M8 accepted.
+  - `sharing.deliverToSessions = false` keeps notes and shared file excerpts out of delivery.
+  - Team shares reach the team's subtree and the author, in delivery and in the legacy notes route alike.
+  - Native: `cocurrent_share` and `cocurrent-pilot share note`.
+- Rooms (`company/rooms.ts`, D8, D9):
+  - A PM opens a room at the active approved revision, from the dashboard or from a session as `rooms.create` and `rooms.sessionsMayCreate` allow.
+  - Every member reads a room: sessions with presence, claims and refused requests, plan steps, handoffs, and the verification view the engine computes.
+  - A PM closes a room in the dashboard, only once nobody is active or paused, so closing never takes anyone's claims (forced release is still HD-C).
+  - Native: `cocurrent_rooms` and `cocurrent-pilot rooms [new]`.
+- Overview (`company/overview.ts`):
+  - What needs the caller: decisions awaiting the approver, proposals in review, access requests for managers, and unread threads.
+  - Open rooms with their checks. The health reads "all passing" only when every open room's current combined check passed; no rooms is "no rooms".
+  - Recent activity, without delivery and credential bookkeeping.
+- Dashboard: Rooms, Room, Threads, Thread and Shared pages, Discuss buttons on records, drafts, proposals and rooms, and the overview's Needs you, Rooms and checks and Recent activity sections.
+
+### How it was checked
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build`, `typecheck`, `lint` | pass |
+| Unit: dashboard 13, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44; runner 266 on re-run | all pass |
+| Integration (disposable PostgreSQL) | 454 / 454 |
+
+New suites: `company-threads` (5), `company-sharing` (5), `company-rooms` (5), `company-overview` (4); `company-mcp` grew to 8. Mutation-checked:
+- A session read marking threads read fails the unread test.
+- Delivering engineers' shares as required context fails the bounded-share test.
+- A health rule that passes anything short of failure fails the overview test.
+
+One full unit run failed the runner's Docker-timed "a timer fires MANY times" test after 583 s. `apps/runner` is untouched by this branch, and a re-run passed 266/266.
+
+Delivered text changed on purpose: the notes heading is now "## Shared by teammates, not approved context", and the per-note reason reads "shared with the project" instead of "published to the whole project". The shorter reason pays for the label: `collab-delivery` A63 (f) sits within about 30 characters of the connector budget. Checked three ways: the old heading passes, the label alone fails, and the label with the shorter reason passes.
+
+In a browser, against the seed data (screenshots in [evidence/slice-5](evidence/slice-5)). All 17 checks passed:
+
+| Who | Observed |
+|---|---|
+| PM | The overview says there are no open rooms, and never "all checks passed". Opening "Checkout flow" shows "Checks not set up". Discuss on the room starts a thread that links back to it. The overview then lists the room as needing attention, and the activity reads "opened a room" and "started a thread". |
+| Engineer | The overview says one thread has new messages, and the list marks it unread. The reply appears. Sharing "Staging login" shows it addressed to everyone, labelled not approved context. |
+| Viewer | Reads the share and the thread. Has no Share, New thread, reply box or Open a room. |
+| PM | Closes the now-empty room. The overview shows no open rooms and "closed a room". |
+| Phone width (390 px) | The thread page has no horizontal scroll. |
+| Every session | The only console errors are the expected 401s for `/me` before sign-in. |
+
+### Open in slice 5, on purpose
+
+- Rooms open with no pins, and production has no room runner, so every room honestly reads "Checks not set up". A pins form comes when a runner is configured.
+- Engineers share notes only. Sharing files stays with PMs through the frozen pilot file route.
+- A share cannot be withdrawn yet.
+- The thread list has no unread count in the sidebar; the overview shows it.

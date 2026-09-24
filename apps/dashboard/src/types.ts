@@ -46,6 +46,27 @@ export interface Overview {
     readonly approvedAt: string;
   } | null;
   readonly collections: readonly CollectionCount[];
+  readonly attention: {
+    readonly awaitingMyDecision: number;
+    readonly pendingReviews: number;
+    /** null: the caller does not manage membership. */
+    readonly accessRequests: number | null;
+    readonly unreadThreads: number;
+  };
+  readonly health: {
+    readonly summary: "no_rooms" | "all_passing" | "needs_attention";
+    readonly rooms: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly verification: VerificationState;
+    }[];
+  };
+  readonly activity: readonly {
+    readonly action: string;
+    readonly actor: string;
+    readonly subject: { readonly ref: string; readonly title: string | null };
+    readonly at: string;
+  }[];
 }
 
 export interface RecordSummary {

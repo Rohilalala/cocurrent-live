@@ -77,6 +77,8 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
   }
   const { room, participants, plan, handoffs, verification, canClose } = load.data;
   const v = VERIFICATION[verification.state];
+  // Setup reasons name server configuration; the headline already says checks aren't set up.
+  const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
   const nameOf = (participantId: string) =>
     participants.find((x) => x.participantId === participantId)?.user?.name ?? "A session";
   return (
@@ -120,9 +122,9 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
               </div>
             </div>
           </div>
-          {verification.reasons.length > 0 && (
+          {reasons.length > 0 && (
             <ul className="reasons">
-              {verification.reasons.slice(0, 8).map((r, i) => (
+              {reasons.slice(0, 8).map((r, i) => (
                 <li key={i}>
                   <span className="mono">{r.code}</span> {r.detail}
                 </li>

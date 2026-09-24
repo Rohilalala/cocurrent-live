@@ -6,6 +6,7 @@ import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { hasBearer, hasSessionCookie } from "../pilot/project-routes.js";
 import { companyActor, ok, publicUser, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can, resolveAccess, roleOf, type Access, type Action, type Actor } from "./access.js";
+import { overviewPulse } from "./overview.js";
 import { searchThreads } from "./threads.js";
 import {
   COLLECTIONS,
@@ -260,6 +261,7 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
                 approvedAt: active.approvedAt,
               },
         collections: countsOf(active?.graph ?? null),
+        ...(await overviewPulse(pool, access)),
       });
     },
   );

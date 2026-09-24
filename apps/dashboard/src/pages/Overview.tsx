@@ -1,7 +1,15 @@
-import { CheckmarkBadge01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
+import {
+  Activity01Icon,
+  ArrowRight01Icon,
+  CheckmarkBadge01Icon,
+  Layers01Icon,
+  Notification03Icon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
 import { COLLECTIONS } from "../collections.js";
 import { day, plural } from "../format.js";
 import { PageHead } from "../shell/Header.js";
+import type { Route } from "../router.js";
 import type { Overview as OverviewData } from "../types.js";
 import { useApi } from "../useApi.js";
 import { Icon } from "../ui/Icon.js";
@@ -10,6 +18,7 @@ import { Dot } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
 import { ErrorState, Loading } from "../ui/States.js";
 import { ROLE_LABEL } from "./Pick.js";
+import { VERIFICATION } from "./Room.js";
 
 export function Overview({ projectId }: { projectId: string }) {
   const load = useApi<OverviewData>(`/projects/${projectId}/overview`);
@@ -31,6 +40,7 @@ function OverviewBody({ data }: { data: OverviewData }) {
   const counts = new Map(data.collections.map((c) => [c.key, c.count]));
   return (
     <>
+      <Attention data={data} />
       <SectionHead icon={CheckmarkBadge01Icon}>Approved context</SectionHead>
       <section className="tray">
         <div className="lift">
@@ -69,6 +79,8 @@ function OverviewBody({ data }: { data: OverviewData }) {
           </div>
         </div>
       </section>
+
+      <Health data={data} />
 
       <SectionHead icon={Layers01Icon}>Collections</SectionHead>
       <section className="card">
@@ -110,6 +122,148 @@ function OverviewBody({ data }: { data: OverviewData }) {
             in revision {String(active.revision)}
           </div>
         )}
+      </section>
+
+      <Activity data={data} />
+    </>
+  );
+}
+
+/** What needs the caller now. Nothing is shown when nothing does. */
+function Attention({ data }: { data: OverviewData }) {
+  const p = data.project.id;
+  const a = data.attention;
+  const items: { to: Route; text: string }[] = [];
+  if (a.awaitingMyDecision > 0) {
+    items.push({
+      to: { name: "reviews", projectId: p },
+      text: `${plural(a.awaitingMyDecision, "proposal")} ${a.awaitingMyDecision === 1 ? "waits" : "wait"} for your decision`,
+    });
+  } else if (a.pendingReviews > 0) {
+    items.push({
+      to: { name: "reviews", projectId: p },
+      text: `${plural(a.pendingReviews, "proposal")} in review`,
+    });
+  }
+  if (a.accessRequests !== null && a.accessRequests > 0) {
+    items.push({
+      to: { name: "members", projectId: p },
+      text: `${plural(a.accessRequests, "person", "people")} asking to join`,
+    });
+  }
+  if (a.unreadThreads > 0) {
+    items.push({
+      to: { name: "threads", projectId: p },
+      text: `${plural(a.unreadThreads, "thread")} with new messages`,
+    });
+  }
+  if (items.length === 0) return null;
+  return (
+    <>
+      <SectionHead icon={Notification03Icon}>Needs you</SectionHead>
+      <section className="card">
+        <ul className="rows">
+          {items.map((i) => (
+            <li key={i.text}>
+              <Link className="row" to={i.to}>
+                <Dot color="yellow" />
+                <span className="row-main">
+                  <span className="row-title">{i.text}</span>
+                </span>
+                <Icon icon={ArrowRight01Icon} size={16} />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </>
+  );
+}
+
+/** Open rooms and their checks. Green only for a current, complete pass. */
+function Health({ data }: { data: OverviewData }) {
+  const p = data.project.id;
+  const { health } = data;
+  return (
+    <>
+      <SectionHead
+        icon={UserMultiple02Icon}
+        aside={
+          health.summary === "no_rooms"
+            ? undefined
+            : health.summary === "all_passing"
+              ? "All checks passed"
+              : "Some checks need attention"
+        }
+      >
+        Rooms and checks
+      </SectionHead>
+      <section className="card">
+        {health.rooms.length === 0 ? (
+          <p className="empty-row">
+            No open rooms. Combined checks run inside rooms, so nothing here is verified yet.
+          </p>
+        ) : (
+          <ul className="rows">
+            {health.rooms.map((r) => {
+              const v = VERIFICATION[r.verification];
+              return (
+                <li key={r.id}>
+                  <Link className="row" to={{ name: "room", projectId: p, roomId: r.id }}>
+                    <Dot color={v.dot} />
+                    <span className="row-main">
+                      <span className="row-title">{r.title}</span>
+                      <span className="row-sub">{v.text}</span>
+                    </span>
+                    <span className="kind">{v.word}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </>
+  );
+}
+
+const DID: Record<string, string> = {
+  "spec.approved": "approved a revision",
+  "spec.rejected": "rejected a proposal",
+  "spec.approval_requested": "asked for approval",
+  "knowledge.moved_to_draft": "moved the project knowledge into a draft",
+  "thread.opened": "started a thread",
+  "share.published": "shared a note",
+  "note.published": "published a note",
+  "room.opened": "opened a room",
+  "room.closed": "closed a room",
+  "member.added": "added a member",
+  "member.removed": "removed a member",
+  "member.authority_changed": "changed a member's role",
+  "member.role_changed": "changed a member's work area",
+  "file.shared": "shared a file",
+  "project.created": "created the project",
+};
+
+function Activity({ data }: { data: OverviewData }) {
+  if (data.activity.length === 0) return null;
+  return (
+    <>
+      <SectionHead icon={Activity01Icon}>Recent activity</SectionHead>
+      <section className="card">
+        <ul className="rows">
+          {data.activity.map((a, i) => (
+            <li key={i} className="row static">
+              <span className="row-main">
+                <span className="row-sub wrap">
+                  <span className="row-title">{a.actor}</span> {DID[a.action] ?? a.action}
+                  {a.subject.title === null ? "" : `: ${a.subject.title}`}
+                </span>
+              </span>
+              <span className="row-id">{day(a.at)}</span>
+            </li>
+          ))}
+        </ul>
       </section>
     </>
   );
