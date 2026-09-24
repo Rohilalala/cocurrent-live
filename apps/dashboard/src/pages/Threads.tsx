@@ -20,8 +20,8 @@ const KIND: Record<ThreadSubject["kind"], string> = {
   room: "room",
 };
 
-/** Where a thread's subject lives in the dashboard; rooms get their page in slice 5.3. */
-export function subjectRoute(projectId: string, s: ThreadSubject): Route | null {
+/** Where a thread's subject lives in the dashboard. */
+export function subjectRoute(projectId: string, s: ThreadSubject): Route {
   switch (s.kind) {
     case "record":
       return { name: "record", projectId, recordId: s.id };
@@ -29,8 +29,8 @@ export function subjectRoute(projectId: string, s: ThreadSubject): Route | null 
       return { name: "draft", projectId, draftId: s.id };
     case "proposal":
       return { name: "review", projectId, proposalId: s.id };
-    default:
-      return null;
+    case "room":
+      return { name: "room", projectId, roomId: s.id };
   }
 }
 

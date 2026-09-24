@@ -10,6 +10,7 @@ import {
   Share08Icon,
   UnfoldMoreIcon,
   UserGroupIcon,
+  UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { useState, type ReactNode } from "react";
 import { COLLECTIONS } from "../collections.js";
@@ -121,6 +122,11 @@ export function Sidebar({
               />
             </Group>
             <Group label="Together" dash="blue">
+              <NavLink
+                to={{ name: "rooms", projectId: project.id }}
+                icon={UserMultiple02Icon}
+                label="Rooms"
+              />
               <NavLink
                 to={{ name: "threads", projectId: project.id }}
                 icon={Comment01Icon}

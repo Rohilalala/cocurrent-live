@@ -23,6 +23,7 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 
 - Threads (`threads.ts`, D15): PMs and engineers post in a browser; viewers and devices read. A subject (`record:`, `draft:`, `proposal:`, `room:`) is checked against this project when the thread opens and resolved again on every read. Only a browser read marks a thread read. Thread text is never delivered to sessions and search labels it `type: "thread"`.
 - Teammate shares (`sharing.ts`, D7) are pilot notes: one store, one delivery path. Engineers' shares are OPTIONAL in delivery (`pilot/context.ts`): whole when they fit, otherwise named with a reference, so a teammate can never make another member's context refuse. PM and admin notes stay mandatory, as M8 accepted. `sharing.deliverToSessions = false` keeps notes and shared file excerpts out of delivery. Team shares reach the team's subtree and the author; the team id is a reference, not a foreign key, so a deleted team's shares reach only their author.
+- Rooms (`rooms.ts`): the detail view is a human, read-only projection built from the engine's own pieces (`roomVerificationView`, `activeClaims`, `contributionsOf`, `planSteps`) in one snapshot; it never shows message bodies, which are addressed between sessions. Close never releases claims.
 - The delivered text is budget-sensitive: `collab-delivery.integration.ts` A63 (f) sits within a few dozen characters of the connector budget. Any added wording in the project bundle (headers, per-item lines) must be paid for, or that test drops a notice.
 
 # Last updated

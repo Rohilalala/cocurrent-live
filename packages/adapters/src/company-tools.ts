@@ -4,7 +4,7 @@ import { pilotRequest, type PilotHttpOptions } from "./pilot-api.js";
 /**
  * The company dashboard's context and change tools for a native session (docs/company-dashboard
  * SPEC §6, D14): collections, search, one record, drafts, proposals, approval requests, reading
- * threads and sharing notes with teammates, each a call to the same `/pilot/v1` route the dashboard uses, answered for the device's
+ * threads, sharing notes with teammates and listing or opening rooms, each a call to the same `/pilot/v1` route the dashboard uses, answered for the device's
  * own owner.
  * There is deliberately no approve, reject, member, role or settings call here.
  */
@@ -145,6 +145,16 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
       additionalProperties: false,
     },
   },
+  {
+    name: "cocurrent_rooms",
+    description:
+      "List the project's rooms, or open a new room at the approved revision by giving a title (PMs, as the project's settings allow).",
+    inputSchema: {
+      type: "object",
+      properties: { title: { type: "string", minLength: 1, maxLength: 200 } },
+      additionalProperties: false,
+    },
+  },
 ];
 
 function text(value: unknown, field: string): string {
@@ -225,6 +235,34 @@ async function share(c: CompanyContext, args: Record<string, unknown>): Promise<
     `shared note ${r.id} with ${r.audience.kind === "team" ? "your team" : "the project"}`,
     "Delivered as shared by a teammate, not approved context.",
   ].join("\n");
+}
+
+async function rooms(c: CompanyContext, title: unknown): Promise<string> {
+  if (title !== undefined) {
+    const r = await pilotRequest<{ roomId: string; specRevision: number }>(
+      c.http,
+      "POST",
+      `${project(c)}/rooms`,
+      { title: text(title, "title") },
+    );
+    return `opened room ${r.roomId} at approved revision ${String(r.specRevision)}; join it with project.join`;
+  }
+  const list = await pilotRequest<{
+    rooms: {
+      roomId: string;
+      title: string;
+      state: string;
+      specRevision: number;
+      working: number;
+    }[];
+  }>(c.http, "GET", `${project(c)}/rooms`);
+  if (list.rooms.length === 0) return "No rooms in this project.";
+  return list.rooms
+    .map(
+      (r) =>
+        `${r.roomId}  ${r.title} (${r.state}, revision ${String(r.specRevision)}, ${String(r.working)} working)`,
+    )
+    .join("\n");
 }
 
 async function threads(c: CompanyContext, threadId: unknown): Promise<string> {
@@ -427,6 +465,8 @@ export async function callCompanyTool(
       return threads(c, args.threadId);
     case "cocurrent_share":
       return share(c, args);
+    case "cocurrent_rooms":
+      return rooms(c, args.title);
     default:
       return null;
   }

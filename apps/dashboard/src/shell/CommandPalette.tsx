@@ -10,6 +10,7 @@ import {
   Settings02Icon,
   Share08Icon,
   UserGroupIcon,
+  UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
@@ -108,6 +109,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           label: "Review",
           icon: GitPullRequestIcon,
           to: { name: "reviews", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Rooms",
+          icon: UserMultiple02Icon,
+          to: { name: "rooms", projectId },
         },
         {
           group: "Pages",

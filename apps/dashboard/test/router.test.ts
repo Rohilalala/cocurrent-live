@@ -61,6 +61,9 @@ describe("router", () => {
     });
     expect(matchRoute(`/p/${P}/shared`)).toEqual({ name: "shares", projectId: P });
     expect(matchRoute(`/p/${P}/shared/x`)).toEqual({ name: "notFound" });
+    const R = "2b3c4d5e-1111-4222-8333-444455556666";
+    expect(matchRoute(`/p/${P}/rooms`)).toEqual({ name: "rooms", projectId: P });
+    expect(matchRoute(`/p/${P}/rooms/${R}`)).toEqual({ name: "room", projectId: P, roomId: R });
   });
 
   test("tolerates a trailing slash and decodes path segments", () => {
@@ -105,6 +108,8 @@ describe("router", () => {
       { name: "threads", projectId: P },
       { name: "thread", projectId: P, threadId: "t1" },
       { name: "shares", projectId: P },
+      { name: "rooms", projectId: P },
+      { name: "room", projectId: P, roomId: "r1" },
     ];
     for (const r of routes) expect(matchRoute(pathOf(r))).toEqual(r);
     expect(pathOf({ name: "record", projectId: P, recordId: "a/b c" })).toBe(`/p/${P}/r/a%2Fb%20c`);

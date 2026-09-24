@@ -193,7 +193,7 @@ function claimWire(row: ClaimRow): Claim {
   };
 }
 
-async function activeClaims(
+export async function activeClaims(
   db: Queryable,
   participantId: string,
   lock = false,

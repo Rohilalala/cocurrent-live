@@ -1,0 +1,314 @@
+import {
+  ArrowDataTransferHorizontalIcon,
+  CheckListIcon,
+  ShieldUserIcon,
+  UserMultiple02Icon,
+} from "@hugeicons/core-free-icons";
+import { useCallback, useState } from "react";
+import { api } from "../api.js";
+import { day, plural } from "../format.js";
+import { PageHead } from "../shell/Header.js";
+import type { RoomView, VerificationState } from "../types.js";
+import { useAction, useApi } from "../useApi.js";
+import { Dialog } from "../ui/Dialog.js";
+import { Link } from "../ui/Link.js";
+import { Dot, initials, type DotColor } from "../ui/Marks.js";
+import { SectionHead } from "../ui/Section.js";
+import { Empty, ErrorState, FormError, Loading } from "../ui/States.js";
+import { Discuss } from "./Threads.js";
+
+/** Verification in words. Only a current, complete pass is ever green (D8, slice 5.4). */
+export const VERIFICATION: Record<
+  VerificationState,
+  { word: string; text: string; dot: DotColor }
+> = {
+  setup_required: {
+    word: "Checks not set up",
+    text: "This room has no pinned baseline and check profile, or no runner, so nothing here is verified.",
+    dot: "grey",
+  },
+  awaiting_participants: {
+    word: "Waiting for work",
+    text: "No session has contributed work to check yet.",
+    dot: "grey",
+  },
+  pending: { word: "Checking", text: "Combined checks are queued or running.", dot: "yellow" },
+  stale: {
+    word: "Out of date",
+    text: "Work changed after the last check; it has to run again.",
+    dot: "yellow",
+  },
+  incomplete: {
+    word: "Incomplete",
+    text: "Required work was left out, or coverage is limited, so the result doesn't cover everything.",
+    dot: "yellow",
+  },
+  complete_passed: {
+    word: "Checks passed",
+    text: "The current combined work passed its checks.",
+    dot: "green",
+  },
+  complete_failed: {
+    word: "Checks failed",
+    text: "The current combined work failed its checks.",
+    dot: "red",
+  },
+};
+
+const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
+const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
+const STEP = { todo: "To do", doing: "Doing", blocked: "Blocked", done: "Done" } as const;
+
+export function Room({ projectId, roomId }: { projectId: string; roomId: string }) {
+  const load = useApi<RoomView>(`/projects/${projectId}/rooms/${roomId}`);
+  const [closing, setClosing] = useState(false);
+  const crumb = <Link to={{ name: "rooms", projectId }}>Rooms</Link>;
+  if (load.state !== "ready") {
+    return (
+      <>
+        <PageHead title="Room" crumb={crumb} />
+        {load.state === "loading" ? (
+          <Loading />
+        ) : (
+          <ErrorState error={load.error} onRetry={load.reload} />
+        )}
+      </>
+    );
+  }
+  const { room, participants, plan, handoffs, verification, canClose } = load.data;
+  const v = VERIFICATION[verification.state];
+  const nameOf = (participantId: string) =>
+    participants.find((x) => x.participantId === participantId)?.user?.name ?? "A session";
+  return (
+    <>
+      <PageHead
+        title={room.title}
+        crumb={crumb}
+        description={`${room.state === "closed" ? "Closed" : "Open"} room at approved revision ${String(room.specRevision)}, opened ${day(room.createdAt)}`}
+        actions={
+          <>
+            <Discuss
+              projectId={projectId}
+              subjectRef={`room:${room.id}`}
+              label={`the room ${room.title}`}
+            />
+            {canClose && (
+              <button className="btn-line caps" onClick={() => setClosing(true)}>
+                Close room
+              </button>
+            )}
+          </>
+        }
+      />
+      <div className="page-body">
+        <section className="tray">
+          <div className="lift">
+            <div className="item">
+              <div>
+                <div className="status">
+                  <Dot color={v.dot} />
+                  <span className="word">{v.word}</span>
+                  {verification.candidate !== null && (
+                    <span className="meta">
+                      latest run {verification.candidate.status}
+                      {verification.candidate.excluded > 0 &&
+                        `, ${plural(verification.candidate.excluded, "session")} left out`}
+                    </span>
+                  )}
+                </div>
+                <div className="item-sub">{v.text}</div>
+              </div>
+            </div>
+          </div>
+          {verification.reasons.length > 0 && (
+            <ul className="reasons">
+              {verification.reasons.slice(0, 8).map((r, i) => (
+                <li key={i}>
+                  <span className="mono">{r.code}</span> {r.detail}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <SectionHead icon={UserMultiple02Icon} aside={plural(participants.length, "session")}>
+          Sessions
+        </SectionHead>
+        <section className="card">
+          {participants.length === 0 ? (
+            <p className="empty-row">
+              No session has joined. Sessions join from Claude Code or Codex.
+            </p>
+          ) : (
+            <ul className="rows">
+              {participants.map((x) => (
+                <li key={x.participantId} className="row static top">
+                  <span className="avatar" aria-hidden="true">
+                    {initials(x.user?.name ?? "?")}
+                  </span>
+                  <span className="row-main">
+                    <span className="row-title">
+                      {x.user?.name ?? "A former member"}{" "}
+                      <span className="muted">works on {x.taskRole}</span>
+                    </span>
+                    <span className="row-sub wrap">
+                      {STATE[x.state]}, {PRESENCE[x.presence]}
+                      {x.claims.length === 0 ? ", claims nothing" : ""}
+                    </span>
+                    {x.claims.length > 0 && (
+                      <ul className="claims">
+                        {x.claims.map((c, i) => (
+                          <li key={i} className="mono">
+                            {c.value}
+                            {c.mode === "exclusive" ? "" : ` (${c.mode})`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {x.requested !== null && (
+                      <span className="row-sub wrap conflict">
+                        Asked for scope another session holds (
+                        {plural(x.requested.conflicts.length, "conflict")}), not granted
+                      </span>
+                    )}
+                  </span>
+                  <span className="kind">{x.contribution}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <SectionHead
+          icon={CheckListIcon}
+          aside={plan.length > 0 ? plural(plan.length, "step") : undefined}
+        >
+          Plan
+        </SectionHead>
+        <section className="card">
+          {plan.length === 0 ? (
+            <p className="empty-row">Sessions add plan steps as they work.</p>
+          ) : (
+            <ul className="rows">
+              {plan.map((s) => (
+                <li key={s.stepId} className="row static">
+                  <Dot
+                    color={
+                      s.state === "done"
+                        ? "green"
+                        : s.state === "blocked"
+                          ? "red"
+                          : s.state === "doing"
+                            ? "yellow"
+                            : "grey"
+                    }
+                  />
+                  <span className="row-main">
+                    <span className="row-title">{s.title}</span>
+                    <span className="row-sub">{nameOf(s.owner)}</span>
+                  </span>
+                  <span className="kind">{STEP[s.state]}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <SectionHead icon={ArrowDataTransferHorizontalIcon}>Handoffs</SectionHead>
+        <section className="card">
+          {handoffs.length === 0 ? (
+            <p className="empty-row">No work has been handed over in this room.</p>
+          ) : (
+            <ul className="rows">
+              {handoffs.map((h) => (
+                <li key={h.id} className="row static">
+                  <span className="row-main">
+                    <span className="row-title">
+                      {h.from?.name ?? "A session"} to{" "}
+                      {h.to.taskRole !== undefined && h.to.taskRole !== null
+                        ? `whoever works on ${h.to.taskRole}`
+                        : "a named session"}
+                    </span>
+                    <span className="row-sub wrap">
+                      {h.summary} <span className="mono">{h.paths.join(", ")}</span>
+                    </span>
+                  </span>
+                  <span className="kind">{h.state}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+      {closing && (
+        <CloseRoom
+          projectId={projectId}
+          roomId={room.id}
+          title={room.title}
+          working={participants.filter((x) => x.state === "active" || x.state === "paused").length}
+          onClose={() => setClosing(false)}
+          onDone={() => {
+            setClosing(false);
+            load.reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function CloseRoom({
+  projectId,
+  roomId,
+  title,
+  working,
+  onClose,
+  onDone,
+}: {
+  projectId: string;
+  roomId: string;
+  title: string;
+  working: number;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const close = useAction(
+    useCallback(
+      () => api(`/projects/${projectId}/rooms/${roomId}/close`, { method: "POST", body: {} }),
+      [projectId, roomId],
+    ),
+  );
+  return (
+    <Dialog open title={`Close ${title}`} onClose={onClose}>
+      <div className="stack">
+        {working > 0 ? (
+          <Empty icon={ShieldUserIcon} title="People are still working here">
+            {plural(working, "session")} still active or paused. Each finishes or leaves the room
+            first; closing never takes someone's claims away.
+          </Empty>
+        ) : (
+          <p className="hint">
+            A closed room takes no new sessions, and its checks stop. Its history stays readable.
+          </p>
+        )}
+        <FormError error={close.error} />
+        <div className="modal-actions">
+          <button className="btn-line caps" type="button" onClick={onClose}>
+            Keep open
+          </button>
+          <button
+            className="btn-dark caps"
+            disabled={close.busy || working > 0}
+            onClick={() =>
+              void close.run().then((done) => {
+                if (done !== undefined) onDone();
+              })
+            }
+          >
+            Close room
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}

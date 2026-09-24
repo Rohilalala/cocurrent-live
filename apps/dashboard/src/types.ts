@@ -413,3 +413,75 @@ export interface ShareList {
   readonly canShare: boolean;
   readonly deliverToSessions: boolean;
 }
+
+/* ------------------------------------------------------------------ slice 5: rooms */
+
+export interface RoomSummary {
+  readonly id: string;
+  readonly roomId: string;
+  readonly title: string;
+  readonly state: "open" | "closed";
+  readonly specRevision: number;
+  readonly createdAt: string;
+  readonly working: number;
+  readonly participants: number;
+}
+
+export type VerificationState =
+  | "setup_required"
+  | "awaiting_participants"
+  | "pending"
+  | "stale"
+  | "incomplete"
+  | "complete_passed"
+  | "complete_failed";
+
+export interface RoomView {
+  readonly room: {
+    readonly id: string;
+    readonly roomId: string;
+    readonly title: string;
+    readonly state: "open" | "closed";
+    readonly specRevision: number;
+    readonly pinned: boolean;
+    readonly createdAt: string;
+  };
+  readonly participants: readonly {
+    readonly participantId: string;
+    readonly user: Person | null;
+    readonly taskRole: string;
+    readonly state: "active" | "paused" | "finished" | "left";
+    readonly presence: "observed" | "stale" | "absent";
+    readonly lastHeartbeatAt: string | null;
+    readonly claims: readonly {
+      readonly kind: string;
+      readonly mode: string;
+      readonly value: string;
+    }[];
+    readonly requested: { readonly conflicts: readonly unknown[]; readonly at: string } | null;
+    readonly contribution: string;
+  }[];
+  readonly plan: readonly {
+    readonly stepId: string;
+    readonly owner: string;
+    readonly title: string;
+    readonly state: "todo" | "doing" | "blocked" | "done";
+  }[];
+  readonly handoffs: readonly {
+    readonly id: string;
+    readonly from: Person | null;
+    readonly to: { readonly taskRole?: string | null; readonly participant?: boolean };
+    readonly paths: readonly string[];
+    readonly summary: string;
+    readonly state: string;
+    readonly at: string;
+  }[];
+  readonly verification: {
+    readonly state: VerificationState;
+    readonly reasons: readonly { readonly code: string; readonly detail: string }[];
+    readonly candidate: { readonly status: string; readonly excluded: number } | null;
+    readonly findings: number;
+    readonly coverage: readonly string[];
+  };
+  readonly canClose: boolean;
+}

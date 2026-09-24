@@ -28,6 +28,7 @@ const NEW_TOOLS = [
   "cocurrent_request_approval",
   "cocurrent_threads",
   "cocurrent_share",
+  "cocurrent_rooms",
 ];
 
 describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge", () => {
@@ -224,6 +225,20 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     expect(refused.status).toBe(403);
   });
 
+  test("a PM's session opens a room and lists the project's rooms", async () => {
+    const b = await bridge("pm");
+    const opened = await b.tool("cocurrent_rooms", { title: "Opened from a session" });
+    expect(opened.isError, opened.text).toBe(false);
+    const ws = /room (ws\.[0-9a-f-]{36})/.exec(opened.text)?.[1] ?? "";
+    expect(ws).not.toBe("");
+    const listed = await b.tool("cocurrent_rooms", {});
+    expect(listed.text).toContain(`${ws}  Opened from a session (open`);
+    const engineer = await bridge("engineer");
+    const refused = await engineer.tool("cocurrent_rooms", { title: "Not mine to open" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("FORBIDDEN");
+  });
+
   test("the cocurrent-pilot CLI reads and changes the same context, with the same text", async () => {
     // Asynchronous: the server answering the CLI runs in this same process.
     const cli = (args: string[], input?: string) =>
@@ -266,6 +281,9 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     const note = await cli(["share", "note", "Pairing at ten.", "--title", "From the terminal"]);
     expect(note.code, note.err).toBe(0);
     expect(note.out).toContain("not approved context");
+    const rooms = await cli(["rooms"]);
+    expect(rooms.code, rooms.err).toBe(0);
+    expect(rooms.out).toContain("Opened from a session");
     const threads = await cli(["threads"]);
     expect(threads.code, threads.err).toBe(0);
     expect(threads.out).toContain("Quasar rollout");

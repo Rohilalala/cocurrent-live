@@ -1849,6 +1849,8 @@ async function main(): Promise<number> {
       return company(argv, "cocurrent_request_approval", { proposalId: argv[1] });
     case "threads":
       return company(argv, "cocurrent_threads", argv[1] === undefined ? {} : { threadId: argv[1] });
+    case "rooms":
+      return company(argv, "cocurrent_rooms", argv[1] === "new" ? { title: argv[2] } : {});
     case "help":
       return commandHelp();
     case "doctor":
@@ -2564,6 +2566,7 @@ Read
   proposals                              Proposals visible to this member
   changes --session-key <key>            What moved since this session's previous delivery
   threads [<threadId>]                   The project's conversations, or one thread (read only)
+  rooms                                  The project's rooms
 
 Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
@@ -2572,6 +2575,7 @@ Write  (the server enforces authority; PM/Admin where required)
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
   share note "<body>" --title "<t>" [--with project|team]   a note for teammates, not approved context
+  rooms new "<title>"                          open a room at the approved revision (PMs)
   propose "<change>" --title "<t>" --rationale "<why>"
   draft new "<title>"                          a draft of the approved context, on the server
   draft edit <draftId> <record.json | ->       replace or add one record (its edges kept if omitted)
