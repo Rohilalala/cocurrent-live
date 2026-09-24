@@ -383,7 +383,7 @@ Not proven, and not claimed:
 - **Not a secure public multi-tenant SaaS.** Nothing was deployed, and no hosting, TLS, backup, rate-limit or abuse review was done for public use. Deploying needs its own review and the owner's authorization.
 - The new MCP tools ran through the real built bridge and CLI in tests. They have not run in a native Claude Code or Codex session; that needs an authorized native rehearsal.
 - M8 items stay open exactly as before: the S2 rerun, A44 `/hooks`, S3, the human-approval half of S5, HD-C/E/U1-U3, and the review-32 policy questions.
-- Rooms have no pins and production has no room runner, so every room reads "Checks not set up". Forced release (HD-C) is not built; closing a busy room is refused.
+- Rooms have no pins and production has no room runner, so every room reads "Checks not set up". Forced release (HD-C) is not built; closing a busy room is refused. *(2026-09-25: built; see "HD-C: releasing an absent participant".)*
 - Engineers share notes, not files. Shares and threads cannot be withdrawn or deleted.
 - An operator password reset or new account is not delivered to the person; the operator passes it on out of band.
 - No load or concurrency testing beyond the engine's existing races; thread and share posting have no rate limit.
@@ -423,3 +423,31 @@ Eight important findings in this branch were fixed, each by a test in `company-r
 Three of these were mutation-checked after their tests changed: the room lock, the team-move bump and the upload guard.
 
 After the fixes: build, typecheck and lint pass; integration 470/470; unit dashboard 16, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44 and runner 266, all pass. The browser walks pass with 28, 17 and 23 checks; the slice 4 walk gained a check that the team dialog stays open after adding a sub-team.
+
+## HD-C: releasing an absent participant (2026-09-25)
+
+The owner took the recommended decision on HD-C (docs/mcp-collaboration/STATE.md, "Owner decisions (2026-09-24)"). The same pass brought in PR #7's other decisions: the U1-U3 rules and the `HEAD` / `.env*` transport policy. Built on `codex/company-dashboard-hdc`, then folded into `codex/company-dashboard`.
+
+**What was built.**
+- A new matrix cell, `room.release`: a PM in a browser session, and nobody else. It does not follow the `rooms.close` setting (rulings, "HD-C").
+- The route `POST /projects/:id/rooms/:roomId/participants/:pt/release` takes a reason of 1-500 characters. Under the room lock it refuses, in this order:
+  - a closed room (`ROOM_CLOSED`);
+  - an unknown participant (NOT_FOUND);
+  - a participant that is no longer active or paused (`PARTICIPANT_NOT_WORKING`);
+  - one whose companion is still being seen (`PARTICIPANT_PRESENT`), judged by the room view's own presence rule;
+  - claims held by an open handoff offer (`CLAIMS_OFFERED`).
+- If none of those applies, it releases the live claims (`release_reason = 'released_by_pm'`). It then ends the participation through `endParticipation`, which is now shared with `project.leave`: the latest admitted snapshot is retained, and the participant is `left`.
+- It writes `participant.left` and `claim.released` events and a `room.participant_released` activity row, which the overview shows.
+- The Room page shows Release on each active or paused session that is not being seen. A dialog asks for the reason. Closing a busy room still refuses and now mentions release.
+
+**How it was checked.**
+- `company-access.test.ts` (3 cells) and `company-room-release.integration.ts` (2 scenarios) were written first and watched fail: `room.release` was not an action, and the route answered 404.
+- The browser walk then caught one gap the tests had not covered: the overview did not list the new activity. A new assertion was watched fail on it (`['room.opened']`) before `overview.ts` changed.
+- Browser walk, 13/13 (evidence in `evidence/hd-c/`):
+  - an engineer sees no Release action;
+  - light and dark, the PM sees the absent engineer's row with its claim and a Release action;
+  - the dialog opens from the keyboard with focus on the reason, passes axe (WCAG 2.1 AA) and gives focus back on Escape;
+  - after a release the row reads "Left, not seen, claims nothing";
+  - the overview names the release.
+
+**Gates (2026-09-25):** build, typecheck and lint pass; server unit 210, dashboard 16, contracts 391, analysis 173, context 117, adapters 252, companion 44, runner 266; integration 472/472 (disposable DB `cc_hdc_gates2_20260925`); Docker e2e 29/29, which covers `project.leave` through the shared `endParticipation` in real processes.

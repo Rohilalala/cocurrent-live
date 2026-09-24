@@ -2,7 +2,7 @@
 
 Every decision the executor made on the owner's behalf while building the plan, in the order it was made, copied from the plan ledger. Each line reads: the ruling, why, and what it costs if wrong. Then the minor findings of the final reviews (the author's self-review and the independent review of 2026-09-24) that were deliberately not fixed.
 
-## Rulings (92)
+## Rulings (96)
 
 - - 4.4 → 1.2: can() reads settings.rooms; 1.2 uses DEFAULT settings until 4.4 lands. Ruling: 1.2 ships defaults inline (settings.ts minimal defaults) — spec D9 defaults — cost if wrong: move defaults later.
 - Task 1.1: Ruling: notes/teammate-share schema changes deferred to slice 5 migration — nothing needs them before 5.2 — cost if wrong: one more migration file
@@ -96,6 +96,11 @@ Every decision the executor made on the owner's behalf while building the plan, 
 - Task 6.1: Ruling: the axe scans inject axe-core with CSP bypassed in the test browser only; the app's CSP is unchanged — cost if wrong: none
 - Final: Ruling: a removed or disabled member's room session stops blocking the close and is shown as "No longer in the project", but its claims are left in place — releasing someone's claims is forced release, which is HD-C — cost if wrong: until the room closes, those claims still block other sessions' paths in that room
 - Final: Ruling: team moves, re-parents and deletes move the context revision only of the company's projects that have team-addressed shares — nothing else in delivery depends on team placement — cost if wrong: none
+
+- HD-C: Ruling: releasing an absent participant is a fixed PM cell (`room.release`), not the configurable `rooms.close` list — the owner's decision names PMs, and a project that lets engineers close rooms has not thereby let them take a teammate's claims — cost if wrong: one matrix line.
+- HD-C: Ruling: "absent" is the room view's own rule (`presenceOf`, no heartbeat within 90 s, or none ever) and it is re-read under the room lock — a PM sees exactly the state the server decides on; a companion that comes back mid-dialog makes the release refuse PARTICIPANT_PRESENT — cost if wrong: a PM retries after the window.
+- HD-C: Ruling: a release takes no password (like closing a room) but requires a 1-500 character reason, stored in the activity log, and refuses while an open handoff offer holds claims (CLAIMS_OFFERED) — the offer's target decides it, as for pause — cost if wrong: an extra confirmation step.
+- HD-C: Ruling: no new event type or column — the release writes `participant.left` (and `claim.released`) with a summary naming the PM, claims get `release_reason = 'released_by_pm'`, and the retained snapshot is `retained_by = 'leave'` through the shared `endParticipation`, so readers and verification need no change — cost if wrong: a later contract change if clients must tell a release from a leave by type.
 
 ## Deferred minors (24)
 
