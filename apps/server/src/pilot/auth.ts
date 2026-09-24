@@ -5,8 +5,8 @@ import {
   type PilotAuthority,
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
-import { credentialDigest } from "./crypto.js";
-import { forbidden, notFound, rateLimited, unauthenticated } from "./errors.js";
+import { credentialDigest, verifyPassword } from "./crypto.js";
+import { forbidden, invalid, notFound, rateLimited, unauthenticated } from "./errors.js";
 
 export type Db = Pool | PoolClient;
 
@@ -151,6 +151,29 @@ export async function consumeRateLimit(
 /** Called after a success, so a legitimate user is not punished for typos. */
 export async function clearRateLimit(db: Db, bucketKey: string): Promise<void> {
   await db.query("DELETE FROM pilot_rate_limits WHERE bucket_key = $1", [bucketKey]);
+}
+
+/**
+ * Re-check a signed-in person's own password before an act that decides or grants access. A
+ * wrong password is FORBIDDEN, not UNAUTHENTICATED: the session is still valid.
+ */
+export async function confirmPassword(
+  db: Db,
+  userId: string,
+  password: unknown,
+  bucketKey: string,
+): Promise<void> {
+  if (typeof password !== "string" || password === "") throw invalid("password is required");
+  await consumeRateLimit(db, bucketKey, 5, 900, 900, "too many password attempts; try again later");
+  const res = await db.query<{ password_hash: string }>(
+    "SELECT password_hash FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+    [userId],
+  );
+  const hash = res.rows[0]?.password_hash;
+  if (hash === undefined || !(await verifyPassword(password, hash))) {
+    throw forbidden("the password is incorrect");
+  }
+  await clearRateLimit(db, bucketKey);
 }
 
 /** Never a user-controlled string: only the peer address Fastify resolved. */

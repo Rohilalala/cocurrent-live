@@ -6,8 +6,7 @@ import {
   rejectSpecProposal,
   reviewSpecProposal,
 } from "../collab/spec.js";
-import { clearRateLimit, consumeRateLimit } from "../pilot/auth.js";
-import { verifyPassword } from "../pilot/crypto.js";
+import { confirmPassword } from "../pilot/auth.js";
 import { PilotError, conflict, forbidden, invalid } from "../pilot/errors.js";
 import {
   bodyObject,
@@ -155,20 +154,8 @@ async function requireDecider(pool: Db, access: Access, password: unknown): Prom
     }
     throw forbidden("only the project's approver decides");
   }
-  if (typeof password !== "string" || password === "") throw invalid("password is required");
   const userId = access.actor.userId;
-  const bucket = `decide:${userId}`;
-  await consumeRateLimit(pool, bucket, 5, 900, 900, "too many password attempts; try again later");
-  const res = await pool.query<{ password_hash: string }>(
-    "SELECT password_hash FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
-    [userId],
-  );
-  const hash = res.rows[0]?.password_hash;
-  // A wrong password is FORBIDDEN, not UNAUTHENTICATED: the session is still valid.
-  if (hash === undefined || !(await verifyPassword(password, hash))) {
-    throw forbidden("the password is incorrect");
-  }
-  await clearRateLimit(pool, bucket);
+  await confirmPassword(pool, userId, password, `decide:${userId}`);
   return userId;
 }
 

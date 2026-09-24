@@ -12,7 +12,7 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - A device acts for its owner in ONE project (`actor.projectId`). `resolveAccess` refuses any other project, and `can` refuses every authority change, decision, room close and thread post for a device, whatever the owner's role.
 - Stored project authority `'member'` is the engineer role (migration 0015 kept the name). Map it with `roleOf`; never compare against `"engineer"` in SQL.
 - The approver flag holds only while the holder is a PM or engineer of the project; a viewer or non-member approver decides nothing.
-- The operator (`is_product_admin`) gets no project access here; operator actions live in `operator.ts`.
+- The operator (`is_product_admin`) gets no project access here; operator actions live in `operator.ts`. The console is NOT_FOUND to anyone else and returns counts and admins, never content. Acts that grant access (restore admin, reset password, enable) re-check the operator's own password (`confirmPassword` in `../pilot/auth.ts`); disabling also signs the person out so enabling cannot revive an old session. Each act writes one `pilot_operator_actions` row per company the person belongs to.
 - A company admin who is not a project member may MANAGE it (members, the approver, settings) but reads nothing (D5): `projectAccess` answers FORBIDDEN, not NOT_FOUND, only for those management actions. Reads stay NOT_FOUND.
 - `company/approver.ts` is the only writer of `collab_project_leads` (`clearApproverIfHeldBy` for membership changes). Take the project row, then the lead row: approval takes the lead row first and never the project row.
 - Every route calls `projectAccess` (routes.ts), which is `resolveAccess` + `can` for a browser session or a device. Engine refusals go through `specError`: the engine code rides as the first detail of a CONFLICT.
@@ -22,4 +22,4 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - Stored documents are content-addressed and immutable (a trigger refuses changes). Anchors are lines that are exactly `[ANCHOR]` (`anchorsOf`).
 
 # Last updated
-2026-09-24 (slice 2)
+2026-09-24 (slice 4)
