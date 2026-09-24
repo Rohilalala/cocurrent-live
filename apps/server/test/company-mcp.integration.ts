@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ import { initialize, startBridge, type Bridge } from "./support/mcp-bridge.js";
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const ROOT = join(import.meta.dirname, "../../..");
 const BRIDGE = join(ROOT, "packages/adapters/dist/pilot-mcp-server.js");
+const CLI = join(ROOT, "packages/adapters/dist/pilot-cli.js");
 const NEW_TOOLS = [
   "cocurrent_collections",
   "cocurrent_search",
@@ -163,5 +165,48 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     const refused = await b.tool("cocurrent_draft", { draftId, record: node });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("FORBIDDEN");
+  });
+
+  test("the cocurrent-pilot CLI reads and changes the same context, with the same text", async () => {
+    // Asynchronous: the server answering the CLI runs in this same process.
+    const cli = (args: string[], input?: string) =>
+      new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+        const child = spawn(process.execPath, [CLI, ...args], {
+          cwd: workspace.pm,
+          env: { PATH: process.env.PATH, HOME: process.env.HOME, COCURRENT_PILOT_HOME: home },
+        });
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+        child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
+        child.on("close", (code) => resolve({ code, out, err }));
+        child.stdin.end(input ?? "");
+      });
+    const listed = await cli(["context", "list"]);
+    expect(listed.code, listed.err).toBe(0);
+    expect(listed.out).toMatch(/contracts\s+1/);
+    expect((await cli(["context", "list", "contracts"])).out).toContain("ctr.email");
+    expect((await cli(["context", "search", "update", "email"])).out).toContain("req.email");
+    expect((await cli(["context", "show", "req.email"])).out).toContain("active revision 1");
+
+    const created = await cli(["draft", "new", "From the terminal"]);
+    expect(created.code, created.err).toBe(0);
+    const draftId = /draft ([0-9a-f-]{36})/.exec(created.out)?.[1] ?? "";
+    const draft = await fx.get("pm", `/projects/${fx.billing}/drafts/${draftId}`);
+    const node = structuredClone(
+      draft.json.data.graph.nodes.find((n: { id: string }) => n.id === "cmp.api"),
+    );
+    node.description = `${String(node.description)} Edited in a terminal.`;
+    const edited = await cli(["draft", "edit", draftId, "-"], JSON.stringify(node));
+    expect(edited.code, edited.err).toBe(0);
+    expect(edited.out).toContain("1 changed");
+    const proposed = await cli(["propose", draftId]);
+    expect(proposed.code, proposed.err).toBe(0);
+    const proposalId = /proposal ([0-9a-f-]{36})/.exec(proposed.out)?.[1] ?? "";
+    const asked = await cli(["request-approval", proposalId]);
+    expect(asked.code, asked.err).toBe(0);
+    expect(asked.out).toContain(`${origin}/p/${fx.billing}/review/${proposalId}`);
+    // There is no approving command.
+    expect((await cli(["approve", proposalId])).code).not.toBe(0);
   });
 });
