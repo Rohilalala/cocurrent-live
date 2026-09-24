@@ -7,8 +7,8 @@ The evidence record for [SPEC.md](SPEC.md) and [PLAN.md](PLAN.md). Each slice ad
 | Slice | Status | Commits |
 |---|---|---|
 | 1. Navigation, authenticated access, one collection end to end | Built and checked | `550d800`..`938af22` |
-| 2. Drafts, comparison and human approval | Built and checked | `0a0f504`..(this entry) |
-| 3. Native sessions on the same approved context | Not started | |
+| 2. Drafts, comparison and human approval | Built and checked | `0a0f504`..`791afcf` |
+| 3. Native sessions on the same approved context | Built and checked | `e65f3d5`..(this entry) |
 | 4. Members, teams, approver appointment, settings, operator console | Not started | |
 | 5. Conversations, teammate sharing, rooms and verification views | Not started | |
 | 6. Usability, accessibility, isolation suite, readiness notes | Not started | |
@@ -132,3 +132,39 @@ In a browser, against the seed data (screenshots in [evidence/slice-2](evidence/
 - A proposal submitted through `proposeSpec` commits before its draft row is marked; a crash in between leaves the draft open, and resubmitting makes a second proposal (a `ponytail:` note in `drafts.ts`).
 - The draft editor starts a replaced document's text empty; the previous text is on the reference record page.
 - Anchors in stored documents follow the demo rule only (a line that is exactly `[ANCHOR]`).
+
+## Slice 3
+
+### What exists
+
+- Every company route a session needs accepts a device, which acts as its owner in its own project only; no device approves or rejects, even the approver's own (`company-device.integration.ts`).
+- Delivery: the project bundle carries the active approved revision.
+  - It includes records with no `role:` tag or tagged `role:<task role>`, the relations between them, and the reference documents listed with `cocurrent_record <id>`.
+  - It is mandatory and refused with CONTEXT_TOO_LARGE rather than cut.
+  - Pilot knowledge is delivered only while nothing is approved.
+  - Inside a room, the room's approved task context carries the records, so the project bundle adds no approved text; the revision still enters the hash.
+  - Outside a room, the session delivery vector carries the project's approved revision, so an approval moves the vector with the context.
+- MCP tools `cocurrent_collections`, `cocurrent_search`, `cocurrent_record`, `cocurrent_draft`, `cocurrent_propose` and `cocurrent_request_approval`, plus the matching `cocurrent-pilot` commands (`context list|search|show`, `draft new|edit|retire|document`, `propose <draftId>`, `request-approval`). They call the same routes, render the same text, and include no approving tool.
+- Pilot knowledge retirement:
+  - `POST /projects/:id/drafts/from-knowledge` imports the current knowledge into a draft once, keeping provenance through a stored reference document with one anchor per node.
+  - After that import, or once anything is approved, new knowledge and new or published pilot proposals answer CONFLICT `KNOWLEDGE_RETIRED`.
+
+### How it was checked
+
+| Gate | Result |
+|---|---|
+| `corepack pnpm build`, `typecheck`, `lint` | pass |
+| Unit: dashboard 11, runner 266, contracts 391, analysis 173, context 117, server 207, adapters 244, companion 44 | all pass |
+| Integration (disposable PostgreSQL) | 406 / 406 |
+
+New suites: `company-device.integration.ts` (5), `company-delivery.test.ts` (6), `company-mcp.integration.ts` (5, the real built bridge and CLI over stdio and loopback HTTP), `company-knowledge.integration.ts` (4).
+
+### Open in slice 3, on purpose
+
+- `cocurrent_threads` and `cocurrent_share` (and the CLI share for teammate context) arrive with slice 5, where threads and sharing exist on the server.
+- The knowledge import is a route only; no dashboard button or CLI command yet.
+- A room session that has not declared a task sees no approved records in its delivery until it declares one; it can read any record with `cocurrent_record`.
+
+### Environment note
+
+The Mac restarted during this slice. Docker Desktop was started again to reach the disposable test database. The M8 tmux sessions, companions and fixture servers from before the restart are gone; this work did not stop them.
