@@ -4,7 +4,7 @@ import {
   ShieldUserIcon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
-import { useCallback, useState } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
 import { PageHead } from "../shell/Header.js";
@@ -62,6 +62,7 @@ const STEP = { todo: "To do", doing: "Doing", blocked: "Blocked", done: "Done" }
 export function Room({ projectId, roomId }: { projectId: string; roomId: string }) {
   const load = useApi<RoomView>(`/projects/${projectId}/rooms/${roomId}`);
   const [closing, setClosing] = useState(false);
+  const [releasing, setReleasing] = useState<RoomView["participants"][number] | null>(null);
   const crumb = <Link to={{ name: "rooms", projectId }}>Rooms</Link>;
   if (load.state !== "ready") {
     return (
@@ -75,7 +76,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
       </>
     );
   }
-  const { room, participants, plan, handoffs, verification, canClose } = load.data;
+  const { room, participants, plan, handoffs, verification, canClose, canRelease } = load.data;
   const v = VERIFICATION[verification.state];
   // Setup reasons name server configuration; the headline already says checks aren't set up.
   const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
@@ -176,6 +177,13 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                     )}
                   </span>
                   <span className="kind">{x.contribution}</span>
+                  {canRelease &&
+                    (x.state === "active" || x.state === "paused") &&
+                    x.presence === "absent" && (
+                      <button className="btn-line caps" onClick={() => setReleasing(x)}>
+                        Release
+                      </button>
+                    )}
                 </li>
               ))}
             </ul>
@@ -243,6 +251,19 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
           )}
         </section>
       </div>
+      {releasing !== null && (
+        <ReleaseParticipant
+          projectId={projectId}
+          roomId={room.id}
+          participantId={releasing.participantId}
+          name={releasing.user?.name ?? "This session"}
+          onClose={() => setReleasing(null)}
+          onDone={() => {
+            setReleasing(null);
+            load.reload();
+          }}
+        />
+      )}
       {closing && (
         <CloseRoom
           projectId={projectId}
@@ -290,7 +311,7 @@ function CloseRoom({
         {working > 0 ? (
           <Empty icon={ShieldUserIcon} title="People are still working here">
             {plural(working, "session")} still active or paused. Each finishes or leaves the room
-            first; closing never takes someone's claims away.
+            first, or you release a session that's away; closing never takes claims away.
           </Empty>
         ) : (
           <p className="hint">
@@ -315,6 +336,75 @@ function CloseRoom({
           </button>
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+/**
+ * HD-C: a PM releases a session whose companion hasn't been seen, with a reason. It is that
+ * session's own leave: its claims go, its saved work stays, its place in the room ends.
+ */
+function ReleaseParticipant({
+  projectId,
+  roomId,
+  participantId,
+  name,
+  onClose,
+  onDone,
+}: {
+  projectId: string;
+  roomId: string;
+  participantId: string;
+  name: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const release = useAction(
+    useCallback(
+      (body: Record<string, unknown>) =>
+        api(`/projects/${projectId}/rooms/${roomId}/participants/${participantId}/release`, {
+          method: "POST",
+          body,
+        }),
+      [projectId, roomId, participantId],
+    ),
+  );
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const done = await release.run({ reason: reason.trim() });
+    if (done !== undefined) onDone();
+  };
+  return (
+    <Dialog open title={`Release ${name}`} onClose={onClose}>
+      <form className="stack" onSubmit={submit}>
+        <p className="hint">
+          This session hasn't been seen for a while. Releasing it frees everything it claims and
+          ends its place in this room, as if it had left. Work it already saved stays in the room.
+        </p>
+        <div className="field">
+          <label htmlFor="release-reason">Reason</label>
+          <textarea
+            id="release-reason"
+            className="input area"
+            rows={3}
+            maxLength={500}
+            required
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+        </div>
+        <FormError error={release.error} />
+        <div className="modal-actions">
+          <button className="btn-line caps" type="button" onClick={onClose}>
+            Keep
+          </button>
+          <button className="btn-dark caps" type="submit" disabled={release.busy}>
+            Release
+          </button>
+        </div>
+      </form>
     </Dialog>
   );
 }

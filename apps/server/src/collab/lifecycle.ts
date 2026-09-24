@@ -262,59 +262,17 @@ export async function leaveRoom(
             held.rows.slice(0, 16).map((c) => `${c.value} (${c.state})`),
           );
         }
-        const room = now.room;
-        const sessionId = wireId.participant(self.id);
-        const latest = await db.query<{ sequence: string; manifest_hash: string }>(
-          `SELECT sequence::text, manifest_hash FROM session_snapshots
-            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
-          [room.project_id, sessionId],
+        const { retained } = await endParticipation(
+          db,
+          now.room,
+          self.id,
+          "A participant left the room",
         );
-        const kept = latest.rows[0];
-        if (kept !== undefined) {
-          await db.query(
-            `INSERT INTO collab_contributions
-               (participant_id, room_id, project_id, session_id, final_sequence, final_manifest_hash,
-                retained_by)
-             VALUES ($1, $2, $3, $4, $5, $6, 'leave')
-             ON CONFLICT (participant_id) DO UPDATE
-               SET final_sequence = EXCLUDED.final_sequence,
-                   final_manifest_hash = EXCLUDED.final_manifest_hash,
-                   retained_by = 'leave', final_attempt_id = NULL,
-                   revision = collab_contributions.revision + 1`,
-            [self.id, room.id, room.project_id, sessionId, kept.sequence, kept.manifest_hash],
-          );
-        }
-        await db.query(
-          "UPDATE collab_participants SET state = 'left', ended_at = now() WHERE id = $1",
-          [self.id],
-        );
-        const revision = await bumpRoom(db, room.id);
-        await appendEvent(db, room.id, {
-          type: "participant.left",
-          audience: { kind: "all" },
-          subjectRef: `participant:${sessionId}`,
-          revision,
-          summary: "A participant left the room",
-          payload: { participantId: sessionId },
-        });
-        if (kept !== undefined) {
-          await appendEvent(db, room.id, {
-            type: "contribution.retained",
-            audience: { kind: "all" },
-            subjectRef: `participant:${sessionId}`,
-            revision,
-            summary: "A participant that left keeps its latest admitted snapshot in the room",
-            payload: { participantId: sessionId, sequence: toSeq(kept.sequence) },
-          });
-        }
-        const after = await freshRoom(db, room.id);
+        const after = await freshRoom(db, now.room.id);
         return {
           binding: null,
           eventCursor: toSeq(after.last_event_seq),
-          retained:
-            kept === undefined
-              ? null
-              : { sequence: toSeq(kept.sequence), manifestHash: kept.manifest_hash },
+          retained,
           replayed: false,
           current: null,
         };
@@ -322,6 +280,70 @@ export async function leaveRoom(
     );
     return withReplay(db, actor, located.id, replayed, response);
   });
+}
+
+/**
+ * The end of a participation, under the room lock and with no live or offered claim left: its
+ * latest admitted snapshot becomes the retained contribution (later uploads are refused), it is
+ * `left`, and the room revision moves. Shared by project.leave and a PM's release of an absent
+ * participant (HD-C, company/rooms.ts), so the two can never differ.
+ */
+export async function endParticipation(
+  db: PoolClient,
+  room: { id: string; project_id: string },
+  participantId: string,
+  summary: string,
+): Promise<{ revision: number; retained: { sequence: number; manifestHash: string } | null }> {
+  const sessionId = wireId.participant(participantId);
+  const latest = await db.query<{ sequence: string; manifest_hash: string }>(
+    `SELECT sequence::text, manifest_hash FROM session_snapshots
+      WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+    [room.project_id, sessionId],
+  );
+  const kept = latest.rows[0];
+  if (kept !== undefined) {
+    await db.query(
+      `INSERT INTO collab_contributions
+         (participant_id, room_id, project_id, session_id, final_sequence, final_manifest_hash,
+          retained_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 'leave')
+       ON CONFLICT (participant_id) DO UPDATE
+         SET final_sequence = EXCLUDED.final_sequence,
+             final_manifest_hash = EXCLUDED.final_manifest_hash,
+             retained_by = 'leave', final_attempt_id = NULL,
+             revision = collab_contributions.revision + 1`,
+      [participantId, room.id, room.project_id, sessionId, kept.sequence, kept.manifest_hash],
+    );
+  }
+  await db.query("UPDATE collab_participants SET state = 'left', ended_at = now() WHERE id = $1", [
+    participantId,
+  ]);
+  const revision = await bumpRoom(db, room.id);
+  await appendEvent(db, room.id, {
+    type: "participant.left",
+    audience: { kind: "all" },
+    subjectRef: `participant:${sessionId}`,
+    revision,
+    summary,
+    payload: { participantId: sessionId },
+  });
+  if (kept !== undefined) {
+    await appendEvent(db, room.id, {
+      type: "contribution.retained",
+      audience: { kind: "all" },
+      subjectRef: `participant:${sessionId}`,
+      revision,
+      summary: "A participant that left keeps its latest admitted snapshot in the room",
+      payload: { participantId: sessionId, sequence: toSeq(kept.sequence) },
+    });
+  }
+  return {
+    revision,
+    retained:
+      kept === undefined
+        ? null
+        : { sequence: toSeq(kept.sequence), manifestHash: kept.manifest_hash },
+  };
 }
 
 async function locateAnyState(

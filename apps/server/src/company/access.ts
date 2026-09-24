@@ -48,6 +48,7 @@ export type Action =
   | "thread.write"
   | "room.create"
   | "room.close"
+  | "room.release"
   | "room.join"
   | "members.manage.engineers"
   | "members.manage.pms"
@@ -90,6 +91,9 @@ export function can(access: Access, action: Action): boolean {
       return configured(settings.rooms.create) && (human || settings.rooms.sessionsMayCreate);
     case "room.close":
       return human && configured(settings.rooms.close);
+    case "room.release":
+      // HD-C (decided 2026-09-24): a PM, in the dashboard; no setting widens it.
+      return human && role === "pm";
     case "room.join":
       return configured(settings.rooms.join);
     case "members.manage.engineers":

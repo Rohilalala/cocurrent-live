@@ -507,4 +507,6 @@ export interface RoomView {
     readonly coverage: readonly string[];
   };
   readonly canClose: boolean;
+  /** A PM may release a participant whose companion is absent (HD-C). */
+  readonly canRelease: boolean;
 }

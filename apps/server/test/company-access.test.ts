@@ -47,6 +47,7 @@ const ACTIONS: Action[] = [
   "thread.write",
   "room.create",
   "room.close",
+  "room.release",
   "room.join",
   "members.manage.engineers",
   "members.manage.pms",
@@ -71,6 +72,7 @@ describe("the permission matrix, for a signed-in person", () => {
       "thread.write",
       "room.create",
       "room.close",
+      "room.release",
       "room.join",
       "members.manage.engineers",
       "settings.project.write",
@@ -158,6 +160,7 @@ describe("the permission matrix, for a device acting for its owner", () => {
       "approver.appoint",
       "settings.project.write",
       "room.close",
+      "room.release",
       "thread.write",
     ] as Action[]) {
       expect([action, can(owner, action)]).toEqual([action, false]);
@@ -181,6 +184,16 @@ describe("project settings move only the configurable cells", () => {
     };
     expect(can(access(human, "member", "engineer", { settings }), "room.create")).toBe(true);
     expect(can(access(device, "member", "pm", { settings }), "room.create")).toBe(false);
+  });
+
+  test("releasing an absent participant stays with PMs, whoever may close rooms (HD-C)", () => {
+    const settings: ProjectSettings = {
+      ...DEFAULT_PROJECT_SETTINGS,
+      rooms: { ...DEFAULT_PROJECT_SETTINGS.rooms, close: ["pm", "engineer"] },
+    };
+    expect(can(access(human, "member", "engineer", { settings }), "room.close")).toBe(true);
+    expect(can(access(human, "member", "engineer", { settings }), "room.release")).toBe(false);
+    expect(can(access(human, "member", "pm", { settings }), "room.release")).toBe(true);
   });
 
   test("sharing can be limited to PMs", () => {

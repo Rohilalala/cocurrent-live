@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { appendEvent } from "../collab/events.js";
 import { activeClaims } from "../collab/intents.js";
-import { contributionsOf } from "../collab/lifecycle.js";
+import { contributionsOf, endParticipation } from "../collab/lifecycle.js";
+import { fromWire } from "../collab/messages.js";
 import { ROOM_COLUMNS, inSnapshot, wireId, type RoomRow } from "../collab/participants.js";
 import { planSteps } from "../collab/plan.js";
 import { withRoomLock } from "../collab/rooms.js";
-import { roomVerificationView } from "../collab/verification.js";
-import { PilotError, notFound } from "../pilot/errors.js";
+import { presenceOf, roomVerificationView } from "../collab/verification.js";
+import { PilotError, invalid, notFound } from "../pilot/errors.js";
 import {
   bodyObject,
   ok,
@@ -27,7 +28,9 @@ import { people, projectAccess } from "./routes.js";
  * `rooms.sessionsMayCreate` allow. Every member reads a room: participants, presence, claims,
  * rejected requests (conflicts), plan, handoffs and the verification view the engine computes
  * (`roomVerificationView`). A PM closes a room in the dashboard, and only once no participant is
- * active or paused: taking claims from someone is a forced release, which waits on HD-C.
+ * active or paused. HD-C (decided 2026-09-24): a PM may release a participant whose companion is
+ * absent, with a reason, and that is exactly the participant's own leave (`endParticipation`):
+ * its claims are released, its latest admitted snapshot stays, its participation ends.
  */
 
 type RoomRoute = { Params: { projectId: string; roomId: string } };
@@ -35,7 +38,7 @@ type RoomRoute = { Params: { projectId: string; roomId: string } };
 /**
  * Participants whose person can still act: a current membership and an enabled account. Someone
  * removed or disabled can never finish or leave (their device no longer authenticates), so they do
- * not keep a room open. Their claims are left as they are: releasing them is HD-C.
+ * not keep a room open. Their claims stay until a PM releases them (HD-C, below).
  */
 const STILL_HERE = `JOIN pilot_memberships sm ON sm.id = p.member_id
   JOIN pilot_users su ON su.id = sm.user_id AND su.disabled_at IS NULL`;
@@ -271,6 +274,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         coverage: verification.coverage,
       },
       canClose: can(access, "room.close") && room.state === "open",
+      canRelease: can(access, "room.release") && room.state === "open",
     });
   });
 
@@ -330,4 +334,98 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     });
     return ok(reply, { id: roomId, state: "closed" });
   });
+
+  app.post<{ Params: { projectId: string; roomId: string; participantId: string } }>(
+    "/projects/:projectId/rooms/:roomId/participants/:participantId/release",
+    async (req, reply) => {
+      const access = await projectAccess(deps, req, req.params.projectId, "room.release", true);
+      const roomId = requireUuid(req.params.roomId, "roomId");
+      const participantId = fromWire("pt", req.params.participantId);
+      if (participantId === null) throw invalid("participantId must be a participant id (pt.…)");
+      const body = bodyObject(req);
+      rejectUnknown(body, ["reason"]);
+      const reason = requireString(body, "reason", 500);
+      const found = await pool.query<{ project_id: string }>(
+        "SELECT project_id FROM collab_rooms WHERE id = $1 AND pilot_project_id = $2",
+        [roomId, access.projectId],
+      );
+      if (found.rows[0] === undefined) throw notFound("no such room");
+      const done = await withRoomLock(pool, roomId, async (db) => {
+        const room = await db.query<{ id: string; project_id: string; state: string }>(
+          "SELECT id, project_id, state FROM collab_rooms WHERE id = $1",
+          [roomId],
+        );
+        const r = room.rows[0];
+        if (r?.state !== "open") {
+          throw new PilotError("CONFLICT", "this room is closed", ["ROOM_CLOSED"]);
+        }
+        const self = await db.query<{ state: string; age_ms: string | null }>(
+          `SELECT state, (EXTRACT(EPOCH FROM (now() - last_heartbeat_at)) * 1000)::bigint::text AS age_ms
+             FROM collab_participants WHERE id = $1 AND room_id = $2 FOR UPDATE`,
+          [participantId, roomId],
+        );
+        const p = self.rows[0];
+        if (p === undefined) throw notFound("no such participant in this room");
+        if (p.state !== "active" && p.state !== "paused") {
+          throw new PilotError("CONFLICT", "this participant is no longer working here", [
+            "PARTICIPANT_NOT_WORKING",
+            p.state,
+          ]);
+        }
+        if (presenceOf(p.age_ms === null ? null : Number(p.age_ms)) !== "absent") {
+          throw new PilotError(
+            "CONFLICT",
+            "this participant's companion is still being seen; they release or leave themselves",
+            ["PARTICIPANT_PRESENT"],
+          );
+        }
+        const offered = await db.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM collab_claims WHERE owner_participant_id = $1 AND state = 'offered'",
+          [participantId],
+        );
+        if ((offered.rows[0]?.n ?? 0) > 0) {
+          throw new PilotError(
+            "CONFLICT",
+            "an open handoff offer holds these claims; its target decides it",
+            ["CLAIMS_OFFERED"],
+          );
+        }
+        const released = await db.query<{ id: string }>(
+          `UPDATE collab_claims SET state = 'released', released_at = now(), release_reason = 'released_by_pm'
+            WHERE owner_participant_id = $1 AND state = 'live' RETURNING id`,
+          [participantId],
+        );
+        const ended = await endParticipation(
+          db,
+          r,
+          participantId,
+          "A PM released an absent participant; its claims are released and its latest saved work stays",
+        );
+        const claimIds = released.rows.map((c) => wireId.claim(c.id)).toSorted();
+        if (claimIds.length > 0) {
+          await appendEvent(db, roomId, {
+            type: "claim.released",
+            audience: { kind: "all" },
+            subjectRef: `participant:${wireId.participant(participantId)}`,
+            revision: ended.revision,
+            summary: "Claims were released by a PM",
+            payload: { claimIds },
+          });
+        }
+        return { released: claimIds, retained: ended.retained };
+      });
+      const who = await people(pool, [access.actor.userId]);
+      const wire = wireId.participant(participantId);
+      await recordActivity(pool, {
+        projectId: access.projectId,
+        action: "room.participant_released",
+        actorKind: "user",
+        actorId: access.actor.userId,
+        actorLabel: who.get(access.actor.userId)?.name ?? "someone",
+        subjectRef: `room:${roomId}`,
+        detail: { participantId: wire, reason },
+      });
+      return ok(reply, { participantId: wire, state: "left", ...done });
+    },
+  );
 }

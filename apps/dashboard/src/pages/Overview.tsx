@@ -237,6 +237,7 @@ const DID: Record<string, string> = {
   "note.published": "published a note",
   "room.opened": "opened a room",
   "room.closed": "closed a room",
+  "room.participant_released": "released an absent session from a room",
   "member.added": "added a member",
   "member.removed": "removed a member",
   "member.authority_changed": "changed a member's role",

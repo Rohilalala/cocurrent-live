@@ -20,6 +20,7 @@ const SHOWN = [
   "note.published",
   "room.opened",
   "room.closed",
+  "room.participant_released",
   "member.added",
   "member.removed",
   "member.authority_changed",
