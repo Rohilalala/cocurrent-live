@@ -451,3 +451,8 @@ The owner took the recommended decision on HD-C (docs/mcp-collaboration/STATE.md
   - the overview names the release.
 
 **Gates (2026-09-25):** build, typecheck and lint pass; server unit 210, dashboard 16, contracts 391, analysis 173, context 117, adapters 252, companion 44, runner 266; integration 472/472 (disposable DB `cc_hdc_gates2_20260925`); Docker e2e 29/29, which covers `project.leave` through the shared `endParticipation` in real processes.
+
+## Found by M8 rehearsal 3 (2026-09-29)
+
+- **An approved proposal's review read "stale, can't be approved".** After the coordinator approved the rehearsal's proposal through this page (on the owner's instruction), the page showed "Approved as revision 2" next to "A newer revision (2) was approved after this was proposed". The detail route overwrote the list's pending-only `stale` with the engine's raw flag. Fixed by dropping the override; `company-review.integration.ts` now requires the winning proposal to read `approved`, not stale, and was seen failing first.
+- The companion event-page defect the same rehearsal found (approval events broke the Event id pattern) was fixed on PR #7 and is merged here.
