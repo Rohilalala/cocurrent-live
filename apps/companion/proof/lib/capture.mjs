@@ -194,7 +194,9 @@ export function isExcludedPath(p) {
   // Decided 2026-09-24: every `.env*` name except `.env.example`, and any file named HEAD.
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
   const base = segments[segments.length - 1].toLowerCase();
-  return base === 'head' || (base.startsWith('.env') && base !== '.env.example');
+  // The template exception is the exact name only (`.env.example.` is another file on macOS).
+  const raw = p.split('/').pop().toLowerCase();
+  return base === 'head' || (base.startsWith('.env') && raw !== '.env.example');
 }
 
 const isExcluded = isExcludedPath;

@@ -98,7 +98,10 @@ export function isTransportExcludedPath(path: string): boolean {
     return true;
   }
   const base = (segments.at(-1) ?? "").toLowerCase();
-  return base === "head" || (base.startsWith(".env") && base !== ".env.example");
+  // The template exception is the exact name only: `.env.example.` or `.env.example:x` is another
+  // file on macOS and Linux, and still a `.env*` name.
+  const raw = (path.split("/").at(-1) ?? "").toLowerCase();
+  return base === "head" || (base.startsWith(".env") && raw !== ".env.example");
 }
 
 /**

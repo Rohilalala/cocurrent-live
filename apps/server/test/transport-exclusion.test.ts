@@ -51,7 +51,7 @@ const WINDOWS_SPELLINGS = [
   "src/.env.local ",
   "node_modules./x.js",
 ];
-const WINDOWS_NEAR = [".env.example.", "notes.", "src/.gitx/a", "a:b.ts", "src/dist.md"];
+const WINDOWS_NEAR = ["notes.", "src/.gitx/a", "a:b.ts", "src/dist.md"];
 /**
  * Decided 2026-09-24 (review-32 policy questions): the `.env` rule follows SECURITY.md's `.env*`
  * (every name that starts `.env`, `.envrc` included) except `.env.example`, and a file named HEAD
@@ -66,6 +66,10 @@ const DECIDED_EXCLUDED = [
   "a/b/head",
   "refs/Head.",
   "logs/HEAD ",
+  ".env.example.",
+  ".env.example:prod",
+  "src/.env.example ",
+  ".ENV.EXAMPLE.",
 ];
 const DECIDED_NEAR = [
   ".env.example",
@@ -74,6 +78,7 @@ const DECIDED_NEAR = [
   "src/head.ts",
   "ahead",
   "env.ts",
+  ".ENV.Example",
 ];
 
 describe("isTransportExcludedPath", () => {

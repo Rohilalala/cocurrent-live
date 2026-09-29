@@ -731,6 +731,22 @@ describe.skipIf(DATABASE_URL === "")(
           (e) => e.type === "spec.approved",
         ),
       ).toEqual([expect.objectContaining({ subjectId: "rev.2" })]);
+      // Events stored before the fix keep "spec:rev:<n>" (events are history); a page still reads.
+      await pool.query(
+        "UPDATE collab_events SET subject_ref = 'spec:rev:2' WHERE room_id = $1 AND subject_ref = 'spec:rev.2'",
+        [room.id],
+      );
+      const legacy = await fetch(
+        `${server.origin}/pilot/v1/rooms/${room.ws}/events?after=${String(cursor)}&limit=200`,
+        { headers: { authorization: `Bearer ${p1.device.secret}` } },
+      );
+      const legacyPage = (await legacy.json()) as Record<string, any>;
+      expect(legacy.status, JSON.stringify(legacyPage)).toBe(200);
+      expect(
+        (legacyPage.data.items as { type: string; subjectId: string }[])
+          .filter((e) => e.type === "spec.approved" || e.type === "context.stale")
+          .map((e) => e.subjectId),
+      ).toEqual(["rev.2", "rev.2"]);
       // P1's companion-style snapshot still declaring revision 1 is refused.
       const old = await save(p1, room, [["src/producer.ts", "rev1 again\n"]], false);
       expect(old.posted.status).toBe(409);
