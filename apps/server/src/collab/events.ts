@@ -171,7 +171,9 @@ export async function readEventPage(
       seq: toSeq(r.seq),
       addressed: r.addressed === true,
       type: r.type ?? "",
-      subjectRef: r.subject_ref ?? "",
+      // Approval events stored before 9a95acc read "spec:rev:<n>", whose wire id breaks the Event
+      // id pattern; they are history, so they are read in the current form instead.
+      subjectRef: (r.subject_ref ?? "").replace(/^spec:rev:/, "spec:rev."),
       revision: toSeq(r.revision),
       summary: r.summary ?? "",
       payload: r.payload ?? {},
