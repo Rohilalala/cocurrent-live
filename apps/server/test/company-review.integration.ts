@@ -280,6 +280,10 @@ describe.skipIf(DATABASE_URL === "")("company dashboard review", () => {
       expect(stale.json.error.details[0]).toBe("REVISION_CONFLICT");
       const review = await fx.get("approver", `${base()}/spec/proposals/${second.proposalId}`);
       expect(review.json.data.proposal).toMatchObject({ stale: true, approvable: false });
+      // The one that won is approved, not stale: its own approval is the newer revision
+      // (rehearsal 3 showed it as "can't be approved" on its own review page).
+      const won = await fx.get("approver", `${base()}/spec/proposals/${first.proposalId}`);
+      expect(won.json.data.proposal).toMatchObject({ state: "approved", stale: false });
     });
 
     test("the approver rejects with a password and a reason; the rejection is shown", async () => {

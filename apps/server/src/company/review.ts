@@ -236,7 +236,6 @@ export function registerReviewRoutes(app: FastifyInstance, deps: PilotDeps): voi
         proposal: {
           ...summary(row, review.currentRevision, who),
           currentRevision: review.currentRevision,
-          stale: review.stale,
           approvable: review.approvable,
           proposalDigest: review.proposalDigest,
         },
