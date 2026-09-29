@@ -704,10 +704,12 @@ export async function approveSpecProposal(
         "UPDATE collab_rooms SET spec_revision = $2, revision = revision + 1 WHERE id = $1",
         [id, revision],
       );
+      // The wire subject id is everything after the first colon and must match the Event schema's
+      // id pattern (no colon), or every companion's event page fails from here on (rehearsal 3).
       await appendEvent(db, id, {
         type: "spec.approved",
         audience: { kind: "all" },
-        subjectRef: `spec:rev:${String(revision)}`,
+        subjectRef: `spec:rev.${String(revision)}`,
         revision,
         summary: `Specification revision ${String(revision)} approved`,
         payload: { specRevision: revision, graphHash: proposal.graph_hash },
@@ -715,7 +717,7 @@ export async function approveSpecProposal(
       await appendEvent(db, id, {
         type: "context.stale",
         audience: { kind: "all" },
-        subjectRef: `spec:rev:${String(revision)}`,
+        subjectRef: `spec:rev.${String(revision)}`,
         revision,
         summary: "Context built on an earlier specification revision is stale",
         payload: { specRevision: revision },
