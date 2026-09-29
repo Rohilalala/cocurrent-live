@@ -2905,7 +2905,7 @@ No connection URL or credential is included.
 
 A40-A45 and S1-S5 keep their recorded status. HD-A to HD-E and U1 to U3 are undecided, and production joins stay closed. This is not M8 acceptance and not production readiness.
 
-## Review 33: the independent review of `ba1b65e`, `5728740` and `3cefa7f` (2026-09-25)
+## Review 33: the independent review of `ba1b65e`, `5728740` and `3cefa7f` (2026-09-24)
 
 The owner authorized an independent review. One fresh reviewer read the three commits, read-only, and ran the review-32 tests and their host suites. It confirmed the rule is one function used by admission, both checkpoint routes and the CLI, and that the pin test imports the companion's real `capture.mjs`. It also confirmed that admission refuses before identity and before any write, and that on this Mac (Apple Git 2.54.0, APFS) Git discovers a directory only when it holds `HEAD` (or `head`). It confirmed `ba1b65e`'s revision under the room lock and on replay. **No critical or important finding.** The owner asked for its three minor points to be fixed:
 
@@ -2969,18 +2969,20 @@ Tests, each seen failing first: the context U1-U3 test (`RETIRED_ID_REINSTATED` 
 
 The owner asked for the remaining M8 items, and later said "test it yourself". The rehearsal served the company-dashboard build `43d1a39` (PR #8, which carries this branch at `457ae0d`) with `pilot-serve-cli` on 127.0.0.1. That build has the human approval surface. The fixture is labelled: accounts and memberships inserted, the approver appointed through the real admin route, revision 1 approved as fixture setup, the room opened through the PM's real route, and the epoch, baseline and profile pinned directly. Clients: Claude Code 2.1.280 (`--model claude-sonnet-5 --effort low`, because the account stood at 93% of its weekly limit) and Codex CLI 0.155.1. Full table and captures: `.cocurrent-local/native-3-rehearsal/evidence/README.md` (0600, `SHA256SUMS`).
 
+**Who drove it (review 34).** The coordinator started every client session in tmux and typed every prompt. On 2026-09-29, at the owner's "test it yourself", it also trusted the Codex clone and approved the S5 proposal. No row is "native-passed" in RUNBOOK's sense (a human-started interactive session); these are coordinator-driven runs of the real clients.
+
 | Row | Result |
 |---|---|
 | A40 / A43 S1 | PASS, both clients: a tool use of `cocurrent_project_join` and a matching ledger row |
-| A40 S2 (Claude) | **PASS, two-stage.** Stage 1 allowed no edit: the model declared its intent, then quoted the approved `ctr.email` text with `field_9c21b3d0`, a string in no prompt, and no source file changed. The text reached it through the hook delivery after `define`; the context tool then answered "receipt (unchanged)". Stage 2, a separate prompt, made the edit carrying the field. |
+| A40 S2 (Claude) | **PASS on A40's own criterion, two-stage:** approved context preceded the first edit. Stage 1 allowed no edit: the model declared, then quoted the approved `ctr.email` text with `field_9c21b3d0`, a string in no prompt, and no source file changed. Stage 2, a separate prompt, made the edit. **The delivery channel is NOT established (corrected by review 34):** the admitted `define` result itself carries the approved context (`context.renderedContext`, visible in the ledger response), and the context tool's "receipt (unchanged)" also shows a hook delivery after `define`. The retained evidence cannot tell which of the two the model read. |
 | A43 S2 (Codex) | **PASS through the tool channel**, not session delivery (the worktree was linked). The context arrived in `define` results before the edit. Its first `define` collided with Claude's exclusive contract claim and was REJECTED, which is the S4 path again. |
 | A41 S3 (Claude) | **PASS, channel PreToolUse.** Event 13 at 17:08:20.836Z; session output fence 6 at 17:08:24.739Z, between two Bash calls, in a turn with no Cocurrent tool; companion receipt at 17:08:25.451Z; the model named `M-806cdd26`. |
-| A44 S3 (Codex) | **PASS, from a standalone clone.** "3 hooks are new or changed"; on the owner's instruction the coordinator trusted the folder and hooks, and all three read Active 1. Event 17 at 18:26:10.940Z; session output fence 2 at 18:26:21.037Z, after Codex's first shell command ended, so PreToolUse; the model quoted `M-9ef1514c`. The message was sent as an operator stimulus. The transport receipt could not be measured, because of the first defect below. |
+| A44 S3 (Codex) | **Trusted half ESTABLISHED, from a standalone clone:** "3 hooks are new or changed"; the coordinator, on the owner's instruction, trusted the folder and hooks (RUNBOOK expects the operator's own act), and all three read Active 1. Event 17 at 18:26:10.940Z; session output fence 2 at 18:26:21.037Z, after Codex's first shell command ended, so PreToolUse (an inference from timing); the model quoted `M-9ef1514c`. The message was an operator stimulus. **Not run:** A44's untrusted half and its timing. **Not measured:** the transport receipt, blocked by defect 1 (probe output retained). Codex model on this run: gpt-6-sol medium. |
 | A42 / A45 S5, agent half | PASS, both clients. Neither has an approving tool, and Codex's injected `approved: true` got `INVALID_INPUT`. Claude's `cocurrent_propose` with `approved: true` did not test the flag: the company tools drop unknown arguments, and the server answered `CONFLICT`. |
 | A42 S5, approval half | Revision 1 → 2 with `approval_surface = browser`, approved by the lead through the dashboard's password-checked review. **Performed by the coordinator on the owner's instruction, not by a human**, so it proves the surface and the route, not a human act. The open room advanced to spec revision 2. |
 
 **Defects the rehearsal found, both fixed test-first (each test was seen failing before the fix):**
-1. After any spec approval, the companion event page failed its own contract. The approval wrote `subjectRef` `spec:rev:<n>`, so the wire `subjectId` `rev:<n>` broke the Event id pattern, `GET /rooms/:id/events` answered 500, and every companion in the room stopped paging and sending receipts. Now `spec:rev.<n>`; test: A32 in `collab-handoff.integration.ts`. Every other collaboration `subjectRef` yields a prefixed wire id.
+1. After any spec approval, the companion event page failed its own contract. The approval wrote `subjectRef` `spec:rev:<n>`, so the wire `subjectId` `rev:<n>` broke the Event id pattern, `GET /rooms/:id/events` answered 500, and every companion in the room stopped paging and sending receipts. Now `spec:rev.<n>`; test: A32 in `collab-handoff.integration.ts`. Every other collaboration `subjectRef` yields a prefixed wire id. *Review 34:* rows stored before the fix kept the old form and still broke the page; `readEventPage` now reads a stored `spec:rev:<n>` as `spec:rev.<n>`, and A32 rewrites its rows to the old form and pages them (seen failing first, 500).
 2. (PR #8) The review page called an approved proposal "stale, can't be approved"; fixed there.
 
 **Findings, not fixed (owner's call):**
@@ -2990,9 +2992,34 @@ The owner asked for the remaining M8 items, and later said "test it yourself". T
 
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
+*Superseded:* A44 was diagnosed ("M8 A44 diagnosis") and rehearsed ("M8 native rehearsal 3"); HD-C, HD-E and U1-U3 were decided ("Owner decisions"); see "Review 34" below for the current state.
 
 
 
 
+
+
+## Review 34: independent review of `3cefa7f..9a95acc` and PR #8's HD-C (2026-09-30)
+
+The owner asked for the review. Three fresh reviewers ran: this range's code, PR #8's release route, and the records against the evidence. **No critical finding.** Fixed here, each test seen failing first:
+
+| Finding | Fix |
+|---|---|
+| Approval events stored before `9a95acc` still broke every event page in their room | `readEventPage` reads `spec:rev:<n>` as `spec:rev.<n>`. A32 rewrites its rows to the old form and pages them: 500 before the fix, 200 after. |
+| `.env.example.`, `.env.example:x` and `.env.example ` were carried: the exception was applied after name resolution | The exception is the exact raw name only. The pin test covers four such names on both mirrors; each mirror's mutation turns it red (the server one after rebuilding `@cocurrent/contracts`, which the test imports from `dist`). |
+| The rehearsal-3 record overclaimed | Corrected above: the S2 channel is not established; the sessions were coordinator-driven; A44 is the trusted half only; gates are recorded below. |
+
+Deferred, recorded: a Windows-only `.. ` component not normalised in the traversal checks (Windows is unsupported); `materialize --into` a bare repository's `hooks/` directory (the user picks the target); `PLAN.md:741` still names the `*_UNDECIDED` codes (PLAN changes only through a reviewed plan revision); ACCEPTANCE rows A40-A43 and A45 carry rehearsal-3 bullets but not full rewrites.
+
+**Gates after the review-34 fixes (2026-09-30).** Commands: `corepack pnpm run build`, `typecheck`, `lint`, `corepack pnpm --filter @cocurrent/<pkg> test`, `test:integration` on the fresh disposable DB `cc_r34_gates`, `apps/server test:e2e` on `cc_r34_e2e`. All exited 0 except the runner:
+- build, typecheck and lint pass;
+- contracts 391, analysis 173, context 117, server 188, adapters 252, companion 44, companion proof 131/131 (its Python validator NOT_RUN: no venv);
+- integration 339/339, Docker e2e 29/29.
+
+**The runner did not pass here.** It failed 9/266 in the gate run and 2/266 when rerun alone. The failures are its process-supervision timing tests: a child reported `timeout` instead of `exited`, and a pid file was not yet written. The machine's load average was 22-27 at the time. `git diff 3cefa7f -- apps/runner` is empty, and the same code passed 266/266 on 2026-09-25, so this is recorded as environmental, not as a pass. Logs: `.cocurrent-local/gate-logs/r34-runner*.log`.
+
+The review-34 tests were each seen failing before their fix:
+- A32's legacy page answered 500 before `readEventPage` normalised it.
+- The pin test failed with each mirror's `.env.example` exception mutated back. The server mirror needed `@cocurrent/contracts` rebuilt, because the test imports it from `dist`.
 
 Stopped here for independent review of the latest correction round (see the most recent dated section above). The branch is pushed and PR #7 is open, not for merge; nothing is deployed and no later milestone was started. Native acceptance (A40-A45) needs the authorisation listed above and in `RUNBOOK.md`.
