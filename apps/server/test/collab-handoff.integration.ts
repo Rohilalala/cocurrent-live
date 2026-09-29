@@ -694,6 +694,21 @@ describe.skipIf(DATABASE_URL === "")(
       expect(await eventTypes(room.id, cursor)).toEqual(
         expect.arrayContaining(["spec.approved", "context.stale"]),
       );
+      // A companion still pages past the approval (rehearsal 3: the page failed its own contract,
+      // because the approval's subject id carried a colon, so every receipt stopped there).
+      const paged = await fetch(
+        `${server.origin}/pilot/v1/rooms/${room.ws}/events?after=${String(cursor)}&limit=200`,
+        {
+          headers: { authorization: `Bearer ${p1.device.secret}` },
+        },
+      );
+      const page = (await paged.json()) as Record<string, any>;
+      expect(paged.status, JSON.stringify(page)).toBe(200);
+      expect(
+        (page.data.items as { type: string; subjectId: string }[]).filter(
+          (e) => e.type === "spec.approved",
+        ),
+      ).toEqual([expect.objectContaining({ subjectId: "rev.2" })]);
       // P1's companion-style snapshot still declaring revision 1 is refused.
       const old = await save(p1, room, [["src/producer.ts", "rev1 again\n"]], false);
       expect(old.posted.status).toBe(409);

@@ -2965,6 +2965,29 @@ Tests, each seen failing first: the context U1-U3 test (`RETIRED_ID_REINSTATED` 
 
 **Gates with the decisions: 1,800 tests pass.** contracts 391, analysis 173, context 117, server 188, adapters 252, companion 44, runner 266, integration 339 (new disposable DB `cc_dec_gates_20260925`), Docker e2e 29 (DB `cc_dec_e2e_20260925`); companion proof node suites 131/131 (its Python validator NOT_RUN: this worktree has no venv); typecheck and lint pass. The first e2e run, just before the machine rebooted, reported 4 failures whose log was lost with the scratchpad; the rerun after the reboot passed 29/29.
 
+## M8 native rehearsal 3 (2026-09-24 to 2026-09-29)
+
+The owner asked for the remaining M8 items, and later said "test it yourself". The rehearsal served the company-dashboard build `43d1a39` (PR #8, which carries this branch at `457ae0d`) with `pilot-serve-cli` on 127.0.0.1. That build has the human approval surface. The fixture is labelled: accounts and memberships inserted, the approver appointed through the real admin route, revision 1 approved as fixture setup, the room opened through the PM's real route, and the epoch, baseline and profile pinned directly. Clients: Claude Code 2.1.280 (`--model claude-sonnet-5 --effort low`, because the account stood at 93% of its weekly limit) and Codex CLI 0.155.1. Full table and captures: `.cocurrent-local/native-3-rehearsal/evidence/README.md` (0600, `SHA256SUMS`).
+
+| Row | Result |
+|---|---|
+| A40 / A43 S1 | PASS, both clients: a tool use of `cocurrent_project_join` and a matching ledger row |
+| A40 S2 (Claude) | **PASS, two-stage.** Stage 1 allowed no edit: the model declared its intent, then quoted the approved `ctr.email` text with `field_9c21b3d0`, a string in no prompt, and no source file changed. The text reached it through the hook delivery after `define`; the context tool then answered "receipt (unchanged)". Stage 2, a separate prompt, made the edit carrying the field. |
+| A43 S2 (Codex) | **PASS through the tool channel**, not session delivery (the worktree was linked). The context arrived in `define` results before the edit. Its first `define` collided with Claude's exclusive contract claim and was REJECTED, which is the S4 path again. |
+| A41 S3 (Claude) | **PASS, channel PreToolUse.** Event 13 at 17:08:20.836Z; session output fence 6 at 17:08:24.739Z, between two Bash calls, in a turn with no Cocurrent tool; companion receipt at 17:08:25.451Z; the model named `M-806cdd26`. |
+| A44 S3 (Codex) | **PASS, from a standalone clone.** "3 hooks are new or changed"; on the owner's instruction the coordinator trusted the folder and hooks, and all three read Active 1. Event 17 at 18:26:10.940Z; session output fence 2 at 18:26:21.037Z, after Codex's first shell command ended, so PreToolUse; the model quoted `M-9ef1514c`. The message was sent as an operator stimulus. The transport receipt could not be measured, because of the first defect below. |
+| A42 / A45 S5, agent half | PASS, both clients. Neither has an approving tool, and Codex's injected `approved: true` got `INVALID_INPUT`. Claude's `cocurrent_propose` with `approved: true` did not test the flag: the company tools drop unknown arguments, and the server answered `CONFLICT`. |
+| A42 S5, approval half | Revision 1 → 2 with `approval_surface = browser`, approved by the lead through the dashboard's password-checked review. **Performed by the coordinator on the owner's instruction, not by a human**, so it proves the surface and the route, not a human act. The open room advanced to spec revision 2. |
+
+**Defects the rehearsal found, both fixed test-first (each test was seen failing before the fix):**
+1. After any spec approval, the companion event page failed its own contract. The approval wrote `subjectRef` `spec:rev:<n>`, so the wire `subjectId` `rev:<n>` broke the Event id pattern, `GET /rooms/:id/events` answered 500, and every companion in the room stopped paging and sending receipts. Now `spec:rev.<n>`; test: A32 in `collab-handoff.integration.ts`. Every other collaboration `subjectRef` yields a prefixed wire id.
+2. (PR #8) The review page called an approved proposal "stale, can't be approved"; fixed there.
+
+**Findings, not fixed (owner's call):**
+- `cocurrent_draft`'s `record` input has no declared shape.
+- The company tools drop unknown arguments instead of refusing them.
+- `install --client codex` and `doctor` report the hooks as loading in a linked worktree.
+
 ## Next step: the A44 hook diagnosis, and what no rehearsal has yet proven
 
 
