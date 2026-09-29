@@ -466,3 +466,5 @@ One fresh reviewer read `5d7ea52`, `7cccf3a` and their docs. **No critical findi
 - The walk's printed results and script are now retained in `evidence/hd-c/` (`walk-results.txt`, `walk.mjs`, home paths redacted).
 
 Deferred, as minors in RULINGS: the missing grace period for a session with no heartbeat yet; a heartbeat racing a release; the reason written after the room-lock commit; the untested retained-snapshot and real-offer release paths.
+
+**Gates after review 34, with PR #7's `990d3dc` merged (2026-09-30):** build, typecheck and lint pass; contracts 391, analysis 173, context 117, server 210, adapters 252, companion 44, dashboard 16; integration 473/473 (`cc_r34h_gates`); Docker e2e 29/29 (`cc_r34h_e2e`). The runner suite was not rerun on this branch; its code is unchanged since `3cefa7f` (see PR #7's STATE, review 34, for its load-related timing failures).
