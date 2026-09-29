@@ -53,6 +53,14 @@ export interface CompanyFixture {
     url: string,
     payload?: unknown,
   ): Promise<Res>;
+  /** `send` from another browser origin, to prove a mutation checks it. */
+  sendWithOrigin(
+    who: Person,
+    origin: string,
+    method: "POST" | "PUT" | "PATCH" | "DELETE",
+    url: string,
+    payload?: unknown,
+  ): Promise<Res>;
   /** A device credential for `who` in `project`, as a completed pairing leaves it. */
   device(who: Person, project: string): Promise<string>;
   getAsDevice(credential: string, url: string): Promise<Res>;
@@ -252,6 +260,16 @@ export async function companyFixture(pool: Pool): Promise<CompanyFixture> {
           method,
           url: `/pilot/v1${url}`,
           headers: { cookie: await cookie(who), origin: ORIGIN, host: HOST },
+          ...(payload === undefined ? {} : { payload: payload as never }),
+        }),
+      );
+    },
+    async sendWithOrigin(who, origin, method, url, payload) {
+      return parse(
+        await app.inject({
+          method,
+          url: `/pilot/v1${url}`,
+          headers: { cookie: await cookie(who), origin, host: HOST },
           ...(payload === undefined ? {} : { payload: payload as never }),
         }),
       );

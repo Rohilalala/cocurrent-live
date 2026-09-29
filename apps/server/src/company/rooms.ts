@@ -414,6 +414,8 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         }
         return { released: claimIds, retained: ended.retained };
       });
+      // As after the participant's own leave (operations.ts `poked`): verification re-selects.
+      deps.collab?.verification?.poke(roomId, "leave");
       const who = await people(pool, [access.actor.userId]);
       const wire = wireId.participant(participantId);
       await recordActivity(pool, {

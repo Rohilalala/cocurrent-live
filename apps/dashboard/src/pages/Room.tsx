@@ -180,7 +180,11 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   {canRelease &&
                     (x.state === "active" || x.state === "paused") &&
                     x.presence === "absent" && (
-                      <button className="btn-line caps" onClick={() => setReleasing(x)}>
+                      <button
+                        className="btn-line caps"
+                        aria-label={`Release ${x.user?.name ?? "this session"}`}
+                        onClick={() => setReleasing(x)}
+                      >
                         Release
                       </button>
                     )}

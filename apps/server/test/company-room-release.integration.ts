@@ -131,6 +131,19 @@ describe.skipIf(DATABASE_URL === "")("releasing an absent participant (HD-C)", (
         400,
       ]);
     }
+    // A participant of another room is not found through this room's URL.
+    const other = await open("Elsewhere");
+    const otherPt = await join(await fx.device("engineer", fx.billing), other.roomId);
+    expect((await fx.send("pm", "POST", releaseUrl(room.id, otherPt), body)).status).toBe(404);
+    // A mutation from another browser origin is refused.
+    const crossSite = await fx.sendWithOrigin(
+      "pm",
+      "http://evil.example",
+      "POST",
+      releaseUrl(room.id, pt),
+      body,
+    );
+    expect(crossSite.status).toBe(403);
     const unknown = `pt.${randomUUID()}`;
     expect((await fx.send("pm", "POST", releaseUrl(room.id, unknown), body)).status).toBe(404);
     expect((await fx.send("pm", "POST", releaseUrl(room.id, "not-an-id"), body)).status).toBe(400);

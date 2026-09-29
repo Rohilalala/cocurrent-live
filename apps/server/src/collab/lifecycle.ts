@@ -318,7 +318,49 @@ export async function endParticipation(
   await db.query("UPDATE collab_participants SET state = 'left', ended_at = now() WHERE id = $1", [
     participantId,
   ]);
+  // An open offer whose every named target has now ended can never be decided: nobody else may
+  // accept it, and its offered claims would block the offerer for good (review 34). It is
+  // declined, and the offerer keeps its claims, as when a target declines.
+  const orphaned = await db.query<{
+    id: string;
+    from_participant_id: string;
+    claim_ids: string[];
+    target_participant_ids: string[];
+    revision: string;
+  }>(
+    `UPDATE collab_handoffs h SET state = 'declined', decided_by = $2, decided_at = now(),
+            revision = h.revision + 1
+      WHERE h.room_id = $1 AND h.state = 'offered' AND h.to_kind = 'participant'
+        AND $2 = ANY (h.target_participant_ids)
+        AND NOT EXISTS (SELECT 1 FROM collab_participants t
+                         WHERE t.id = ANY (h.target_participant_ids)
+                           AND t.state IN ('active', 'paused'))
+      RETURNING h.id, h.from_participant_id, h.claim_ids, h.target_participant_ids, h.revision::text`,
+    [room.id, participantId],
+  );
+  for (const h of orphaned.rows) {
+    await db.query(
+      `UPDATE collab_claims SET state = 'live'
+        WHERE id = ANY($1::uuid[]) AND owner_participant_id = $2 AND state = 'offered'`,
+      [h.claim_ids, h.from_participant_id],
+    );
+  }
   const revision = await bumpRoom(db, room.id);
+  for (const h of orphaned.rows) {
+    await appendEvent(db, room.id, {
+      type: "handoff.declined",
+      audience: {
+        kind: "participants",
+        participantIds: [
+          ...new Set([h.from_participant_id, ...h.target_participant_ids]),
+        ].toSorted(),
+      },
+      subjectRef: `handoff:${wireId.handoff(h.id)}`,
+      revision,
+      summary: "A handoff offer was declined because its target left; the offerer keeps its claims",
+      payload: { handoffId: wireId.handoff(h.id), revision: Number(h.revision) },
+    });
+  }
   await appendEvent(db, room.id, {
     type: "participant.left",
     audience: { kind: "all" },

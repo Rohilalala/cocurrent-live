@@ -456,3 +456,13 @@ The owner took the recommended decision on HD-C (docs/mcp-collaboration/STATE.md
 
 - **An approved proposal's review read "stale, can't be approved".** After the coordinator approved the rehearsal's proposal through this page (on the owner's instruction), the page showed "Approved as revision 2" next to "A newer revision (2) was approved after this was proposed". The detail route overwrote the list's pending-only `stale` with the engine's raw flag. Fixed by dropping the override; `company-review.integration.ts` now requires the winning proposal to read `approved`, not stale, and was seen failing first.
 - The companion event-page defect the same rehearsal found (approval events broke the Event id pattern) was fixed on PR #7 and is merged here.
+
+## Review 34: independent review of HD-C and the stale fix (2026-09-30)
+
+One fresh reviewer read `5d7ea52`, `7cccf3a` and their docs. **No critical finding.** One important finding and the cheap minors are fixed; each new test was seen failing (or, for existing guards, the guard's mutation was seen caught):
+- **An offer whose target was released could never be decided** (important). Its offered claims blocked the offerer from pausing or leaving, and blocked a PM's release (`CLAIMS_OFFERED`). `endParticipation` now declines, in the same transaction, every open participant-targeted offer whose named targets have all ended, with `handoff.declined`; the offerer's claims come back live. This applies to the target's own leave too. Test: "review 34" in `collab-handoff.integration.ts`: red (`offered`, not `declined`), then green.
+- **The room scoping of the participant and the origin check had no test**; the reviewer's mutations survived. Both are covered now: another room's participant gets 404, and another origin gets 403. The same two mutations were rerun and each was caught.
+- The release now pokes verification as a leave does. This is untested (no route test wires a verification runtime), and so is the Release buttons' new `aria-label`.
+- The walk's printed results and script are now retained in `evidence/hd-c/` (`walk-results.txt`, `walk.mjs`, home paths redacted).
+
+Deferred, as minors in RULINGS: the missing grace period for a session with no heartbeat yet; a heartbeat racing a release; the reason written after the room-lock commit; the untested retained-snapshot and real-offer release paths.

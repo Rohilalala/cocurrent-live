@@ -2,7 +2,7 @@
 
 Every decision the executor made on the owner's behalf while building the plan, in the order it was made, copied from the plan ledger. Each line reads: the ruling, why, and what it costs if wrong. Then the minor findings of the final reviews (the author's self-review and the independent review of 2026-09-24) that were deliberately not fixed.
 
-## Rulings (96)
+## Rulings (97)
 
 - - 4.4 → 1.2: can() reads settings.rooms; 1.2 uses DEFAULT settings until 4.4 lands. Ruling: 1.2 ships defaults inline (settings.ts minimal defaults) — spec D9 defaults — cost if wrong: move defaults later.
 - Task 1.1: Ruling: notes/teammate-share schema changes deferred to slice 5 migration — nothing needs them before 5.2 — cost if wrong: one more migration file
@@ -100,9 +100,11 @@ Every decision the executor made on the owner's behalf while building the plan, 
 - HD-C: Ruling: releasing an absent participant is a fixed PM cell (`room.release`), not the configurable `rooms.close` list — the owner's decision names PMs, and a project that lets engineers close rooms has not thereby let them take a teammate's claims — cost if wrong: one matrix line.
 - HD-C: Ruling: "absent" is the room view's own rule (`presenceOf`, no heartbeat within 90 s, or none ever) and it is re-read under the room lock — a PM sees exactly the state the server decides on; a companion that comes back mid-dialog makes the release refuse PARTICIPANT_PRESENT — cost if wrong: a PM retries after the window.
 - HD-C: Ruling: a release takes no password (like closing a room) but requires a 1-500 character reason, stored in the activity log, and refuses while an open handoff offer holds claims (CLAIMS_OFFERED) — the offer's target decides it, as for pause — cost if wrong: an extra confirmation step.
-- HD-C: Ruling: no new event type or column — the release writes `participant.left` (and `claim.released`) with a summary naming the PM, claims get `release_reason = 'released_by_pm'`, and the retained snapshot is `retained_by = 'leave'` through the shared `endParticipation`, so readers and verification need no change — cost if wrong: a later contract change if clients must tell a release from a leave by type.
+- HD-C: Ruling: no new event type or column — the release writes `participant.left` (and `claim.released`) with a summary naming the PM, claims get `release_reason = 'released_by_pm'`, and the retained snapshot is `retained_by = 'leave'` through the shared `endParticipation`, so readers need no change; *review 34:* verification does need the same poke as a leave, now sent after the release commits (untested: no route test wires a verification runtime, and production wires none) — cost if wrong: a later contract change if clients must tell a release from a leave by type.
 
-## Deferred minors (24)
+- Review 34: Ruling: when a participant ends (its own leave, or a PM's release), every open participant-targeted offer whose named targets have all ended is declined in the same transaction, and the offerer's claims come back live, with a `handoff.declined` event — otherwise nobody could decide it, the offerer could neither pause nor leave, and a PM could not release it (CLAIMS_OFFERED) — cost if wrong: an owner who wants such offers kept open must decide who may then decide them.
+
+## Deferred minors (28)
 
 - POST /organizations (operator creates a company) does not re-check the operator's password, unlike the other access-granting operator acts
 - thread replies and teammate shares have no rate limit
@@ -128,3 +130,7 @@ Every decision the executor made on the owner's behalf while building the plan, 
 - Review's "sessions working on them" list can repeat a React key for one person with two devices in one room (C6)
 - role-gated buttons follow /me as read at sign-in, until the next sign-in (C7)
 - some server sentences reach the UI as copy, e.g. the NO_TEAM refusal, and "Your team" is offered to people in no team (C8)
+- a session with no heartbeat yet (just joined, or no companion) counts as absent at once, so a PM can release it immediately; a grace period since `joined_at` is not built (review 34)
+- a heartbeat already in flight can answer "observed" to a participant a release just ended; its next heartbeat is refused (review 34)
+- the release's reason lives only in `pilot_activity`, written after the room-lock transaction commits, like `close`; a failure there loses the reason (review 34)
+- no test covers a release that retains an admitted snapshot, or a release racing a real handoff offer made through the operation (review 34)
