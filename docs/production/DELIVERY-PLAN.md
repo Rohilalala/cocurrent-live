@@ -32,6 +32,12 @@ Week 2 must demonstrate the shipping package with an actual isolated verificatio
 
 If the central workflow is unqualified, use reserve to repair it and defer optional work. Paid billing is conditional; a clearly labelled free beta may be accepted if the payment path is unavailable. Public signup, additional platforms and optional model experiments are outside the committed core. Never cut authorization, source isolation, freshness honesty, native proof or recovery to preserve the date.
 
+## Conditional commercial dependencies
+
+The backlog lists the paid-scope baseline. An explicit lead-approved free-beta decision can replace payment-specific dependency evidence for CC-030→CC-029, CC-038→CC-029, CC-040→CC-028 and CC-052→CC-046. Security review still needs abuse/resource protections; capacity review still needs measured usage and enforced cost caps; customer obligations still need retention/export and account-exit policies; final acceptance still needs all core release evidence and truthful free access/support terms. Server authorization, atomic usage accounting and runaway-cost protection remain mandatory.
+
+Record each conditional edge, its replacement evidence and reviewer before dependent work is accepted. Mark original payment work Deferred, not Done. Reassigning its hours requires an updated backlog/capacity decision; deferral creates no extra capacity. The initial 52-ticket, 728-hour baseline remains unchanged until that revision.
+
 ## Working process
 
 Use weekly iterative increments and a small explicit board: Discovery, Ready, In progress, Review, Verification, Done and Blocked. Limit implementation work in progress to one item per engineer. The author does not independently approve changes to authority or irreversible data. Hold a short weekly capacity/scope review, a midweek working demonstration and an end-of-week acceptance/retrospective.
