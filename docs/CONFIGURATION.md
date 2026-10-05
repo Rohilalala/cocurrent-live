@@ -25,7 +25,7 @@ Read by every server entry point.
 | `COCURRENT_HOST` | `127.0.0.1` | listen interface. The API is a private-interface service by design. |
 | `COCURRENT_PORT` | `4310` | listen port for `index.js`. Not used by `pilot-serve-cli.js`. |
 | `COCURRENT_MAX_BODY_BYTES` | `1048576` | request body limit. Must be a positive integer. |
-| `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. |
+| `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. `pilot-serve-cli.js` also uses it as the socket idle timeout (a stalled request body is closed) and exits 2 on an invalid value. |
 
 A non-integer or non-positive value for the three numeric variables is reported
 as a configuration problem and the fallback is used.

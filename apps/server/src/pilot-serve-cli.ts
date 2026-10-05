@@ -127,8 +127,10 @@ export async function main(): Promise<number> {
     return 2;
   }
 
-  // Bounds how long a request may take to arrive; without it a stalled body is never closed
-  // (CC-024). The shared server variable, read the same way (config.ts).
+  // Bounds a stalled request (CC-024). Node's requestTimeout does not close a request whose
+  // headers arrived and whose body stalls (measured on 24.20), so the same bound is also the
+  // socket idle timeout (connectionTimeout). No route holds a response open silently.
+  // The shared server variable, read the same way (config.ts).
   const shared = loadConfig();
   const timeoutProblem = shared.problems.find((p) => p.variable === "COCURRENT_REQUEST_TIMEOUT_MS");
   if (timeoutProblem !== undefined) {
@@ -173,7 +175,12 @@ export async function main(): Promise<number> {
         });
   let serving = false;
 
-  const app = Fastify({ logger: false, bodyLimit: 1_048_576, requestTimeout });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: 1_048_576,
+    requestTimeout,
+    connectionTimeout: requestTimeout,
+  });
   // Liveness only. Touches no dependency, so a database outage cannot
   // restart-loop a healthy process.
   app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
