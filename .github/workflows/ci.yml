@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
+          # v5 caches automatically from packageManager, before corepack has installed pnpm.
+          package-manager-cache: false
       # pnpm comes from the root packageManager pin (pnpm@10.11.0) via corepack.
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
@@ -54,6 +56,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
+          # v5 caches automatically from packageManager, before corepack has installed pnpm.
+          package-manager-cache: false
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
@@ -68,6 +72,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
+          # v5 caches automatically from packageManager, before corepack has installed pnpm.
+          package-manager-cache: false
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: docker pull node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb
