@@ -2,14 +2,16 @@
 // exact materialization -> trusted verification -> REAL container execution.
 //
 // Fresh synthetic fixtures in this suite's own private roots. C1's integration
-// worktree and runtime are never written. The trusted root and image are the
-// coordinator-prepared demo inputs, read only.
-import { test, describe } from 'node:test';
+// worktree and runtime are never written. The trusted root is a private per-run
+// copy of the tracked analysis fixtures; the profile is the tracked demo profile.
+// Real-container cases run only when explicitly requested (`test:container`).
+import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createParticipantRepo, participantState, commitOnBranch } from '../proof/fixtures.mjs';
 import { comparePathsByCodePoint } from '../proof/assembly.mjs';
 import { manifestHash, sha256Hex } from '../proof/candidate.mjs';
@@ -18,18 +20,31 @@ import {
   DEMO_NODE_IMAGES, demoRuntimeViolation,
 } from './demo-runner.ts';
 
-const DEMO = '/Users/adityarohilla/Documents/cocurrent live/.cocurrent-local/conductor-2-demo-container';
-const TRUSTED_ROOT = path.join(DEMO, 'trusted');
-const PROFILE = JSON.parse(readFileSync(
-  '/Users/adityarohilla/Documents/cocurrent live/handoff/coordinator-2/demo-check-profile.json', 'utf8'));
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const PROFILE = JSON.parse(readFileSync(path.join(REPO, 'demo/check-profile.json'), 'utf8'));
 const IMAGE = 'node@sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb';
 const IDS = { projectId: 'proj.pilot', epochId: 'epoch.demo' };
-const PREPARATION = JSON.parse(readFileSync(
-  '/Users/adityarohilla/Documents/cocurrent live/handoff/coordinator-2/demo-trusted-preparation.json', 'utf8'));
-const TRUSTED_INVENTORY = PREPARATION.inventory.files;
+// Expected per-file digests come from the tracked runner fixture, not from the copied bytes.
+const TRUSTED_INVENTORY = JSON.parse(readFileSync(
+  path.join(REPO, 'apps/runner/src/fixtures/trusted-inventory-source.json'), 'utf8'))
+  .inventory.map((f) => ({ path: f.path.slice('fixtures/'.length), sha256: f.sha256 }));
+// A private trusted root per run, laid out as demo/prepare.mjs does. The subdirectory keeps
+// default (non-0700) permissions so a container user can read its bind mount.
+const TRUSTED_SCRATCH = realpathSync(mkdtempSync(path.join(tmpdir(), 'demo-trusted-')));
+const TRUSTED_ROOT = path.join(TRUSTED_SCRATCH, 'trusted');
+for (const { path: rel } of TRUSTED_INVENTORY) {
+  mkdirSync(path.dirname(path.join(TRUSTED_ROOT, rel)), { recursive: true });
+  copyFileSync(path.join(REPO, 'packages/analysis/fixtures', rel), path.join(TRUSTED_ROOT, rel));
+}
+after(() => rmSync(TRUSTED_SCRATCH, { recursive: true, force: true }));
 
-const dockerReady = () => spawnSync('docker', ['image', 'inspect', IMAGE], { encoding: 'utf8' }).status === 0
-  && existsSync(path.join(TRUSTED_ROOT, 'trusted-check/harness/run-check.mjs'));
+// Explicit opt-in: requested but unprepared fails loudly instead of skipping.
+const CONTAINER_TESTS = process.env.COCURRENT_RUNNER_CONTAINER_TESTS === '1';
+if (CONTAINER_TESTS && spawnSync('docker', ['image', 'inspect', IMAGE]).status !== 0) {
+  throw new Error(`COCURRENT_RUNNER_CONTAINER_TESTS=1 but Docker or ${IMAGE} is unavailable; run: docker pull ${IMAGE}`);
+}
+const containerSkip = CONTAINER_TESTS ? false
+  : 'real container case; run `pnpm --filter @cocurrent/runner test:container`';
 
 /**
  * The account fixture the trusted harness expects.
@@ -130,7 +145,7 @@ const forbidden = () => { throw new Error('no container may be created for a ref
 /** The same guard for a profile that must be refused. */
 const forbiddenProfile = () => { throw new Error('no container may be created for a refused profile'); };
 
-describe('demo runner: real container execution', { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+describe('demo runner: real container execution', { skip: containerSkip }, () => {
   test('two submitted manifests assemble and the trusted check PASSES', async () => {
     const s = scenario();
     try {
@@ -509,7 +524,7 @@ describe('actual profile binding', () => {
 
 // ---------------------------------------------------------------------------
 describe('nonblocking execution and real mid-run cancellation',
-  { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+  { skip: containerSkip }, () => {
   test('a timer fires DURING execution and a mid-run abort stops the owned container', async () => {
     const s = scenario();
     try {
@@ -703,7 +718,7 @@ describe('deployment: pinned platforms and resource plans', () => {
   });
 });
 
-describe('deployment: actual constrained-container output limits', { skip: dockerReady() ? false : 'image unavailable' }, () => {
+describe('deployment: actual constrained-container output limits', { skip: containerSkip }, () => {
   for (const [label, emitted] of [
     ['stdout', "writeSync(1, 'x'.repeat(70000));"],
     ['stderr', "writeSync(2, 'y'.repeat(70000));"],
@@ -734,7 +749,7 @@ describe('deployment: actual constrained-container output limits', { skip: docke
 // blob that is missing rather than merely wrong.
 // ---------------------------------------------------------------------------
 describe('observed container settings, not just the requested argv',
-  { skip: dockerReady() ? false : 'demo image or trusted root absent' }, () => {
+  { skip: containerSkip }, () => {
   test('the daemon applies the isolation the profile asked for', async () => {
     const s = scenario();
     try {
@@ -952,7 +967,7 @@ describe('corrupted identity and superseded queued work', () => {
   });
 
   test('cancellation during preparation starts no real container and leaves none behind',
-    { skip: dockerReady() ? false : 'demo image or trusted root absent' }, async () => {
+    { skip: containerSkip }, async () => {
     const s = scenario();
     try {
       const snap = submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER });
