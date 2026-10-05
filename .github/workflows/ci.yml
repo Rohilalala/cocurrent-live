@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 2
+          fetch-depth: 0  # runner tests read pinned historical fixture commits with git show
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
