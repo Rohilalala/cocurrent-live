@@ -39,3 +39,18 @@ GitHub Environments `uat`, `staging` and `production` exist to hold each environ
 | Production | Dedicated deployment per customer company | Not provisioned (CC-045) |
 
 Configuration is environment variables only (see [CONFIGURATION.md](CONFIGURATION.md)); nothing loads a `.env` file. Secrets live in the GitHub Environment or the host's secret store, never in the repository.
+
+## Release source record (CC-001, 2026-10-06)
+
+| Ref | Commit | Status |
+|---|---|---|
+| `main` (remote) | `a31d8bb` | Frozen archive; ancestor of `uat` |
+| PR #7 `codex/mcp-collaboration` | `990d3dc` | Open; contained in `uat` |
+| PR #8 `codex/company-dashboard` | `94ae486` | Open; **chosen release candidate**, `uat`/`staging`/`production` start here |
+| PR #3 `codex/live-context-sync` | `d581c0f` | Open draft; not in `uat` |
+| PR #4 `codex/aws-pilot-deploy` | `c54a0d6` | Open draft; not in `uat` |
+| PR #5 `codex/scroll-video-site`, PR #6 `codex/reactive-website-redesign` | `49354c7`, `2012758` | Website work; not in `uat` |
+
+Decision: the owner chose the PR #8 head on 2026-10-06 (decision D01). Nothing was merged automatically; PRs #3–#8 keep their own review history and must target `uat` if they are to ship.
+
+Open review findings are tracked as tickets: CR-01 → CC-004, CR-02 → CC-003, CR-03 and CR-05 → CC-011, CR-04 → CC-006, CR-06 → CC-021/024/027, CR-07 → CC-007. The credential-capture and static-symlink findings are reproduced as failing regression tests on the CC-004 and CC-006 branches before their fixes.
