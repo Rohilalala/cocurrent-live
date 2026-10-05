@@ -58,9 +58,12 @@ infra/secrets/
 **/*.pid
 **/*.sock
 
-# --- local captures ---
+# --- local captures and private planning material ---
 evidence/
 reports/
+handoff/
+.release-pack/
+engineering-library/
 **/*.har
 **/*.zip
 **/*.bundle
