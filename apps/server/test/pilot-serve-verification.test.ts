@@ -17,6 +17,7 @@ const KEYS = [
   "COCURRENT_PILOT_DATA_DIR",
   "COCURRENT_COLLAB_RUNNER_CONFIG",
   "COCURRENT_COLLAB_VERIFICATION",
+  "COCURRENT_REQUEST_TIMEOUT_MS",
 ] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 
@@ -35,6 +36,7 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   process.env.COCURRENT_PILOT_DATA_DIR = dir;
   delete process.env.COCURRENT_COLLAB_RUNNER_CONFIG;
   delete process.env.COCURRENT_COLLAB_VERIFICATION;
+  delete process.env.COCURRENT_REQUEST_TIMEOUT_MS;
   Object.assign(process.env, env);
   let stderr = "";
   vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -111,6 +113,17 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       });
       expect(code, key).toBe(2);
       expect(stderr, key).toMatch(new RegExp(`${key} is not a directory`));
+    }
+  });
+
+  it("refuses a request timeout that is not a positive integer", async () => {
+    for (const value of ["0", "-1", "1.5", "abc"]) {
+      const { code, stderr } = await start({
+        COCURRENT_COLLAB_VERIFICATION: "off",
+        COCURRENT_REQUEST_TIMEOUT_MS: value,
+      });
+      expect(code, value).toBe(2);
+      expect(stderr, value).toMatch(/COCURRENT_REQUEST_TIMEOUT_MS/);
     }
   });
 });

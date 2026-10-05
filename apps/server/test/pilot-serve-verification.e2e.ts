@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Pool } from "pg";
@@ -159,7 +159,26 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     const off = await serve(port, {
       COCURRENT_PILOT_DATA_DIR: dataDir,
       COCURRENT_COLLAB_VERIFICATION: "off",
+      COCURRENT_REQUEST_TIMEOUT_MS: "1000",
     });
+    // CC-024: a stalled request body is closed with 408, not held open forever.
+    const stalled = await new Promise<string>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () =>
+        socket.write(
+          "POST /pilot/v1/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+            "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+        ),
+      );
+      let reply = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => (reply += chunk));
+      socket.on("close", () => resolve(reply));
+      setTimeout(() => {
+        socket.destroy();
+        resolve("still open after 10 s");
+      }, 10_000);
+    });
+    expect(stalled).toMatch(/^HTTP\/1\.1 408/);
     const ready = await fetch(`${off.origin}/readyz`);
     const body = (await ready.json()) as { checks: { name: string; ok: boolean }[] };
     expect(ready.status).toBe(503);

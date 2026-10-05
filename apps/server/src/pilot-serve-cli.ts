@@ -15,6 +15,7 @@ import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
 import { registerStatic } from "./pilot/static.js";
 import { checkReadiness, type ReadinessCheck } from "./readiness.js";
+import { loadConfig } from "./config.js";
 
 /**
  * The production composition root (CC-005): /pilot/v1, the static dashboard and
@@ -126,6 +127,16 @@ export async function main(): Promise<number> {
     return 2;
   }
 
+  // Bounds how long a request may take to arrive; without it a stalled body is never closed
+  // (CC-024). The shared server variable, read the same way (config.ts).
+  const shared = loadConfig();
+  const timeoutProblem = shared.problems.find((p) => p.variable === "COCURRENT_REQUEST_TIMEOUT_MS");
+  if (timeoutProblem !== undefined) {
+    process.stderr.write(`${timeoutProblem.variable} ${timeoutProblem.detail}\n`);
+    return 2;
+  }
+  const requestTimeout = shared.config.requestTimeoutMs;
+
   const host = resolveHost();
   if (host === null) {
     process.stderr.write("COCURRENT_PILOT_HOST must be 127.0.0.1 (the default) or 0.0.0.0\n");
@@ -162,7 +173,7 @@ export async function main(): Promise<number> {
         });
   let serving = false;
 
-  const app = Fastify({ logger: false, bodyLimit: 1_048_576 });
+  const app = Fastify({ logger: false, bodyLimit: 1_048_576, requestTimeout });
   // Liveness only. Touches no dependency, so a database outage cannot
   // restart-loop a healthy process.
   app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
