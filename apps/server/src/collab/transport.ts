@@ -440,11 +440,14 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         throw notFound("no such participant in a room of this project");
       }
       if (ended(participant.state)) throw finishedRefusal();
+      // The state is re-checked in the write: a release or leave can commit after the read above.
       const res = await pool.query<{ observed_at: Date }>(
-        `UPDATE collab_participants SET last_heartbeat_at = now() WHERE id = $1
+        `UPDATE collab_participants SET last_heartbeat_at = now()
+          WHERE id = $1 AND state NOT IN ('finished', 'left')
          RETURNING last_heartbeat_at AS observed_at`,
         [participant.id],
       );
+      if (res.rows[0] === undefined) throw finishedRefusal();
       deps.verification?.poke(room.id, "heartbeat");
       return reply.code(200).send({
         ok: true,
