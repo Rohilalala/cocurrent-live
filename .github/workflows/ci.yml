@@ -53,6 +53,8 @@ jobs:
       COCURRENT_TEST_DATABASE_URL: postgresql://cocurrent_ci:cocurrent_ci@127.0.0.1:5432/cocurrent_test
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # migration rehearsal reads the previous release with git show
       - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
