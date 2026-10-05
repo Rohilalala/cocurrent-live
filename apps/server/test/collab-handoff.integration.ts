@@ -1179,10 +1179,15 @@ describe.skipIf(DATABASE_URL === "")(
 
     test("review 32: a checkpoint holding a .git path is never listed and its blob never served", async () => {
       const room = await roomIn(fx.project, fx.profileId);
-      const p1 = await party(room, "backend", "task.api", ["src/producer.ts", "src/.git/config"]);
+      const p1 = await party(room, "backend", "task.api", [
+        "src/producer.ts",
+        "src/.git/config",
+        ".aws/credentials",
+      ]);
       const p3 = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
       const producer = "export const producer = 1;\n";
       const planted = "[core]\n\tfsmonitor = echo planted\n";
+      const canary = "SYNTHETIC_CC004_CANARY_ONLY\n";
       await save(p1, room, [["src/producer.ts", producer]]);
       // A row admitted BEFORE review 32 (the route refuses it now): the same pins as P1's
       // admitted snapshot, one sequence later, with a planted Git config beside the source.
@@ -1194,6 +1199,14 @@ describe.skipIf(DATABASE_URL === "")(
         Buffer.from(planted),
       );
       expect(put.status, JSON.stringify(put.json)).toBe(200);
+      const putCanary = await call(
+        server.origin,
+        p1.device,
+        "PUT",
+        `/rooms/${room.ws}/blobs/${sha(canary)}`,
+        Buffer.from(canary),
+      );
+      expect(putCanary.status, JSON.stringify(putCanary.json)).toBe(200);
       const admitted = (
         await pool.query<{ manifest: Record<string, any>; blobs_dir: string }>(
           `SELECT manifest, blobs_dir FROM session_snapshots
@@ -1206,6 +1219,14 @@ describe.skipIf(DATABASE_URL === "")(
         ...unsigned,
         sequence: unsigned["sequence"] + 1,
         files: [
+          // CC-004 (CR-01): a credential location stored before the policy covered it.
+          {
+            path: ".aws/credentials",
+            operation: "upsert",
+            sha256: sha(canary),
+            size: Buffer.byteLength(canary),
+            mode: "100644",
+          },
           {
             path: "src/.git/config",
             operation: "upsert",
@@ -1234,7 +1255,11 @@ describe.skipIf(DATABASE_URL === "")(
           admitted.blobs_dir,
         ],
       );
-      const claims = [await claimId(p1, "src/producer.ts"), await claimId(p1, "src/.git/config")];
+      const claims = [
+        await claimId(p1, "src/producer.ts"),
+        await claimId(p1, "src/.git/config"),
+        await claimId(p1, ".aws/credentials"),
+      ];
       const offered = await offer(p1, toParticipant(p3), claims);
       expect(offered.status, JSON.stringify(offered.json)).toBe(200);
       const h = offered.json.data.handoff;
@@ -1250,9 +1275,13 @@ describe.skipIf(DATABASE_URL === "")(
         "CHECKPOINT_PATH_REFUSED",
       ]);
       expect(listed.error?.details).toContain("src/.git/config");
+      expect(listed.error?.details).toContain(".aws/credentials");
       const plantedBlob = await get(`${base}/blobs/${sha(planted)}`);
       expect(plantedBlob.status).toBe(404);
       await plantedBlob.body?.cancel();
+      const canaryBlob = await get(`${base}/blobs/${sha(canary)}`);
+      expect(canaryBlob.status).toBe(404);
+      await canaryBlob.body?.cancel();
       // The ordinary file of the same checkpoint is still served.
       const producerBlob = await get(`${base}/blobs/${sha(producer)}`);
       expect(producerBlob.status).toBe(200);
