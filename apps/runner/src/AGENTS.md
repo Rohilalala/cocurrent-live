@@ -18,6 +18,7 @@ node --test apps/runner/src/process-supervisor.test.mjs apps/runner/src/supervis
   apps/runner/src/materialize-tree.test.mjs apps/runner/src/materialize-boundaries.test.mjs \
   apps/runner/src/prepare-input.test.mjs
 apps/runner/proof/run-proof.sh .venv-planning/bin/python   # includes this suite
+pnpm --filter @cocurrent/runner test:container   # real Docker cases in demo-runner.test.mjs; fails if Docker/image absent
 ```
 No dependency, no package manifest, no tsconfig, no network, no installs. Node executes the `.ts`
 module by type erasure at runtime; that is EXECUTION ONLY and is not a typecheck. `pnpm typecheck`,
