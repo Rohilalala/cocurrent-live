@@ -348,6 +348,7 @@ function dockerCreateArgv(options: {
     '--cap-drop', 'ALL',
     '--security-opt', 'no-new-privileges',
     '--memory', String(limits.memoryBytes),
+    '--memory-swap', String(limits.memoryBytes),
     '--cpus', String(limits.cpus ?? 1),
     '--pids-limit', String(limits.pids ?? 64),
     '--tmpfs', `/tmp:rw,nosuid,nodev,noexec,size=${String(limits.tmpfsBytes)},mode=1777`,

@@ -222,12 +222,7 @@ describe('container isolation, observed from inside the real container', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 
-  // KNOWN GAP, reported not papered over: the runner passes --memory but no
-  // --memory-swap, so Docker grants swap equal to the limit and a candidate can
-  // hold up to 2x memoryBytes. Fixing it is a demo-runner.ts change (--memory-swap
-  // equal to --memory); until then this runs and is reported as TODO.
   test('memoryBytes bounds total memory, swap included', {
-    todo: 'demo-runner sets no --memory-swap; observed memory.swap.max equals memoryBytes',
   }, () => {
     assert.ok(observed, 'the probe run did not produce facts');
     assert.equal(observed.cgroup.swapMax, '0');
