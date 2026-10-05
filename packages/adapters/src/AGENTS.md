@@ -29,6 +29,10 @@ The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.
 sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
 when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
 refused, never cut. There is no approval tool.
+Every `tools/call` is checked in `callTool` against the inputSchema the tool advertises
+(`validateSchema`, CC-008) before any request: an undeclared, mistyped, missing or oversized argument is
+one `INVALID_INPUT` refusal for local, company and registry tools alike. Never read, drop or ignore an
+argument the schema does not declare; `cocurrent_draft`'s record and edges ARE the requirements schema's.
 `send()` bounds the COMPLETE encoded frame (UTF-8 bytes after escaping, envelope included) and refuses
 an oversized reply under the caller's own request id; never write a refusal with `id: null` for a
 request that parsed.
@@ -99,4 +103,4 @@ PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's
 behaviour in a fresh clone under an isolated HOME.
 
 # Last updated
-2026-09-23
+2026-10-06

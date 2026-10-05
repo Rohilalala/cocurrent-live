@@ -1,3 +1,4 @@
+import { requirementEdgeSchema, requirementNodeSchema } from "@cocurrent/contracts";
 import { PilotRefusal } from "./pilot-client.js";
 import { pilotRequest, type PilotHttpOptions } from "./pilot-api.js";
 
@@ -81,8 +82,8 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
       properties: {
         draftId: { type: "string" },
         title: { type: "string", maxLength: 200 },
-        record: { type: "object" },
-        edges: { type: "array", items: { type: "object" } },
+        record: requirementNodeSchema,
+        edges: { type: "array", items: requirementEdgeSchema },
         retire: { type: "string" },
         document: {
           type: "object",
@@ -363,6 +364,9 @@ function draftSummary(v: DraftView): string {
 async function draft(c: CompanyContext, args: Record<string, unknown>): Promise<string> {
   const drafts = `${project(c)}/drafts`;
   if (args.draftId === undefined) {
+    if (["record", "edges", "retire", "document"].some((k) => args[k] !== undefined)) {
+      throw new PilotRefusal("INVALID_INPUT", "without a draftId, only a title is accepted");
+    }
     const made = await pilotRequest<DraftView>(c.http, "POST", drafts, {
       title: text(args.title, "title"),
     });
@@ -374,6 +378,13 @@ async function draft(c: CompanyContext, args: Record<string, unknown>): Promise<
     throw new PilotRefusal(
       "INVALID_INPUT",
       "give exactly one of record, retire or document with a draftId",
+    );
+  }
+  // Refused rather than silently ignored: a title only names a new draft, edges only go with a record.
+  if (args.title !== undefined || (args.edges !== undefined && args.record === undefined)) {
+    throw new PilotRefusal(
+      "INVALID_INPUT",
+      "with a draftId, title is not accepted, and edges only go with a record",
     );
   }
   if (args.record !== undefined) {
