@@ -1,0 +1,364 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { createPool } from "../src/pool.js";
+import {
+  call,
+  intentFor,
+  member,
+  operation,
+  ROOT,
+  saveSnapshot,
+  seedM4,
+  type Device,
+  type M4Fixture,
+} from "./support/m4-fixture.js";
+import {
+  buildOperator,
+  CONSUMER_OK,
+  PRODUCER_MISSING,
+  PRODUCER_OK,
+  sleep,
+  type Operator,
+} from "./support/e2e-harness.js";
+
+/**
+ * CC-005: the SHIPPED entry point (`apps/server/dist/pilot-serve-cli.js`, spawned as an operator
+ * would run it, configured only through its environment) verifies a room with the real constrained
+ * Docker runner (`runDemoCandidate`, imported by the entry point itself). FIRST-TWO-WEEKS' week-2
+ * exit, in order: a cross-participant failing change fails; the repair passes exactly; a further
+ * edit makes that pass non-current; a participant with nothing saved makes the room incomplete.
+ * A SIGTERM between the failure and the repair proves the drain and the restart.
+ *
+ * Product routes do: the PM's sign-in and room creation, joins (the production join policy),
+ * intents, heartbeats, blob and snapshot uploads, status, the dashboard room view and /readyz.
+ * LABELLED FIXTURES, because no deployable operator path exists yet (see docs/CONFIGURATION.md):
+ * accounts, memberships and devices, the designated lead row, the approval of spec revision 1 and
+ * of the check profile (through the real M2 domain functions, as `seedM4` does), and the room's
+ * pins (epoch, baseline commit, approved profile), which only SQL can set today.
+ */
+
+const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
+const SERVE = join(ROOT, "apps/server/dist/pilot-serve-cli.js");
+const PASSWORD = "correct horse battery staple";
+const EPOCH = "epoch.cc005";
+
+const checks = (v: Record<string, any>) => v.candidate.checks;
+
+interface Served {
+  readonly child: ChildProcess;
+  readonly origin: string;
+  readonly events: Record<string, any>[];
+  stderr(): string;
+  exited(): Promise<number | null>;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const address = s.address();
+      s.close(() => resolve(typeof address === "object" && address !== null ? address.port : 0));
+    });
+  });
+}
+
+/** Spawn the built entry point; resolves once it says it listens, rejects if it exits first. */
+function serve(port: number, env: Record<string, string>): Promise<Served> {
+  const child = spawn(process.execPath, [SERVE], {
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      HOME: process.env["HOME"] ?? "",
+      COCURRENT_DATABASE_URL: DATABASE_URL,
+      COCURRENT_PILOT_ENABLED: "1",
+      COCURRENT_PILOT_PORT: String(port),
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  const events: Record<string, any>[] = [];
+  const exit = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    err += chunk;
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("{")) events.push(JSON.parse(line) as Record<string, any>);
+    }
+  });
+  child.stdout.setEncoding("utf8");
+  return new Promise((resolve, reject) => {
+    child.stdout.on("data", (chunk: string) => {
+      out += chunk;
+      if (out.includes("pilot API on")) {
+        resolve({
+          child,
+          origin: `http://127.0.0.1:${String(port)}`,
+          events,
+          stderr: () => err,
+          exited: () => exit,
+        });
+      }
+    });
+    void exit.then((code) => reject(new Error(`exited ${String(code)} before listening: ${err}`)));
+  });
+}
+
+describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a room", () => {
+  let pool: Pool;
+  let fx: M4Fixture;
+  let operator: Operator;
+  let port = 0;
+  let dataDir = "";
+  let server: Served | null = null;
+  const evidence: Record<string, unknown>[] = [];
+
+  const env = () => ({
+    COCURRENT_PILOT_DATA_DIR: dataDir,
+    COCURRENT_COLLAB_RUNNER_CONFIG: join(dirname(operator.baseline), "runner-config.json"),
+  });
+
+  beforeAll(async () => {
+    const created = createPool(DATABASE_URL);
+    if (created === null) throw new Error("no database");
+    pool = created;
+    fx = await seedM4(pool);
+    operator = buildOperator();
+    dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
+    port = await freePort();
+  });
+
+  afterAll(async () => {
+    if (server !== null) {
+      server.child.kill("SIGTERM");
+      await server.exited();
+    }
+    const out = process.env["COCURRENT_CC005_EVIDENCE"];
+    if (out !== undefined) writeFileSync(out, JSON.stringify(evidence, null, 2));
+    await pool?.end();
+  });
+
+  test("without a runner config or the explicit opt-out it exits 2; opted out it is not ready", async () => {
+    const outcome = await serve(port, { COCURRENT_PILOT_DATA_DIR: dataDir }).then(
+      async (s) => {
+        s.child.kill("SIGTERM");
+        await s.exited();
+        return "it served without verification";
+      },
+      (e: Error) => e.message,
+    );
+    expect(outcome).toMatch(/exited 2 before listening: .*COCURRENT_COLLAB_RUNNER_CONFIG/s);
+
+    // The explicit opt-out serves, and is never reported ready.
+    const off = await serve(port, {
+      COCURRENT_PILOT_DATA_DIR: dataDir,
+      COCURRENT_COLLAB_VERIFICATION: "off",
+    });
+    const ready = await fetch(`${off.origin}/readyz`);
+    const body = (await ready.json()) as { checks: { name: string; ok: boolean }[] };
+    expect(ready.status).toBe(503);
+    expect(body.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(["verification"]);
+    off.child.kill("SIGTERM");
+    expect(await off.exited()).toBe(0);
+  });
+
+  test("week-2 exit: fail, exact pass, previous pass non-current, missing participant incomplete", async () => {
+    server = await serve(port, env());
+    const origin = server.origin;
+
+    // Readiness reflects the database, the schema AND the verification runtime.
+    const ready = await fetch(`${origin}/readyz`);
+    const readiness = (await ready.json()) as { ready: boolean; checks: { name: string }[] };
+    expect(ready.status, JSON.stringify(readiness)).toBe(200);
+    expect(readiness.checks.map((c) => c.name)).toEqual([
+      "config",
+      "database",
+      "migrations",
+      "verification",
+    ]);
+
+    // The PM signs in and opens the room through the dashboard's route.
+    // LABELLED FIXTURE: the lead's membership becomes a PM one (accounts are fixture-made).
+    await pool.query(
+      "UPDATE pilot_memberships SET authority = 'pm' WHERE project_id = $1 AND user_id = $2",
+      [fx.project, fx.lead],
+    );
+    const username = (
+      await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [
+        fx.lead,
+      ])
+    ).rows[0]!.username;
+    const login = await fetch(`${origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ username, password: PASSWORD }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const browser = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${origin}/pilot/v1${path}`, {
+        method,
+        headers: {
+          cookie,
+          origin,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, any> };
+    };
+    const opened = await browser("POST", `/projects/${fx.project}/rooms`, { title: "CC-005" });
+    expect(opened.status, JSON.stringify(opened.json)).toBe(201);
+    const room = { id: opened.json.data.id as string, ws: opened.json.data.roomId as string };
+    // LABELLED FIXTURE: no route pins a room's epoch, baseline and approved profile yet.
+    await pool.query(
+      "UPDATE collab_rooms SET epoch_id = $2, base_commit = $3, profile_id = $4 WHERE id = $1",
+      [room.id, EPOCH, operator.base, fx.profileId],
+    );
+    const pins = { epochId: EPOCH, baseCommit: operator.base };
+
+    // Two engineers join under the production join policy (project room settings) and declare.
+    const sessions = new Map<Device, string>();
+    const enter = async (who: Device, task: string, paths: string[]) => {
+      const joined = await operation(origin, who, "project.join", { projectId: room.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      sessions.set(who, joined.json.data.binding.sessionId as string);
+      const defined = await operation(origin, who, "define", { intent: intentFor(task, paths) });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    };
+    const producer = fx.devices.p1;
+    const consumer = fx.devices.p2;
+    await enter(producer, "task.api", ["src/producer.ts"]);
+    await enter(consumer, "task.ui", ["src/consumer.ts"]);
+
+    // Companion presence, as a companion would send it, through the real heartbeat route.
+    const beat = async () => {
+      for (const [who, sessionId] of sessions) {
+        await call(origin, who, "POST", "/participants/heartbeat", {
+          projectId: room.ws,
+          sessionId,
+          epochId: EPOCH,
+          specRevision: 1,
+          intentRevision: 1,
+          lastSnapshotSequence: 0,
+        });
+      }
+    };
+    const until = async (label: string, accept: (v: Record<string, any>) => boolean) => {
+      const deadline = Date.now() + 180_000;
+      let last: Record<string, any> = {};
+      while (Date.now() < deadline) {
+        await beat();
+        const status = await operation(server!.origin, consumer, "status", {});
+        last = status.json.data?.verification ?? status.json;
+        if (accept(last)) return last;
+        await sleep(500);
+      }
+      throw new Error(`${label}: timed out; last ${JSON.stringify(last).slice(0, 1500)}`);
+    };
+    const save = async (who: Device, path: string, content: string) => {
+      const { posted } = await saveSnapshot(origin, who, room.ws, pins, [[path, content]]);
+      expect(posted.status, JSON.stringify(posted.json)).toBe(200);
+    };
+
+    // 1. A cross-participant failing change: the producer still lacks email, the consumer reads it.
+    await save(producer, "src/producer.ts", `${PRODUCER_MISSING}// producer edit\n`);
+    await save(consumer, "src/consumer.ts", `${CONSUMER_OK}// consumer edit\n`);
+    const failed = await until(
+      "complete_failed",
+      (v) => v.state === "complete_failed" && v.candidate?.included.length === 2,
+    );
+    expect(failed.candidate.currency).toBe("current");
+    expect(checks(failed)).toEqual([
+      { checkId: "check.email", result: "failed", exitCode: 1, termination: null },
+    ]);
+    expect([failed.candidate.epochId, failed.candidate.baseCommit]).toEqual([EPOCH, operator.base]);
+    expect(failed.candidate.checkProfileDigest).toBe(fx.profileDigest);
+    evidence.push({ step: "failed", candidate: failed.candidate });
+
+    // The dashboard's room view shows the same verdict (it must not report a missing runner).
+    const view = await browser("GET", `/projects/${fx.project}/rooms/${room.id}`);
+    expect(view.status).toBe(200);
+    expect(view.json.data.verification, JSON.stringify(view.json.data.verification)).toMatchObject({
+      state: "complete_failed",
+      reasons: [],
+      candidate: { status: "failed", excluded: 0 },
+    });
+
+    // Drain and restart: SIGTERM, a clean exit, and the same configuration on the same port.
+    server.child.kill("SIGTERM");
+    expect(await server.exited()).toBe(0);
+    evidence.push({ step: "drained", events: server.events.slice(-20) });
+    server = await serve(port, env());
+
+    // 2. The repair: an exact passing candidate that clears the failure.
+    await save(producer, "src/producer.ts", PRODUCER_OK);
+    const passed = await until(
+      "complete_passed",
+      (v) => v.state === "complete_passed" && v.candidate?.included.length === 2,
+    );
+    expect(passed.candidate.ordinal).toBeGreaterThan(failed.candidate.ordinal);
+    expect(checks(passed)).toEqual([
+      { checkId: "check.email", result: "passed", exitCode: 0, termination: null },
+    ]);
+    expect(passed.candidate.coveredAcceptanceIds).toEqual(["ac.email"]);
+    expect(passed.failures).toEqual([
+      expect.objectContaining({
+        attemptId: failed.candidate.attemptId,
+        cleared: true,
+        clearedBy: passed.candidate.attemptId,
+      }),
+    ]);
+    evidence.push({ step: "passed", candidate: passed.candidate, failures: passed.failures });
+
+    // 3. Another edit: the previous pass is no longer the current answer, at once and after.
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// edited again\n`);
+    const right = (await operation(origin, consumer, "status", {})).json.data.verification;
+    expect(
+      right.state === "complete_passed" &&
+        right.candidate?.attemptId === passed.candidate.attemptId &&
+        right.candidate?.currency === "current",
+      JSON.stringify(right).slice(0, 800),
+    ).toBe(false);
+    const again = await until(
+      "the newer candidate",
+      (v) =>
+        v.candidate !== null &&
+        v.candidate.attemptId !== passed.candidate.attemptId &&
+        v.state === "complete_passed",
+    );
+    expect(again.history).toContainEqual(
+      expect.objectContaining({ attemptId: passed.candidate.attemptId, currency: "historical" }),
+    );
+    evidence.push({ step: "non-current", immediately: right.state, candidate: again.candidate });
+
+    // 4. A third participant joins and has saved nothing: the room is incomplete, not passed.
+    const third = await member(pool, fx.project, "frontend", "cc005-third");
+    await enter(third, "task.ui", ["docs/ui-notes.md"]);
+    const incomplete = await until(
+      "incomplete",
+      (v) => v.state === "incomplete" && (v.candidate?.excluded.length ?? 0) > 0,
+    );
+    expect(incomplete.candidate.excluded).toEqual([
+      { sessionId: sessions.get(third), reason: "no_snapshot" },
+    ]);
+    expect(incomplete.required).toHaveLength(3);
+    evidence.push({ step: "incomplete", candidate: incomplete.candidate });
+
+    // Every result came from the real runner inside the shipped process.
+    const runs = await pool.query<{ status: string }>(
+      `SELECT r.status FROM attempt_results r JOIN attempts a USING (attempt_id)
+        WHERE a.project_id = $1 ORDER BY a.ordinal`,
+      [room.ws],
+    );
+    expect(runs.rows.map((r) => r.status)).toContain("failed");
+    expect(runs.rows.map((r) => r.status)).toContain("passed");
+    expect(runs.rows.map((r) => r.status)).not.toContain("setup_required");
+  });
+});
