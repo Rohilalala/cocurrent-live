@@ -1,5 +1,5 @@
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { constants, readdirSync, realpathSync } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import type { FastifyInstance } from "fastify";
 
@@ -9,7 +9,14 @@ import type { FastifyInstance } from "fastify";
  * Only a short allow list of extensions is served, no directory is listed, and
  * any path that resolves outside the configured root is refused. Extensionless
  * paths fall back to index.html so the dashboard's History API routes load.
+ *
+ * Containment is PHYSICAL: a root that ships a symlink is refused at startup,
+ * and every request checks the object it actually opened, so a symlink added
+ * later (leaf or ancestor) cannot serve bytes from outside the root.
  */
+
+// O_NOFOLLOW refuses a symlinked leaf; O_NONBLOCK keeps a FIFO from hanging the open.
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -40,7 +47,17 @@ const CSP = [
 ].join("; ");
 
 export function registerStatic(app: FastifyInstance, webDir: string): void {
-  const root = resolve(webDir);
+  // The root itself may be reached through a symlink (a release alias); nothing
+  // beneath it may be one. A missing root fails here rather than serving 404s.
+  const root = realpathSync(resolve(webDir));
+  const linked = readdirSync(root, { recursive: true, withFileTypes: true }).find((d) =>
+    d.isSymbolicLink(),
+  );
+  if (linked !== undefined) {
+    throw new Error(
+      `refusing to serve ${root}: ${join(linked.parentPath, linked.name)} is a symlink`,
+    );
+  }
 
   app.get("/*", async (req, reply) => {
     const urlPath = (req.url.split("?")[0] ?? "/").replace(/\/+$/, "") || "/";
@@ -65,15 +82,31 @@ export function registerStatic(app: FastifyInstance, webDir: string): void {
     const type = CONTENT_TYPES[ext];
 
     const send = async (file: string, contentType: string): Promise<unknown> => {
-      const info = await stat(file).catch(() => null);
-      if (info === null || !info.isFile()) return null;
+      const handle = await open(file, OPEN_FLAGS).catch(() => null);
+      if (handle === null) return null;
+      // Check the OPENED object, not the path: its real location must be inside
+      // the root and name this same inode. An ancestor swapped around the open
+      // therefore cannot substitute an outside file.
+      const info = await handle.stat();
+      const real = await realpath(file).catch(() => null);
+      const named = real === null ? null : await stat(real).catch(() => null);
+      if (
+        !info.isFile() ||
+        real === null ||
+        !real.startsWith(root + sep) ||
+        named?.dev !== info.dev ||
+        named.ino !== info.ino
+      ) {
+        await handle.close();
+        return null;
+      }
       reply
         .header("content-type", contentType)
         .header("content-security-policy", CSP)
         .header("x-content-type-options", "nosniff")
         .header("referrer-policy", "no-referrer")
         .header("cache-control", "no-store");
-      return reply.send(createReadStream(file));
+      return reply.send(handle.createReadStream());
     };
 
     if (contained && type !== undefined) {
