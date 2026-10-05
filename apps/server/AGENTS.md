@@ -50,7 +50,12 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).
+  `pilot-serve-cli.js` adds a `verification` check (started, not draining, `docker info`
+  answers); it is 503 with `COCURRENT_COLLAB_VERIFICATION=off`.
   It is the first thing to read when the server is running but refusing work.
+- `pilot-serve-cli.js` exits 2 before touching the database without exactly one of
+  `COCURRENT_COLLAB_RUNNER_CONFIG` or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
+  point, real Docker runner): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/pilot-serve-verification.e2e.ts` (build first; about 30 s).
 - Refusals are schema-valid failure envelopes, so `validateOperationResult` in a test will
   tell you whether a response is contract-correct.
 
@@ -92,4 +97,4 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 
 # Last updated
-2026-09-06
+2026-10-06

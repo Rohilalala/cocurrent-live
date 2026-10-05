@@ -49,6 +49,54 @@ and its `dist/` is served as it is on disk, under the server's CSP header
 (same-origin scripts, styles, fonts and requests only). Nothing may be inlined
 into the build: an inline style or script is blocked.
 
+## Room verification (`pilot-serve-cli.js`)
+
+The shipped entry point verifies collaboration rooms with the real constrained
+runner (`apps/runner/src/demo-runner.ts`, run by Node's type stripping) on the
+same host, through `CollabVerification`. It refuses to start (exit 2, before
+touching the database) unless exactly one of these is set:
+
+| variable | meaning |
+|---|---|
+| `COCURRENT_COLLAB_RUNNER_CONFIG` | absolute path to the operator's trusted runner config (below). Room verification on. |
+| `COCURRENT_COLLAB_VERIFICATION` | exactly `off`: serve without room verification. Every room reports `setup_required` and `/readyz` answers 503. Any other value, or both variables at once, exits 2. |
+
+The runner config is JSON, read by `readCollabRunnerConfig`:
+
+| field | meaning |
+|---|---|
+| `baselineRepository` | absolute path to a Git repository holding every pinned room's baseline commit. Must exist at startup. |
+| `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for the trusted files; re-verified on every run. |
+| `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
+| `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
+| `profile` | the check profile this operator is prepared to run. A room runs its APPROVED profile from the database; if this one does not hash to it, or the baseline commit is absent, the attempt is recorded `setup_required` and never run. |
+
+The host needs a Docker daemon the server's user can reach, and the image
+present locally (`--pull never`). Joins always follow the project's room
+settings (`settingsJoinPolicy`, company dashboard D9): project members whose
+role is in `rooms.join` (PM and engineer by default; viewers never). There is
+no variable that changes who may join.
+
+`GET /healthz` is liveness only. `GET /readyz` is 200 only when the database is
+reachable, the schema is fully migrated, verification has started (not shutting
+down) and `docker info` answers within 5 s; otherwise 503 with a per-check
+breakdown (`config`, `database`, `migrations`, `verification`). Scheduler events
+(`executed`, `superseded`, `degraded`, `draining`, …) go to stderr as one JSON
+line each, ids and states only.
+
+On SIGTERM or SIGINT the process reports not ready, aborts an in-flight run
+without recording it (its dispatch stays pending), closes and exits 0. On the
+next start every pinned open room is resumed, pending work included.
+
+Not yet a deployable operator path (CC-005): pinning a room's epoch, baseline
+commit and approved check profile (no production code writes those columns),
+and proposing or approving a check profile (`proposeCheckProfile` and
+`approveCheckProfile` exist in `collab/spec.ts` with no route). A room without
+pins reports `setup_required`. The product Compose stack
+(`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`: its
+image contains no container runtime, and the separate runner worker is D07.
+
 ## Approved-verification demo (`/demo/*`)
 
 Only `demo-cli.js` and the demo tooling read these. See
