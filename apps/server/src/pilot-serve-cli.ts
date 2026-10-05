@@ -1,22 +1,30 @@
+import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
+import {
+  CollabVerification,
+  readCollabRunnerConfig,
+  type CollabRunnerConfig,
+  type RoomRunner,
+} from "./collab/verification.js";
+import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { createPool } from "./pool.js";
 import { migrate } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
 import { registerStatic } from "./pilot/static.js";
+import { checkReadiness, type ReadinessCheck } from "./readiness.js";
 
 /**
- * Isolated pilot stack: /pilot/v1 plus the static dashboard, on one loopback
- * origin, and NOTHING else.
- *
- * Deliberately separate from demo-cli.js. That entrypoint needs a trusted
- * bootstrap naming an approved graph, ref and profile with recorded digests,
- * and inventing one here to make a dashboard testable would fabricate approval
- * state. This process has no verification runtime at all, so it cannot.
- *
- * Use demo-cli.js when the demo verification endpoints are wanted on the same
- * port; use this for dashboard and connector integration.
+ * The production composition root (CC-005): /pilot/v1, the static dashboard and
+ * room verification, on one origin. Joins follow the project's room settings
+ * (`settingsJoinPolicy`, D9); a room is verified by `CollabVerification` with the
+ * real constrained runner on THIS host, configured by the operator's trusted
+ * runner config. There is no silent mode without verification: the operator
+ * either names a runner config or opts out with exactly
+ * COCURRENT_COLLAB_VERIFICATION=off, and anything else exits 2 before the
+ * database is touched. Opted out, rooms report setup_required and /readyz is 503.
  *
  *   COCURRENT_DATABASE_URL=postgresql://... \
  *   COCURRENT_PILOT_ENABLED=1 \
@@ -24,6 +32,7 @@ import { registerStatic } from "./pilot/static.js";
  *   COCURRENT_PILOT_WEB_DIR=/absolute/path/to/apps/dashboard/dist \
  *   COCURRENT_PILOT_PORT=4319 \
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
+ *   COCURRENT_COLLAB_RUNNER_CONFIG=/absolute/runner-config.json \
  *   node apps/server/dist/pilot-serve-cli.js
  */
 
@@ -41,6 +50,57 @@ export function resolveHost(env: NodeJS.ProcessEnv = process.env): string | null
   const raw = env.COCURRENT_PILOT_HOST ?? "";
   if (raw === "") return "127.0.0.1";
   return ALLOWED_HOSTS.includes(raw) ? raw : null;
+}
+
+/**
+ * The runner is apps/runner's TypeScript source, run through Node's type stripping (that package
+ * has no build), the same module the end-to-end suites drive. Same depth from src/ and dist/.
+ * ponytail: same-host runner; D07's separate bounded worker replaces this import, not the config.
+ */
+const RUNNER_MODULE = new URL("../../runner/src/demo-runner.ts", import.meta.url).href;
+
+/** The operator's runner config, or null when explicitly opted out; a string is the refusal. */
+export function resolveRunnerConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): CollabRunnerConfig | null | string {
+  const path = env.COCURRENT_COLLAB_RUNNER_CONFIG ?? "";
+  const opt = env.COCURRENT_COLLAB_VERIFICATION;
+  if (path !== "" && opt !== undefined) {
+    return "set COCURRENT_COLLAB_RUNNER_CONFIG or COCURRENT_COLLAB_VERIFICATION=off, not both";
+  }
+  if (path === "") {
+    return opt === "off"
+      ? null
+      : "COCURRENT_COLLAB_RUNNER_CONFIG must name the runner config, or set COCURRENT_COLLAB_VERIFICATION=off to serve without room verification";
+  }
+  let config: CollabRunnerConfig;
+  try {
+    config = readCollabRunnerConfig(path);
+  } catch (err) {
+    return err instanceof TypeError ? err.message : "the runner config is unreadable or not JSON";
+  }
+  for (const key of ["baselineRepository", "trustedRoot"] as const) {
+    if (!(statSync(config[key], { throwIfNoEntry: false })?.isDirectory() ?? false)) {
+      return `runner config ${key} is not a directory`;
+    }
+  }
+  return config;
+}
+
+/** The runner's container daemon answers. Bounded; the detail never carries output. */
+function runnerDaemonCheck(): Promise<ReadinessCheck> {
+  return new Promise((resolve) => {
+    execFile("docker", ["info", "--format", "{{.OSType}}"], { timeout: 5_000 }, (error) =>
+      resolve({
+        name: "verification",
+        ok: error === null,
+        detail:
+          error === null
+            ? "runner configured; container daemon reachable"
+            : "container daemon unreachable",
+      }),
+    );
+  });
 }
 
 export async function main(): Promise<number> {
@@ -72,6 +132,12 @@ export async function main(): Promise<number> {
     return 2;
   }
 
+  const runnerConfig = resolveRunnerConfig();
+  if (typeof runnerConfig === "string") {
+    process.stderr.write(`${runnerConfig}\n`);
+    return 2;
+  }
+
   const pool = createPool(databaseUrl);
   if (pool === null) {
     process.stderr.write("no database configured\n");
@@ -79,16 +145,58 @@ export async function main(): Promise<number> {
   }
   await migrate(pool);
 
+  const verification =
+    runnerConfig === null
+      ? undefined
+      : new CollabVerification({
+          pool,
+          databaseUrl,
+          runner: ((await import(RUNNER_MODULE)) as { runDemoCandidate: RoomRunner })
+            .runDemoCandidate,
+          runnerConfig,
+          // Scheduler events carry ids, states and error names only. One JSON line each.
+          onEvent: (event, payload) => {
+            if (event === "scheduling" || event === "idle") return;
+            process.stderr.write(`${JSON.stringify({ event, ...payload, at: Date.now() })}\n`);
+          },
+        });
+  let serving = false;
+
   const app = Fastify({ logger: false, bodyLimit: 1_048_576 });
   // Liveness only. Touches no dependency, so a database outage cannot
   // restart-loop a healthy process.
   app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
-  registerPilot(app, { pool, config });
+  // Readiness: the database, the schema and the verification runtime. 503 while
+  // starting, shutting down, or opted out of verification.
+  app.get("/readyz", async (_req, reply) => {
+    const base = await checkReadiness({ problems: [], pool });
+    const check: ReadinessCheck =
+      verification === undefined
+        ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
+        : !serving
+          ? { name: "verification", ok: false, detail: "not started or shutting down" }
+          : await runnerDaemonCheck();
+    const checks = [...base.checks, check];
+    const ready = checks.every((c) => c.ok);
+    return reply.code(ready ? 200 : 503).send({ ready, checks });
+  });
+  registerPilot(app, {
+    pool,
+    config,
+    collab: {
+      joinPolicy: settingsJoinPolicy(pool),
+      ...(verification === undefined ? {} : { verification }),
+    },
+  });
   // Registered last: Fastify prefers a static route over a wildcard, so
   // /pilot/* still wins over the dashboard's catch-all.
   if (config.webDir !== null) registerStatic(app, config.webDir);
 
+  // Drain: an in-flight run is aborted and its dispatch stays pending, so the
+  // next start resumes it (CollabVerification.close, A37).
   const shutdown = async (): Promise<void> => {
+    serving = false;
+    await verification?.close();
     await app.close();
     await pool.end();
     process.exit(0);
@@ -97,7 +205,15 @@ export async function main(): Promise<number> {
   process.on("SIGTERM", () => void shutdown());
 
   await app.listen({ host, port });
+  // Resume every pinned open room, pending dispatches included.
+  await verification?.start();
+  serving = true;
   process.stdout.write(`pilot API on http://${host}:${String(port)}/pilot/v1\n`);
+  process.stdout.write(
+    verification === undefined
+      ? "room verification OFF: rooms report setup_required\n"
+      : "room verification on (runner on this host)\n",
+  );
   process.stdout.write(
     config.webDir === null
       ? "dashboard not served (COCURRENT_PILOT_WEB_DIR unset)\n"

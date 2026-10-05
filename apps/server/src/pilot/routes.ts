@@ -57,8 +57,8 @@ export interface PilotDeps {
   readonly pool: Pool;
   readonly config: PilotConfig;
   /**
-   * Collaboration settings. When `joinPolicy` is absent, as in every production entry point, a
-   * room join follows the project's room settings (company dashboard D9, closing HD-B).
+   * Collaboration settings. When `joinPolicy` is absent a room join follows the project's room
+   * settings (company dashboard D9, closing HD-B); pilot-serve-cli passes that same policy.
    */
   readonly collab?: {
     readonly joinPolicy?: JoinPolicy;
