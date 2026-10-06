@@ -2,7 +2,7 @@
 Deterministic live conflict analysis between concurrent sessions' in-progress work (docs/conflict-engine). Pure library plus a local CLI; no server, database or model.
 
 # Run / test
-From this directory with the pinned toolchain (Node 24.20.0, pnpm 10.11.0): `pnpm build`, `pnpm typecheck`, `pnpm test`.
+From this directory with the pinned toolchain (Node 24.20.0, pnpm 10.11.0): `pnpm build`, `pnpm typecheck`, `pnpm test` (build first: the worker tests run `dist/worker-entry.js`).
 Latency: `pnpm build && node bench.mjs ../../apps/server src/collab/verification.ts presenceOf src/collab` (build the workspace first so imports resolve).
 
 # Debug
@@ -14,6 +14,8 @@ Run `cli.js watch` in a terminal: each analysis prints per-layer timings and new
 - Read files only through `readContained` (no symlinks, contained real path, same inode).
 - `Workspace` needs an absolute real root; a second spelling of a path loads files twice and fakes rootDir errors.
 - Findings are advisory; nothing here blocks a tool or changes verification.
+- L2 checks only files reached by BOTH sessions' changes; global declarations (ambient types, module augmentation) are not followed.
+- Workspace packages resolve to source via their package.json `exports`/`types` mapped from the unit's outDir to its rootDir; a package without that mapping falls back to `<rootDir>/index.ts`.
 
 # Last updated
 2026-10-06

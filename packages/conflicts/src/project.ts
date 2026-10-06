@@ -59,6 +59,8 @@ export class Workspace {
   private readonly units: Unit[] = [];
   private readonly packages = new Map<string, { dir: string; unit: Unit }>();
   private readonly registry = ts.createDocumentRegistry();
+  // ponytail: views live until the process exits; 5 sessions on this repository (10 pairs) hold
+  // ~780 MB RSS. Evict pair views of departed sessions (or least recently used) if rooms grow.
   private readonly views = new Map<string, View>();
   private baseImports: Map<string, Set<string>> | undefined;
   private baseReverseIndex: Map<string, Set<string>> | undefined;

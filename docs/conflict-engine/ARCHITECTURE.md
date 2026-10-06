@@ -258,6 +258,9 @@ Differences from §4–§8, decided during the build:
 Measured:
 - Fixture: renamed export → `api_break` + `combined_type_error` at the caller's line; analysis ≈ 200 ms; save → finding 206–536 ms including the 300 ms debounce; fix → findings cleared on the next analysis.
 - `apps/server` (59 files, 23 k lines): cold 1.2 s, warm p95 438 ms (L1 4 ms, L2 436 ms) — inside CE-N02 (5 s).
+- Robustness pass (same day): monorepos through project units with workspace packages resolved to source (works with `dist` never built); transitive dependents; L2 limited to files that depend on both sessions' changes; analysis in a worker with a 20 s limit; 30 s re-scan.
+- This repository, `packages/contracts` change breaking a new `apps/server` caller: found and attributed; cold 0.87 s, warm 33 ms. `apps/server` bench warm p95 128 ms.
+- Five sessions on this repository (10 pairs, edits in five packages): first round 4.8 s; each later save re-checks its 4 pairs in ≈ 40 ms; only the real break reported (no findings on the 9 independent pairs); RSS ≈ 780 MB — memory, not time, is the next ceiling (CE-N06).
 - Native: Claude Code 2.1.287 headless session in worktree B received both findings through `PostToolUse` after its edit and stated the required fix.
 
 ## 13. Multi-language support (proposed, ADR-CE-10)
