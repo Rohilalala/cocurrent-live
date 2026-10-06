@@ -3,3 +3,4 @@ export { mergeText, sameSymbolEdits, symbolHashes } from "./overlap.js";
 export { Workspace, type Diagnostic, type Files } from "./project.js";
 export { render, renderAll } from "./render.js";
 export { captureOverlay } from "./capture.js";
+export { AnalysisWorker, type Outcome } from "./worker.js";

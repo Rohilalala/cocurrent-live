@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { analyzePair, type Finding, type Overlay } from "./analyze.js";
+import type { Finding, Overlay } from "./analyze.js";
 import { captureOverlay, git } from "./capture.js";
-import { Workspace } from "./project.js";
+import { AnalysisWorker } from "./worker.js";
 import { renderAll } from "./render.js";
 
 function args(argv: string[]): Map<string, string[]> {
@@ -47,7 +47,9 @@ function watchCommand(a: Map<string, string[]>) {
   });
   if (sessions.length < 2) throw new Error("watch needs at least two --session NAME=DIR");
   const baseRef = git(baseDir, "rev-parse", "HEAD").trim();
-  const ws = new Workspace(baseDir, a.get("tsconfig")?.[0]);
+  const tsconfig = a.get("tsconfig")?.[0];
+  const timeoutMs = Number(a.get("timeout-ms")?.[0] ?? 20_000);
+  const worker = new AnalysisWorker(baseDir, { ...(tsconfig ? { tsconfig } : {}), timeoutMs });
   const overlays = new Map<string, Overlay>();
   const pairs = new Map<string, Finding[]>();
   const seen = new Set<string>();
@@ -60,26 +62,47 @@ function watchCommand(a: Map<string, string[]>) {
     }
   };
 
-  const analyse = (name: string, since: number) => {
+  const analyse = async (name: string, since: number) => {
     const next = captureOverlay(name, sessions.find((s) => s.name === name)!.dir, baseRef);
     if (overlays.get(name)?.snapshot === next.snapshot) return;
     overlays.set(name, next);
-    for (const peer of sessions.filter((s) => s.name !== name && overlays.has(s.name))) {
-      const [x, y] = [name, peer.name].toSorted();
-      const r = analyzePair(ws, overlays.get(x!)!, overlays.get(y!)!);
-      pairs.set(`${x}|${y}`, r.findings);
-      const fresh = r.findings.filter((f) => !seen.has(f.id));
-      for (const f of fresh) seen.add(f.id);
-      const took = Date.now() - since;
-      process.stdout.write(
-        `${new Date().toISOString()} ${x}|${y} ${r.findings.length} finding(s), ${fresh.length} new; L0 ${r.ms.l0.toFixed(0)} ms L1 ${r.ms.l1.toFixed(0)} ms L2 ${r.ms.l2.toFixed(0)} ms; save→finding ${took} ms\n`,
-      );
-      for (const f of fresh) process.stdout.write(`  + ${f.id} ${f.kind} ${f.effect.file}${f.effect.line ? `:${f.effect.line}` : ""} — ${f.effect.message}\n`);
-    }
+    const peers = sessions.filter((s) => s.name !== name && overlays.has(s.name));
+    await Promise.all(
+      peers.map(async (peer) => {
+        const [x, y] = [name, peer.name].toSorted();
+        const key = `${x}|${y}`;
+        const outcome = await worker.analyze(key, overlays.get(x!)!, overlays.get(y!)!);
+        const stamp = new Date().toISOString();
+        if (outcome.status === "superseded") return;
+        if (outcome.status !== "done") {
+          // Keep the pair's previous findings: a failed or timed-out run proves nothing.
+          const why = outcome.status === "timed_out" ? `timed out after ${outcome.afterMs} ms` : `failed: ${outcome.error}`;
+          process.stdout.write(`${stamp} ${key} analysis ${why}; previous findings kept\n`);
+          return;
+        }
+        const r = outcome.result;
+        pairs.set(key, r.findings);
+        const fresh = r.findings.filter((f) => !seen.has(f.id));
+        for (const f of fresh) seen.add(f.id);
+        process.stdout.write(
+          `${stamp} ${key} ${r.findings.length} finding(s), ${fresh.length} new, coverage ${r.coverage}; L0 ${r.ms.l0.toFixed(0)} ms L1 ${r.ms.l1.toFixed(0)} ms L2 ${r.ms.l2.toFixed(0)} ms; save→finding ${Date.now() - since} ms\n`,
+        );
+        for (const f of fresh) process.stdout.write(`  + ${f.id} ${f.kind} ${f.effect.file}${f.effect.line ? `:${f.effect.line}` : ""} — ${f.effect.message}\n`);
+      }),
+    );
     publish();
   };
 
-  for (const { name } of sessions) analyse(name, Date.now());
+  const run = (name: string, since: number) =>
+    analyse(name, since).catch((error: Error) => {
+      process.stderr.write(`analysis failed for ${name}: ${error.message}\n`);
+    });
+  void sessions.reduce((p, { name }) => p.then(() => run(name, Date.now())), Promise.resolve());
+  // File events can be dropped or coalesced (macOS FSEvents); re-scan like the companion's reconcile
+  // sweep. An unchanged snapshot costs one capture and no analysis.
+  setInterval(() => {
+    for (const { name } of sessions) void run(name, Date.now());
+  }, 30_000);
   for (const { name, dir } of sessions) {
     let timer: NodeJS.Timeout | undefined;
     let first = 0;
@@ -91,11 +114,7 @@ function watchCommand(a: Map<string, string[]>) {
       // Same quiet period as the companion's capture debounce.
       timer = setTimeout(() => {
         timer = undefined;
-        try {
-          analyse(name, first);
-        } catch (error) {
-          process.stderr.write(`analysis failed for ${name}: ${(error as Error).message}\n`);
-        }
+        void run(name, first);
       }, 300);
     });
   }
