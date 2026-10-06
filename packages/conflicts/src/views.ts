@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Files } from "./project.js";
 
 const SKIP = new Set([".git", "node_modules"]);
@@ -56,9 +56,20 @@ export class DiskViews {
     const prepare = (rel: string) => {
       const abs = resolve(target, rel);
       if (!abs.startsWith(target + sep)) throw new Error(`path escapes the view: ${rel}`);
-      mkdirSync(dirname(abs), { recursive: true });
-      const parent = realpathSync(dirname(abs));
-      if (parent !== target && !parent.startsWith(target + sep)) throw new Error(`path escapes the view through a symlink: ${rel}`);
+      // Walk the parents one level at a time: each must be a real directory (never a symlink), and
+      // missing ones are created only after the level above was checked.
+      let dir = target;
+      for (const part of relative(target, dirname(abs)).split(sep).filter(Boolean)) {
+        dir = join(dir, part);
+        let stat;
+        try {
+          stat = lstatSync(dir);
+        } catch {
+          mkdirSync(dir);
+          continue;
+        }
+        if (!stat.isDirectory()) throw new Error(`path escapes the view through a symlink or file: ${rel}`);
+      }
       rmSync(abs, { force: true });
       return abs;
     };

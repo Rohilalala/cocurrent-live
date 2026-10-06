@@ -33,6 +33,12 @@ describe("DiskViews", () => {
     expect(readFileSync(join(outside, "secret.txt"), "utf8")).toBe("OUTSIDE");
   });
 
+  it("never creates directories through a symlinked directory of the baseline", () => {
+    const { root, outside } = baseWithSymlink();
+    expect(() => views(root).sync("s:A", new Map([["linkdir/newdir/x.py", "x = 1\n"]]))).toThrow(/escapes the view/);
+    expect(existsSync(join(outside, "newdir"))).toBe(false);
+  });
+
   it("replaces a symlink at the destination instead of writing through it, and restores it afterwards", () => {
     const { root, outside } = baseWithSymlink();
     const v = views(root);
