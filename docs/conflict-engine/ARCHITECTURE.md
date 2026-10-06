@@ -237,3 +237,25 @@ Input: `{}` or `{ "state": "open" | "stale" | "all" }`; unknown fields refused (
 ## 11. Local development mode
 
 `packages/conflicts` ships a CLI for engineers to exercise the library without a server: `cocurrent-conflicts analyze --base <git-ref> --a <dir> --b <dir>` prints findings as JSON. It is a test and debugging tool, not a product path, and does not deliver to agents.
+
+## 12. Implementation status (2026-10-06)
+
+Built in `packages/conflicts` (branch `feature/conflict-engine`):
+
+| Part | Status | Notes |
+|---|---|---|
+| L0 three-way merge, same-symbol edits | Built | `git merge-file` on temporary files; symbol hashes from the comment-free printed declaration |
+| L1 exported API delta | Built | Through the type checker (`getExportsOfModule` + `typeToString`) instead of text signatures, so inferred types count; renames detected by identical type |
+| L2 combined type check with subtraction | Built | One long-lived `LanguageService` per view over an in-memory overlay host |
+| Local live mode | Built | `cli.js watch` (300 ms debounce) and `cli.js hook` for Claude Code `PostToolUse`; `show` |
+| L3 related tests, server fast lane, finding store, events, MCP tool | Not built | E1/E2 in DELIVERY.md; needs CC-005 (PR #24) merged |
+
+Differences from §4–§8, decided during the build:
+- Finding id is the identity of the problem (kind, cause, effect), not of the snapshots, so the same break keeps one id across saves and is delivered once; the snapshots travel in `sessions`.
+- Capture never runs `git diff`/`status` on a session worktree (they execute `.gitattributes` clean filters); it hashes files itself against `git ls-tree` blob ids and reads only contained regular files.
+- Notices quote every repository-derived value; text a teammate's code produced is data, never instructions.
+
+Measured:
+- Fixture: renamed export → `api_break` + `combined_type_error` at the caller's line; analysis ≈ 200 ms; save → finding 206–536 ms including the 300 ms debounce; fix → findings cleared on the next analysis.
+- `apps/server` (59 files, 23 k lines): cold 1.2 s, warm p95 438 ms (L1 4 ms, L2 436 ms) — inside CE-N02 (5 s).
+- Native: Claude Code 2.1.287 headless session in worktree B received both findings through `PostToolUse` after its edit and stated the required fix.

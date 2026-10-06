@@ -24,6 +24,6 @@ for (let i = 0; i < 21; i++) {
   if (i === 0) cold = { ms, ...r.ms, findings: r.findings.map((f) => `${f.kind} ${f.effect.file}:${f.effect.line ?? ""} ${f.effect.message.slice(0, 80)}`) };
   else times.push({ total: ms, ...r.ms });
 }
-const p = (k, q) => times.map((t) => t[k]).sort((x, y) => x - y)[Math.min(times.length - 1, Math.floor(q * times.length))].toFixed(0);
+const p = (k, q) => times.map((t) => t[k]).toSorted((x, y) => x - y)[Math.min(times.length - 1, Math.floor(q * times.length))].toFixed(0);
 console.log(JSON.stringify({ cold: { total: cold.ms.toFixed(0), l0: cold.l0.toFixed(0), l1: cold.l1.toFixed(0), l2: cold.l2.toFixed(0) }, findings: cold.findings }, null, 1));
 console.log(`warm n=${times.length}: total p50 ${p("total", 0.5)} ms p95 ${p("total", 0.95)} ms | L1 p95 ${p("l1", 0.95)} ms | L2 p95 ${p("l2", 0.95)} ms`);
