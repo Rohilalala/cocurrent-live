@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join, posix, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -46,6 +47,20 @@ const lineOf = (viewDir: string, rel: string, line: number) => {
 
 const require = createRequire(import.meta.url);
 
+// The interpreter pyright asks for search paths is chosen here, from a neutral directory, never by
+// the repository (pyright starts it with -I, so the view's sitecustomize and paths are ignored too).
+let hostPython: string | null | undefined;
+function trustedPython(): string | null {
+  if (hostPython === undefined) {
+    try {
+      hostPython = execFileSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], { cwd: tmpdir(), encoding: "utf8" }).trim() || null;
+    } catch {
+      hostPython = null;
+    }
+  }
+  return hostPython;
+}
+
 const pyright: Checker = {
   language: "python",
   available: () => {
@@ -58,7 +73,9 @@ const pyright: Checker = {
   },
   async run(viewDir, files) {
     const entry = join(require.resolve("pyright/package.json"), "..", "index.js");
-    const { code, stdout, stderr } = await spawnCollect(process.execPath, [entry, "--outputjson", ...files.map((f) => `./${f}`)], { cwd: viewDir });
+    const python = trustedPython();
+    const args = [entry, "--outputjson", ...(python ? ["--pythonpath", python] : []), ...files.map((f) => `./${f}`)];
+    const { code, stdout, stderr } = await spawnCollect(process.execPath, args, { cwd: viewDir });
     // 0: no errors, 1: errors reported; anything else is a failed run, not a clean result.
     if (code !== 0 && code !== 1) throw new Error(`pyright exited ${code}: ${stderr.slice(0, 300)}`);
     const report = JSON.parse(stdout) as {
