@@ -2,3 +2,4 @@ export { analyzePair, type Finding, type Kind, type Overlay, type PairResult } f
 export { mergeText, sameSymbolEdits, symbolHashes } from "./overlap.js";
 export { Workspace, type Diagnostic, type Files } from "./project.js";
 export { render, renderAll } from "./render.js";
+export { captureOverlay } from "./capture.js";

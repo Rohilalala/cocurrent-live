@@ -89,5 +89,5 @@ export function sameSymbolEdits(fileName: string, base: string | null, a: string
     const v0 = hb.get(name);
     if (va !== v0 && vb !== v0) both.push(name);
   }
-  return both.sort();
+  return both.toSorted();
 }

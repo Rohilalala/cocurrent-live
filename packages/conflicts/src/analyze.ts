@@ -43,7 +43,7 @@ function finding(f: Omit<Finding, "id">): Finding {
   return { id: `cf_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`, ...f };
 }
 
-const changed = (o: Overlay) => new Set([...o.files.keys()]);
+const changed = (o: Overlay) => new Set(o.files.keys());
 const liveSources = (o: Overlay) => [...o.files].filter(([r, t]) => t !== null && TS_SOURCE.test(r)).map(([r]) => r);
 
 /**
@@ -63,7 +63,7 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
   // L0: shared files.
   const combined = new Map<string, string | null>([...a.files, ...b.files]);
   const conflicted = new Set<string>();
-  for (const rel of [...a.files.keys()].filter((r) => b.files.has(r)).sort()) {
+  for (const rel of [...a.files.keys()].filter((r) => b.files.has(r)).toSorted()) {
     const ta = a.files.get(rel)!;
     const tb = b.files.get(rel)!;
     if (ta === tb) continue;
@@ -129,16 +129,16 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
   if (conflicted.size > 0 || out.length > 0 || crossImports) {
     const direct = new Set([...liveSources(a), ...liveSources(b)]);
     const importers = ws.importers(combined, new Set([...aSet, ...bSet]));
-    let affected = [...new Set([...direct, ...importers])].filter((r) => combined.get(r) !== null && !conflicted.has(r)).sort();
+    let affected = [...new Set([...direct, ...importers])].filter((r) => combined.get(r) !== null && !conflicted.has(r)).toSorted();
     if (affected.length > cap) {
       coverage = "partial";
-      affected = [...direct].filter((r) => !conflicted.has(r)).sort();
+      affected = [...direct].filter((r) => !conflicted.has(r)).toSorted();
     }
     const alone = new Set([
       ...ws.diagnostics(`s:${a.session}`, a.files, affected).map(diagnosticKey),
       ...ws.diagnostics(`s:${b.session}`, b.files, affected).map(diagnosticKey),
     ]);
-    const pairKey = `p:${[a.session, b.session].sort().join("|")}`;
+    const pairKey = `p:${[a.session, b.session].toSorted().join("|")}`;
     for (const d of ws.diagnostics(pairKey, combined, affected)) {
       if (alone.has(diagnosticKey(d))) continue;
       const inA = aSet.has(d.file);
@@ -157,7 +157,6 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
   const t3 = performance.now();
 
   const order = { L0: 0, L1: 1, L2: 2 } as const;
-  const unique = [...new Map(out.map((f) => [f.id, f])).values()];
-  unique.sort((x, y) => order[x.layer] - order[y.layer] || x.effect.file.localeCompare(y.effect.file) || (x.effect.line ?? 0) - (y.effect.line ?? 0) || x.id.localeCompare(y.id));
+  const unique = [...new Map(out.map((f) => [f.id, f])).values()].toSorted((x, y) => order[x.layer] - order[y.layer] || x.effect.file.localeCompare(y.effect.file) || (x.effect.line ?? 0) - (y.effect.line ?? 0) || x.id.localeCompare(y.id));
   return { findings: unique, coverage, ms: { l0: t1 - t0, l1: t2 - t1, l2: t3 - t2 } };
 }
