@@ -234,11 +234,15 @@ export function adapterFor(rel: string): Adapter | undefined {
   return adapters.get(ext);
 }
 
-/** Published coverage per language (ADR-CE-10 tiers). */
-export function coverage(): { language: string; extensions: string; tier: 1 | 2 | 3; checks: string }[] {
+/** Published coverage per language (ADR-CE-10 tiers); `checked` says whether its own checker is installed. */
+export function coverage(checked: (language: string) => boolean = () => false): { language: string; extensions: string; tier: 1 | 2 | 3; checks: string }[] {
   return [
     { language: "typescript", extensions: ".ts .tsx .mts .cts", tier: 3, checks: "text, same symbol, exported API (type checker), combined type errors" },
-    ...GRAMMARS.map((g) => ({ language: g.language, extensions: g.extensions.join(" "), tier: 2 as const, checks: "text, same symbol, exported signatures used by the other session" })),
+    ...GRAMMARS.map((g) =>
+      checked(g.language)
+        ? { language: g.language, extensions: g.extensions.join(" "), tier: 3 as const, checks: "text, same symbol, exported signatures, combined errors from its own checker" }
+        : { language: g.language, extensions: g.extensions.join(" "), tier: 2 as const, checks: "text, same symbol, exported signatures used by the other session (checker not installed)" },
+    ),
     { language: "any other text file", extensions: "*", tier: 1, checks: "text conflicts" },
   ];
 }

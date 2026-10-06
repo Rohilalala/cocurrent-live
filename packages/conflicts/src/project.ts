@@ -9,7 +9,7 @@ export type Files = ReadonlyMap<string, string | null>;
 export interface Diagnostic {
   readonly file: string;
   readonly line: number;
-  readonly code: number;
+  readonly code: number | string;
   readonly message: string;
   /** Text of the reported line, trimmed; matches a diagnostic across views whose line numbers differ. */
   readonly lineText: string;

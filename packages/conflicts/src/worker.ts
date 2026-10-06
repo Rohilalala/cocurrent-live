@@ -30,7 +30,7 @@ export class AnalysisWorker {
 
   constructor(
     private readonly root: string,
-    private readonly opts: { tsconfig?: string; timeoutMs?: number } = {},
+    private readonly opts: { tsconfig?: string; timeoutMs?: number; viewsDir?: string } = {},
   ) {}
 
   analyze(key: string, a: Overlay, b: Overlay): Promise<Outcome> {
@@ -45,7 +45,7 @@ export class AnalysisWorker {
   }
 
   private spawn(): Worker {
-    this.worker ??= new Worker(ENTRY, { workerData: { root: this.root, tsconfig: this.opts.tsconfig } });
+    this.worker ??= new Worker(ENTRY, { workerData: { root: this.root, tsconfig: this.opts.tsconfig, viewsDir: this.opts.viewsDir } });
     return this.worker;
   }
 

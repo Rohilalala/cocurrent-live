@@ -21,6 +21,7 @@
     "node": ">=24.20.0 <25"
   },
   "dependencies": {
+    "pyright": "1.1.414",
     "tree-sitter-go": "0.25.0",
     "tree-sitter-python": "0.25.0",
     "typescript": "5.9.3",

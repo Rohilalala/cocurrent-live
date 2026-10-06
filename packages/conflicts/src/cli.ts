@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:
 import { join, resolve } from "node:path";
 import type { Finding, Overlay } from "./analyze.js";
 import { captureOverlay, git } from "./capture.js";
+import { checkerAvailable } from "./checkers.js";
 import { coverage } from "./languages.js";
 import { AnalysisWorker } from "./worker.js";
 import { renderAll } from "./render.js";
@@ -170,7 +171,7 @@ try {
   if (command === "watch") watchCommand(a);
   else if (command === "hook") hookCommand(a);
   else if (command === "show") showCommand(a);
-  else if (command === "languages") for (const c of coverage()) process.stdout.write(`tier ${c.tier}  ${c.language.padEnd(20)} ${c.extensions.padEnd(20)} ${c.checks}\n`);
+  else if (command === "languages") for (const c of coverage(checkerAvailable)) process.stdout.write(`tier ${c.tier}  ${c.language.padEnd(20)} ${c.extensions.padEnd(20)} ${c.checks}\n`);
   else {
     process.stderr.write("usage: cocurrent-conflicts watch --base DIR --session A=DIR --session B=DIR --out DIR\n       cocurrent-conflicts hook --session A --out DIR\n       cocurrent-conflicts show --session A --out DIR\n       cocurrent-conflicts languages\n");
     process.exitCode = 2;

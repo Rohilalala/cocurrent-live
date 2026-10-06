@@ -25,7 +25,7 @@ export interface Finding {
     readonly session: string;
     readonly file: string;
     readonly line?: number;
-    readonly code?: number;
+    readonly code?: number | string;
     readonly message: string;
   };
 }
@@ -39,7 +39,7 @@ export interface PairResult {
 const TS_SOURCE = /\.(?:[cm]?tsx?)$/;
 const EMPTY: Files = new Map();
 
-function finding(f: Omit<Finding, "id">): Finding {
+export function finding(f: Omit<Finding, "id">): Finding {
   const identity = [f.kind, f.cause.session, f.cause.file, f.cause.symbol ?? "", f.effect.session, f.effect.file, f.effect.code ?? "", f.effect.message];
   return { id: `cf_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`, ...f };
 }
@@ -194,7 +194,11 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
   }
   const t3 = performance.now();
 
+  return { findings: sortFindings(out), coverage, ms: { l0: t1 - t0, l1: t2 - t1, l2: t3 - t2 } };
+}
+
+/** Deduplicated by id, ordered by layer, file, line, id. */
+export function sortFindings(findings: readonly Finding[]): Finding[] {
   const order = { L0: 0, L1: 1, L2: 2 } as const;
-  const unique = [...new Map(out.map((f) => [f.id, f])).values()].toSorted((x, y) => order[x.layer] - order[y.layer] || x.effect.file.localeCompare(y.effect.file) || (x.effect.line ?? 0) - (y.effect.line ?? 0) || x.id.localeCompare(y.id));
-  return { findings: unique, coverage, ms: { l0: t1 - t0, l1: t2 - t1, l2: t3 - t2 } };
+  return [...new Map(findings.map((f) => [f.id, f])).values()].toSorted((x, y) => order[x.layer] - order[y.layer] || x.effect.file.localeCompare(y.effect.file) || (x.effect.line ?? 0) - (y.effect.line ?? 0) || x.id.localeCompare(y.id));
 }
