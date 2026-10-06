@@ -48,6 +48,8 @@ describe("captureOverlay", () => {
     writeFileSync(script, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
     git("config", "core.fsmonitor", script);
     git("config", "diff.external", script);
+    git("config", "filter.evil.clean", script);
+    writeFileSync(join(dir, ".gitattributes"), "*.ts filter=evil\n");
     writeFileSync(join(dir, "a.ts"), "export const a = 3;\n");
     captureOverlay("S", dir, base);
     expect(existsSync(marker)).toBe(false);

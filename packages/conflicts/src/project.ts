@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { dirname, join, relative, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 
 /** Repository-relative POSIX path → file text; `null` means the session deleted the file. */
@@ -34,7 +35,13 @@ export class Workspace {
   private readonly views = new Map<string, View>();
   private baseImports: Map<string, Set<string>> | undefined;
 
-  constructor(readonly root: string, tsconfig = "tsconfig.json") {
+  readonly root: string;
+
+  constructor(root: string, tsconfig = "tsconfig.json") {
+    // Absolute real path: module resolution yields real absolute paths, and a second spelling
+    // of the same file would load it twice (rootDir and file-list errors in every view).
+    this.root = realpathSync(resolve(root));
+    root = this.root;
     const parsed = ts.getParsedCommandLineOfConfigFile(join(root, tsconfig), {}, {
       ...ts.sys,
       onUnRecoverableConfigFileDiagnostic: (d) => {
