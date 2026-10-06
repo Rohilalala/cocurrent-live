@@ -99,7 +99,7 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
     const yChanged = new Set(liveSources(y));
     if (yChanged.size === 0) continue;
     for (const rel of [...x.files.keys()].filter((r) => TS_SOURCE.test(r) && ws.readBase(r) !== null)) {
-      const users = [...ws.importers(y.files, new Set([rel]))].filter((r) => yChanged.has(r));
+      const users = ws.importers(y.files, new Set([rel])).filter((r) => yChanged.has(r));
       if (users.length === 0) continue;
       const before = ws.exportSurface("base", EMPTY, rel);
       const after = x.files.get(rel) === null ? new Map<string, string>() : ws.exportSurface(`s:${x.session}`, x.files, rel);
@@ -123,17 +123,21 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
   // L2: type errors present only in the combined view.
   const aSet = changed(a);
   const bSet = changed(b);
-  const crossImports =
-    [...ws.importers(combined, aSet)].some((r) => bSet.has(r)) || [...ws.importers(combined, bSet)].some((r) => aSet.has(r));
   let coverage: PairResult["coverage"] = "full";
-  if (conflicted.size > 0 || out.length > 0 || crossImports) {
-    const direct = new Set([...liveSources(a), ...liveSources(b)]);
-    const importers = ws.importers(combined, new Set([...aSet, ...bSet]));
-    let affected = [...new Set([...direct, ...importers])].filter((r) => combined.get(r) !== null && !conflicted.has(r)).toSorted();
-    if (affected.length > cap) {
-      coverage = "partial";
-      affected = [...direct].filter((r) => !conflicted.has(r)).toSorted();
-    }
+  // A combined-only error can appear only in a file whose dependencies include both sessions' changes:
+  // anywhere else the combined view is identical to one session's view, so subtraction removes it.
+  // ponytail: global declarations (ambient types, module augmentation) reach files without an
+  // import edge and are not followed; add a global-declaration index if that misses real breaks.
+  const reach = (seed: Set<string>) => {
+    const deps = ws.importers(combined, seed, cap + 1);
+    if (deps.length > cap) coverage = "partial";
+    return new Set([...seed, ...deps.slice(0, cap)]);
+  };
+  const reachB = reach(bSet);
+  const affected = [...reach(aSet)]
+    .filter((r) => reachB.has(r) && TS_SOURCE.test(r) && combined.get(r) !== null && !conflicted.has(r))
+    .toSorted();
+  if (affected.length > 0) {
     const alone = new Set([
       ...ws.diagnostics(`s:${a.session}`, a.files, affected).map(diagnosticKey),
       ...ws.diagnostics(`s:${b.session}`, b.files, affected).map(diagnosticKey),
@@ -143,10 +147,9 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
       if (alone.has(diagnosticKey(d))) continue;
       const inA = aSet.has(d.file);
       const inB = bSet.has(d.file);
-      const imports = ws.importsOf(d.file, ws.read(combined, d.file) ?? "");
-      // The session whose change the broken file depends on is the cause.
-      const fromA = [...imports].find((r) => aSet.has(r));
-      const fromB = [...imports].find((r) => bSet.has(r));
+      // The session whose change the broken file depends on (through any number of imports) is the cause.
+      const fromA = ws.dependsOn(combined, d.file, (r) => aSet.has(r));
+      const fromB = ws.dependsOn(combined, d.file, (r) => bSet.has(r));
       const [cause, causeFile, effect] =
         inB && !inA ? [a, fromA, b] : inA && !inB ? [b, fromB, a] : fromA ? [a, fromA, b] : [b, fromB, a];
       out.push(finding({ layer: "L2", kind: "combined_type_error", severity: "break", sessions,

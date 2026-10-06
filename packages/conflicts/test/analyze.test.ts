@@ -40,6 +40,16 @@ describe("live conflict engine — pair analysis", () => {
     );
   });
 
+  it("a break reached through a re-exporting barrel is found and attributed", () => {
+    const viaBarrel = CARD.replace('"./users.js"', '"./index.js"');
+    const r = run(
+      overlay("A", { "src/users.ts": base("src/users.ts").replace("getUser(id: string)", "getUser(id: number)") }),
+      overlay("B", { "src/card.ts": viaBarrel }),
+    );
+    expect(kinds(r)).toEqual(["api_break:src/card.ts", "combined_type_error:src/card.ts"]);
+    expect(r.findings[1]!.cause).toMatchObject({ session: "A", file: "src/users.ts" });
+  });
+
   it("CE-VV-12: deleting a module the other session imports", () => {
     const r = run(overlay("A", { "src/users.ts": null }), overlay("B", { "src/card.ts": CARD }));
     expect(r.findings.filter((f) => f.kind === "combined_type_error").map((f) => [f.effect.file, f.effect.code])).toEqual([
@@ -135,5 +145,29 @@ describe("mergeText", () => {
   it("reports clean merges and conflict counts", () => {
     expect(mergeText("a\nb\nc\n", "A\nb\nc\n", "a\nb\nC\n")).toEqual({ merged: "A\nb\nC\n", conflicts: 0 });
     expect(mergeText("a\n", "x\n", "y\n").conflicts).toBe(1);
+  });
+});
+
+describe("monorepo with project references", () => {
+  const MONO = join(import.meta.dirname, "fixtures/mono");
+  const monoBase = (rel: string) => readFileSync(join(MONO, rel), "utf8");
+  const LIB = "packages/lib/src/index.ts";
+  const CHECKOUT = `import { price } from "@fx/lib";\n\nexport const shown = price(5);\n`;
+
+  it("a library change in one package breaks the other session's caller in another package", () => {
+    const ws = new Workspace(MONO);
+    const r = analyzePair(
+      ws,
+      overlay("A", { [LIB]: monoBase(LIB).replace("price(amount: number)", "price(amount: number, currency: string)") }),
+      overlay("B", { "apps/web/src/checkout.ts": CHECKOUT }),
+    );
+    expect(kinds(r)).toEqual(["api_break:apps/web/src/checkout.ts", "combined_type_error:apps/web/src/checkout.ts"]);
+    expect(r.findings[1]!.effect).toMatchObject({ line: 3, code: 2554 });
+    expect(r.findings[1]!.cause).toMatchObject({ session: "A", file: LIB });
+  });
+
+  it("resolves workspace packages to source, so an untouched monorepo has no diagnostics", () => {
+    const ws = new Workspace(MONO);
+    expect(ws.diagnostics("base", new Map(), ["apps/web/src/cart.ts", LIB])).toEqual([]);
   });
 });
