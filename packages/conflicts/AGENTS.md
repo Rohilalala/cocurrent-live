@@ -14,6 +14,7 @@ Run `cli.js watch` in a terminal: each analysis prints per-layer timings and new
 - Read files only through `readContained` (no symlinks, contained real path, same inode).
 - `Workspace` needs an absolute real root; a second spelling of a path loads files twice and fakes rootDir errors.
 - Findings are advisory; nothing here blocks a tool or changes verification.
+- Tree-sitter grammars must load in `web-tree-sitter` 0.27 (ABI 15): use each language's official package (it ships a .wasm); the `tree-sitter-wasms` bundle fails to load. Call `loadLanguages()` before analysis (the worker does); without it only TypeScript and text are analysed.
 - L2 checks only files reached by BOTH sessions' changes; global declarations (ambient types, module augmentation) are not followed.
 - Workspace packages resolve to source via their package.json `exports`/`types` mapped from the unit's outDir to its rootDir; a package without that mapping falls back to `<rootDir>/index.ts`.
 

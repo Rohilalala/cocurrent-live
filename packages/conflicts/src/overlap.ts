@@ -78,10 +78,16 @@ export function symbolHashes(fileName: string, text: string): Map<string, string
 }
 
 /** Symbols both sessions changed (or both added) differently relative to base. */
-export function sameSymbolEdits(fileName: string, base: string | null, a: string, b: string): string[] {
-  const hb = base === null ? new Map<string, string>() : symbolHashes(fileName, base);
-  const ha = symbolHashes(fileName, a);
-  const hB = symbolHashes(fileName, b);
+export function sameSymbolEdits(
+  fileName: string,
+  base: string | null,
+  a: string,
+  b: string,
+  symbols: (fileName: string, text: string) => Map<string, string> = symbolHashes,
+): string[] {
+  const hb = base === null ? new Map<string, string>() : symbols(fileName, base);
+  const ha = symbols(fileName, a);
+  const hB = symbols(fileName, b);
   const both: string[] = [];
   for (const [name, va] of ha) {
     const vb = hB.get(name);

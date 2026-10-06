@@ -6,7 +6,9 @@ Live conflict engine: tells each coding session, seconds after a save, when its 
 |---|---|---|
 | L0 | Overlapping edits in a shared file; both sessions changing the same function | `text_conflict`, `same_symbol_edit` |
 | L1 | A changed/removed/renamed export that the other session's changed files use | `api_break` |
-| L2 | Type errors that exist only when both sessions' work is combined | `combined_type_error` |
+| L2 | Type errors that exist only when both sessions' work is combined (TypeScript) | `combined_type_error` |
+
+Coverage per language (`node dist/cli.js languages`): TypeScript tier 3 (all layers); Python and Go tier 2 (text, same symbol, exported signatures the other session uses); every other text file tier 1 (text conflicts). Adding a tier 2 language = its official tree-sitter grammar package plus export/import rules in `src/languages.ts`.
 
 ## Local live mode
 

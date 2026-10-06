@@ -82,7 +82,7 @@ export class Workspace {
       for (const ref of parsed.projectReferences ?? []) configs.push(ts.resolveProjectReferencePath(ref));
       if (parsed.fileNames.length > 0) this.addUnit(dirname(path), parsed);
     }
-    if (this.units.length === 0) throw new Error(`no TypeScript project with files under ${this.root}`);
+    // No units is fine: a repository without TypeScript still gets text and tree-sitter analysis.
   }
 
   private addUnit(dir: string, parsed: ts.ParsedCommandLine) {
@@ -310,7 +310,7 @@ export class Workspace {
   importsOf(rel: string, text: string, files: Files = EMPTY): Set<string> {
     const found = new Set<string>();
     const containing = this.abs(rel);
-    const options = this.unitOf(containing)?.options ?? this.units[0]!.options;
+    const options = this.unitOf(containing)?.options ?? this.units[0]?.options ?? {};
     const host = this.moduleHost(files);
     for (const ref of ts.preProcessFile(text, true, true).importedFiles) {
       const resolved = this.resolve(ref.fileName, containing, options, host);

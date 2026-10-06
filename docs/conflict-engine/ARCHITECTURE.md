@@ -261,6 +261,7 @@ Measured:
 - Robustness pass (same day): monorepos through project units with workspace packages resolved to source (works with `dist` never built); transitive dependents; L2 limited to files that depend on both sessions' changes; analysis in a worker with a 20 s limit; 30 s re-scan.
 - This repository, `packages/contracts` change breaking a new `apps/server` caller: found and attributed; cold 0.87 s, warm 33 ms. `apps/server` bench warm p95 128 ms.
 - Five sessions on this repository (10 pairs, edits in five packages): first round 4.8 s; each later save re-checks its 4 pairs in ≈ 40 ms; only the real break reported (no findings on the 9 independent pairs); RSS ≈ 780 MB — memory, not time, is the next ceiling (CE-N06).
+- E4 built (same day): language adapters through tree-sitter (WebAssembly, `web-tree-sitter` 0.27 with the official `tree-sitter-python` / `tree-sitter-go` grammars; the `tree-sitter-wasms` bundle does not load in 0.27). Generic same-symbol detection for any loaded grammar; Python and Go exported signatures and imports (relative Python imports, Go packages via `go.mod`). Repositories without TypeScript work. Live: Go signature change in session A → `api_break` for B's new caller 345 ms after B's save. `cli.js languages` prints the coverage table.
 - Native: Claude Code 2.1.287 headless session in worktree B received both findings through `PostToolUse` after its edit and stated the required fix.
 
 ## 13. Multi-language support (proposed, ADR-CE-10)

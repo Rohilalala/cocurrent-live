@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { adapterFor } from "./languages.js";
 import { mergeText, sameSymbolEdits } from "./overlap.js";
 import { diagnosticKey, type Files, type Workspace } from "./project.js";
 
@@ -43,6 +44,18 @@ function finding(f: Omit<Finding, "id">): Finding {
   return { id: `cf_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`, ...f };
 }
 
+/** Removed, renamed and changed exports between two surfaces (name → signature). */
+function exportChanges(before: Map<string, string>, after: Map<string, string>): { name: string; change: string }[] {
+  const out: { name: string; change: string }[] = [];
+  for (const [name, sig] of before) {
+    const now = after.get(name);
+    if (now === sig) continue;
+    const renamedTo = now === undefined ? [...after].find(([n, s]) => s === sig && !before.has(n))?.[0] : undefined;
+    out.push({ name, change: now === undefined ? (renamedTo ? `renamed ${name} to ${renamedTo}` : `removed export ${name}`) : `changed ${name}: ${sig} → ${now}` });
+  }
+  return out;
+}
+
 const changed = (o: Overlay) => new Set(o.files.keys());
 const liveSources = (o: Overlay) => [...o.files].filter(([r, t]) => t !== null && TS_SOURCE.test(r)).map(([r]) => r);
 
@@ -84,8 +97,9 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
         cause: { session: a.session, file: rel, change: "edited overlapping lines" },
         effect: { session: b.session, file: rel, message: `${merged.conflicts} conflicting region(s) between ${a.session} and ${b.session}` } }));
     } else combined.set(rel, merged.merged);
-    if (TS_SOURCE.test(rel)) {
-      for (const symbol of sameSymbolEdits(rel, base, ta, tb)) {
+    const adapter = TS_SOURCE.test(rel) ? undefined : adapterFor(rel);
+    if (TS_SOURCE.test(rel) || adapter) {
+      for (const symbol of sameSymbolEdits(rel, base, ta, tb, adapter?.symbols)) {
         out.push(finding({ layer: "L0", kind: "same_symbol_edit", severity: "warning", sessions,
           cause: { session: a.session, file: rel, symbol, change: "edited" },
           effect: { session: b.session, file: rel, message: `both ${a.session} and ${b.session} changed ${symbol}` } }));
@@ -103,14 +117,35 @@ export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affec
       if (users.length === 0) continue;
       const before = ws.exportSurface("base", EMPTY, rel);
       const after = x.files.get(rel) === null ? new Map<string, string>() : ws.exportSurface(`s:${x.session}`, x.files, rel);
-      for (const [name, sig] of before) {
-        const now = after.get(name);
-        if (now === sig) continue;
-        const renamedTo = now === undefined ? [...after].find(([n, s]) => s === sig && !before.has(n))?.[0] : undefined;
-        const change = now === undefined ? (renamedTo ? `renamed ${name} to ${renamedTo}` : `removed export ${name}`) : `changed ${name}: ${sig} → ${now}`;
+      for (const { name, change } of exportChanges(before, after)) {
         for (const user of users) {
           const text = ws.read(y.files, user) ?? "";
           if (!new RegExp(`\\b${name.replace(/[$]/g, "\\$")}\\b`).test(text)) continue;
+          out.push(finding({ layer: "L1", kind: "api_break", severity: "warning", sessions,
+            cause: { session: x.session, file: rel, symbol: name, change },
+            effect: { session: y.session, file: user, message: `${user} uses ${name}` } }));
+        }
+      }
+    }
+  }
+  // L1, tree-sitter languages: exported signatures changed in one session that a file the other
+  // session changed imports (same language, direct import).
+  for (const [x, y] of [[a, b], [b, a]] as const) {
+    const view = { read: (r: string) => ws.read(y.files, r) };
+    for (const [rel, after] of x.files) {
+      const adapter = TS_SOURCE.test(rel) ? undefined : adapterFor(rel);
+      const before = adapter ? ws.readBase(rel) : null;
+      if (!adapter || before === null) continue;
+      const changes = exportChanges(adapter.exports(rel, before), after === null ? new Map() : adapter.exports(rel, after));
+      if (changes.length === 0) continue;
+      const dir = `${rel.slice(0, rel.lastIndexOf("/") + 1)}`;
+      for (const [user, text] of y.files) {
+        if (text === null || adapterFor(user) !== adapter) continue;
+        const imports = adapter.imports(user, text, view);
+        if (!imports.has(rel) && !(dir && imports.has(dir))) continue;
+        for (const { name, change } of changes) {
+          const leaf = name.slice(name.lastIndexOf(".") + 1);
+          if (!new RegExp(`\\b${leaf.replace(/[$]/g, "\\$")}\\b`).test(text)) continue;
           out.push(finding({ layer: "L1", kind: "api_break", severity: "warning", sessions,
             cause: { session: x.session, file: rel, symbol: name, change },
             effect: { session: y.session, file: user, message: `${user} uses ${name}` } }));
