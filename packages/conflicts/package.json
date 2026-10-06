@@ -1,0 +1,26 @@
+{
+  "name": "@cocurrent/conflicts",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "cocurrent-conflicts": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --noEmit false --emitDeclarationOnly",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "dependencies": {
+    "typescript": "5.9.3"
+  }
+}

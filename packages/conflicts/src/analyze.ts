@@ -1,0 +1,163 @@
+import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
+import { mergeText, sameSymbolEdits } from "./overlap.js";
+import { diagnosticKey, type Files, type Workspace } from "./project.js";
+
+export interface Overlay {
+  readonly session: string;
+  /** Identity of the captured snapshot (for example a content hash); carried into every finding. */
+  readonly snapshot: string;
+  readonly files: Files;
+}
+
+export type Kind = "text_conflict" | "same_symbol_edit" | "api_break" | "combined_type_error";
+
+export interface Finding {
+  /** Identity of the problem, independent of snapshots: the same break keeps its id across saves. */
+  readonly id: string;
+  readonly layer: "L0" | "L1" | "L2";
+  readonly kind: Kind;
+  readonly severity: "break" | "warning";
+  readonly sessions: readonly { readonly session: string; readonly snapshot: string }[];
+  readonly cause: { readonly session: string; readonly file: string; readonly symbol?: string; readonly change: string };
+  readonly effect: {
+    readonly session: string;
+    readonly file: string;
+    readonly line?: number;
+    readonly code?: number;
+    readonly message: string;
+  };
+}
+
+export interface PairResult {
+  readonly findings: Finding[];
+  readonly coverage: "full" | "partial";
+  readonly ms: { readonly l0: number; readonly l1: number; readonly l2: number };
+}
+
+const TS_SOURCE = /\.(?:[cm]?tsx?)$/;
+const EMPTY: Files = new Map();
+
+function finding(f: Omit<Finding, "id">): Finding {
+  const identity = [f.kind, f.cause.session, f.cause.file, f.cause.symbol ?? "", f.effect.session, f.effect.file, f.effect.code ?? "", f.effect.message];
+  return { id: `cf_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`, ...f };
+}
+
+const changed = (o: Overlay) => new Set([...o.files.keys()]);
+const liveSources = (o: Overlay) => [...o.files].filter(([r, t]) => t !== null && TS_SOURCE.test(r)).map(([r]) => r);
+
+/**
+ * Deterministic conflict analysis of two sessions' in-progress work against one baseline.
+ * L0 text and same-symbol overlap; L1 exported API changes the other session imports;
+ * L2 type errors that exist only when both sessions' work is combined.
+ */
+export function analyzePair(ws: Workspace, a: Overlay, b: Overlay, opts: { affectedCap?: number } = {}): PairResult {
+  const cap = opts.affectedCap ?? 2000;
+  const sessions = [
+    { session: a.session, snapshot: a.snapshot },
+    { session: b.session, snapshot: b.snapshot },
+  ];
+  const out: Finding[] = [];
+  const t0 = performance.now();
+
+  // L0: shared files.
+  const combined = new Map<string, string | null>([...a.files, ...b.files]);
+  const conflicted = new Set<string>();
+  for (const rel of [...a.files.keys()].filter((r) => b.files.has(r)).sort()) {
+    const ta = a.files.get(rel)!;
+    const tb = b.files.get(rel)!;
+    if (ta === tb) continue;
+    const base = ws.readBase(rel);
+    if (ta === null || tb === null) {
+      const [deleter, editor] = ta === null ? [a, b] : [b, a];
+      conflicted.add(rel);
+      out.push(finding({ layer: "L0", kind: "text_conflict", severity: "break", sessions,
+        cause: { session: deleter.session, file: rel, change: "deleted the file" },
+        effect: { session: editor.session, file: rel, message: `${editor.session} edited a file ${deleter.session} deleted` } }));
+      continue;
+    }
+    const merged = mergeText(base ?? "", ta, tb);
+    if (merged.merged === undefined) {
+      conflicted.add(rel);
+      combined.set(rel, ta);
+      out.push(finding({ layer: "L0", kind: "text_conflict", severity: "break", sessions,
+        cause: { session: a.session, file: rel, change: "edited overlapping lines" },
+        effect: { session: b.session, file: rel, message: `${merged.conflicts} conflicting region(s) between ${a.session} and ${b.session}` } }));
+    } else combined.set(rel, merged.merged);
+    if (TS_SOURCE.test(rel)) {
+      for (const symbol of sameSymbolEdits(rel, base, ta, tb)) {
+        out.push(finding({ layer: "L0", kind: "same_symbol_edit", severity: "warning", sessions,
+          cause: { session: a.session, file: rel, symbol, change: "edited" },
+          effect: { session: b.session, file: rel, message: `both ${a.session} and ${b.session} changed ${symbol}` } }));
+      }
+    }
+  }
+  const t1 = performance.now();
+
+  // L1: exported API changes in one session that the other session's changed files import.
+  for (const [x, y] of [[a, b], [b, a]] as const) {
+    const yChanged = new Set(liveSources(y));
+    if (yChanged.size === 0) continue;
+    for (const rel of [...x.files.keys()].filter((r) => TS_SOURCE.test(r) && ws.readBase(r) !== null)) {
+      const users = [...ws.importers(y.files, new Set([rel]))].filter((r) => yChanged.has(r));
+      if (users.length === 0) continue;
+      const before = ws.exportSurface("base", EMPTY, rel);
+      const after = x.files.get(rel) === null ? new Map<string, string>() : ws.exportSurface(`s:${x.session}`, x.files, rel);
+      for (const [name, sig] of before) {
+        const now = after.get(name);
+        if (now === sig) continue;
+        const renamedTo = now === undefined ? [...after].find(([n, s]) => s === sig && !before.has(n))?.[0] : undefined;
+        const change = now === undefined ? (renamedTo ? `renamed ${name} to ${renamedTo}` : `removed export ${name}`) : `changed ${name}: ${sig} → ${now}`;
+        for (const user of users) {
+          const text = ws.read(y.files, user) ?? "";
+          if (!new RegExp(`\\b${name.replace(/[$]/g, "\\$")}\\b`).test(text)) continue;
+          out.push(finding({ layer: "L1", kind: "api_break", severity: "warning", sessions,
+            cause: { session: x.session, file: rel, symbol: name, change },
+            effect: { session: y.session, file: user, message: `${user} uses ${name}` } }));
+        }
+      }
+    }
+  }
+  const t2 = performance.now();
+
+  // L2: type errors present only in the combined view.
+  const aSet = changed(a);
+  const bSet = changed(b);
+  const crossImports =
+    [...ws.importers(combined, aSet)].some((r) => bSet.has(r)) || [...ws.importers(combined, bSet)].some((r) => aSet.has(r));
+  let coverage: PairResult["coverage"] = "full";
+  if (conflicted.size > 0 || out.length > 0 || crossImports) {
+    const direct = new Set([...liveSources(a), ...liveSources(b)]);
+    const importers = ws.importers(combined, new Set([...aSet, ...bSet]));
+    let affected = [...new Set([...direct, ...importers])].filter((r) => combined.get(r) !== null && !conflicted.has(r)).sort();
+    if (affected.length > cap) {
+      coverage = "partial";
+      affected = [...direct].filter((r) => !conflicted.has(r)).sort();
+    }
+    const alone = new Set([
+      ...ws.diagnostics(`s:${a.session}`, a.files, affected).map(diagnosticKey),
+      ...ws.diagnostics(`s:${b.session}`, b.files, affected).map(diagnosticKey),
+    ]);
+    const pairKey = `p:${[a.session, b.session].sort().join("|")}`;
+    for (const d of ws.diagnostics(pairKey, combined, affected)) {
+      if (alone.has(diagnosticKey(d))) continue;
+      const inA = aSet.has(d.file);
+      const inB = bSet.has(d.file);
+      const imports = ws.importsOf(d.file, ws.read(combined, d.file) ?? "");
+      // The session whose change the broken file depends on is the cause.
+      const fromA = [...imports].find((r) => aSet.has(r));
+      const fromB = [...imports].find((r) => bSet.has(r));
+      const [cause, causeFile, effect] =
+        inB && !inA ? [a, fromA, b] : inA && !inB ? [b, fromB, a] : fromA ? [a, fromA, b] : [b, fromB, a];
+      out.push(finding({ layer: "L2", kind: "combined_type_error", severity: "break", sessions,
+        cause: { session: cause.session, file: causeFile ?? d.file, change: "changed code this file depends on" },
+        effect: { session: effect.session, file: d.file, line: d.line, code: d.code, message: `TS${d.code}: ${d.message}` } }));
+    }
+  }
+  const t3 = performance.now();
+
+  const order = { L0: 0, L1: 1, L2: 2 } as const;
+  const unique = [...new Map(out.map((f) => [f.id, f])).values()];
+  unique.sort((x, y) => order[x.layer] - order[y.layer] || x.effect.file.localeCompare(y.effect.file) || (x.effect.line ?? 0) - (y.effect.line ?? 0) || x.id.localeCompare(y.id));
+  return { findings: unique, coverage, ms: { l0: t1 - t0, l1: t2 - t1, l2: t3 - t2 } };
+}
