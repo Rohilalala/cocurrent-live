@@ -859,17 +859,22 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
     });
 
     /**
-     * DEFECT CC-009-D1 (left open; the fix changes behaviour for a re-added member, so it is a
-     * product decision, not a test-ticket fix): removing a project member does not revoke the
-     * devices paired in that project, and `addMembership` restores the same membership record, so
-     * re-adding the person silently revives every credential issued before the removal (a lost
-     * or offboarded laptop included). RULINGS Task 4.5 applies the same principle to disable /
-     * enable ("otherwise enabling revives an old session"). Candidate fix: in `removeMembership`
-     * (company/members.ts) also `UPDATE pilot_devices SET revoked_at = COALESCE(revoked_at, now())
-     * WHERE project_id = $1 AND user_id = $2`; re-added members then pair again.
+     * CC-009-D1: `addMembership` restores the removed membership record, so before the fix
+     * re-adding a person revived every credential issued before the removal (a lost or
+     * offboarded laptop included). `removeMembership` now revokes the member's devices in the
+     * project and expires their unclaimed approved pairings; a re-added member pairs again.
+     * RULINGS Task 4.5 applies the same principle to disable / enable.
      */
-    test.skip("DEFECT CC-009-D1: re-adding a removed member must not revive a device paired before the removal", async () => {
+    test("CC-009-D1: re-adding a removed member does not revive a device paired before the removal", async () => {
       const device = { bearer: await fx.device("engineer", fx.mobile) };
+      const pairing = randomUUID();
+      await pool.query(
+        `INSERT INTO pilot_device_pairings
+           (id, project_id, device_name, user_code, poll_secret_sha256, state, approved_by,
+            approved_at, expires_at)
+         VALUES ($1, $2, 'unclaimed', $3, $3, 'approved', $4, now(), now() + interval '10 minutes')`,
+        [pairing, fx.mobile, randomUUID(), fx.ids.engineer],
+      );
       // LABELLED FIXTURE: the engineer is briefly a Mobile engineer, so the removal is theirs alone.
       const member = randomUUID();
       await pool.query(
@@ -891,6 +896,11 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
       });
       expect(readded.status, readded.raw).toBe(201);
       await expectDenied(device, "GET", threads, undefined, 401, "UNAUTHENTICATED");
+      const claimable = await pool.query(
+        "SELECT 1 FROM pilot_device_pairings WHERE id = $1 AND expires_at > now()",
+        [pairing],
+      );
+      expect(claimable.rowCount).toBe(0);
     });
 
     test("a revoked device over the REAL stdio MCP bridge gets errors and no content", async () => {

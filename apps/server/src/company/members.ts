@@ -87,7 +87,9 @@ async function assertAnotherAdmin(db: Db, orgId: string, userId: string): Promis
 
 /**
  * End one project membership: the approver slot first (lock order in approver.ts), then the
- * record is marked removed and its generation moves, which stops every device of the member.
+ * record is marked removed and its generation moves. The member's devices in the project are
+ * revoked and their unclaimed approved pairings expired, so re-adding the person (which restores
+ * this record) does not revive a credential issued before the removal (CC-009-D1).
  */
 export async function removeMembership(
   db: Db,
@@ -101,6 +103,16 @@ export async function removeMembership(
         SET removed_at = now(), removed_by = $3, generation = generation + 1
       WHERE project_id = $1 AND user_id = $2 AND removed_at IS NULL`,
     [projectId, userId, by],
+  );
+  await db.query(
+    `UPDATE pilot_devices SET revoked_at = now()
+      WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+    [projectId, userId],
+  );
+  await db.query(
+    `UPDATE pilot_device_pairings SET expires_at = now()
+      WHERE project_id = $1 AND approved_by = $2 AND state = 'approved' AND expires_at > now()`,
+    [projectId, userId],
   );
   return (res.rowCount ?? 0) > 0;
 }
