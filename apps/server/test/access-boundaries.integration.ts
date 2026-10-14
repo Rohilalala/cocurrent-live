@@ -861,9 +861,10 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
     /**
      * CC-009-D1: `addMembership` restores the removed membership record, so before the fix
      * re-adding a person revived every credential issued before the removal (a lost or
-     * offboarded laptop included). `removeMembership` now revokes the member's devices in the
-     * project and expires their unclaimed approved pairings; a re-added member pairs again.
-     * RULINGS Task 4.5 applies the same principle to disable / enable.
+     * offboarded laptop included). The restore in `addMembership` now revokes every earlier
+     * device of the member in the project, including one minted from an approved pairing while
+     * they were removed, and expires their unclaimed approved pairings; a re-added member pairs
+     * again. RULINGS Task 4.5 applies the same principle to disable / enable.
      */
     test("CC-009-D1: re-adding a removed member does not revive a device paired before the removal", async () => {
       const device = { bearer: await fx.device("engineer", fx.mobile) };
@@ -889,6 +890,8 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
         200,
       );
       await expectDenied(device, "GET", threads, undefined, 401, "UNAUTHENTICATED");
+      // A claim that lands after the removal (an approved pairing claimed late) mints this.
+      const mintedWhileRemoved = { bearer: await fx.device("engineer", fx.mobile) };
       const readded = await call(admin, "POST", `/projects/${fx.mobile}/members`, {
         userId: fx.ids.engineer,
         authority: "member",
@@ -896,11 +899,15 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
       });
       expect(readded.status, readded.raw).toBe(201);
       await expectDenied(device, "GET", threads, undefined, 401, "UNAUTHENTICATED");
+      await expectDenied(mintedWhileRemoved, "GET", threads, undefined, 401, "UNAUTHENTICATED");
       const claimable = await pool.query(
         "SELECT 1 FROM pilot_device_pairings WHERE id = $1 AND expires_at > now()",
         [pairing],
       );
       expect(claimable.rowCount).toBe(0);
+      // Control: a device paired after the re-add works.
+      const fresh = { bearer: await fx.device("engineer", fx.mobile) };
+      expect((await call(fresh, "GET", threads)).status).toBe(200);
     });
 
     test("a revoked device over the REAL stdio MCP bridge gets errors and no content", async () => {

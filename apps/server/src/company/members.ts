@@ -87,9 +87,7 @@ async function assertAnotherAdmin(db: Db, orgId: string, userId: string): Promis
 
 /**
  * End one project membership: the approver slot first (lock order in approver.ts), then the
- * record is marked removed and its generation moves. The member's devices in the project are
- * revoked and their unclaimed approved pairings expired, so re-adding the person (which restores
- * this record) does not revive a credential issued before the removal (CC-009-D1).
+ * record is marked removed and its generation moves, which stops every device of the member.
  */
 export async function removeMembership(
   db: Db,
@@ -103,16 +101,6 @@ export async function removeMembership(
         SET removed_at = now(), removed_by = $3, generation = generation + 1
       WHERE project_id = $1 AND user_id = $2 AND removed_at IS NULL`,
     [projectId, userId, by],
-  );
-  await db.query(
-    `UPDATE pilot_devices SET revoked_at = now()
-      WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-    [projectId, userId],
-  );
-  await db.query(
-    `UPDATE pilot_device_pairings SET expires_at = now()
-      WHERE project_id = $1 AND approved_by = $2 AND state = 'approved' AND expires_at > now()`,
-    [projectId, userId],
   );
   return (res.rowCount ?? 0) > 0;
 }
@@ -471,7 +459,24 @@ export async function addMembership(
     [projectId, userId, authority, taskRole],
   );
   const again = restored.rows[0]?.id;
-  if (again !== undefined) return { id: again, restored: true };
+  if (again !== undefined) {
+    // CC-009-D1: restoring the record would revive every credential of the earlier membership,
+    // including one minted from an approved pairing while the person was removed. All of those
+    // predate this restore, so end them here. Pairings go first: a claim already holding its row
+    // has committed its device before the device statement below runs. The day of slack defeats a
+    // claim whose transaction began before this one and re-checks `expires_at > now()`.
+    await db.query(
+      `UPDATE pilot_device_pairings SET expires_at = now() - interval '1 day'
+        WHERE project_id = $1 AND approved_by = $2 AND state = 'approved' AND expires_at > now()`,
+      [projectId, userId],
+    );
+    await db.query(
+      `UPDATE pilot_devices SET revoked_at = now()
+        WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [projectId, userId],
+    );
+    return { id: again, restored: true };
+  }
   const id = randomUUID();
   await db
     .query(
