@@ -25,7 +25,7 @@ if (!approval.approvedBy || approval.authority !== 'explicit-project-lead-approv
     approval.specRevision !== 1) throw new Error('Exact graph/profile lead approval is required.');
 if (hash(await readFile(join(root, 'spec/account-demo.md'))) !== sourceManifest.entries[0].sha256 ||
     !validateProposal(graph, null, sourceManifest).approvable) throw new Error('Prepared source or graph is invalid.');
-if (config.checkProfileDigest !== 'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89') throw new Error('Unsupported fixed demo profile.');
+if (config.checkProfileDigest !== '6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f') throw new Error('Unsupported fixed demo profile.');
 const inventory = await readJson(join(root, 'trusted-inventory.json'));
 if (hash(canonicalJson(inventory)) !== profile.fixtureDigest) throw new Error('Trusted inventory mismatch.');
 for (const file of inventory.files) {

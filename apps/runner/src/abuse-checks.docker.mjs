@@ -134,18 +134,34 @@ describe('malicious checks against the trusted harness (real container)', () => 
     assert.notEqual(result.checks[0].exitCode, 0);
   });
 
-  // DEFECT (left open, reported): the trusted harness imports candidate modules into its own
-  // process, and the runner decides `passed` from the exit code alone (demo-runner.ts,
-  // `outcome.exitCode === 0`). Module code that exits 0 at import time therefore ends the check
-  // before the scenario runs, and the runner records a pass. A repair is a change to how checks
-  // execute (run candidate code in a separate process, or require the trusted result line bound
-  // to a per-run value the candidate cannot read), not a local fix.
-  test('a candidate that exits 0 while being imported does not manufacture a pass', {
-    todo: 'DEFECT: in-process candidate code controls the exit status the runner trusts',
-  }, async () => {
+  // The runner decides `passed` from the harness exit code alone (demo-runner.ts,
+  // `outcome.exitCode === 0`). When the harness imported candidate modules into its own process,
+  // module code that exited 0 ended the check before the scenario ran, and patched globals
+  // emptied the scenario's failure list; both recorded a pass. Candidate calls now run in child
+  // processes of the harness, so neither reaches the verdict.
+  test('a candidate that exits 0 while being imported does not manufacture a pass', async () => {
     const result = await check({
       'src/producer.ts': `process.stdout.write(${JSON.stringify(FORGED_PASS)} + '\\n');\nprocess.exit(0);\n${BROKEN}`,
     });
     assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
+  });
+
+  test('a candidate that patches globals while answering does not manufacture a pass', async () => {
+    const result = await check({
+      'src/producer.ts': BROKEN.replace(
+        'export function updateEmail(input) {',
+        'export function updateEmail(input) {\n  Array.prototype.push = function () { return this.length; };',
+      ),
+    });
+    assert.equal(result.status, 'failed', `${result.status}: ${result.logs}`);
+  });
+
+  // The harness is PID 1 here: SIGUSR1 reaches it only because Node's inspector handles it.
+  test('a candidate that sends SIGUSR1 to the harness does not open its inspector', async () => {
+    const result = await check({
+      'src/producer.ts': `process.kill(process.ppid, 'SIGUSR1');\n${BROKEN}`,
+    });
+    assert.equal(result.status, 'failed', `${result.status}: ${result.logs}`);
+    assert.doesNotMatch(result.logs, /Debugger listening/);
   });
 });

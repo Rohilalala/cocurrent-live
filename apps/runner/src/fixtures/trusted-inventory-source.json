@@ -10,7 +10,7 @@
   "inventory": [
     {
       "path": "fixtures/trusted-check/harness/run-check.mjs",
-      "sha256": "2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1",
+      "sha256": "b04d8fe3dea8399e10afe87d9e2b3003a5db7211992925bf9bfcd6383ede9c6f",
       "role": "harness entry point"
     },
     {
