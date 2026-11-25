@@ -764,6 +764,7 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
   out(`  hooks:  ${hooksFile}  (SessionStart, UserPromptSubmit, PreToolUse)`);
   out(`  mcp:    ${tomlFile}  [mcp_servers.cocurrent-pilot]`);
   out("Nothing was written under ~/.codex.");
+  out("Codex asks you to review and trust new or changed hooks; they do not run until you do.");
   out("");
   if (trusted) {
     out("Codex records this project as trusted: the project hooks and MCP server load, and each");
@@ -1260,6 +1261,11 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
       const hooksFile = path.join(workspace, ".codex", "hooks.json");
       const tomlFile = path.join(workspace, ".codex", "config.toml");
       const hooks = hooksInstalledIn(hooksFile, HOOKS, CODEX_HOOK_ARGS);
+      // Written before CODEX_HOOK_ARGS: the hooks still deliver, but their events say Claude Code.
+      const outdated = hooks === "missing" && hooksInstalledIn(hooksFile, HOOKS) !== "missing";
+      const hooksDetail = outdated
+        ? "hooks outdated (rerun install --client codex)"
+        : `hooks ${hooks}`;
       const toml = codexMcpInstalledIn(tomlFile);
       const health: Health =
         hooks === "ok" && toml === "ok"
@@ -1271,7 +1277,7 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
         check(
           "codex install",
           health,
-          `hooks ${hooks}, mcp ${toml}`,
+          `${hooksDetail}, mcp ${toml}`,
           health === "ok" ? "" : `cocurrent-pilot install --client codex --workspace ${workspace}`,
         ),
       );
