@@ -1,0 +1,442 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { createServer, connect, type Server as NetServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify, { type FastifyInstance } from "fastify";
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { candidateDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
+import { CollabVerification } from "../src/collab/verification.js";
+import { pilotLogging, registerOperability, type Operability } from "../src/operability.js";
+import { registerPilot } from "../src/pilot/routes.js";
+import { createPool } from "../src/pool.js";
+import { checkReadiness } from "../src/readiness.js";
+import {
+  DEMO_PROFILE,
+  FIXTURE_JOIN_POLICY,
+  call,
+  fixtureRoom,
+  intentFor,
+  member,
+  operation,
+  saveSnapshot,
+  seedM4,
+  type Device,
+  type M4Fixture,
+} from "./support/m4-fixture.js";
+
+/**
+ * CC-016 failure detection, against a real PostgreSQL behind a TCP proxy this test can cut.
+ *
+ * The composition is the pilot entry point's own pieces: `pilotLogging` (the Fastify logger and
+ * request-id options), `registerOperability` and `registerPilot`. One LABELLED STAND-IN: the
+ * `verification` readiness check is always ok here, because the real one needs `docker info` and
+ * a started runner (covered by pilot-serve-verification.e2e.ts); the database and migration
+ * checks are the real `checkReadiness` on a pool that goes through the proxy.
+ *
+ * LABELLED FIXTURES as in m4-fixture.ts (rooms, pins, join policy), plus: a PM authority set in
+ * SQL, a heartbeat aged past the absence window and a queued dispatch aged past the stuck-queue
+ * threshold in SQL, and a fake runner result recorded directly (the Docker runner is proven in
+ * collab-m4.e2e.ts).
+ */
+
+const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
+const EPOCH = "epoch.cc016";
+const RELEASE = "cc016-test";
+const GIT_ENV = { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", HOME: tmpdir() };
+
+/** A TCP proxy to the test database that the test can take down and bring back. */
+class DatabaseProxy {
+  private server: NetServer | null = null;
+  private readonly sockets = new Set<Socket>();
+  port = 0;
+
+  constructor(
+    private readonly host: string,
+    private readonly targetPort: number,
+  ) {}
+
+  async up(): Promise<void> {
+    const server = createServer((client) => {
+      const upstream = connect(this.targetPort, this.host);
+      for (const s of [client, upstream]) {
+        this.sockets.add(s);
+        s.on("close", () => this.sockets.delete(s));
+        s.on("error", () => s.destroy());
+      }
+      client.pipe(upstream).pipe(client);
+      client.on("close", () => upstream.destroy());
+      upstream.on("close", () => client.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(this.port, "127.0.0.1", resolve));
+    const address = server.address();
+    if (address !== null && typeof address === "object") this.port = address.port;
+    this.server = server;
+  }
+
+  /** The outage: refuse new connections and cut every open one. */
+  async down(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    for (const s of this.sockets) s.destroy();
+    await new Promise<void>((resolve) =>
+      server === null ? resolve() : server.close(() => resolve()),
+    );
+  }
+}
+
+const metric = (text: string, line: string): number | undefined => {
+  const found = text.split("\n").find((l) => l.startsWith(`${line} `));
+  return found === undefined ? undefined : Number(found.slice(line.length + 1));
+};
+
+describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
+  let pool: Pool;
+  let appPool: Pool;
+  let proxy: DatabaseProxy;
+  let fx: M4Fixture;
+  let app: FastifyInstance;
+  let ops: Operability;
+  let origin = "";
+  let dataDir = "";
+  let base = "";
+  let baselineRepository = "";
+  const logs: string[] = [];
+  const verifications: CollabVerification[] = [];
+
+  const get = async (path: string) => {
+    const res = await fetch(`${origin}${path}`);
+    return { status: res.status, text: await res.text() };
+  };
+  const scrape = async () => (await get("/metrics")).text;
+
+  beforeAll(async () => {
+    const created = createPool(DATABASE_URL);
+    if (created === null) throw new Error("no database");
+    pool = created;
+    fx = await seedM4(pool);
+
+    const target = new URL(DATABASE_URL);
+    proxy = new DatabaseProxy(target.hostname, Number(target.port || "5432"));
+    await proxy.up();
+    const viaProxy = new URL(DATABASE_URL);
+    viaProxy.hostname = "127.0.0.1";
+    viaProxy.port = String(proxy.port);
+    appPool = createPool(viaProxy.href) as Pool;
+
+    dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc016-data-")));
+    app = Fastify({
+      ...pilotLogging(RELEASE, { write: (line) => void logs.push(line) }),
+      bodyLimit: 1_048_576,
+    });
+    ops = registerOperability(app, {
+      pool: appPool,
+      release: RELEASE,
+      readiness: async () => [
+        ...(await checkReadiness({ problems: [], pool: appPool })).checks,
+        { name: "verification", ok: true, detail: "LABELLED STAND-IN (see file note)" },
+      ],
+    });
+    registerPilot(app, {
+      pool: appPool,
+      config: {
+        enabled: true,
+        dataDir,
+        webDir: null,
+        secureCookies: false,
+        allowedOrigins: ["http://127.0.0.1:1"],
+        sessionTtlHours: 12,
+      },
+      collab: { joinPolicy: FIXTURE_JOIN_POLICY },
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const address = app.server.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    origin = `http://127.0.0.1:${String(address.port)}`;
+
+    baselineRepository = realpathSync(mkdtempSync(join(tmpdir(), "cc016-baseline-")));
+    const git = (args: string[]) =>
+      execFileSync("git", ["-C", baselineRepository, ...args], { env: GIT_ENV, encoding: "utf8" });
+    git(["init", "--quiet"]);
+    git([
+      "-c",
+      "user.name=cc016",
+      "-c",
+      "user.email=cc016@example.invalid",
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "-m",
+      "baseline",
+    ]);
+    base = git(["rev-parse", "HEAD"]).trim();
+  });
+
+  afterAll(async () => {
+    for (const v of verifications) await v.close().catch(() => undefined);
+    await app?.close();
+    await appPool?.end();
+    await proxy?.down();
+    await pool?.end();
+  });
+
+  test("a database outage flips readiness to 503 and back, and the process keeps serving", async () => {
+    let ready = await get("/readyz");
+    expect(ready.status, ready.text).toBe(200);
+    let text = await scrape();
+    expect(metric(text, "cocurrent_ready")).toBe(1);
+    expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(1);
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    const poolErrorsBefore = metric(text, "cocurrent_db_pool_errors_total") ?? 0;
+
+    await proxy.down();
+    ready = await get("/readyz");
+    expect(ready.status).toBe(503);
+    const body = JSON.parse(ready.text) as {
+      ready: boolean;
+      checks: { name: string; ok: boolean }[];
+    };
+    expect(body.ready).toBe(false);
+    expect(body.checks.find((c) => c.name === "database")?.ok).toBe(false);
+    text = await scrape();
+    expect(metric(text, "cocurrent_ready")).toBe(0);
+    expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(0);
+    // Database-derived signals are absent, never a stale or invented value.
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBeUndefined();
+    // The idle connection the outage cut was reported to the pool, counted, and did not crash it.
+    expect(metric(text, "cocurrent_db_pool_errors_total")).toBeGreaterThan(poolErrorsBefore);
+    expect((await get("/healthz")).status).toBe(200);
+    // A product route answers a bounded 500, not a hang or a crash.
+    expect(
+      (
+        await fetch(`${origin}/pilot/v1/context/current`, {
+          headers: { authorization: `Bearer ${fx.devices.p1.secret}` },
+        })
+      ).status,
+    ).toBe(500);
+
+    await proxy.up();
+    ready = await get("/readyz");
+    expect(ready.status, ready.text).toBe(200);
+    expect(metric(await scrape(), "cocurrent_ready")).toBe(1);
+  });
+
+  test("queue, freshness and exclusion signals follow the database", async () => {
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    const enter = async (device: Device, task: string, path: string) => {
+      const joined = await operation(origin, device, "project.join", { projectId: room.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      const defined = await operation(origin, device, "define", {
+        intent: intentFor(task, [path]),
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+      return joined.json.data.binding.sessionId as string;
+    };
+    const p1 = await member(pool, fx.project, "backend", "cc016-p1");
+    const p2 = await member(pool, fx.project, "frontend", "cc016-p2");
+    const pt1 = await enter(p1, "task.api", "src/producer.ts");
+    await enter(p2, "task.ui", "src/consumer.ts");
+    const saved = await saveSnapshot(origin, p1, room.ws, { epochId: EPOCH, baseCommit: base }, [
+      ["src/producer.ts", "export const v = 1;\n"],
+    ]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    const beat = await call(origin, p1, "POST", "/participants/heartbeat", {
+      projectId: room.ws,
+      sessionId: pt1,
+      epochId: EPOCH,
+      specRevision: 1,
+      intentRevision: saved.manifest.intentRevision,
+      lastSnapshotSequence: 1,
+    });
+    expect(beat.status, JSON.stringify(beat.json)).toBe(200);
+
+    let text = await scrape();
+    expect(metric(text, 'cocurrent_room_participants{presence="observed"}')).toBe(1);
+    // p2's companion never sent a heartbeat.
+    expect(metric(text, 'cocurrent_room_participants{presence="absent"}')).toBe(1);
+    expect(metric(text, "cocurrent_room_heartbeat_age_max_seconds")).toBeLessThan(45);
+    const head = Number(
+      (await pool.query("SELECT last_event_seq FROM collab_rooms WHERE id = $1", [room.id])).rows[0]
+        .last_event_seq,
+    );
+    expect(head).toBeGreaterThan(0);
+    expect(metric(text, "cocurrent_room_transport_lag_max_events")).toBe(head);
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+
+    // Prepare the room's candidate: p2 has no snapshot, so it is excluded, and the dispatch queues.
+    const v = new CollabVerification({
+      pool,
+      databaseUrl: DATABASE_URL,
+      runner: async () => {
+        throw new Error("never run: this test records the result itself");
+      },
+      runnerConfig: {
+        baselineRepository,
+        trustedRoot: baselineRepository,
+        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
+        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+        profile: DEMO_PROFILE as unknown as CheckProfile,
+      },
+    });
+    verifications.push(v);
+    const runtime = await v.runtimeFor(room.id);
+    if (runtime === null) throw new Error("the room's runtime is unavailable");
+    const prepared = await runtime.prepareCurrent();
+    if (!prepared.ok) throw new Error(JSON.stringify(prepared.problems));
+
+    text = await scrape();
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(1);
+    expect(metric(text, 'cocurrent_room_exclusions{reason="no_snapshot"}')).toBe(1);
+    expect(metric(text, 'cocurrent_room_exclusions{reason="companion_absent"}')).toBe(0);
+
+    // LABELLED FIXTURES: the dispatch waited past the stuck-queue threshold; p1 went absent.
+    await pool.query(
+      "UPDATE pending_dispatches SET created_at = now() - interval '200 seconds' WHERE attempt_id = $1",
+      [prepared.attemptId],
+    );
+    await pool.query(
+      "UPDATE collab_participants SET last_heartbeat_at = now() - interval '100 seconds' WHERE id = $1",
+      [pt1.slice(3)],
+    );
+    text = await scrape();
+    expect(metric(text, "cocurrent_verification_queue_oldest_age_seconds")).toBeGreaterThanOrEqual(
+      200,
+    );
+    expect(metric(text, 'cocurrent_room_participants{presence="absent"}')).toBe(2);
+    expect(metric(text, "cocurrent_room_heartbeat_age_max_seconds")).toBeGreaterThanOrEqual(100);
+
+    // A stored result (LABELLED FAKE RUNNER RESULT) empties the queue.
+    const job = (
+      await pool.query<{ job: RunnerJob }>("SELECT job FROM runner_jobs WHERE attempt_id = $1", [
+        prepared.attemptId,
+      ])
+    ).rows[0]!.job;
+    const recorded = await runtime.recordResult({
+      candidateDigest: candidateDigest(job),
+      attemptId: prepared.attemptId,
+      status: "passed",
+      checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
+      logs: "labelled fake runner result",
+    });
+    expect(recorded.ok, JSON.stringify(recorded)).toBe(true);
+    text = await scrape();
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    expect(metric(text, "cocurrent_verification_queue_oldest_age_seconds")).toBe(0);
+
+    ops.schedulerEvent("executed", { status: "passed", roomId: room.id });
+    ops.schedulerEvent("not a token", {});
+    text = await scrape();
+    expect(metric(text, 'cocurrent_scheduler_events_total{event="executed",status="passed"}')).toBe(
+      1,
+    );
+    expect(text).not.toContain("not a token");
+    expect(text).not.toContain(room.id);
+  });
+
+  test("privacy: no source, note text, credential, token, password or path reaches telemetry", async () => {
+    const SOURCE = "cc016-source-sentinel-9f3a";
+    const NOTE = "cc016-note-sentinel-71bd";
+    const PATH = "cc016-path-sentinel/deep/secret-file.ts";
+    const QUERY = "cc016-query-sentinel-0c2e";
+    const PASSWORD = "cc016-password-sentinel-55aa";
+    const BEARER = "cc016-bearer-sentinel-e4e4";
+
+    // A PM device (LABELLED FIXTURE: authority set in SQL) publishes a note.
+    const pm = await member(pool, fx.project, "backend", "cc016-pm");
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      pm.userId,
+    ]);
+    const note = await call(origin, pm, "POST", `/projects/${fx.project}/notes`, {
+      title: `title ${NOTE}`,
+      body: `body ${NOTE}`,
+      audience: { kind: "project" },
+    });
+    expect(note.status, JSON.stringify(note.json)).toBe(201);
+    // The note reaches a context read (its text is in the response, never in a log).
+    const context = await call(origin, fx.devices.p1, "GET", "/context/current");
+    expect(JSON.stringify(context.json)).toContain(NOTE);
+
+    // Source bytes and a path in a room snapshot, then a refused credential-location path.
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    const dev = await member(pool, fx.project, "backend", "cc016-src");
+    expect((await operation(origin, dev, "project.join", { projectId: room.ws })).status).toBe(200);
+    const defined = await operation(origin, dev, "define", {
+      intent: intentFor("task.api", [PATH]),
+    });
+    expect(defined.status, JSON.stringify(defined.json)).toBe(200);
+    const saved = await saveSnapshot(origin, dev, room.ws, { epochId: EPOCH, baseCommit: base }, [
+      [PATH, `export const s = "${SOURCE}";\n`],
+    ]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    const refused = await saveSnapshot(origin, dev, room.ws, { epochId: EPOCH, baseCommit: base }, [
+      [`${PATH}/.env`, `TOKEN=${SOURCE}\n`],
+    ]);
+    expect(refused.posted.status).toBe(400);
+    const refusalId = refused.posted.json.error?.requestId as string;
+
+    // A wrong password, a foreign bearer, unknown routes carrying a path and a query.
+    const login = await fetch(`${origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://127.0.0.1:1" },
+      body: JSON.stringify({ username: "cc016-nobody", password: PASSWORD }),
+    });
+    expect(login.status).toBe(401);
+    const foreign = await fetch(`${origin}/pilot/v1/context/current?knownBundleHash=${QUERY}`, {
+      headers: { authorization: `Bearer ${BEARER}` },
+    });
+    expect(foreign.status).toBe(401);
+    expect((await get(`/pilot/v1/${PATH}?token=${QUERY}`)).status).toBe(404);
+    expect((await get(`/${PATH}?token=${QUERY}`)).status).toBe(404);
+
+    const telemetry = [logs.join(""), await scrape(), (await get("/readyz")).text].join("\n");
+    const credentials = [pm, dev, ...Object.values(fx.devices)].map((d) => d.secret);
+    const forbidden = [
+      SOURCE,
+      NOTE,
+      "secret-file",
+      "cc016-path-sentinel",
+      QUERY,
+      PASSWORD,
+      BEARER,
+      ...credentials,
+      new URL(DATABASE_URL).password,
+      dataDir,
+      tmpdir(),
+    ];
+    for (const value of forbidden) expect(telemetry, value).not.toContain(value);
+
+    // Every log line is one JSON object with a UTC time and the release; request lines carry the
+    // request id an error envelope reports, a route template, a status and a duration.
+    const lines = logs
+      .join("")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    for (const line of lines) {
+      expect(line).toMatchObject({ release: RELEASE, level: expect.any(String) });
+      expect(String(line["time"])).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+      expect(line).not.toHaveProperty("hostname");
+    }
+    const requests = lines.filter((l) => l["msg"] === "request");
+    expect(requests.length).toBeGreaterThan(10);
+    const refusal = requests.find((l) => l["reqId"] === refusalId);
+    expect(refusal).toMatchObject({
+      route: "/pilot/v1/rooms/:roomId/snapshots",
+      method: "POST",
+      status: 400,
+      code: "INVALID_INPUT",
+      durationMs: expect.any(Number),
+    });
+    expect(requests.filter((l) => l["route"] === "unmatched").length).toBeGreaterThanOrEqual(2);
+  });
+});

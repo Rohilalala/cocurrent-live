@@ -60,7 +60,7 @@ export type ServiceState =
  */
 const SAFE_ERROR_IDENTITY = /^[A-Za-z0-9_.-]{1,40}$/;
 
-function describeError(err: unknown): string {
+export function describeError(err: unknown): string {
   if (typeof err === "object" && err !== null) {
     const e = err as { code?: unknown; name?: unknown };
     if (typeof e.code === "string" && SAFE_ERROR_IDENTITY.test(e.code)) return e.code;

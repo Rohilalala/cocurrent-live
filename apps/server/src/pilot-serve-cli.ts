@@ -14,6 +14,7 @@ import { migrate } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
 import { registerStatic } from "./pilot/static.js";
+import { pilotLogging, registerOperability, RELEASE_ID } from "./operability.js";
 import { checkReadiness, type ReadinessCheck } from "./readiness.js";
 import { loadConfig } from "./config.js";
 
@@ -145,6 +146,15 @@ export async function main(): Promise<number> {
     return 2;
   }
 
+  // Names this deployment in every log line and in cocurrent_build_info (CC-016).
+  const release = process.env.COCURRENT_RELEASE_ID ?? "";
+  if (release !== "" && !RELEASE_ID.test(release)) {
+    process.stderr.write(
+      "COCURRENT_RELEASE_ID must be 1-128 characters of letters, digits and ._:+@- starting with a letter or digit\n",
+    );
+    return 2;
+  }
+
   const runnerConfig = resolveRunnerConfig();
   if (typeof runnerConfig === "string") {
     process.stderr.write(`${runnerConfig}\n`);
@@ -169,6 +179,7 @@ export async function main(): Promise<number> {
           runnerConfig,
           // Scheduler events carry ids, states and error names only. One JSON line each.
           onEvent: (event, payload) => {
+            operability.schedulerEvent(event, payload);
             if (event === "scheduling" || event === "idle") return;
             process.stderr.write(`${JSON.stringify({ event, ...payload, at: Date.now() })}\n`);
           },
@@ -176,27 +187,28 @@ export async function main(): Promise<number> {
   let serving = false;
 
   const app = Fastify({
-    logger: false,
+    // JSON log lines with the release id; one line per request comes from registerOperability.
+    ...pilotLogging(release === "" ? "unset" : release),
     bodyLimit: 1_048_576,
     requestTimeout,
     connectionTimeout: requestTimeout,
   });
-  // Liveness only. Touches no dependency, so a database outage cannot
-  // restart-loop a healthy process.
-  app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
+  // /healthz (liveness only), /readyz and /metrics, plus the request log and metrics hooks.
   // Readiness: the database, the schema and the verification runtime. 503 while
   // starting, shutting down, or opted out of verification.
-  app.get("/readyz", async (_req, reply) => {
-    const base = await checkReadiness({ problems: [], pool });
-    const check: ReadinessCheck =
-      verification === undefined
-        ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
-        : !serving
-          ? { name: "verification", ok: false, detail: "not started or shutting down" }
-          : await runnerDaemonCheck();
-    const checks = [...base.checks, check];
-    const ready = checks.every((c) => c.ok);
-    return reply.code(ready ? 200 : 503).send({ ready, checks });
+  const operability = registerOperability(app, {
+    pool,
+    release: release === "" ? "unset" : release,
+    readiness: async () => {
+      const base = await checkReadiness({ problems: [], pool });
+      const check: ReadinessCheck =
+        verification === undefined
+          ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
+          : !serving
+            ? { name: "verification", ok: false, detail: "not started or shutting down" }
+            : await runnerDaemonCheck();
+      return [...base.checks, check];
+    },
   });
   registerPilot(app, {
     pool,
