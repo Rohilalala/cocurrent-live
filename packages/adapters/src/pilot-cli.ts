@@ -760,9 +760,8 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
   out("Nothing was written under ~/.codex.");
   out("");
   if (trusted) {
-    out("Codex records this project as trusted: the project hooks and MCP server load, and each");
-    out("session's context is delivered through its hooks (session delivery, per native session).");
-    out("Review them in Codex with /hooks.");
+    out("Codex records this project as trusted. Folder trust is not hook trust: Codex runs each");
+    out("hook only after you trust it in its own review (/hooks), and nothing here can see that.");
   } else {
     out("Codex does not record this project as trusted, so it will NOT load these project hooks");
     out("or this MCP server. Trust the project when Codex asks at start-up (your decision; this");
@@ -773,6 +772,14 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
     out("yourself with `codex mcp add`, which is global). Without a sessionKey its answer is a");
     out("point-in-time response, not recorded as session delivery.");
   }
+  const layout = gitLayout(workspace);
+  if (layout.kind === "linked") {
+    out("");
+    out(`WARNING: this is a linked worktree of ${layout.main}. Codex 0.155.1 reads project hooks`);
+    out("from the main worktree, not this one, so these hooks will not run here (the MCP server");
+    out("still loads). For a Codex participant, use a standalone clone and install there.");
+  }
+  out("Check discovery, trust and activation: cocurrent-pilot doctor --client codex");
   return EXIT_OK;
 }
 
@@ -1031,6 +1038,117 @@ function codexMcpInstalledIn(file: string): Health {
   ]);
 }
 
+/**
+ * Exact client versions with retained native evidence (docs/mcp-collaboration/STATE.md). Codex
+ * 0.155.1: "M8 A44 diagnosis" and rehearsal 3 (project hooks are read from a clone's MAIN worktree
+ * only). Claude Code 2.1.280: rehearsal 3, A41 (PreToolUse delivery). Every other version is
+ * unqualified until an operator run qualifies it (onboarding/COMPATIBILITY.md).
+ */
+const QUALIFIED_VERSIONS: Readonly<Record<"claude" | "codex", readonly string[]>> = {
+  claude: ["2.1.280"],
+  codex: ["0.155.1"],
+};
+
+/**
+ * The installed client's `x.y.z` from `<client> --version`, or null. This runs the user's own
+ * client binary from PATH, as `docker info` does; nothing configured in the workspace is executed.
+ */
+function clientVersion(client: "claude" | "codex"): string | null {
+  const probe = spawnSync(client, ["--version"], { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0) return null;
+  return /\d+\.\d+\.\d+/.exec(probe.stdout)?.[0] ?? null;
+}
+
+function clientCheck(client: "claude" | "codex", version: string | null): Check {
+  const qualified = QUALIFIED_VERSIONS[client].join(", ");
+  if (version !== null && QUALIFIED_VERSIONS[client].includes(version))
+    return check(`${client} client`, "ok", `${version}, a version with retained native evidence`);
+  return check(
+    `${client} client`,
+    "unknown",
+    `${version ?? `no working \`${client} --version\` on PATH`}: unqualified (qualified: ${qualified})`,
+    "treat hook delivery here as unproven until an operator qualifies this exact version",
+  );
+}
+
+type GitLayout =
+  | { kind: "standalone" }
+  | { kind: "linked"; main: string }
+  | { kind: "subdirectory"; top: string }
+  | { kind: "none" };
+
+/**
+ * The workspace's Git layout, read-only. `--git-dir` equals `--git-common-dir` in a clone's own
+ * (main) worktree and differs in a `git worktree add` worktree, whose main worktree owns the
+ * common directory.
+ */
+function gitLayout(workspace: string): GitLayout {
+  const probe = spawnSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    { cwd: workspace, encoding: "utf8", timeout: 10_000 },
+  );
+  if (probe.status !== 0) return { kind: "none" };
+  const [top, gitDir, common] = probe.stdout.trim().split("\n").map(canonicalRoot) as [
+    string,
+    string,
+    string,
+  ];
+  if (gitDir !== common)
+    return {
+      kind: "linked",
+      main: path.basename(common) === ".git" ? path.dirname(common) : common,
+    };
+  return top === workspace ? { kind: "standalone" } : { kind: "subdirectory", top };
+}
+
+/**
+ * Whether Codex will DISCOVER the installed hooks, from the layout and the exact version. Codex
+ * 0.155.1 started in a linked worktree reads the main worktree's `.codex/hooks.json` and ignores
+ * this one's, while it still loads this worktree's `.codex/config.toml` (so the MCP server works
+ * and the hooks never run). Discovery is not activation and neither is delivery.
+ */
+function codexDiscovery(installed: Health, layout: GitLayout, version: string | null): Check {
+  const name = "codex hooks discovery";
+  const qualified = version !== null && QUALIFIED_VERSIONS.codex.includes(version);
+  const clone = "use a standalone clone (git clone <repo> <dir>), then pair and install there";
+  if (installed !== "ok")
+    return check(name, "unknown", "no complete installation here to discover");
+  if (layout.kind === "linked")
+    return check(
+      name,
+      qualified ? "missing" : "unknown",
+      `linked worktree of ${layout.main}: Codex 0.155.1 reads project hooks from the main worktree, not this one` +
+        (qualified ? "" : `; ${version ?? "this unknown version"} is unqualified`),
+      `for a Codex participant, ${clone}`,
+    );
+  if (layout.kind === "none")
+    return check(
+      name,
+      "unknown",
+      "not a Git checkout; Codex hook discovery is qualified only in a clone's own worktree",
+      clone,
+    );
+  if (layout.kind === "subdirectory")
+    return check(
+      name,
+      "unknown",
+      `a subdirectory of ${layout.top}; discovery is qualified only at a clone's root`,
+      "pair and install at the clone's root",
+    );
+  return qualified
+    ? check(
+        name,
+        "ok",
+        `standalone clone: Codex ${version} reads this workspace's .codex/hooks.json`,
+      )
+    : check(
+        name,
+        "unknown",
+        `standalone clone, but ${version ?? "an unknown version"} is unqualified`,
+      );
+}
+
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
 function dockerHealth(): Check {
   const probe = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
@@ -1247,6 +1365,21 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
           health === "ok" ? "" : `cocurrent-pilot install --client claude --workspace ${workspace}`,
         ),
       );
+      checks.push(
+        clientCheck("claude", clientVersion("claude")),
+        health === "missing"
+          ? check(
+              "claude hooks active",
+              "missing",
+              "cannot be active: the installation is incomplete",
+            )
+          : check(
+              "claude hooks active",
+              "unknown",
+              "unverified — needs operator confirmation: doctor cannot see whether Claude Code loaded these hooks (folder trust, hook review)",
+              "in a Claude Code session here, run /hooks and confirm the four Cocurrent hooks are listed",
+            ),
+      );
     } else {
       const hooksFile = path.join(workspace, ".codex", "hooks.json");
       const tomlFile = path.join(workspace, ".codex", "config.toml");
@@ -1266,18 +1399,48 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
           health === "ok" ? "" : `cocurrent-pilot install --client codex --workspace ${workspace}`,
         ),
       );
+      const version = clientVersion("codex");
+      const discovery = codexDiscovery(health, gitLayout(workspace), version);
+      const trusted = codexTrusts(workspace);
       checks.push(
-        codexTrusts(workspace)
-          ? check("codex trust", "ok", "Codex records this project as trusted")
+        clientCheck("codex", version),
+        discovery,
+        trusted
+          ? check(
+              "codex trust",
+              "ok",
+              "Codex records this project folder as trusted (folder trust is not hook trust)",
+            )
           : check(
               "codex trust",
               "missing",
               "Codex does not record this project as trusted, so it loads neither these hooks nor this MCP server",
               "trust the project when Codex asks at start-up; this tool never edits ~/.codex",
             ),
+        discovery.health === "missing" || !trusted
+          ? check(
+              "codex hooks active",
+              "missing",
+              `cannot be active: ${discovery.health === "missing" ? "Codex does not discover them here" : "the folder is not trusted"}`,
+            )
+          : check(
+              "codex hooks active",
+              "unknown",
+              "unverified — needs operator confirmation: Codex runs each discovered hook only after you trust it in its own review",
+              "in a Codex session here, open /hooks: SessionStart, UserPromptSubmit and PreToolUse must each read Active 1",
+            ),
       );
     }
   }
+  // ponytail: never OK from here; reading a recorded session receipt needs a read-only receipt route.
+  checks.push(
+    check(
+      "session delivery",
+      "unknown",
+      "not proven by doctor: installed files, discovery and trust are not delivery, and doctor reads no session receipt",
+      "prove it in a native session: a teammate message with a fresh nonce must reach the session before any Cocurrent tool call (RUNBOOK S3)",
+    ),
+  );
 
   /* report ---------------------------------------------------------------- */
   out(`workspace:   ${workspace}`);
