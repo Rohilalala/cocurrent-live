@@ -10,15 +10,17 @@ export type DeviceLabel = "never_used" | "stale" | "owner_removed" | "many_devic
 const DAY_MS = 86_400_000;
 
 /**
- * Hygiene labels for one project's live devices, given its current members. Revoked devices are
- * left out; the rest keep their order. `now` is passed in so the clock can be fixed.
+ * Hygiene labels for the live devices of `projectId`, given its current members. Revoked devices
+ * and other projects' devices are left out; the rest keep their order. `now` is passed in so the
+ * clock can be fixed.
  */
 export function labelDevices(
+  projectId: string,
   devices: readonly Device[],
   members: readonly ProjectMember[],
   now: Date,
 ): { device: Device; labels: DeviceLabel[] }[] {
-  const live = devices.filter((d) => d.revokedAt === null);
+  const live = devices.filter((d) => d.projectId === projectId && d.revokedAt === null);
   const current = new Set(members.map((m) => m.userId));
   const held = new Map<string, number>();
   for (const d of live) held.set(d.userId, (held.get(d.userId) ?? 0) + 1);

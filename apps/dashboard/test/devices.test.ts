@@ -1,8 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { STALE_AFTER_DAYS, labelDevices } from "../src/devices.js";
-import { DeviceTable } from "../src/pages/Devices.js";
+import { DeviceTable, finishRevoke } from "../src/pages/Devices.js";
 import type { Device, ProjectMember } from "../src/types.js";
 
 const NOW = new Date("2026-11-26T12:00:00.000Z");
@@ -38,7 +38,7 @@ function member(userId: string): ProjectMember {
 
 const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
 const labelsOf = (devices: Device[], members = [member("ana")]) =>
-  Object.fromEntries(labelDevices(devices, members, NOW).map((r) => [r.device.id, r.labels]));
+  Object.fromEntries(labelDevices(P, devices, members, NOW).map((r) => [r.device.id, r.labels]));
 
 describe("device hygiene labels", () => {
   test("a recently used device of a current member has none", () => {
@@ -50,10 +50,11 @@ describe("device hygiene labels", () => {
   });
 
   test(`stale: last used more than ${String(STALE_AFTER_DAYS)} days ago, not at exactly that age`, () => {
+    // A literal 30, not the constant: the threshold is the product decision this test pins.
     expect(
       labelsOf([
-        device("exact", "ana", { lastSeenAt: ago(STALE_AFTER_DAYS * DAY) }),
-        device("over", "ana", { lastSeenAt: ago(STALE_AFTER_DAYS * DAY + 1) }),
+        device("exact", "ana", { lastSeenAt: ago(30 * DAY) }),
+        device("over", "ana", { lastSeenAt: ago(30 * DAY + 1) }),
       ]),
     ).toEqual({ exact: [], over: ["stale"] });
   });
@@ -79,6 +80,7 @@ describe("device hygiene labels", () => {
 
   test("revoked devices are excluded, and never count toward many_devices", () => {
     const rows = labelDevices(
+      P,
       [
         device("a1", "ana"),
         device("a2", "ana"),
@@ -93,6 +95,14 @@ describe("device hygiene labels", () => {
     ]);
   });
 
+  test("another project's devices are excluded, and never count toward many_devices", () => {
+    const elsewhere = device("o1", "ana", { projectId: "0a1b2c3d-1111-4222-8333-444455556666" });
+    expect(labelsOf([device("a1", "ana"), device("a2", "ana"), elsewhere])).toEqual({
+      a1: [],
+      a2: [],
+    });
+  });
+
   test("labels combine on one device", () => {
     const devices = ["x1", "x2", "x3"].map((id) => device(id, "gone", { lastSeenAt: null }));
     expect(labelsOf(devices).x1).toEqual(["never_used", "owner_removed", "many_devices"]);
@@ -102,7 +112,7 @@ describe("device hygiene labels", () => {
 const render = (devices: Device[], members: ProjectMember[]) =>
   renderToStaticMarkup(
     createElement(DeviceTable, {
-      rows: labelDevices(devices, members, NOW),
+      rows: labelDevices(P, devices, members, NOW),
       members,
       onRevoke: () => undefined,
     }),
@@ -132,5 +142,23 @@ describe("the devices table", () => {
     const html = render([device("d1", "ana", { revokedAt: NOW.toISOString() })], [member("ana")]);
     expect(html).not.toContain("<table");
     expect(html).toContain("No paired devices");
+  });
+});
+
+describe("finishing a revoke", () => {
+  test("a revoke the server accepted says so and reloads the list", async () => {
+    const setDone = vi.fn();
+    const onDone = vi.fn();
+    await finishRevoke(Promise.resolve({ deviceId: "d1" }), setDone, onDone);
+    expect(setDone).toHaveBeenCalledWith(true);
+    expect(onDone).toHaveBeenCalledOnce();
+  });
+
+  test("a failed revoke (useAction answers undefined) changes nothing", async () => {
+    const setDone = vi.fn();
+    const onDone = vi.fn();
+    await finishRevoke(Promise.resolve(undefined), setDone, onDone);
+    expect(setDone).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
   });
 });

@@ -37,11 +37,7 @@ export function Devices({ projectId }: { projectId: string }) {
           <ErrorState error={failed.error} onRetry={failed.reload} />
         ) : devices.state === "ready" && members.state === "ready" ? (
           <DeviceTable
-            rows={labelDevices(
-              devices.data.filter((d) => d.projectId === projectId),
-              members.data,
-              new Date(),
-            )}
+            rows={labelDevices(projectId, devices.data, members.data, new Date())}
             members={members.data}
             onRevoke={setRevoking}
           />
@@ -129,6 +125,20 @@ export function DeviceTable({
 }
 
 /**
+ * After a revoke attempt: on success the dialog says so and the list reloads. `useAction` answers
+ * undefined when the request failed; the dialog then keeps asking and shows the error.
+ */
+export async function finishRevoke(
+  attempt: Promise<unknown>,
+  setDone: (done: boolean) => void,
+  onDone: () => void,
+): Promise<void> {
+  if ((await attempt) === undefined) return;
+  setDone(true);
+  onDone();
+}
+
+/**
  * Confirm, then revoke. The dialog stays open to say it worked, so focus is not lost when the
  * revoked row leaves the table under it.
  */
@@ -175,13 +185,7 @@ function Revoke({
             <button
               className="btn-dark caps danger"
               disabled={revoke.busy}
-              onClick={() =>
-                void revoke.run().then((result) => {
-                  if (result === undefined) return;
-                  setDone(true);
-                  onDone();
-                })
-              }
+              onClick={() => void finishRevoke(revoke.run(), setDone, onDone)}
             >
               Revoke device
             </button>

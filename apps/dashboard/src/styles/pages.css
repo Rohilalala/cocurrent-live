@@ -148,7 +148,7 @@ select.input { padding-right: 8px; }
 .card.scroll-x { overflow-x: auto; }
 .diff.devices { table-layout: auto; min-width: 640px; }
 .diff.devices tbody th { width: auto; color: var(--text); }
-.diff .tag { margin: 0 6px 4px 0; }
+.diff.devices .tag { margin: 0 6px 4px 0; }
 
 @media (max-width: 960px) {
   .grid-2 { grid-template-columns: 1fr; }
