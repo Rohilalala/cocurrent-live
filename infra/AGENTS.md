@@ -2,7 +2,9 @@
 Deployment infrastructure. compose.yaml runs one isolated PostgreSQL per worktree for local
 development. compose.product.yaml plus Dockerfile and docker-entrypoint.sh package the pilot
 product itself — the pilot server, its own PostgreSQL, private named volumes — for a Docker
-host. The two are separate stacks and share nothing.
+host. compose.staging.yaml plus staging.Caddyfile are staging (docs/STAGING.md): the same image
+pulled by digest behind Caddy TLS; staging-rehearsal.sh rehearses it locally. The stacks are
+separate and share nothing.
 
 # Ownership
 Aditya. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
@@ -21,6 +23,10 @@ directory is gitignored) and then, from the repository root:
 - `docker compose -p cocurrent-pilot -f infra/compose.product.yaml up -d --build`
 - `docker compose -p cocurrent-pilot -f infra/compose.product.yaml down` (add `-v` only to
   destroy the database and every upload)
+
+Staging: `docker compose -p cocurrent-staging -f infra/compose.staging.yaml config -q` with the
+inputs in docs/STAGING.md, and `infra/staging-rehearsal.sh` for the full local rehearsal (own
+project `cocurrent-staging-rehearsal`, ports 127.0.0.1:18443/18480, torn down on exit).
 
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
@@ -50,5 +56,11 @@ startup detail.
 - COCURRENT_PILOT_HOST is a two-value allow list (127.0.0.1, 0.0.0.0), not a free-form
   address. Only the container image sets 0.0.0.0, and the host side stays 127.0.0.1:4325.
 
+- compose.staging.yaml pins the edge subnet and Caddy's address because the pilot's
+  COCURRENT_PILOT_TRUST_PROXY names that address. Change the subnet, its ip_range and
+  `x-caddy-address` together, and never publish the staging pilot's port.
+- `git archive | docker build -` (a tar context on stdin) ignores .dockerignore. Build from a
+  directory; staging-rehearsal.sh extracts the archive first.
+
 # Last updated
-2026-09-07
+2026-11-26
