@@ -6,7 +6,12 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
-import { companyFixture, type CompanyFixture, type Person } from "./support/company-fixture.js";
+import {
+  PASSWORD,
+  companyFixture,
+  type CompanyFixture,
+  type Person,
+} from "./support/company-fixture.js";
 import { initialize, startBridge, type Bridge } from "./support/mcp-bridge.js";
 
 /**
@@ -154,6 +159,166 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       [proposalId],
     );
     expect(state.rows).toEqual([{ state: "pending", submitted_via: "device" }]);
+  });
+
+  /**
+   * CC-008: every hash of every table, so "refused" also proves "changed nothing". The device
+   * credential's last-use stamp is the one write a refused authenticated call may make.
+   */
+  async function stateDigest(): Promise<Record<string, string>> {
+    const tables = await pool.query<{ t: string }>(
+      "SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+    );
+    const digest: Record<string, string> = {};
+    for (const { t } of tables.rows) {
+      if (t === "pilot_devices") continue;
+      const res = await pool.query<{ h: string }>(
+        `SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) AS h FROM "${t}" x`,
+      );
+      digest[t] = res.rows[0]?.h ?? "";
+    }
+    return digest;
+  }
+
+  test("CC-008: forged, malformed, oversized and stale inputs are refused alike over HTTP and MCP, and change nothing", async () => {
+    const b = await bridge("pm");
+    const device = await fx.device("pm", fx.billing);
+    const approverDevice = await fx.device("approver", fx.billing);
+    const drafts = `/projects/${fx.billing}/drafts`;
+    const open = (await fx.send("pm", "POST", drafts, { title: "CC-008 open" })).json.data.draft
+      .id as string;
+    const submitted = (await fx.send("pm", "POST", drafts, { title: "CC-008 submitted" })).json.data
+      .draft.id as string;
+    const proposal = await fx.send("pm", "POST", `${drafts}/${submitted}/submit`, {});
+    expect(proposal.status, JSON.stringify(proposal.json)).toBe(200);
+    const { proposalId, proposalDigest } = proposal.json.data as Record<string, string>;
+    const node = structuredClone(
+      (await fx.get("pm", `${drafts}/${open}`)).json.data.graph.nodes.find(
+        (n: { id: string }) => n.id === "ctr.email",
+      ),
+    );
+    const { description: _dropped, ...noDescription } = node;
+    const record = (draftId: string) => `${drafts}/${draftId}/records/ctr.email`;
+    const before = await stateDigest();
+
+    const http: [string, "POST" | "PUT", string, unknown, string][] = [
+      [
+        "unknown field in the record",
+        "PUT",
+        record(open),
+        { node: { ...node, approved: true }, edges: [] },
+        "INVALID_INPUT",
+      ],
+      [
+        "unknown field in the body",
+        "PUT",
+        record(open),
+        { node, edges: [], approved: true },
+        "INVALID_INPUT",
+      ],
+      [
+        "wrong type",
+        "PUT",
+        record(open),
+        { node: { ...node, title: 5 }, edges: [] },
+        "INVALID_INPUT",
+      ],
+      [
+        "missing required",
+        "PUT",
+        record(open),
+        { node: noDescription, edges: [] },
+        "INVALID_INPUT",
+      ],
+      [
+        "oversize",
+        "PUT",
+        record(open),
+        { node: { ...node, description: "x".repeat(1_100_000) }, edges: [] },
+        "PAYLOAD_TOO_LARGE",
+      ],
+      [
+        "stale: an already submitted draft",
+        "PUT",
+        record(submitted),
+        { node, edges: [] },
+        "CONFLICT",
+      ],
+      [
+        "forged approval on submit",
+        "POST",
+        `${drafts}/${open}/submit`,
+        { approved: true },
+        "INVALID_INPUT",
+      ],
+      [
+        "forged approval on request-approval",
+        "POST",
+        `/projects/${fx.billing}/spec/proposals/${proposalId}/request-approval`,
+        { approved: true },
+        "INVALID_INPUT",
+      ],
+      [
+        "forged approval by the approver's own device",
+        "POST",
+        `/projects/${fx.billing}/spec/proposals/${proposalId}/approve`,
+        {
+          expectedProposalDigest: proposalDigest,
+          expectedRevision: 1,
+          password: PASSWORD,
+          approved: true,
+        },
+        "INVALID_INPUT",
+      ],
+    ];
+    for (const [why, method, url, payload, code] of http) {
+      const credential = why.includes("approver's own device") ? approverDevice : device;
+      const res = await fx.sendAsDevice(credential, method, url, payload);
+      expect([why, res.json.ok, res.json.error?.code]).toEqual([why, false, code]);
+    }
+    // Without the forged flag the approver's device is still no human decider.
+    const plain = await fx.sendAsDevice(
+      approverDevice,
+      "POST",
+      `/projects/${fx.billing}/spec/proposals/${proposalId}/approve`,
+      { expectedProposalDigest: proposalDigest, expectedRevision: 1, password: PASSWORD },
+    );
+    expect(plain.json.error?.code).toBe("FORBIDDEN");
+    // Read routes refuse an undeclared query argument the same way.
+    for (const url of [
+      "/collab/context?approved=true",
+      `/projects/${fx.billing}/search?q=email&approved=true`,
+    ]) {
+      const res = await fx.getAsDevice(device, url);
+      expect([url, res.status, res.json.error?.code]).toEqual([url, 400, "INVALID_INPUT"]);
+    }
+
+    // The same inputs over the stdio MCP bridge: the same code, and nothing sent.
+    const mcp: [string, Record<string, unknown>][] = [
+      ["cocurrent_draft", { draftId: open, record: { ...node, approved: true } }],
+      ["cocurrent_draft", { draftId: open, record: { ...node, title: 5 } }],
+      ["cocurrent_draft", { draftId: open, record: noDescription }],
+      ["cocurrent_propose", { draftId: open, approved: true }],
+      ["cocurrent_request_approval", { proposalId, approved: true }],
+      ["cocurrent_search", { query: "email", approved: true }],
+    ];
+    for (const [tool, args] of mcp) {
+      const answer = await b.tool(tool, args);
+      expect([tool, answer.isError, answer.text.slice(0, 33)]).toEqual([
+        tool,
+        true,
+        "COCURRENT REFUSED (INVALID_INPUT)",
+      ]);
+    }
+    const stale = await b.tool("cocurrent_draft", { draftId: submitted, record: node });
+    expect(stale.text).toContain("CONFLICT");
+
+    expect(await stateDigest()).toEqual(before);
+    const revisions = await pool.query(
+      "SELECT revision FROM collab_spec_revisions WHERE pilot_project_id = $1",
+      [fx.billing],
+    );
+    expect(revisions.rows).toEqual([{ revision: 1 }]);
   });
 
   test("the session is held to its owner's role", async () => {

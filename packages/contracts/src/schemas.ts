@@ -26,6 +26,13 @@ export const protocolSchema = loadSpec("protocol.schema.json") as {
 };
 export const requirementsSchema = loadSpec("requirements.schema.json");
 export const checkProfileSchema = loadSpec("check-profile.schema.json");
+
+const graphItems = (
+  requirementsSchema as { properties: Record<"nodes" | "edges", { items: object }> }
+).properties;
+/** One record and one outgoing edge of a requirements graph: a draft record's declared shape. */
+export const requirementNodeSchema: object = graphItems.nodes.items;
+export const requirementEdgeSchema: object = graphItems.edges.items;
 export const relations = loadSpec("relations.json");
 export const commandCatalog = loadSpec("commands.json") as {
   schemaVersion: string;
