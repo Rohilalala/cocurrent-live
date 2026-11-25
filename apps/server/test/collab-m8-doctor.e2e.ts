@@ -142,6 +142,10 @@ const hooksOf = (command: (sub: string) => string) => ({
   ),
 });
 
+/** `hooks` as a Codex install writes them: every command ends with `--client codex`. */
+const codexHooksJson = (hooks: unknown) =>
+  `${JSON.stringify(hooks).replaceAll(/( hook [a-z-]+)"/g, '$1 --client codex"')}\n`;
+
 /** Rewrite every registered hook command in both clients' hook files with `edit`. */
 function editHookCommands(dir: string, edit: (command: string) => string): string[] {
   const edited: string[] = [];
@@ -494,7 +498,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       })}\n`,
     );
     mkdirSync(join(workspace, ".codex"), { recursive: true });
-    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".codex", "hooks.json"), codexHooksJson(hooks));
     writeFileSync(
       join(workspace, ".codex", "config.toml"),
       `[mcp_servers.cocurrent-pilot]\ncommand = "/usr/bin/false"\nargs = [${JSON.stringify(BRIDGE)}]\n`,
@@ -523,7 +527,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       ),
     };
     mkdirSync(join(workspace, ".codex"), { recursive: true });
-    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".codex", "hooks.json"), codexHooksJson(hooks));
     writeFileSync(
       join(workspace, ".codex", "config.toml"),
       `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nreview_debug = ${JSON.stringify(BRIDGE)}\n`,
@@ -553,7 +557,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       })}\n`,
     );
     mkdirSync(join(workspace, ".codex"), { recursive: true });
-    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".codex", "hooks.json"), codexHooksJson(hooks));
     writeFileSync(
       join(workspace, ".codex", "config.toml"),
       `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ["--version", ${JSON.stringify(BRIDGE)}]\n`,
@@ -581,7 +585,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       })}\n`,
     );
     mkdirSync(join(workspace, ".codex"), { recursive: true });
-    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".codex", "hooks.json"), codexHooksJson(hooks));
     writeFileSync(
       join(workspace, ".codex", "config.toml"),
       `[mcp_servers.cocurrent-pilot]\ncommand = ${JSON.stringify(process.execPath)}\nargs = [${JSON.stringify(BRIDGE)}]\n`,
