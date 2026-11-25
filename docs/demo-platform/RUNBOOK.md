@@ -55,6 +55,7 @@ docker exec cc-pilot-pg pg_isready -U pilot
 corepack pnpm install
 corepack pnpm --filter @cocurrent/contracts build
 corepack pnpm --filter @cocurrent/server build
+corepack pnpm --filter @cocurrent/dashboard build   # the dashboard, into apps/dashboard/dist
 ```
 
 ## 3. Migrate
@@ -95,7 +96,7 @@ No scratch launcher is required, and none should be written.
 export COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilot
 export COCURRENT_PILOT_ENABLED=1
 export COCURRENT_PILOT_DATA_DIR="$HOME/cocurrent-pilot-data"   # absolute, private
-export COCURRENT_PILOT_WEB_DIR="$PWD/apps/web"                 # absolute
+export COCURRENT_PILOT_WEB_DIR="$PWD/apps/dashboard/dist"      # absolute
 export COCURRENT_PILOT_PORT=4325                               # pick a free port
 node apps/server/dist/pilot-serve-cli.js
 ```
@@ -141,17 +142,19 @@ demo and connector variables, is in [../CONFIGURATION.md](../CONFIGURATION.md).
 |---|---|---|
 | `COCURRENT_PILOT_ENABLED` | `0` | mount `/pilot/v1`; off means the routes do not exist |
 | `COCURRENT_PILOT_DATA_DIR` | — | **absolute** private path for uploaded bytes; never a source worktree |
-| `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/web`; unset means the dashboard is not served |
+| `COCURRENT_PILOT_WEB_DIR` | — | absolute path to `apps/dashboard/dist`; unset means the dashboard is not served |
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only; `demo-cli.js` uses its config's `port` |
 | `COCURRENT_PILOT_HOST` | `127.0.0.1` | `pilot-serve-cli.js` only; an allow list of exactly `127.0.0.1` and `0.0.0.0`, anything else exits 2. Only the container image sets `0.0.0.0` |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | force `Secure` on the session cookie (set it behind HTTPS) |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | extra CSRF-allowed origins, comma separated |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime |
 
-The dashboard is plain ES modules with **no build step** — the directory is
-served as it is. `apps/web/index.html` must carry `connect-src 'self'` and
-`form-action 'self'` in its meta CSP or login and polling are blocked by the
-browser regardless of what the server sends.
+The dashboard is `apps/dashboard`, a Vite build served from its `dist/`
+directory; build it first (§2). The server's static handler
+(`apps/server/src/pilot/static.ts`) sends the Content-Security-Policy header,
+including `connect-src 'self'` and `form-action 'self'`. *Historical
+(2026-10-06):* this paragraph used to describe `apps/web`, plain ES modules with
+no build step and a meta CSP; `apps/dashboard` replaced it.
 
 ## 6. Sign in
 
@@ -222,15 +225,20 @@ replacement impact including removals.
    ```
 
 3. A signed-in member of that project previews the code, sees the device name
-   and project, and approves it — in the browser, at `/devices/pair`. The
-   browser never receives a credential.
+   and project, and approves it with a signed-in browser session:
+   `POST /pilot/v1/device-pairings/preview`, then
+   `POST /pilot/v1/device-pairings/approve` (API-CONTRACT.md §4.1). The
+   dashboard has no pairing page: `/devices/pair`, the `verificationPath` the
+   server returns and the connector opens, is not a dashboard route. The device
+   acts as whoever approved it. The browser never receives a credential.
 
 4. The connector's next poll returns `state: "claimed"` with a
    `deviceCredential`, **once**. Store it privately; every later poll returns
    null. Use it as `Authorization: Bearer <credential>`.
 
-5. Revoke from the dashboard, or:
-   `POST /pilot/v1/devices/<id>/revoke`. The device fails its **next** request.
+5. Revoke one device with `POST /pilot/v1/devices/<id>/revoke`; the
+   dashboard's Operator page revokes every device of a user at once. The device
+   fails its **next** request.
 
 ### 8.1 Then: an ordinary `claude` session
 

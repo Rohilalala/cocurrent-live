@@ -266,7 +266,7 @@ It writes, inside that workspace only:
 
 | file | contents |
 |---|---|
-| `.claude/settings.local.json` | `SessionStart`, `UserPromptSubmit`, `SessionEnd` hooks |
+| `.claude/settings.local.json` | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `SessionEnd` hooks |
 | `.mcp.json` | the `cocurrent-pilot` MCP server, with `COCURRENT_PILOT_WORKSPACE` set to this workspace |
 | `.claude/skills/co-current/SKILL.md` | the bare `/co-current` command |
 

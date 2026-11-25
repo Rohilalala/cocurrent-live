@@ -255,7 +255,7 @@ so whichever `node` runs this command is the one Claude Code launches for the
 hooks and the MCP server.
 
 It writes, inside that workspace only: `SessionStart`/`UserPromptSubmit`/
-`SessionEnd` hooks in `.claude/settings.local.json`, the `cocurrent-pilot` server
+`PreToolUse`/`SessionEnd` hooks in `.claude/settings.local.json`, the `cocurrent-pilot` server
 in `.mcp.json` with `COCURRENT_PILOT_WORKSPACE` set to that workspace, and the
 `/co-current` command in `.claude/skills/co-current/SKILL.md`. Existing entries
 are preserved, Cocurrent entries are replaced by identity rather than
@@ -264,8 +264,16 @@ global configuration is untouched.
 
 ### Codex CLI
 
-Codex has no `UserPromptSubmit`-style hook, no Claude slash commands and no
-automatic context delivery. Configure the MCP server and use **explicit context
+Codex has no Claude slash commands. `"$NODE_BIN" "$CLI" install --client codex
+--workspace "$PWD"` writes `SessionStart`/`UserPromptSubmit`/`PreToolUse` hooks
+in `<workspace>/.codex/hooks.json` and the MCP table in
+`<workspace>/.codex/config.toml`, and nothing under `~/.codex`. Codex loads
+those project hooks only from a **standalone clone** — started in a linked
+`git worktree add` worktree it reads hooks from the main worktree instead — and
+only after I trust the project folder **and** each hook in Codex's own `/hooks`
+review; folder trust is not hook trust. That was observed on Codex CLI 0.155.1
+only (`docs/mcp-collaboration/STATE.md`, "M8 A44 diagnosis"). Anywhere that path
+is not qualified, configure the MCP server and use **explicit context
 retrieval**.
 
 Prefer the **project-scoped** config so one project's credential is not aimed at
@@ -324,7 +332,7 @@ global config. Project scope needs no trust step.
 If `opencode.json` already exists, merge into it and keep a backup. Verify with
 `opencode mcp list` run from the workspace.
 
-Like Codex, OpenCode has no Cocurrent hooks and no automatic delivery.
+Unlike Codex, OpenCode has no Cocurrent hooks and no automatic delivery.
 
 ## Step F — Verify
 
@@ -364,12 +372,16 @@ verified:
 1. MCP server configured.
 2. Authenticated Cocurrent tools available.
 3. Authorized context fetched on request.
-4. Automatic per-prompt context delivery — Claude Code only, via the connector's
-   hooks. Codex and OpenCode have no equivalent in the shipped implementation.
-5. Session activity reporting — driven by the same Claude Code hooks. Explicit
-   tool calls from another client do not produce session events.
+4. Automatic per-prompt context delivery — Claude Code via the connector's
+   `SessionStart`/`UserPromptSubmit`/`PreToolUse` hooks; Codex via the same
+   three project hooks, qualified only from a standalone clone with the folder
+   and each hook trusted; OpenCode has no equivalent.
+5. Session activity reporting — driven by the same hooks, under the same
+   qualification for Codex. Explicit tool calls alone do not produce session
+   events.
 
-For Codex and OpenCode, explicit retrieval is the supported baseline. A useful
+For OpenCode, and for Codex wherever its hooks are not qualified, explicit
+retrieval is the supported baseline. A useful
 standing instruction for those clients, in their own project instructions file
 (`AGENTS.md` for Codex, `AGENTS.md`/`opencode.json` instructions for OpenCode):
 
