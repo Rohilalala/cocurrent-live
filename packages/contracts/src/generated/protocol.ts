@@ -582,6 +582,20 @@ export type ResultAck =
       error: Error;
     };
 /**
+ * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture, or blob_refused. A code only, never a path, a file name or content.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "CaptureBlockedReason".
+ */
+export type CaptureBlockedReason =
+  | "baseline_symlink"
+  | "binary"
+  | "credential_content"
+  | "file_too_large"
+  | "submodule"
+  | "symlink"
+  | "blob_refused";
+/**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Result_handoff_accept".
  */
@@ -1776,6 +1790,17 @@ export interface RoomState {
        */
       presence: "observed" | "stale" | "absent";
       lastHeartbeatAt: null | string;
+      /**
+       * Present while the participant's companion reports its latest capture refused; its last admitted snapshot is then excluded as capture_blocked.
+       */
+      captureBlocked?:
+        | "baseline_symlink"
+        | "binary"
+        | "credential_content"
+        | "file_too_large"
+        | "submodule"
+        | "symlink"
+        | "blob_refused";
     };
     contribution?: {
       state: "required";
@@ -1923,7 +1948,8 @@ export interface RoomCandidate {
       | "stale_intent_revision"
       | "stale_context"
       | "epoch_mismatch"
-      | "retained_epoch_mismatch";
+      | "retained_epoch_mismatch"
+      | "capture_blocked";
   }[];
   /**
    * True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure.
@@ -2344,6 +2370,17 @@ export interface Heartbeat {
   specRevision: number;
   intentRevision: number;
   lastSnapshotSequence: number;
+  /**
+   * Present while the latest capture was refused; absent once a capture reaches the server. A heartbeat without it clears the stored state, so an older companion is never blocked.
+   */
+  captureBlocked?:
+    | "baseline_symlink"
+    | "binary"
+    | "credential_content"
+    | "file_too_large"
+    | "submodule"
+    | "symlink"
+    | "blob_refused";
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
