@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { startDemoCapture } from '../demo/index.mjs';
+import { createCaptureBlock } from './capture-block.mjs';
 import { openTransportStore } from './store.mjs';
 import { TransportUnavailable, createTransport, refusalReason } from './transport.mjs';
 
@@ -96,6 +97,7 @@ export async function runCompanion({
   };
   let stopping = false;
   let capture = null;
+  const block = createCaptureBlock();
   const done = Promise.withResolvers();
 
   /** Upload one prepared manifest; only the server's answer settles it. */
@@ -109,12 +111,16 @@ export async function runCompanion({
         }
         const put = await transport.putBlob(roomId, entry.sha256, bytes);
         if (put.status >= 500) return 'unreachable';
-        if (put.status !== 200) return refused(manifest, put);
+        if (put.status !== 200) {
+          block.blobRefused();
+          return refused(manifest, put);
+        }
       }
       const answer = await transport.postSnapshot(roomId, manifest);
       if (answer.status >= 500) return 'unreachable';
       if (answer.status !== 200) return refused(manifest, answer);
       store.settle(manifest.sequence, 'accepted', answer.body.data);
+      block.accepted(manifest.sequence);
       counters.accepted += 1;
       if (answer.body.data.replayed) counters.replayed += 1;
       log('snapshot_accepted', {
@@ -167,9 +173,11 @@ export async function runCompanion({
     onSnapshot: async ({ manifest, blobsDir }) => {
       if (unchangedFrom(store.lastAccepted(), manifest)) {
         store.abandon(manifest.sequence);
+        block.unchanged();
         counters.unchanged += 1;
         return;
       }
+      block.captured(manifest.sequence);
       store.prepare(manifest.sequence, manifest);
       counters.sent += 1;
       log('snapshot_prepared', { sequence: manifest.sequence, manifestHash: manifest.manifestHash, files: manifest.files.length });
@@ -177,6 +185,7 @@ export async function runCompanion({
     },
     // A credential refusal names its reason, signature id, path and line, never any token byte.
     onError: ({ reason, error }) => {
+      block.refused(error);
       const found = error?.unsupported?.find((u) => u.reason === 'credential_content');
       log('capture_error', {
         reason,
@@ -195,6 +204,7 @@ export async function runCompanion({
         specRevision: binding.specRevision,
         intentRevision: binding.intentRevision,
         lastSnapshotSequence: store.lastAccepted()?.sequence ?? 0,
+        ...(block.reason !== null && { captureBlocked: block.reason }),
       });
       if (answer.status === 200) {
         counters.heartbeats += 1;

@@ -35,6 +35,11 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
 - The transport receipt is sent only AFTER the page is committed to the inbox. It means "this
   machine holds these events", never that a session saw them (M5 owns session output).
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
+- `captureBlocked` (src/capture-block.mjs): while the latest capture was refused (an unsupported
+  reason such as `credential_content`, or `blob_refused`) every heartbeat carries that reason CODE,
+  never a path, name or content. Only the server's acceptance of a later capture, or a capture equal to
+  the last accepted manifest, clears it; an undetermined (refusals-only) capture changes nothing. The
+  state is in memory: after a restart the first capture sets it again (until then heartbeats omit it).
 - A capture identical to the last accepted manifest at the same pins is not sent (the 30 s sweep
   would otherwise create a new candidate every sweep); its reserved number is abandoned.
 - M7: a `left` participant is refused at startup like a finished one, and the server refuses its
