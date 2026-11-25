@@ -58,6 +58,12 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   point, real Docker runner): `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project e2e test/pilot-serve-verification.e2e.ts` (build first; about 30 s).
 - Refusals are schema-valid failure envelopes, so `validateOperationResult` in a test will
   tell you whether a response is contract-correct.
+- CC-016 (`src/operability.ts`): `pilot-serve-cli.js` writes one JSON line per request to
+  stdout (`reqId` = the envelope's `requestId`, route template, status, duration, error code)
+  and serves `GET /metrics` (Prometheus text: requests, pool, readiness, verification queue,
+  room freshness and exclusions). `src/probe-cli.ts` is the external synthetic probe. Signals,
+  alert rules and dashboards: docs/OPERATIONS.md "Failure detection". Test:
+  `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project integration test/operability.integration.ts`.
 
 # Landmines
 - Never return ok:true from an unimplemented operation. CAPABILITY_MISSING is the honest
@@ -94,7 +100,16 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   `(member_generation, context_revision)` is not older in either component; arrival order never
   decides (D2). Any route that changes `task_role` or `authority` must bump `generation`.
 
+- A lost database connection is an 'error' EVENT (on the pool when idle, on the client when
+  checked out mid-transaction). Unhandled, it exits the process, which turned a database outage
+  into a crash instead of a 503. `createPool` absorbs both; never build a `pg.Pool` elsewhere,
+  and give any separate `pg.Client` its own error listener (ownership.ts does).
+- Telemetry (logs, `/metrics`, probe output) carries route TEMPLATES (`req.routeOptions.url`),
+  never `req.url`, and no id as a metric label. Fastify's request logging stays off
+  (`pilotLogging`): its "route not found" line prints the raw URL. The sentinel test in
+  `test/operability.integration.ts` fails if either regresses.
+
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 
 # Last updated
-2026-10-06
+2026-11-26

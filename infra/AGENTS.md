@@ -25,6 +25,10 @@ directory is gitignored) and then, from the repository root:
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
 
+`alert-rules.yaml` (CC-016) is a Prometheus rule file with the operations runbook's proposed
+thresholds. Nothing loads it yet; every `cocurrent_*` name in it must be a metric the server or
+probe emits (`apps/server/test/operability.integration.ts` checks).
+
 # Debug
 `docker compose -p cc-<agent> ... ps` shows the healthcheck state; the database is not
 usable until it reports `healthy`. `docker compose -p cc-<agent> ... logs postgres` has the
@@ -51,4 +55,4 @@ startup detail.
   address. Only the container image sets 0.0.0.0, and the host side stays 127.0.0.1:4325.
 
 # Last updated
-2026-09-07
+2026-11-26
