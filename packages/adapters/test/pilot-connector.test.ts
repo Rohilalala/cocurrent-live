@@ -439,6 +439,20 @@ function run(
   });
 }
 
+/** Run an installed hook command through a shell, as a native client does. */
+function runShell(command: string, stdin: string): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn("/bin/sh", ["-c", command], {
+      env: { ...process.env, COCURRENT_PILOT_HOME: home, COCURRENT_PILOT_NO_BROWSER: "1" },
+      cwd: workspace,
+    });
+    child.stdout.resume();
+    child.stderr.resume();
+    child.stdin.end(stdin);
+    child.on("close", (code) => resolve(code ?? 0));
+  });
+}
+
 /** Write a binding + credential directly, the state a completed pairing leaves behind. */
 function bindWorkspace(): string {
   const credentialFile = path.join(home, "credentials", "dev-1.cred");
@@ -695,6 +709,22 @@ describe("hooks", () => {
     expect(prepared?.client).toBe("claude-code");
   });
 
+  it("labels the events of a hook run with --client codex as Codex, never Claude Code", async () => {
+    bindWorkspace();
+    await run(["hook", "user-prompt-submit", "--client", "codex"], hookInput("s12c"));
+    await run(
+      ["hook", "session-end", "--client", "codex"],
+      JSON.stringify({ session_id: "s12c", cwd: fs.realpathSync(workspace) }),
+    );
+    const clients = requests
+      .filter((entry) => entry.url === "/pilot/v1/sessions/events")
+      .map((entry) => JSON.parse(entry.body) as { event: string; client: string });
+    expect(clients.map((c) => c.event)).toEqual(
+      expect.arrayContaining(["session.started", "context.prepared", "session.ended"]),
+    );
+    expect(new Set(clients.map((c) => c.client))).toEqual(new Set(["codex"]));
+  });
+
   it("SessionEnd never blocks and never fails the session", async () => {
     bindWorkspace();
     const result = await run(
@@ -792,6 +822,28 @@ describe("installer", () => {
     /* the CLI placeholder is fully substituted */
     expect(skill).not.toContain("CLI ");
     expect(skill).not.toContain("RUNNER");
+  });
+
+  it("a Codex install writes hooks whose events say Codex, and doctor accepts them", async () => {
+    bindWorkspace();
+    const env = { CODEX_HOME: path.join(home, "codex-home") };
+    expect((await run(["install", "--client", "codex"], "", env)).code).toBe(0);
+    const hooks = (
+      JSON.parse(fs.readFileSync(path.join(workspace, ".codex", "hooks.json"), "utf8")) as {
+        hooks: Record<string, { hooks: { command: string }[] }[]>;
+      }
+    ).hooks;
+    const command = hooks.UserPromptSubmit?.[0]?.hooks[0]?.command ?? "";
+    expect(command).toMatch(/ hook user-prompt-submit --client codex$/);
+    // The generated command itself, the way Codex runs it.
+    expect(await runShell(command, hookInput("codex-1"))).toBe(0);
+    const clients = requests
+      .filter((entry) => entry.url === "/pilot/v1/sessions/events")
+      .map((entry) => (JSON.parse(entry.body) as { client: string }).client);
+    expect(clients.length).toBeGreaterThan(0);
+    expect(new Set(clients)).toEqual(new Set(["codex"]));
+    const doctor = await run(["doctor", "--client", "codex"], "", env);
+    expect(doctor.stdout).toMatch(/codex install\s+OK/);
   });
 
   it("refuses to install into an unpaired workspace", async () => {

@@ -65,6 +65,7 @@ import {
   readDevicePairing,
   reportSessionEvent,
   reportSessionOutput,
+  type PilotClientLabel,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
@@ -397,12 +398,13 @@ async function readHookStdin(): Promise<PilotHookInput> {
  */
 async function reportQuietly(
   http: PilotHttpOptions,
+  client: PilotClientLabel,
   event: Parameters<typeof reportSessionEvent>[1],
   sessionKey: string,
   bundleHash?: string,
 ): Promise<void> {
   try {
-    await reportSessionEvent({ ...http, timeoutMs: 2_000 }, event, sessionKey, bundleHash);
+    await reportSessionEvent({ ...http, timeoutMs: 2_000 }, event, sessionKey, client, bundleHash);
   } catch (cause) {
     if (cause instanceof PilotRefusal) err(`cocurrent: activity report skipped (${cause.code})`);
   }
@@ -459,6 +461,7 @@ async function deliverForHook(
   sessionId: string,
   binding: PilotBinding,
   http: PilotHttpOptions,
+  client: PilotClientLabel,
 ): Promise<DeliverOutcome> {
   const sessionKey = sessionKeyFor(sessionId);
   let bookkeeping: { prepared: string | null; started: boolean } = {
@@ -492,12 +495,12 @@ async function deliverForHook(
   // Pilot activity reports: best effort, after the lease, never a claim the model read anything.
   if (outcome.status === "written") {
     if (bookkeeping.started || event === "SessionStart") {
-      await reportQuietly(http, "session.started", sessionKey);
+      await reportQuietly(http, client, "session.started", sessionKey);
     }
     if (bookkeeping.prepared !== null) {
-      await reportQuietly(http, "context.prepared", sessionKey, bookkeeping.prepared);
+      await reportQuietly(http, client, "context.prepared", sessionKey, bookkeeping.prepared);
     } else {
-      await reportQuietly(http, "session.active", sessionKey);
+      await reportQuietly(http, client, "session.active", sessionKey);
     }
   }
   return outcome;
@@ -508,14 +511,14 @@ async function deliverForHook(
  * cannot be assumed to hold any earlier Cocurrent output. It cannot block a prompt, so every
  * failure (including a busy lease past 5 s) exits 0; the next prompt delivers.
  */
-async function commandHookSessionStart(): Promise<number> {
+async function commandHookSessionStart(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
   if (binding === null || sessionId === "") return EXIT_OK;
   try {
     const { http } = loadBound(cwd);
-    await deliverForHook("SessionStart", sessionId, binding, http);
+    await deliverForHook("SessionStart", sessionId, binding, http, client);
     return EXIT_OK;
   } catch (cause) {
     if (cause instanceof PilotRefusal) {
@@ -545,7 +548,7 @@ async function commandHookSessionStart(): Promise<number> {
  * holds this session's output lease past 7 s: required context is unconfirmed, so the user
  * resends. An unbound workspace never blocks.
  */
-async function commandHookUserPromptSubmit(): Promise<number> {
+async function commandHookUserPromptSubmit(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
@@ -555,7 +558,7 @@ async function commandHookUserPromptSubmit(): Promise<number> {
     if (sessionId === "") {
       throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
     }
-    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http);
+    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http, client);
     if (outcome.status === "busy") {
       err("Cocurrent context delivery is still in progress in another process; resend the prompt");
       return EXIT_BLOCK_PROMPT;
@@ -588,7 +591,7 @@ const CHECKPOINT_INTERVAL_MS = 5_000;
  * stderr. It never invents a first delivery and writes nothing when nothing is new. The tool input
  * on stdin is never read.
  */
-async function commandHookPreToolUse(): Promise<number> {
+async function commandHookPreToolUse(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
@@ -606,7 +609,7 @@ async function commandHookPreToolUse(): Promise<number> {
     const { http } = loadBound(cwd);
     fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
     fs.writeFileSync(stamp, "", { mode: 0o600 });
-    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http);
+    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http, client);
     if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
   } catch (cause) {
     err(`cocurrent: update deferred (${(cause as { code?: string }).code ?? "error"})`);
@@ -621,7 +624,7 @@ async function commandHookPreToolUse(): Promise<number> {
  * `session.ended` as proof a session is still running. That is why the contract's recency values
  * describe when an event last arrived and never claim process liveness.
  */
-async function commandHookSessionEnd(): Promise<number> {
+async function commandHookSessionEnd(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   if (sessionId === "") return EXIT_OK;
@@ -629,7 +632,7 @@ async function commandHookSessionEnd(): Promise<number> {
   if (binding === null) return EXIT_OK;
   try {
     const { http } = loadBound(cwd);
-    await reportQuietly(http, "session.ended", sessionKeyFor(sessionId));
+    await reportQuietly(http, client, "session.ended", sessionKeyFor(sessionId));
   } catch {
     /* best effort by contract */
   }
@@ -683,6 +686,9 @@ const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
   ["SessionEnd", "session-end", 5],
 ];
 
+/** What a Codex hook command adds so its session events say Codex; a Claude hook adds nothing. */
+const CODEX_HOOK_ARGS = ["--client", "codex"] as const;
+
 /** Replace this installer's entry for one event, keeping every unrelated hook. */
 function replaceHook(
   hooks: Record<string, unknown>,
@@ -729,7 +735,7 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
   const config = readJsonFile(hooksFile);
   const hooks = (config.hooks ?? {}) as Record<string, unknown>;
   for (const [event, sub, timeout] of HOOKS)
-    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+    replaceHook(hooks, event, `${runner} hook ${sub} ${CODEX_HOOK_ARGS.join(" ")}`, timeout);
   config.hooks = hooks;
   fs.writeFileSync(hooksFile, `${JSON.stringify(config, null, 2)}\n`);
 
@@ -908,13 +914,15 @@ function hookCommands(json: Record<string, unknown>, event: string): string[] {
  * Whether `file` registers THIS connector's hook for every event the installer writes.
  *
  * Structural on purpose: the command has to sit under the right event, run this CLI and end with
- * that event's subcommand. An unrelated hook whose text merely mentions `hook session-start`, or
- * our command registered under the wrong event, is not an installation, and reporting it as one
- * would send a human into a native session that silently delivers nothing.
+ * that event's subcommand, then exactly `extra` (the client's own arguments). An unrelated hook
+ * whose text merely mentions `hook session-start`, or our command registered under the wrong
+ * event, is not an installation, and reporting it as one would send a human into a native session
+ * that silently delivers nothing.
  */
 function hooksInstalledIn(
   file: string,
   events: readonly (readonly [string, string, number])[],
+  extra: readonly string[] = [],
 ): Health {
   if (!fs.existsSync(file)) return "missing";
   let json: Record<string, unknown>;
@@ -930,11 +938,12 @@ function hooksInstalledIn(
     events.map(([event, sub]) => {
       const states = hookCommands(json, event).map((command) => {
         const argv = argvOf(command);
-        // EXACTLY the installer's four arguments, in its order: runtime, this CLI, `hook`, this
-        // event's own subcommand. Review 25: checking argv[1] and the last two arguments accepted
-        // `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
-        if (argv.length !== 4) return "missing" as Health;
+        // EXACTLY the installer's arguments, in its order: runtime, this CLI, `hook`, this event's
+        // own subcommand, then the client's own. Review 25: checking argv[1] and the last two
+        // arguments accepted `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
+        if (argv.length !== 4 + extra.length) return "missing" as Health;
         if (argv[2] !== "hook" || argv[3] !== sub) return "missing";
+        if (extra.some((arg, i) => argv[4 + i] !== arg)) return "missing";
         // `<node> <this cli> hook <sub>`: the interpreter has to be a supported runtime and the
         // script this connector's own CLI. `echo pilot-cli.js hook session-start` is neither, and
         // `/usr/bin/false <this cli> hook session-start` runs nothing whatever the path says.
@@ -1250,7 +1259,7 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
     } else {
       const hooksFile = path.join(workspace, ".codex", "hooks.json");
       const tomlFile = path.join(workspace, ".codex", "config.toml");
-      const hooks = hooksInstalledIn(hooksFile, HOOKS);
+      const hooks = hooksInstalledIn(hooksFile, HOOKS, CODEX_HOOK_ARGS);
       const toml = codexMcpInstalledIn(tomlFile);
       const health: Health =
         hooks === "ok" && toml === "ok"
@@ -1874,20 +1883,23 @@ async function main(): Promise<number> {
     case "logout":
     case "disconnect":
       return commandLogout(argv);
-    case "hook":
+    case "hook": {
+      // Only a Codex install writes `--client codex` (CODEX_HOOK_ARGS); every other hook is Claude's.
+      const client: PilotClientLabel = flag(argv, "client") === "codex" ? "codex" : "claude-code";
       switch (argv[1] ?? "") {
         case "session-start":
-          return commandHookSessionStart();
+          return commandHookSessionStart(client);
         case "user-prompt-submit":
-          return commandHookUserPromptSubmit();
+          return commandHookUserPromptSubmit(client);
         case "pre-tool-use":
-          return commandHookPreToolUse();
+          return commandHookPreToolUse(client);
         case "session-end":
-          return commandHookSessionEnd();
+          return commandHookSessionEnd(client);
         default:
           err("unknown hook");
           return EXIT_ERROR;
       }
+    }
     default:
       process.stdout.write(HELP_TEXT);
       return command === "" || command === "--help" || command === "-h" ? EXIT_OK : EXIT_ERROR;
