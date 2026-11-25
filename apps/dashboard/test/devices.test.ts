@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { STALE_AFTER_DAYS, labelDevices } from "../src/devices.js";
+import { DeviceTable } from "../src/pages/Devices.js";
 import type { Device, ProjectMember } from "../src/types.js";
 
 const NOW = new Date("2026-11-26T12:00:00.000Z");
@@ -93,5 +96,41 @@ describe("device hygiene labels", () => {
   test("labels combine on one device", () => {
     const devices = ["x1", "x2", "x3"].map((id) => device(id, "gone", { lastSeenAt: null }));
     expect(labelsOf(devices).x1).toEqual(["never_used", "owner_removed", "many_devices"]);
+  });
+});
+
+const render = (devices: Device[], members: ProjectMember[]) =>
+  renderToStaticMarkup(
+    createElement(DeviceTable, {
+      rows: labelDevices(devices, members, NOW),
+      members,
+      onRevoke: () => undefined,
+    }),
+  );
+
+describe("the devices table", () => {
+  test("is a real table with column and row headers, labels in words and named buttons", () => {
+    const html = render(
+      [device("d1", "ana"), device("d2", "bo", { name: "old-mac", lastSeenAt: null })],
+      [{ ...member("ana"), displayName: "Ana Lima" }],
+    );
+    for (const col of ["Device", "Owner", "Paired", "Last used", "Needs attention"]) {
+      expect(html).toContain(`<th scope="col">${col}</th>`);
+    }
+    expect(html).toContain('<th scope="row">old-mac</th>');
+    expect(html).toContain("<td>Ana Lima</td>");
+    expect(html).toContain("<td>bo</td>"); // a removed owner falls back to the username
+    expect(html).toContain(">Never used</span>");
+    expect(html).toContain('<span class="tag danger">Owner removed</span>');
+    expect(html).toContain('<span class="muted">None</span>');
+    expect(html).toContain('aria-label="Revoke d1-laptop, Ana Lima"');
+    expect(html).toContain('aria-label="Revoke old-mac, bo"');
+    expect(html).not.toContain("style=");
+  });
+
+  test("says so when no live device is left", () => {
+    const html = render([device("d1", "ana", { revokedAt: NOW.toISOString() })], [member("ana")]);
+    expect(html).not.toContain("<table");
+    expect(html).toContain("No paired devices");
   });
 });

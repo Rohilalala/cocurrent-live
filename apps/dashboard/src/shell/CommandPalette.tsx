@@ -1,5 +1,6 @@
 import {
   Comment01Icon,
+  ComputerIcon,
   DashboardSpeed02Icon,
   FileEditIcon,
   Folder01Icon,
@@ -133,6 +134,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           label: "Members",
           icon: UserGroupIcon,
           to: { name: "members", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Devices",
+          icon: ComputerIcon,
+          to: { name: "devices", projectId },
         },
         {
           group: "Pages",
