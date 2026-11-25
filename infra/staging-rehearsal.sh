@@ -3,8 +3,8 @@
 #
 #   infra/staging-rehearsal.sh
 #
-# Builds the pilot image from the COMMITTED tree (git archive HEAD, so no untracked or ignored
-# file can enter the build context), runs the staging stack under its own Compose project on
+# Builds the pilot image from the COMMITTED tree (git archive HEAD extracted to a temporary
+# directory, so no untracked or ignored file can enter the build context), runs the staging stack under its own Compose project on
 # loopback-only ports, migrates, bootstraps a throwaway admin, checks health and sign-in over
 # TLS against Caddy's local CA, then removes every container, network, volume, image and
 # temporary secret it created. One PASS/FAIL line per check; exits with the number of failed
@@ -86,7 +86,12 @@ trap finish EXIT
 
 sha=$(git rev-parse HEAD)
 git diff --quiet HEAD || echo "note: uncommitted changes are NOT in the image; it is $sha"
-git archive --format=tar HEAD | docker build --quiet -f infra/Dockerfile -t "$tag" - >/dev/null
+# Extracted, not piped: a tar context on stdin bypasses .dockerignore (measured: evidence/ and
+# reports/ entered the image that way), while a directory context honours it.
+mkdir "$tmp/context"
+# umask 022 so file modes match an ordinary checkout; the 077 above is for the secrets.
+(umask 022 && git archive --format=tar HEAD | tar -x -C "$tmp/context")
+docker build --quiet -f infra/Dockerfile -t "$tag" "$tmp/context" >/dev/null
 COCURRENT_IMAGE=$(docker image inspect --format '{{.Id}}' "$tag")
 echo "image $COCURRENT_IMAGE from $sha"
 
