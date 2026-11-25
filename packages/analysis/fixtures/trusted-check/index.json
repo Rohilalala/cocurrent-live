@@ -64,7 +64,7 @@
     "resultChannel": "one JSON line on stdout plus the process exit code",
     "digestRecipe": "sha256 over the raw file bytes. The repository pins LF endings through .gitattributes, so the digests are stable across platforms. Regenerate them whenever the trusted sources legitimately change.",
     "digests": {
-      "entryPoint": "b04d8fe3dea8399e10afe87d9e2b3003a5db7211992925bf9bfcd6383ede9c6f",
+      "entryPoint": "dd42a7e27d4f6e03ae21ab53c58119c7039996e960e86532b4201da55878c6c9",
       "assertionModule": "112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57",
       "scenarioModule": "e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c"
     }

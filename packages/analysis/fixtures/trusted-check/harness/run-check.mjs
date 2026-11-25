@@ -34,7 +34,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ACCEPTANCE_ID, CHECK_ID, CONTRACT_ID } from '../../account/contract.ts';
@@ -58,7 +58,12 @@ const errorText = (error) => (error instanceof Error ? error.message : String(er
 /** The candidate could not be loaded or ended without answering; reported as harness_error. */
 class CandidateLoadError extends Error {}
 
-/** Child side of `--call`: load the candidate, answer one call on stdout, nothing else. */
+/** Child side of `--call`: the reply pipe the parent opened as fd 3. */
+function answer(payload) {
+  writeSync(3, JSON.stringify(payload) + '\n');
+}
+
+/** Child side of `--call`: load the candidate, answer one call on fd 3, nothing else. */
 async function serveCall(candidateRoot, fn) {
   let fns;
   try {
@@ -66,32 +71,36 @@ async function serveCall(candidateRoot, fn) {
     const consumer = await import(pathToFileURL(join(candidateRoot, 'src', 'consumer.ts')).href);
     fns = { updateEmail: producer.updateEmail, renderAccountEmail: consumer.renderAccountEmail };
   } catch (error) {
-    emit({ loadError: 'Could not load candidate source: ' + errorText(error) });
+    answer({ loadError: 'Could not load candidate source: ' + errorText(error) });
     return;
   }
   if (typeof fns.updateEmail !== 'function' || typeof fns.renderAccountEmail !== 'function') {
-    emit({ loadError: 'Candidate must export updateEmail from src/producer.ts and renderAccountEmail from src/consumer.ts.' });
+    answer({ loadError: 'Candidate must export updateEmail from src/producer.ts and renderAccountEmail from src/consumer.ts.' });
     return;
   }
   const arg = JSON.parse(readFileSync(0, 'utf8'));
   try {
     // undefined has no JSON form; null keeps a missing answer a scenario failure, not a load error.
-    emit({ ok: true, value: fns[fn](arg) ?? null });
+    answer({ ok: true, value: fns[fn](arg) ?? null });
   } catch (error) {
-    emit({ ok: false, error: errorText(error) });
+    answer({ ok: false, error: errorText(error) });
   }
 }
 
-/** Parent side: one candidate call in a fresh child. Only its last stdout line is read. */
+/**
+ * Parent side: one candidate call in a fresh child. Only the last line of its fd 3 reply pipe is
+ * read. The child's stdout goes to this process's stderr, so candidate output stays in the logs
+ * but can neither corrupt the reply nor reach the one trusted JSON line on stdout.
+ */
 function callCandidate(candidateRoot, fn, arg) {
   const child = spawnSync(
     process.execPath,
     [...process.execArgv, fileURLToPath(import.meta.url), '--candidate', candidateRoot, '--call', fn],
-    { input: JSON.stringify(arg), stdio: ['pipe', 'pipe', 'inherit'], maxBuffer: 1 << 20 },
+    { input: JSON.stringify(arg), stdio: ['pipe', 2, 'inherit', 'pipe'], maxBuffer: 1 << 20 },
   );
   let reply = null;
   try {
-    reply = JSON.parse(String(child.stdout ?? '').trimEnd().split('\n').at(-1));
+    reply = JSON.parse(String(child.output?.[3] ?? '').trimEnd().split('\n').at(-1));
   } catch {
     // Not a reply: falls through to the error below.
   }
