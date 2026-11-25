@@ -1444,13 +1444,28 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     });
     const viaShell = (event: string) =>
       runHook(workspace, "", codexPayload(event), ["/bin/sh", "-c", commandOf(event)]);
+    // The server keeps the client of each session's latest event; these hooks report as Codex.
+    const clientOf = async () =>
+      (
+        await pool.query<{ client: string | null }>(
+          "SELECT client FROM pilot_session_activity WHERE session_key = $1",
+          [sessionKeyFor(session)],
+        )
+      ).rows.map((r) => r.client);
+    // Session events are rate-limited per device per minute, and earlier tests spent p1's device's
+    // allowance; a skipped report would record nothing. Start its bucket afresh.
+    await pool.query("DELETE FROM pilot_rate_limits WHERE bucket_key = $1", [
+      `session-events:${p1.device.id}`,
+    ]);
     const start = await viaShell("SessionStart");
     expect(start.code).toBe(0);
     const startOut = must(parse(start.stdout));
     expect(JSON.parse(start.stdout).hookSpecificOutput.hookEventName).toBe("SessionStart");
+    expect(await clientOf(), start.stderr).toEqual(["codex"]);
     await publish("codex-update");
     const prompt = must(parse((await viaShell("UserPromptSubmit")).stdout));
     expect(prompt.fence).toBe(startOut.fence + 1); // one session, one lease, one fence order
+    expect(await clientOf()).toEqual(["codex"]);
     const quiet = await viaShell("PreToolUse");
     expect([quiet.code, quiet.stdout]).toEqual([0, ""]);
 

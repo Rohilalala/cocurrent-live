@@ -172,6 +172,12 @@ function health(name: string, stdout: string): string {
   return row?.[1] ?? "ABSENT";
 }
 
+/** What one named row says after its health word, so a reason is read from that row only. */
+function detail(name: string, stdout: string): string {
+  const row = new RegExp(`^${name}\\s+(?:OK|MISSING|UNKNOWN)\\s+(.*)$`, "m").exec(stdout);
+  return row?.[1] ?? "ABSENT";
+}
+
 describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-only", () => {
   let pool: Pool;
   let app: FastifyInstance;
@@ -415,7 +421,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       })}\n`,
     );
     mkdirSync(join(workspace, ".codex"), { recursive: true });
-    writeFileSync(join(workspace, ".codex", "hooks.json"), `${JSON.stringify(hooks)}\n`);
+    writeFileSync(join(workspace, ".codex", "hooks.json"), codexHooksJson(hooks));
     writeFileSync(
       join(workspace, ".codex", "config.toml"),
       '[mcp_servers.cocurrent-pilot]\ncommand = ""\n# pilot-mcp-server.js\n',
@@ -425,7 +431,9 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // Named rows, not the overall exit: the decoy's exit was already 1 for the missing pairing.
-    expect(run.stdout).toContain("hooks missing");
+    for (const row of ["claude install", "codex install"]) {
+      expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
+    }
     expect(run.moved).toEqual(["pilot_devices"]);
   });
 
@@ -567,7 +575,9 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // The hooks are genuine: each row fails on its MCP entry, not for the wrong reason.
-    expect(run.stdout).toContain("hooks ok");
+    for (const row of ["claude install", "codex install"]) {
+      expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks ok,/);
+    }
   });
 
   test("review 25: an extra argument before `hook <sub>` is a different invocation", async () => {
@@ -595,7 +605,9 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // The MCP entries are genuine here: each row fails on its hooks.
-    expect(run.stdout).toContain("hooks missing");
+    for (const row of ["claude install", "codex install"]) {
+      expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
+    }
   });
 
   test("review 26: an unterminated quote in a hook command is not an installation", async () => {
@@ -615,7 +627,9 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
     // The MCP entries are genuine: each row fails on its hooks.
-    expect(run.stdout).toContain("hooks missing");
+    for (const row of ["claude install", "codex install"]) {
+      expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
+    }
     fresh.restore();
   });
 
@@ -633,7 +647,9 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     const run = await runCli(fresh.dir, ["doctor", "--workspace", fresh.dir], env());
     expect(health("claude install", run.stdout), run.stdout).toBe("MISSING");
     expect(health("codex install", run.stdout), run.stdout).toBe("MISSING");
-    expect(run.stdout).toContain("hooks missing");
+    for (const row of ["claude install", "codex install"]) {
+      expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
+    }
     fresh.restore();
   });
 
