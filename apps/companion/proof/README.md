@@ -65,8 +65,9 @@ network, no native client. It is not product end-to-end evidence.
 excluded `dist/` must not condemn an otherwise usable project.
 
 `unsupported` — relevant source inside captured scope that the pilot cannot represent: binary, oversize,
-symlink, submodule, and text holding a blocking signature from `specs/credential-signatures.json`
-(`credential_content`, R12; its bytes never reach `onBytes`). Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
+symlink, submodule, and a changed text file holding a blocking signature from
+`specs/credential-signatures.json` (`credential_content`, R12; a file equal to B is not scanned, and a
+matching file's bytes never reach `onBytes`). Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
 to record the omission, and an omitted path is indistinguishable from an unchanged one, so the capture is
 **not eligible** for wire emission. A tracked source file turned binary must not silently keep its old
 baseline meaning.

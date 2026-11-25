@@ -585,13 +585,6 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       limit(relPath, 'binary');
       continue;
     }
-    // R12: a plaintext credential in ordinary source blocks emission. Never dropped (an omitted
-    // path reads as unchanged) or redacted (the manifest sha would lie); no digest, no onBytes.
-    const credential = findCredentials(read.bytes).find((f) => f.block);
-    if (credential) {
-      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id });
-      continue;
-    }
 
     const digest = sha256Hex(read.bytes);
     const mode = (read.stat.mode & 0o111) !== 0 ? '100755' : '100644';
@@ -603,6 +596,15 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       if (baseBlob.sha256 === digest && base.mode === mode) {
         continue; // saved bytes and mode equal B: nothing to report
       }
+    }
+    // R12: a plaintext credential in a file that WOULD BE UPLOADED blocks emission; a file equal
+    // to B never leaves the laptop and is not scanned. Never dropped (an omitted path reads as
+    // unchanged) or redacted (the manifest sha would lie). Checked before the entry is recorded,
+    // so its digest is discarded and onBytes is never called for it.
+    const credential = findCredentials(read.bytes).find((f) => f.block);
+    if (credential) {
+      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id });
+      continue;
     }
 
     if (overlayBytes + read.bytes.length > limits.maxOverlayBytes) {

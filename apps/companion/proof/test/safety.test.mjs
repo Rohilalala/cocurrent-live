@@ -439,6 +439,35 @@ describe('R12: credential content makes a capture ineligible, and its bytes neve
     });
   });
 
+  test('a token committed in the baseline is not scanned until the file changes', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const token = `ghp_${chars('safety-baseline', 36)}`;
+      putFiles(root, { '.mcp.json': `{ "env": { "GITHUB_TOKEN": "${token}" } }\n` });
+      fixtureGit(root, ['add', '.mcp.json']);
+      fixtureGit(root, ['commit', '-q', '-m', 'synthetic baseline token']);
+      const baseCommit = fixtureGit(root, ['rev-parse', 'HEAD']);
+      putFiles(root, { 'src/ordinary.ts': 'export const ordinary = 1;\n' });
+
+      const handed = [];
+      const capture = () => captureOverlay({ root, baseCommit, onBytes: (entry) => handed.push(entry.path) });
+      const unchanged = capture();
+      assert.equal(unchanged.eligible, true);
+      assert.deepEqual(unchanged.files.map((f) => f.path), ['src/ordinary.ts']);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+
+      // Now it would be uploaded: the same token in a changed file blocks emission.
+      putFiles(root, { '.mcp.json': `{ "env": { "GITHUB_TOKEN": "${token}" }, "x": 1 }\n` });
+      handed.length = 0;
+      const changed = capture();
+      assert.equal(changed.eligible, false);
+      assert.deepEqual(changed.unsupported, [
+        { path: '.mcp.json', reason: 'credential_content', signature: 'github' },
+      ]);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+    });
+  });
+
   test('a reference, an EXAMPLE placeholder, a JWT-shaped string and ordinary source still capture', () => {
     withFixture((fixture) => {
       const root = fixture.worktrees.a;
