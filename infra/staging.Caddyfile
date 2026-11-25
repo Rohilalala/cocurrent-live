@@ -34,8 +34,10 @@
 
 	reverse_proxy pilot:4325 {
 		# Replace rather than append, so a client cannot contribute to the header. The pilot
-		# does not trust a proxy yet (every request's address is Caddy's); see docs/STAGING.md.
+		# believes it only from Caddy's pinned address (COCURRENT_PILOT_TRUST_PROXY) and keys its
+		# login and pairing throttles on it.
 		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
 
 		transport http {
 			dial_timeout 5s
