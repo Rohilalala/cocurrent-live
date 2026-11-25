@@ -35,6 +35,10 @@ import { loadConfig } from "./config.js";
  *   COCURRENT_PILOT_HOST=127.0.0.1 \
  *   COCURRENT_COLLAB_RUNNER_CONFIG=/absolute/runner-config.json \
  *   node apps/server/dist/pilot-serve-cli.js
+ *
+ * Behind a TLS reverse proxy, also name the proxy's exact address (never `true`):
+ *
+ *   COCURRENT_PILOT_TRUST_PROXY=10.250.240.2
  */
 
 /**
@@ -110,7 +114,7 @@ export async function main(): Promise<number> {
     process.stderr.write("COCURRENT_DATABASE_URL is required\n");
     return 2;
   }
-  const { config, problems } = loadPilotConfig();
+  const { config, trustProxy, problems } = loadPilotConfig();
   if (!config.enabled) {
     process.stderr.write("COCURRENT_PILOT_ENABLED=1 is required to serve /pilot/v1\n");
     return 2;
@@ -180,6 +184,9 @@ export async function main(): Promise<number> {
     bodyLimit: 1_048_576,
     requestTimeout,
     connectionTimeout: requestTimeout,
+    // Off unless COCURRENT_PILOT_TRUST_PROXY names the proxy: it decides whether `req.ip` (the
+    // rate-limit bucket key) and `req.protocol` describe the client or the nearest hop.
+    trustProxy,
   });
   // Liveness only. Touches no dependency, so a database outage cannot
   // restart-loop a healthy process.

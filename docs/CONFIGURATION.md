@@ -40,6 +40,7 @@ as a configuration problem and the fallback is used.
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only. Must be an integer in 1–65535. `demo-cli.js` takes its port from its config file. |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | `1` forces `Secure` on the session cookie. Set it behind HTTPS; leaving it on over plain loopback HTTP prevents the cookie from being stored. |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | comma-separated extra origins accepted by the CSRF check. |
+| `COCURRENT_PILOT_TRUST_PROXY` | off | `pilot-serve-cli.js` only. Comma-separated IP addresses or CIDR blocks of the reverse proxy in front of the pilot; `X-Forwarded-For`/`-Proto` are believed only from those peers, so the login and pairing rate limits key on the real client. Never `true`, a hop count or a hostname: any other value is a problem and the process exits 2. Off, every request behind a proxy shares the proxy's address, so one client's failed logins lock that username out for everyone and pairing creation shares one throttle. Set it whenever a proxy is in front (`infra/compose.staging.yaml` names Caddy's pinned address). |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime. |
 
 `pilot-serve-cli.js` always listens on `127.0.0.1`; that is not overridable.
