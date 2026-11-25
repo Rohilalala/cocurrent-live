@@ -5,6 +5,7 @@
     { "path": "./apps/server" },
     { "path": "./packages/context" },
     { "path": "./packages/analysis" },
-    { "path": "./packages/adapters" }
+    { "path": "./packages/adapters" },
+    { "path": "./packages/conflicts" }
   ]
 }

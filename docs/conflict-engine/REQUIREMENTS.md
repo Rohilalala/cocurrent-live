@@ -27,7 +27,8 @@ Out of scope:
 - Automatic resolution, merge, or edits to any participant's files.
 - Blocking a session's tools, or changing `canStart`, scope claims or verification verdicts.
 - Any model, classifier or external inference (L4 is a separate, gated decision — see ADR-CE-07).
-- Languages other than TypeScript/TSX; cross-repository analysis; analysis of binary files.
+- Cross-repository analysis; analysis of binary files.
+- Languages are covered in tiers (ADR-CE-10); a language is supported only at the tier its adapter is qualified for.
 - Replacing the lead-approved verification profile (the engine is advisory evidence beside it).
 
 ## 4. Functional requirements
@@ -53,6 +54,19 @@ Priority: **M** must for the first release, **S** should, **C** could.
 | CE-R15 | Dashboard Room view lists open findings per pair with freshness. | C | Deferred: no new UI before the dashboard refresh work (CC-011) |
 | CE-R16 | The engine can be disabled per deployment and per room without affecting admission, verification or delivery of other events. | M | Flag-off test: no analyses, all existing suites green |
 
+### 4.1 Multi-language and cross-language (added 2026-10-06)
+
+| ID | Requirement | Priority | Acceptance evidence |
+|---|---|---|---|
+| CE-R17 | Every language is analysed through an adapter exposing detect, symbols, imports and view diagnostics; the core contains no language-specific logic. | M | TypeScript re-implemented as an adapter with all existing cases passing unchanged |
+| CE-R18 | Tier 1: text conflicts are reported for every text file regardless of language. | M | Fixture with conflicting edits in `.py`, `.go`, `.md`, `.yaml` |
+| CE-R19 | Tier 2: same-symbol edits and `api_break` are reported for every language with a bundled tree-sitter grammar and adapter queries. | M | Python and Go fixtures for a same-function edit and a changed signature used by the other session |
+| CE-R20 | Tier 3: combined-only diagnostics with subtraction are reported for each qualified checker language. | M (TS), S (Python, Go), C (others) | Per-language rename/signature fixtures equivalent to CE-VV-08–14 |
+| CE-R21 | When a contract file exists (OpenAPI, protobuf, GraphQL SDL), a breaking change to it in one session is reported to sessions whose changed code consumes it. | S | OpenAPI field removal with a TypeScript client in the other session → `schema_break` |
+| CE-R22 | The boundary layer reports a producer change in one session's view that a consumer in the other session's view uses, across languages (HTTP route and fields, SQL table and column, event topic, config key). | S | Python FastAPI response drops `email`; TypeScript frontend reads `user.email` → `contract_break` naming both files |
+| CE-R23 | A finding about an approved contract names the spec graph `contract` node it concerns. | S | Finding carries the node id when the path maps to an approved contract |
+| CE-R24 | Per-language and per-framework coverage is published (tier, checker version, extractors) and shown by `doctor`. | M | Coverage table generated from the adapter registry |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Target | Measured how |
@@ -67,6 +81,9 @@ Priority: **M** must for the first release, **S** should, **C** could.
 | CE-N08 | Isolation | Analysis reads source only from the private store; combined-tree work runs under the runner's container limits; no network | Isolation probes reused from CC-006 |
 | CE-N09 | Privacy | No new data leaves the deployment; findings contain paths, symbol names, diagnostic text and short code excerpts (≤ 3 lines) only | Data inventory entry + canary test |
 | CE-N10 | Determinism | Same inputs → byte-identical findings and finding IDs | Replay test |
+| CE-N12 | Tier 2 latency per pair (tree-sitter parse + queries) | p95 ≤ 300 ms warm | Benchmark per language |
+| CE-N13 | Boundary-layer latency per pair | p95 ≤ 1 s warm on a repository with ≤ 500 routes/queries | Benchmark B-CE-5 |
+| CE-N14 | Code-executing checkers never run outside the sandbox | Always | Isolation probe per Tier 3 language (ADR-CE-12) |
 | CE-N11 | Availability | Engine failure degrades to "conflict analysis unavailable" status for the room; never blocks admission or verification | Fault-injection test |
 
 ## 6. Constraints
@@ -88,5 +105,5 @@ Proposed, not measured: in a two-week design-partner pilot, at least 70% of cros
 1. Participants save frequently enough for the companion to capture in-progress work (current debounce: 120 ms write-finish + 300 ms quiet).
 2. Baseline B has an installable dependency set; a participant changing the lockfile yields `setup_required` for L2/L3.
 3. Open: are `text_conflict` and `combined_type_error` warnings only, or blockers for overlapping scope? (ADR-CE-06 proposes warnings.)
-4. Open: language scope after TypeScript.
+4. Which Tier 3 languages and which frameworks' extractors come first: decided from design-partner stacks (CC-002), not guessed.
 5. Open: whether L4 is ever needed (decided by measurement, ADR-CE-07).
