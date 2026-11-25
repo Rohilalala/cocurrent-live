@@ -140,4 +140,11 @@ describe("findCredentials", () => {
       }
     }
   });
+
+  test("docs/SECURITY.md names every signature of specs/credential-signatures.json", () => {
+    const doc = readFileSync(new URL("../../../docs/SECURITY.md", import.meta.url), "utf8");
+    for (const { id } of spec.signatures) {
+      expect([id, doc.includes(`\`${id}\``)]).toEqual([id, true]);
+    }
+  });
 });
