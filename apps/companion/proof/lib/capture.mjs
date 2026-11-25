@@ -62,7 +62,7 @@ export const EXCLUDED_REASONS = Object.freeze(['excluded_path']);
 // an omitted path is indistinguishable from an unchanged one, so these block
 // wire emission until an approved schema can carry them.
 export const UNSUPPORTED_REASONS = Object.freeze([
-  'baseline_symlink', 'binary', 'file_too_large', 'submodule', 'symlink',
+  'baseline_symlink', 'binary', 'credential_content', 'file_too_large', 'submodule', 'symlink',
 ]);
 
 // Every known omission, excluded plus unsupported. Reported for diagnostics.
@@ -583,6 +583,13 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
 
     if (looksBinary(read.bytes, limits.binarySniffBytes)) {
       limit(relPath, 'binary');
+      continue;
+    }
+    // R12: a plaintext credential in ordinary source blocks emission. Never dropped (an omitted
+    // path reads as unchanged) or redacted (the manifest sha would lie); no digest, no onBytes.
+    const credential = findCredentials(read.bytes).find((f) => f.block);
+    if (credential) {
+      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id });
       continue;
     }
 
