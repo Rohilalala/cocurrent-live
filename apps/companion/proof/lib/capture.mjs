@@ -44,7 +44,7 @@
 // this proof only retries the affected file and then refuses. Rescheduling
 // belongs to the future watcher/adapter, and is not implemented here.
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import path from 'node:path';
 import { gitBatchBlobs, gitBatchCheck, gitBuffer, gitText, gitTry, splitNul } from './git.mjs';
 
@@ -79,6 +79,14 @@ export const REFUSAL_REASONS = Object.freeze([
 
 // Never captured, even if a lead's allowlist forgot them.
 const EXCLUDED_SEGMENTS = new Set(['.git', 'node_modules', '.cocurrent-local', 'dist', 'coverage']);
+
+// Credential locations (CC-004, review CR-01): the SAME policy file the server's
+// isTransportExcludedPath reads, so the two cannot drift. Read by relative path so
+// proof/ stays dependency-free.
+const SENSITIVE = JSON.parse(
+  readFileSync(new URL('../../../../specs/sensitive-paths.json', import.meta.url), 'utf8'),
+);
+const SENSITIVE_PATHS = SENSITIVE.paths.map((p) => p.split('/'));
 
 export class BaselineMismatchError extends Error {
   constructor(message) {
@@ -187,12 +195,25 @@ function transportName(segment) {
   return segment.split(':')[0].replace(/[. ]+$/, '');
 }
 
+/**
+ * A credential location from specs/sensitive-paths.json: an entry's components occur consecutively
+ * anywhere in the path, or the last component ends with one of its extensions. Lower case, Windows
+ * name resolution, `\` read as a separator too: the same rule as `isSensitivePath` in contracts.
+ */
+function isSensitivePath(p) {
+  const segments = p.split(/[/\\]/).map((s) => transportName(s).toLowerCase());
+  const base = segments[segments.length - 1];
+  return SENSITIVE.extensions.some((ext) => base.endsWith(ext))
+    || SENSITIVE_PATHS.some((entry) => segments.some((_, i) => entry.every((part, j) => segments[i + j] === part)));
+}
+
 export function isExcludedPath(p) {
   const segments = p.split('/').map(transportName);
   // `.git` and the `.env` family in any letter case: a case-insensitive file system (macOS) opens
   // `.ENV` as `.env`, and the server refuses them in any case (isTransportExcludedPath, review 32).
   // Decided 2026-09-24: every `.env*` name except `.env.example`, and any file named HEAD.
   if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
+  if (isSensitivePath(p)) return true;
   const base = segments[segments.length - 1].toLowerCase();
   // The template exception is the exact name only (`.env.example.` is another file on macOS).
   const raw = p.split('/').pop().toLowerCase();

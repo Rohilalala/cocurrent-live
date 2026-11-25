@@ -1,4 +1,5 @@
 import { canonicalHash, canonicalJson } from "./canonical.js";
+import { sensitivePaths } from "./schemas.js";
 
 /**
  * Snapshot manifest identity, per docs/SNAPSHOTS.md:13 and the coordinator's
@@ -92,11 +93,31 @@ export function transportName(segment: string): string {
   return (segment.split(":")[0] ?? "").replace(/[. ]+$/, "");
 }
 
+const SENSITIVE_PATHS = sensitivePaths.paths.map((p) => p.split("/"));
+
+/**
+ * A credential location from specs/sensitive-paths.json (CC-004, review CR-01): an entry's
+ * components occur consecutively anywhere in the path, or the last component ends with one of
+ * its extensions. Compared in lower case after Windows name resolution, with `\` read as a
+ * separator too. A filename rule only; it does not detect secrets embedded in other files.
+ */
+function isSensitivePath(path: string): boolean {
+  const segments = path.split(/[/\\]/).map((s) => transportName(s).toLowerCase());
+  const base = segments.at(-1) ?? "";
+  return (
+    sensitivePaths.extensions.some((ext) => base.endsWith(ext)) ||
+    SENSITIVE_PATHS.some((entry) =>
+      segments.some((_, i) => entry.every((part, j) => segments[i + j] === part)),
+    )
+  );
+}
+
 export function isTransportExcludedPath(path: string): boolean {
   const segments = path.split("/").map(transportName);
   if (segments.some((s) => s.toLowerCase() === ".git" || TRANSPORT_EXCLUDED_SEGMENTS.has(s))) {
     return true;
   }
+  if (isSensitivePath(path)) return true;
   const base = (segments.at(-1) ?? "").toLowerCase();
   // The template exception is the exact name only: `.env.example.` or `.env.example:x` is another
   // file on macOS and Linux, and still a `.env*` name.
