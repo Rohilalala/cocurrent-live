@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, connect, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,10 +11,12 @@ import { CollabVerification } from "../src/collab/verification.js";
 import { pilotLogging, registerOperability, type Operability } from "../src/operability.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { createPool } from "../src/pool.js";
+import { runProbe } from "../src/probe-cli.js";
 import { checkReadiness } from "../src/readiness.js";
 import {
   DEMO_PROFILE,
   FIXTURE_JOIN_POLICY,
+  ROOT,
   call,
   fixtureRoom,
   intentFor,
@@ -339,6 +341,40 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(text).not.toContain(room.id);
   });
 
+  test("the synthetic probe passes, and fails on a bad credential or an outage", async () => {
+    const pm = await member(pool, fx.project, "backend", "cc016-probe");
+    let result = await runProbe(origin, pm.secret);
+    expect(result.text).toContain("cocurrent_probe_success 1");
+    expect(result.ok).toBe(true);
+    for (const step of ["liveness", "readiness", "context"]) {
+      expect(metric(result.text, `cocurrent_probe_step_success{step="${step}"}`), step).toBe(1);
+    }
+    expect(metric(result.text, "cocurrent_probe_last_run_timestamp_seconds")).toBeGreaterThan(0);
+    expect(result.text).not.toContain(pm.secret);
+    expect(result.text).not.toContain(origin);
+
+    result = await runProbe(origin, "not-the-credential");
+    expect(result.ok).toBe(false);
+    expect(metric(result.text, 'cocurrent_probe_step_success{step="context"}')).toBe(0);
+    expect(metric(result.text, 'cocurrent_probe_step_success{step="liveness"}')).toBe(1);
+
+    await proxy.down();
+    try {
+      result = await runProbe(origin, pm.secret);
+      expect(result.ok).toBe(false);
+      expect(metric(result.text, 'cocurrent_probe_step_success{step="readiness"}')).toBe(0);
+    } finally {
+      await proxy.up();
+    }
+
+    // Every metric the alert rules reference is one this server or the probe emits.
+    const emitted = `${await scrape()}${result.text}`;
+    const rules = readFileSync(join(ROOT, "infra/alert-rules.yaml"), "utf8");
+    const referenced = new Set([...rules.matchAll(/\bcocurrent_[a-z0-9_]+/g)].map((m) => m[0]));
+    expect(referenced.size).toBeGreaterThan(5);
+    for (const name of referenced) expect(emitted, name).toMatch(new RegExp(`^${name}[{ ]`, "m"));
+  });
+
   test("privacy: no source, note text, credential, token, password or path reaches telemetry", async () => {
     const SOURCE = "cc016-source-sentinel-9f3a";
     const NOTE = "cc016-note-sentinel-71bd";
@@ -398,7 +434,12 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect((await get(`/pilot/v1/${PATH}?token=${QUERY}`)).status).toBe(404);
     expect((await get(`/${PATH}?token=${QUERY}`)).status).toBe(404);
 
-    const telemetry = [logs.join(""), await scrape(), (await get("/readyz")).text].join("\n");
+    const telemetry = [
+      logs.join(""),
+      await scrape(),
+      (await get("/readyz")).text,
+      (await runProbe(origin, pm.secret)).text,
+    ].join("\n");
     const credentials = [pm, dev, ...Object.values(fx.devices)].map((d) => d.secret);
     const forbidden = [
       SOURCE,
