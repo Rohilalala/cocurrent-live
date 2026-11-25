@@ -22,16 +22,28 @@
  * code, is the trusted result; nothing a candidate writes to a file is read here. The exit
  * code is set through `process.exitCode` so the JSON line is always flushed first.
  *
- * Scope: this is a local fixture entry point. It is not a container, not a sandbox and not
- * a security boundary. It executes only the small synthetic files committed under
- * fixtures/trusted-check/candidates.
+ * Candidate code never runs in this process (CC-024). Imported here, module code could exit 0
+ * before the scenario ran, or patch the globals the scenario relies on, and the exit code would
+ * be the candidate's. Each producer or consumer call instead runs in a fresh child of this same
+ * file (`--call`), its argument and result crossing as JSON, the way an HTTP response would; the
+ * scenario and the exit code stay here. A candidate can only shape its own answers.
+ *
+ * Scope: this is a local fixture entry point. It is not a container or a sandbox; the runner's
+ * container is the isolation boundary. It executes only the small synthetic files committed
+ * under fixtures/trusted-check/candidates, or the candidate the runner mounts.
  */
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ACCEPTANCE_ID, CHECK_ID, CONTRACT_ID } from '../../account/contract.ts';
 import { ACCOUNT_EMAIL_SCENARIO, runAccountEmailScenario } from '../../account/scenario.ts';
+
+// A candidate child runs as the same user and could send SIGUSR1 here, which opens Node's
+// inspector on loopback and lets it evaluate code in this process. Installing a listener replaces
+// the handler that starts it. Installed before any child exists.
+process.on('SIGUSR1', () => {});
 
 function emit(payload) {
   process.stdout.write(JSON.stringify(payload) + '\n');
@@ -39,6 +51,56 @@ function emit(payload) {
 
 function digestOf(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+const errorText = (error) => (error instanceof Error ? error.message : String(error));
+
+/** The candidate could not be loaded or ended without answering; reported as harness_error. */
+class CandidateLoadError extends Error {}
+
+/** Child side of `--call`: load the candidate, answer one call on stdout, nothing else. */
+async function serveCall(candidateRoot, fn) {
+  let fns;
+  try {
+    const producer = await import(pathToFileURL(join(candidateRoot, 'src', 'producer.ts')).href);
+    const consumer = await import(pathToFileURL(join(candidateRoot, 'src', 'consumer.ts')).href);
+    fns = { updateEmail: producer.updateEmail, renderAccountEmail: consumer.renderAccountEmail };
+  } catch (error) {
+    emit({ loadError: 'Could not load candidate source: ' + errorText(error) });
+    return;
+  }
+  if (typeof fns.updateEmail !== 'function' || typeof fns.renderAccountEmail !== 'function') {
+    emit({ loadError: 'Candidate must export updateEmail from src/producer.ts and renderAccountEmail from src/consumer.ts.' });
+    return;
+  }
+  const arg = JSON.parse(readFileSync(0, 'utf8'));
+  try {
+    // undefined has no JSON form; null keeps a missing answer a scenario failure, not a load error.
+    emit({ ok: true, value: fns[fn](arg) ?? null });
+  } catch (error) {
+    emit({ ok: false, error: errorText(error) });
+  }
+}
+
+/** Parent side: one candidate call in a fresh child. Only its last stdout line is read. */
+function callCandidate(candidateRoot, fn, arg) {
+  const child = spawnSync(
+    process.execPath,
+    [...process.execArgv, fileURLToPath(import.meta.url), '--candidate', candidateRoot, '--call', fn],
+    { input: JSON.stringify(arg), stdio: ['pipe', 'pipe', 'inherit'], maxBuffer: 1 << 20 },
+  );
+  let reply = null;
+  try {
+    reply = JSON.parse(String(child.stdout ?? '').trimEnd().split('\n').at(-1));
+  } catch {
+    // Not a reply: falls through to the error below.
+  }
+  if (typeof reply?.loadError === 'string') throw new CandidateLoadError(reply.loadError);
+  if (reply?.ok === true && 'value' in reply) return reply.value;
+  if (reply?.ok === false && typeof reply.error === 'string') throw new Error(reply.error);
+  throw new CandidateLoadError(
+    `Candidate ${fn} ended without a result (exit ${String(child.status ?? child.signal)}).`,
+  );
 }
 
 async function main() {
@@ -49,32 +111,25 @@ async function main() {
   }
   const rawRoot = process.argv[flagIndex + 1];
   const candidateRoot = isAbsolute(rawRoot) ? rawRoot : resolve(process.cwd(), rawRoot);
+  const callIndex = process.argv.indexOf('--call');
+  if (callIndex !== -1) {
+    await serveCall(candidateRoot, process.argv[callIndex + 1]);
+    return 0;
+  }
   const producerPath = join(candidateRoot, 'src', 'producer.ts');
   const consumerPath = join(candidateRoot, 'src', 'consumer.ts');
 
-  let producer;
-  let consumer;
+  let scenario;
   try {
-    producer = await import(pathToFileURL(producerPath).href);
-    consumer = await import(pathToFileURL(consumerPath).href);
+    scenario = runAccountEmailScenario(
+      (request) => callCandidate(candidateRoot, 'updateEmail', request),
+      (response) => callCandidate(candidateRoot, 'renderAccountEmail', response),
+    );
   } catch (error) {
-    emit({
-      trustedHarness: 'account-email',
-      result: 'harness_error',
-      message: 'Could not load candidate source: ' + (error instanceof Error ? error.message : String(error)),
-    });
+    if (!(error instanceof CandidateLoadError)) throw error;
+    emit({ trustedHarness: 'account-email', result: 'harness_error', message: error.message });
     return 2;
   }
-  if (typeof producer.updateEmail !== 'function' || typeof consumer.renderAccountEmail !== 'function') {
-    emit({
-      trustedHarness: 'account-email',
-      result: 'harness_error',
-      message: 'Candidate must export updateEmail from src/producer.ts and renderAccountEmail from src/consumer.ts.',
-    });
-    return 2;
-  }
-
-  const scenario = runAccountEmailScenario(producer.updateEmail, consumer.renderAccountEmail);
   const failed = scenario.failures.length > 0;
   emit({
     trustedHarness: 'account-email',

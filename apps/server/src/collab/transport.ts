@@ -44,6 +44,8 @@ export const MAX_OVERLAY_BYTES = 20 * 1_048_576;
 const MAX_MANIFEST_BODY = 1_048_576;
 const MAX_EVENT_PAGE = 200;
 const SHA256 = /^[a-f0-9]{64}$/;
+/** The protocol's registry id; a room selector outside it (a NUL byte, say) never reaches SQL. */
+const ROOM_SELECTOR = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 
 /** A refusal with a stable machine-readable reason as its first detail. */
 const refuse = (
@@ -70,6 +72,8 @@ async function roomParticipant(
   lock = false,
   includeLeft = false,
 ): Promise<{ participant: ParticipantRow; room: RoomRow }> {
+  if (!ROOM_SELECTOR.test(selector))
+    throw notFound("no such participant in a room of this project");
   const res = await db.query<
     { participant_id: string; participant_state: string; participant_member_id: string } & RoomRow
   >(

@@ -174,7 +174,7 @@ export function demoCandidateDigest(job: Record<string, unknown>): string {
  * Narrowly labelled equivalent of the reviewed
  * packages/contracts/src/runnerjob.ts checkProfilePreImage, kept here because
  * this branch does not adopt the shared package. Parity is asserted against the
- * published digest b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89
+ * published digest 6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f
  * by test: command sequence order preserved, argv order semantic, acceptanceIds
  * ordered as a set by code point, and every execution limit bound.
  */
