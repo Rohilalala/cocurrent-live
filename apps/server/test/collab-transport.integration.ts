@@ -177,6 +177,20 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
     expect(existsSync(join(server.dataDir, "collab", R2.ws, "blobs", sha("x")))).toBe(false);
   });
 
+  test("R12: a blob holding a credential is refused and never stored", async () => {
+    // Token-shaped bytes built at run time; no token literal is committed.
+    const token = `ghp_${sha("R12 transport blob").slice(0, 36)}`;
+    const content = `{ "env": { "GITHUB_TOKEN": "${token}" } }\n`;
+    const res = await put(fx.devices.p1, R1.ws, content);
+    expect([res.status, res.json.error.code, res.json.error.details[0]]).toEqual([
+      400,
+      "INVALID_INPUT",
+      "BLOB_CREDENTIAL_REFUSED",
+    ]);
+    expect(JSON.stringify(res.json)).not.toContain(token.slice(4));
+    expect(existsSync(join(server.dataDir, "collab", R1.ws, "blobs", sha(content)))).toBe(false);
+  });
+
   test("A19 at the route: exact retry replays, changed manifest conflicts, gaps admitted, lower unseen stale", async () => {
     const v1 = "export const producer = 1;\n";
     await put(fx.devices.p1, R1.ws, v1);
