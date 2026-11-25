@@ -54,9 +54,10 @@ describe("designated-lead authority has no production writer or surface (HD-A, H
 
 // HD-B is closed by docs/company-dashboard D9: production joins follow the project's room
 // settings (settingsJoinPolicy). No entry point may pass another policy, and none answers "allow"
-// without looking.
+// without looking. CC-005: the shipped entry point names that policy explicitly beside its
+// verification; the demo entry point still passes no collaboration block at all.
 describe("room joins in production follow the project's settings (HD-B, D9)", () => {
-  it("no production entry point passes a join policy to registerPilot", () => {
+  it("no production entry point passes a join policy other than settingsJoinPolicy", () => {
     const entryPoints = files.filter(
       (f) => f.path !== join("pilot", "routes.ts") && /registerPilot\(/.test(f.text),
     );
@@ -64,7 +65,11 @@ describe("room joins in production follow the project's settings (HD-B, D9)", ()
       "demo-server.ts",
       "pilot-serve-cli.ts",
     ]);
-    for (const f of entryPoints) expect(f.text, f.path).not.toMatch(/joinPolicy|collab\s*:/);
+    const demo = entryPoints.find((f) => f.path === "demo-server.ts");
+    expect(demo?.text).not.toMatch(/joinPolicy|collab\s*:/);
+    const shipped = entryPoints.find((f) => f.path === "pilot-serve-cli.ts")?.text ?? "";
+    const policies = [...shipped.matchAll(/joinPolicy\s*:\s*([^,\n]+)/g)].map((m) => m[1]);
+    expect(policies).toEqual(["settingsJoinPolicy(pool)"]);
   });
 
   it("no source file answers a join with allow", () => {

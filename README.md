@@ -98,11 +98,11 @@ deliberate.
 |---|---|---|
 | what it holds | a project's published requirements, notes and documents | a lead-approved graph, check profile and spec revision, with recorded digests |
 | who advances it | a PM or Product Admin, from the dashboard or `/co-current` | only an explicit human lead approval record naming the exact digests |
-| what it starts | `pilot-serve-cli.js` — no verification runtime at all | `demo-cli.js` plus a trusted bootstrap, a private Git assembly and a constrained container runner |
+| what it starts | `pilot-serve-cli.js` — room verification with the constrained runner when `COCURRENT_COLLAB_RUNNER_CONFIG` is set, or explicitly none with `COCURRENT_COLLAB_VERIFICATION=off` ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) | `demo-cli.js` plus a trusted bootstrap, a private Git assembly and a constrained container runner |
 
 Publishing pilot knowledge never approves, replaces or advances a verification
-specification, profile or spec revision. The standalone pilot server is not able
-to fabricate approval state, because it carries no verification runtime.
+specification, profile or spec revision. The pilot server verifies only rooms
+pinned to a lead-approved profile, and never writes an approval itself.
 
 The pilot quickstart below starts the **pilot** only. The approved-verification
 demo needs additional setup — preparation, an explicit lead approval record, its

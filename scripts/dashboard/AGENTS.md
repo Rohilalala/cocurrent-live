@@ -9,7 +9,7 @@ corepack pnpm build
 COCURRENT_DATABASE_URL=postgresql://.../<disposable-db> node scripts/dashboard/seed-demo.mjs
 ```
 The script prints one generated password for every demo account. Then serve:
-`COCURRENT_PILOT_ENABLED=1 COCURRENT_PILOT_DATA_DIR=<abs tmp> COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js`
+`COCURRENT_PILOT_ENABLED=1 COCURRENT_COLLAB_VERIFICATION=off COCURRENT_PILOT_DATA_DIR=<abs tmp> COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js`
 
 ## Debug
 - "refusing: this database already has accounts": point it at an empty, disposable database. It never deletes anything.

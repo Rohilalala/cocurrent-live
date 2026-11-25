@@ -150,7 +150,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       );
       const room = found.rows[0];
       if (room === undefined) throw notFound("no such room");
-      const verification = await roomVerificationView(db, room, false);
+      const verification = await roomVerificationView(
+        db,
+        room,
+        deps.collab?.verification?.runnerReady() ?? false,
+      );
       const members = await db.query<{
         id: string;
         user_id: string;
