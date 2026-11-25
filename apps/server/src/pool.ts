@@ -4,11 +4,19 @@ import type { Pool } from "pg";
 /** Null when no database URL is configured, so readiness can say why. */
 export function createPool(databaseUrl: string | null): Pool | null {
   if (databaseUrl === null) return null;
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString: databaseUrl,
     max: 10,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     application_name: "cocurrent-server",
   });
+  // A lost connection (database restart, network cut, terminated backend) is an 'error' EVENT:
+  // on the pool for an idle client, on the client itself for one checked out between statements
+  // (mid-transaction). Unhandled, either exits the process, so a database outage crashed the
+  // server instead of making it not ready (CC-016). The pending or next query on that client
+  // still rejects, the pool discards it on release, and readiness reports the outage.
+  pool.on("error", () => undefined);
+  pool.on("connect", (client) => client.on("error", () => undefined));
+  return pool;
 }
