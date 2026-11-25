@@ -1,0 +1,154 @@
+# Staging: production-shaped rehearsal of a release (docs/STAGING.md). TLS at Caddy,
+# PostgreSQL on an internal network with no route out, uploads on a private volume, and the
+# pilot image pulled BY DIGEST: staging runs the artifact uat produced, it never builds one.
+#
+# Standalone on purpose. infra/compose.yaml is the per-worktree development database and
+# infra/compose.product.yaml builds from a checkout for a loopback pilot; this file shares no
+# project, network, volume or secret with either, so a staging host needs no source tree.
+#
+# Every input is an environment variable (docs/STAGING.md lists them); the only secret is a
+# FILE in a host directory outside the repository, read at start by the entrypoint.
+#
+#   docker compose -p cocurrent-staging -f infra/compose.staging.yaml config -q
+#   docker compose -p cocurrent-staging -f infra/compose.staging.yaml up -d --wait
+name: cocurrent-staging
+
+secrets:
+  postgres_password:
+    file: ${COCURRENT_STAGING_SECRETS_DIR:?COCURRENT_STAGING_SECRETS_DIR must be an absolute directory outside the repository}/postgres_password
+
+networks:
+  # Caddy and the pilot. The only network with a published port or a route out.
+  edge: {}
+  # The pilot and PostgreSQL. Nothing that terminates a public connection is on it, and
+  # `internal` gives the database no egress.
+  data:
+    internal: true
+
+x-logging: &logging
+  driver: json-file
+  options:
+    # Unbounded container logs are how a small host fills its disk and stops serving.
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [data]
+    # No `ports`: reachable only from the pilot over `data`.
+    environment:
+      POSTGRES_USER: cocurrent
+      POSTGRES_DB: cocurrent
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets:
+      - postgres_password
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cocurrent -d cocurrent"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "1.0"
+
+  pilot:
+    # The promoted artifact: `<repository>@sha256:<64 hex>`, never a tag, so "what is staging
+    # running" has one answer and production can be given the same bytes.
+    image: ${COCURRENT_IMAGE:?COCURRENT_IMAGE must be the promoted image, pinned by digest}
+    restart: unless-stopped
+    logging: *logging
+    networks: [edge, data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      COCURRENT_DATABASE_HOST: postgres
+      COCURRENT_DATABASE_PORT: "5432"
+      COCURRENT_DATABASE_NAME: cocurrent
+      COCURRENT_DATABASE_USER: cocurrent
+      COCURRENT_DATABASE_PASSWORD_FILE: /run/secrets/postgres_password
+      COCURRENT_PILOT_HOST: 0.0.0.0
+      COCURRENT_PILOT_PORT: "4325"
+      COCURRENT_PILOT_ENABLED: "1"
+      COCURRENT_PILOT_DATA_DIR: /var/lib/cocurrent/pilot
+      COCURRENT_PILOT_WEB_DIR: /app/apps/dashboard/dist
+      # TLS ends at Caddy, so this process sees plain HTTP and would otherwise issue a session
+      # cookie without Secure.
+      COCURRENT_PILOT_SECURE_COOKIES: "1"
+      # Staging's own origin and nothing else. The CSRF check otherwise trusts only the
+      # reflected http://<Host>, which no browser on https sends.
+      COCURRENT_PILOT_ALLOWED_ORIGINS: https://${COCURRENT_STAGING_HOSTNAME:?COCURRENT_STAGING_HOSTNAME must be staging's own DNS name}
+      # The runner boundary is a separate worker (decision D07) that does not exist yet, and
+      # this image has no container runtime. Rooms report setup_required; /readyz answers 503.
+      COCURRENT_COLLAB_VERIFICATION: "off"
+    secrets:
+      - postgres_password
+    ports:
+      # Host loopback only, never a public interface: the operator's path for a port-forward
+      # (SSH or the provider's session manager). It is not the browser origin; that is Caddy.
+      - "127.0.0.1:${COCURRENT_STAGING_LOOPBACK_PORT:-4325}:4325"
+    volumes:
+      - uploads:/var/lib/cocurrent/pilot
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4325/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+          cpus: "1.0"
+
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    logging: *logging
+    networks: [edge]
+    depends_on:
+      pilot:
+        condition: service_healthy
+    environment:
+      COCURRENT_STAGING_HOSTNAME: ${COCURRENT_STAGING_HOSTNAME}
+      COCURRENT_ACME_EMAIL: ${COCURRENT_ACME_EMAIL:?COCURRENT_ACME_EMAIL must be the certificate contact address}
+      # Empty on a real host (Let's Encrypt). The local rehearsal sets `tls internal`.
+      COCURRENT_TLS_DIRECTIVE: ${COCURRENT_STAGING_TLS_DIRECTIVE:-}
+    ports:
+      # 80 answers the ACME http-01 challenge and redirects to https; 443 is the only entry
+      # point. The rehearsal binds both to host loopback on its own ports.
+      - "${COCURRENT_STAGING_HTTP_PUBLISH:-80}:80"
+      - "${COCURRENT_STAGING_HTTPS_PUBLISH:-443}:443"
+    volumes:
+      - ./staging.Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and the ACME account. Losing them means re-issuing against Let's Encrypt
+      # rate limits.
+      - caddydata:/data
+      - caddyconfig:/config
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+          cpus: "0.5"
+
+volumes:
+  # Named volumes in this project's namespace: another project name never shares them.
+  dbdata:
+  uploads:
+  caddydata:
+  caddyconfig:

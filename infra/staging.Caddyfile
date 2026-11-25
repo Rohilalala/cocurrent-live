@@ -1,0 +1,58 @@
+# Staging TLS termination and the only public entry point (infra/compose.staging.yaml).
+# Adapted from the one-host AWS package's Caddyfile (PR #4).
+#
+# Caddy obtains and renews the certificate from Let's Encrypt over http-01 on port 80 and
+# redirects http to https for the named site.
+
+{
+	email {$COCURRENT_ACME_EMAIL}
+	# The admin API can reload configuration and read certificates. Nothing uses it.
+	admin off
+}
+
+{$COCURRENT_STAGING_HOSTNAME} {
+	# Empty on a real host, where the default ACME issuer is wanted. The local rehearsal
+	# (infra/staging-rehearsal.sh) sets `tls internal` so this same file serves a certificate
+	# from Caddy's own CA, which the client then validates normally. Only the issuer changes.
+	{$COCURRENT_TLS_DIRECTIVE}
+
+	encode zstd gzip
+
+	# Above Fastify's 1 MiB body limit so the application refuses an oversized upload with its
+	# own error, while a body far beyond either bound never reaches it.
+	request_body {
+		max_size 2MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	reverse_proxy pilot:4325 {
+		# Replace rather than append, so a client cannot contribute to the header. The pilot
+		# does not trust a proxy yet (every request's address is Caddy's); see docs/STAGING.md.
+		header_up X-Forwarded-For {remote_host}
+
+		transport http {
+			dial_timeout 5s
+			read_timeout 30s
+			write_timeout 30s
+		}
+
+		# Liveness only, so a database outage lets the application answer with its own error.
+		health_uri /healthz
+		health_interval 10s
+		health_timeout 5s
+	}
+
+	log {
+		output stdout
+		format json
+		# Caddy redacts Authorization and Cookie by default. The device credential travels in
+		# Authorization and the browser session in Cookie: keep that default.
+	}
+}
