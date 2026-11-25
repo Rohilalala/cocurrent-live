@@ -211,6 +211,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           joinedAt: m.joined_at,
           presence: verification.presence.get(sessionId)?.presence ?? "absent",
           lastHeartbeatAt: verification.presence.get(sessionId)?.lastHeartbeatAt ?? null,
+          captureBlocked: verification.presence.get(sessionId)?.captureBlocked ?? null,
           claims: (await activeClaims(db, m.id)).map((c) => ({
             kind: c.kind,
             mode: c.mode,

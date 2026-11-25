@@ -449,18 +449,23 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       const body: unknown = req.body;
       const shape = validateDef("Heartbeat", body);
       if (!shape.ok) throw invalid("not a valid heartbeat", describeIssues(shape.issues, 5));
-      const beat = body as { projectId: string; sessionId: string };
+      const beat = body as { projectId: string; sessionId: string; captureBlocked?: string };
       const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
         throw notFound("no such participant in a room of this project");
       }
       if (ended(participant.state)) throw finishedRefusal();
       // The state is re-checked in the write: a release or leave can commit after the read above.
-      const res = await pool.query<{ observed_at: Date }>(
-        `UPDATE collab_participants SET last_heartbeat_at = now()
-          WHERE id = $1 AND state NOT IN ('finished', 'left')
-         RETURNING last_heartbeat_at AS observed_at`,
-        [participant.id],
+      // Every heartbeat restates whether the latest capture was refused; one without the field (an
+      // older companion, or a capture that reached the server) clears it. Under the room lock, as
+      // it changes which snapshot selection may use.
+      const res = await withRoomLock(pool, room.id, (db) =>
+        db.query<{ observed_at: Date }>(
+          `UPDATE collab_participants SET last_heartbeat_at = now(), capture_blocked = $2
+            WHERE id = $1 AND state NOT IN ('finished', 'left')
+           RETURNING last_heartbeat_at AS observed_at`,
+          [participant.id, beat.captureBlocked ?? null],
+        ),
       );
       if (res.rows[0] === undefined) throw finishedRefusal();
       deps.verification?.poke(room.id, "heartbeat");

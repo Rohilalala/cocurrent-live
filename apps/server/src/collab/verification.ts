@@ -12,6 +12,7 @@ import {
   validateCheckProfile,
   type BoundaryProblem,
   type Candidate,
+  type CaptureBlockedReason,
   type CheckProfile,
   type DataFinish,
   type DataStatus,
@@ -97,6 +98,8 @@ interface ParticipantFacts {
   readonly state: string;
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
+  /** The reason the companion last reported its capture refused (heartbeat), or null. */
+  readonly captureBlocked: CaptureBlockedReason | null;
   readonly intentRevision: number | null;
   /** The approved revision the effective intent was resolved against. */
   readonly intentSpecRevision: number | null;
@@ -187,6 +190,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     state: string;
     last_heartbeat_at: Date | null;
     age_ms: string | null;
+    capture_blocked: CaptureBlockedReason | null;
     intent_revision: number | null;
     intent_spec_revision: number | null;
     final_sequence: string | null;
@@ -203,7 +207,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     spec_revision: number | null;
     s_intent: number | null;
   }>(
-    `SELECT p.id, p.state, p.last_heartbeat_at,
+    `SELECT p.id, p.state, p.last_heartbeat_at, p.capture_blocked,
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
@@ -232,6 +236,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     state: r.state,
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
+    captureBlocked: r.capture_blocked,
     intentRevision: r.intent_revision,
     intentSpecRevision: r.intent_spec_revision,
     retained:
@@ -368,6 +373,8 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     if (p.state === "paused") exclude(p.sessionId, "paused");
     else if (p.state !== "active" || s === null) exclude(p.sessionId, "no_snapshot");
     else if (presenceOf(p.heartbeatAgeMs) === "absent") exclude(p.sessionId, "companion_absent");
+    // The laptop moved on and its capture never reached us: the admitted snapshot is not its source.
+    else if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
     else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
       exclude(p.sessionId, "epoch_mismatch");
     } else if (s.specRevision !== room.spec_revision) exclude(p.sessionId, "stale_spec_revision");
@@ -1357,7 +1364,10 @@ export interface RoomVerificationView {
   readonly findings: Finding[];
   readonly coverage: string[];
   readonly participants: DataStatus["participants"];
-  readonly presence: ReadonlyMap<string, { presence: Presence; lastHeartbeatAt: string | null }>;
+  readonly presence: ReadonlyMap<
+    string,
+    { presence: Presence; lastHeartbeatAt: string | null; captureBlocked?: CaptureBlockedReason }
+  >;
   readonly retained: ReadonlyMap<
     string,
     { sequence: number; manifestHash: string; candidateId: string | null }
@@ -1382,6 +1392,7 @@ export async function roomVerificationView(
       {
         presence: presenceOf(p.heartbeatAgeMs),
         lastHeartbeatAt: p.lastHeartbeatAt === null ? null : p.lastHeartbeatAt.toISOString(),
+        ...(p.captureBlocked !== null && { captureBlocked: p.captureBlocked }),
       },
     ]),
   );
