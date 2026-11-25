@@ -14,7 +14,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Link } from "../ui/Link.js";
 import { Dot, initials, type DotColor } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
-import { Empty, ErrorState, FormError, Loading } from "../ui/States.js";
+import { Empty, ErrorState, FormError, Freshness, Loading } from "../ui/States.js";
 import { Discuss } from "./Threads.js";
 
 /** Verification in words. Only a current, complete pass is ever green (D8, slice 5.4). */
@@ -55,12 +55,28 @@ export const VERIFICATION: Record<
   },
 };
 
+/**
+ * A verdict as a page may show it. One that can't be confirmed as current is never green: it
+ * keeps the last known verdict in words (CR-03).
+ */
+export function verdict(
+  state: VerificationState,
+  current: boolean,
+): { word: string; text: string; dot: DotColor } {
+  if (current) return VERIFICATION[state];
+  return {
+    word: "Not current",
+    text: `Last known: ${VERIFICATION[state].word}. It may have changed since; this page is asking the server again.`,
+    dot: "grey",
+  };
+}
+
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
 const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
 const STEP = { todo: "To do", doing: "Doing", blocked: "Blocked", done: "Done" } as const;
 
 export function Room({ projectId, roomId }: { projectId: string; roomId: string }) {
-  const load = useApi<RoomView>(`/projects/${projectId}/rooms/${roomId}`);
+  const load = useApi<RoomView>(`/projects/${projectId}/rooms/${roomId}`, { live: true });
   const [closing, setClosing] = useState(false);
   const [releasing, setReleasing] = useState<RoomView["participants"][number] | null>(null);
   const crumb = <Link to={{ name: "rooms", projectId }}>Rooms</Link>;
@@ -77,7 +93,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
     );
   }
   const { room, participants, plan, handoffs, verification, canClose, canRelease } = load.data;
-  const v = VERIFICATION[verification.state];
+  const v = verdict(verification.state, load.current);
   // Setup reasons name server configuration; the headline already says checks aren't set up.
   const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
   const nameOf = (participantId: string) =>
@@ -108,7 +124,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
           <div className="lift">
             <div className="item">
               <div>
-                <div className="status">
+                <div className="status" role="status">
                   <Dot color={v.dot} />
                   <span className="word">{v.word}</span>
                   {verification.candidate !== null && (
@@ -133,6 +149,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
             </ul>
           )}
         </section>
+        <Freshness current={load.current} at={load.at} unconfirmed={load.unconfirmed} />
 
         <SectionHead icon={UserMultiple02Icon} aside={plural(participants.length, "session")}>
           Sessions

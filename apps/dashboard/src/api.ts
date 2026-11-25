@@ -38,7 +38,11 @@ export function onSignedOut(fn: () => void): () => void {
 
 export async function api<T>(
   path: string,
-  init: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown } = {},
+  init: {
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+    body?: unknown;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const sentIn = session;
   const res = await fetch(`/pilot/v1${path}`, {
@@ -46,6 +50,7 @@ export async function api<T>(
     credentials: "same-origin",
     headers: init.body === undefined ? {} : { "content-type": "application/json" },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    ...(init.signal === undefined ? {} : { signal: init.signal }),
   });
   let envelope: {
     ok?: boolean;

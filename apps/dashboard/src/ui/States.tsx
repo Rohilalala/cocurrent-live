@@ -1,6 +1,7 @@
 import { Alert02Icon, Folder01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import type { ApiError } from "../api.js";
+import { time } from "../format.js";
 import { Icon, type IconSvgElement } from "./Icon.js";
 
 export function Loading({ label = "Loading" }: { label?: string }) {
@@ -130,5 +131,33 @@ export function FormError({ error }: { error: ApiError | null }) {
     <p className="error-text" role="alert">
       {problem(error)}
     </p>
+  );
+}
+
+/**
+ * Whether a live page is up to date (CR-03). The region is always mounted, so a change is
+ * announced once, politely; it says nothing while the page is current.
+ */
+export function Freshness({
+  current,
+  at,
+  unconfirmed,
+}: {
+  current: boolean;
+  at: number | undefined;
+  unconfirmed: ApiError | undefined;
+}) {
+  return (
+    <div role="status">
+      {!current && at !== undefined && (
+        <p className="notice quiet">
+          Not up to date: last updated {time(at)}.{" "}
+          {unconfirmed === undefined
+            ? "Waiting for the server to answer."
+            : "The server can't be reached right now."}{" "}
+          This page keeps asking.
+        </p>
+      )}
+    </div>
   );
 }
