@@ -26,6 +26,8 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - `Dialog` gives focus back to its opener when it closes or unmounts; most dialogs here are unmounted, not closed, so keep that in the component.
 - Muted and label greys are the lightest that pass 4.5:1 on the hover surface. Measure before lightening any text token.
 - `useApi(null)` reads nothing. Use it when a page must not ask the server, for example a join list that an admin does not need.
+- A page that shows a verdict or presence reads with `useApi(path, { live: true })` and shows it as current only while `current` is true (`verdict()` in `pages/Room.tsx`, `Freshness` in `ui/States.tsx`). A read-once page keeps an old green on screen forever (CR-03).
+- A late reply must not change who is signed in: identity changes go through `sessionControl` (session.tsx), which drops any `/me` answer that is not the latest turn.
 
 ## Last updated
-2026-09-24
+2026-11-26
