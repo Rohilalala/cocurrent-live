@@ -20,6 +20,15 @@ export class ApiError extends Error {
 }
 
 const signedOut = new Set<() => void>();
+let session = 0;
+
+/**
+ * Sign-in and sign-out change whose cookie rides on requests. Call it after either succeeds: an
+ * UNAUTHENTICATED answer to a request sent before then is about the previous session, not this one.
+ */
+export function newSession(): void {
+  session += 1;
+}
 
 /** Called whenever the server says the session is gone. Returns the unsubscribe. */
 export function onSignedOut(fn: () => void): () => void {
@@ -31,6 +40,7 @@ export async function api<T>(
   path: string,
   init: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown } = {},
 ): Promise<T> {
+  const sentIn = session;
   const res = await fetch(`/pilot/v1${path}`, {
     method: init.method ?? "GET",
     credentials: "same-origin",
@@ -49,7 +59,7 @@ export async function api<T>(
   }
   if (envelope.ok === true) return envelope.data as T;
   const code = envelope.error?.code ?? "NETWORK";
-  if (code === "UNAUTHENTICATED") for (const fn of signedOut) fn();
+  if (code === "UNAUTHENTICATED" && sentIn === session) for (const fn of signedOut) fn();
   throw new ApiError(
     code,
     envelope.error?.message ?? "The request failed.",
