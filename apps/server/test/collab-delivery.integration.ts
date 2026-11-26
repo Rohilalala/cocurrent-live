@@ -495,6 +495,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     });
     const out: Buffer[] = [];
     proc.stdout.on("data", (c: Buffer) => out.push(c));
+    const exited = new Promise<void>((resolve) => proc.on("close", () => resolve()));
     let next = 0;
     const tool = async (name: string, args: Record<string, unknown>) => {
       next += 1;
@@ -522,7 +523,13 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       }
       throw new Error(`the bridge did not answer ${name}`);
     };
-    return { tool, stop: () => proc.kill("SIGTERM") };
+    // A keyed context answer is written inside the output lease, BEFORE its completion is
+    // recorded. Stop as an MCP client does: end stdin and wait for the exit, never SIGTERM first.
+    const stop = () => {
+      proc.stdin.end();
+      return exited;
+    };
+    return { tool, stop };
   };
 
   const bridgeTool = (p: Party, name: string, args: Record<string, unknown>) =>
@@ -2193,7 +2200,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(retried.text).toContain('"replayed":true');
       expect(await acks(keyA)).toBe(beforeA + 2);
     } finally {
-      bridge.stop();
+      await bridge.stop();
     }
     // A keyed ack BEFORE any context call pins the bridge to that key (its own argument, nothing
     // read from another session or from ambient state); a later call for another key is refused.
@@ -2211,7 +2218,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       const otherAck = await fresh.tool("cocurrent_ack", { sessionKey: keyB, messageIds: [] });
       expect(otherAck.text).toContain("SESSION_KEY_MISMATCH");
     } finally {
-      fresh.stop();
+      await fresh.stop();
     }
     // Six concurrent calls with one request id: one row, one first answer and five replays.
     const before = await acks(keyA);
@@ -2898,7 +2905,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
         expect.stringContaining("CONTEXT_TOO_LARGE"),
       ]);
     } finally {
-      bridge.stop();
+      await bridge.stop();
     }
     // Nothing consumed: progress and pending state as before; the message is retrievable.
     expect(confirmedOf(q, settled)).toBe(safe);
@@ -2973,10 +2980,11 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const crash = async (session: string, gate: "intent-committed" | "stdout-written") => {
       const k = child(q, "UserPromptSubmit", session, [gate]);
       await k.c.reached(gate);
-      const written = k.c.stdout();
       k.c.signal("SIGKILL");
       await k.done;
-      return written;
+      // Read after the exit: the gate file can appear before the pipe's bytes reach this process.
+      // The paused child writes nothing more, so this is still exactly what it wrote by `gate`.
+      return k.c.stdout();
     };
     /** A recovery output: a labelled repeat of the first pending notice, within the limit. */
     const recovered = (out: Output) => {
@@ -3046,7 +3054,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(answer.isError, answer.text.slice(0, 400)).toBe(false);
       first = asOutput(answer.text);
     } finally {
-      bridge.stop();
+      await bridge.stop();
     }
     recovered(first);
     expect(await drainFrom(keyed, first)).toEqual(notices);
@@ -3245,7 +3253,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
       expect(keyed.isError, keyed.text.slice(0, 400)).toBe(false);
       check(asOutput(keyed.text), "keyed MCP context");
     } finally {
-      bridge.stop();
+      await bridge.stop();
     }
     // The stable context and its hash do not depend on the page cursor or size.
     const pages = [
