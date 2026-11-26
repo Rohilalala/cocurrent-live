@@ -100,6 +100,7 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
       ["::ffff:10.250.240.2", "not in a private"],
       ["caddy/8", "does not start with an IP address"],
       ["fd00::/129", "above /128"],
+      ["10.0.0.0/0008", "no numeric prefix length"],
     ]) {
       const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: raw });
       expect(loaded.trustProxy, raw).toBe(false);
