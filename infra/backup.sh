@@ -3,8 +3,10 @@
 # volume (uploaded files and the room blob store) taken as ONE consistent set.
 #
 #   infra/backup.sh backup <parent-directory>       writes <parent>/<project>-<UTC stamp>/
-#   infra/backup.sh revocations <new-records-file>  current revocation and removal records
-#   infra/backup.sh restore <set-directory> [<records-file>]   into a NEW, empty project
+#   infra/backup.sh revocations <records-directory> the next numbered export of current
+#                                                   revocation and removal records
+#   infra/backup.sh restore <set-directory> [<records-file>] [--confirm]
+#                           [--accept-stale-records=<reason>]   into a NEW, empty project
 #
 # Every command acts on the Compose project in COMPOSE_PROJECT_NAME and COMPOSE_FILE, with the
 # stack's own inputs exported (docs/STAGING.md), and needs COCURRENT_BACKUP_KEY_FILE: a file of 64
@@ -23,8 +25,9 @@ set -euo pipefail
 DATA=/var/lib/cocurrent/pilot
 SET_FILES="BACKUP-INFO database.dump archive-index.txt tables.txt uploads.tar references.sha256 compose.rendered.yaml"
 RECORDS_HEADER="# cocurrent revocation records v1"
-# Records older than this, or not newer than the backup they reconcile, are refused.
-RECORDS_MAX_AGE=3600
+# Records older than this (seconds), or not newer than the backup they reconcile, are refused. The
+# restore procedure exports them right before restoring; COCURRENT_RECORDS_MAX_AGE may only lower it.
+RECORDS_MAX_AGE=900
 KEY=${COCURRENT_BACKUP_KEY_FILE:-}
 TAB=$'\t'
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
@@ -170,18 +173,26 @@ backup() {
   echo "  took $(($(date +%s) - started)) s; the pilot was stopped for $paused s"
 }
 
-# What the CURRENT database says is revoked, disabled or removed: a header naming this stack and
-# the export time, then one record per line, `<kind> TAB <uuid> TAB <UTC timestamp | uuid>`, ids
-# and timestamps only, authenticated by <file>.hmac. Restore applies it so that a backup older than
-# these decisions cannot bring access back.
+# What the CURRENT database says is revoked, disabled or removed, as the next numbered export in
+# <records-directory>: `<project>-<sequence>.tsv` plus `.hmac`. The header names this stack and
+# database cluster, the sequence, the previous export's HMAC and the export time; then one record
+# per line, `<kind> TAB <uuid> TAB <UTC timestamp | uuid>`, ids and timestamps only. The exports
+# themselves are the durable sequence: keep them together (and off the host). Restore applies them
+# so that a backup older than these decisions cannot bring access back.
 revocations() {
-  local out=${1:?usage: infra/backup.sh revocations <new-records-file>}
-  [ ! -e "$out" ] && [ ! -e "$out.hmac" ] || die "$out already exists"
-  need_key "$(dirname "$out")"
+  local dir=${1:?usage: infra/backup.sh revocations <records-directory>}
+  [ -d "$dir" ] || die "no such directory: $dir"
+  need_key "$dir"
   umask 077
+  local cluster latest seq prev=none out
+  cluster=$(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")
+  latest=$(latest_export "$dir" "$COMPOSE_PROJECT_NAME" "$cluster")
+  seq=$((${latest%% *} + 1))
+  [ "$seq" = 1 ] || prev=$(cat "${latest#* }.hmac")
+  out=$(printf '%s/%s-%06d.tsv' "$dir" "$COMPOSE_PROJECT_NAME" "$seq")
+  [ ! -e "$out" ] && [ ! -e "$out.hmac" ] && [ ! -e "$out.partial" ] || die "$out already exists"
   {
-    echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME" \
-      "cluster $(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")" \
+    echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME cluster $cluster seq $seq prev $prev" \
       "epoch $(date +%s) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     psql_ -At -F "$TAB" <<'SQL'
 SELECT kind, a, b FROM (
@@ -200,19 +211,42 @@ SELECT kind, a, b FROM (
   UNION ALL SELECT 'project_lead', pilot_project_id::text, lead_user_id::text FROM collab_project_leads
 ) r ORDER BY 1, 2, 3;
 SQL
-  } >"$out"
-  valid_records "$out" || die "FAILED: the export does not validate as revocation records"
-  hmac <"$out" >"$out.hmac"
-  echo "revocations $out: $(($(wc -l <"$out") - 1)) records, authenticated by $out.hmac"
+  } >"$out.partial"
+  valid_records "$out.partial" || die "FAILED: the export does not validate as revocation records"
+  hmac <"$out.partial" >"$out.hmac"
+  mv "$out.partial" "$out"
+  echo "revocations $out: sequence $seq, $(($(wc -l <"$out") - 1)) records, authenticated by $out.hmac"
 }
 
 # A records file is DATA. It is accepted only whole: the header line, then lines that each match
 # one of two exact shapes. Anything else (SQL, a psql meta-command, an empty line) refuses it all.
 valid_records() {
-  LC_ALL=C grep -Eqx "$RECORDS_HEADER from [A-Za-z0-9_.-]+ cluster [0-9]+ epoch [0-9]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z" <(head -1 "$1") &&
+  LC_ALL=C grep -Eqx "$RECORDS_HEADER from [A-Za-z0-9_.-]+ cluster [0-9]+ seq [0-9]+ prev ([0-9a-f]{64}|none) epoch [0-9]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z" <(head -1 "$1") &&
     ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
       -e "(device|session|user|membership)$TAB$UUID$TAB$STAMP" \
       -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" >/dev/null
+}
+# The header's fields, in order: from cluster seq prev epoch.
+header() {
+  local from cluster seq prev epoch
+  read -r _ _ _ _ _ _ from _ cluster _ seq _ prev _ epoch _ < <(head -1 "$1")
+  echo "$from $cluster $seq $prev $epoch"
+}
+
+# latest_export <dir> <project> <cluster>: "<sequence> <file>" of the newest authentic export of
+# that stack in <dir>, or "0 -". Files that do not parse or authenticate are not exports.
+# ponytail: one HMAC per file; prune old exports once a directory holds thousands.
+latest_export() {
+  local f from cluster seq best="0 -"
+  for f in "$1"/*.tsv; do
+    if [ -f "$f" ] && valid_records "$f" && authentic "$f" "$f.hmac"; then
+      read -r from cluster seq _ < <(header "$f")
+      if [ "$from" = "$2" ] && [ "$cluster" = "$3" ] && [ "$seq" -gt "${best%% *}" ]; then
+        best="$seq $f"
+      fi
+    fi
+  done
+  echo "$best"
 }
 
 # Re-apply validated records to a restored database, in one transaction under a role that exists
@@ -267,64 +301,102 @@ reconcile() {
 }
 
 restore() {
-  local set_dir=${1:?usage: infra/backup.sh restore <set-directory> [<records-file>]}
-  local records=${2:-} started
+  local set_dir="" records="" confirm=0 stale="" arg started
+  for arg in "$@"; do
+    case "$arg" in
+      --confirm) confirm=1 ;;
+      --accept-stale-records=*) stale=${arg#*=} ;;
+      -*) die "unknown option: $arg" 2 ;;
+      *) if [ -z "$set_dir" ]; then set_dir=$arg; elif [ -z "$records" ]; then records=$arg; else die "too many arguments" 2; fi ;;
+    esac
+  done
+  [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>]" 2
   started=$(date +%s)
-  copy="" # global: the EXIT traps below read it
 
-  # 1. Everything is checked before anything is created: a refusal leaves no trace.
+  # 1. Everything is checked before anything is created: a refusal leaves no trace. The set and the
+  #    records are first copied into a private directory, and every check and every later read
+  #    uses only that copy, so nothing can be swapped in after it was authenticated. Needs free
+  #    space for one more copy of the set in TMPDIR.
   need_key "$set_dir" "$(dirname "$set_dir")"
   [ -z "$records" ] || need_key "$(dirname "$records")"
-  authentic "$set_dir/SHA256SUMS" "$set_dir/SHA256SUMS.hmac" ||
+  work=$(mktemp -d) # global: the EXIT traps below read it
+  trap 'rm -rf "$work"' EXIT
+  local name
+  for name in $SET_FILES SHA256SUMS SHA256SUMS.hmac; do
+    [ -f "$set_dir/$name" ] && [ ! -L "$set_dir/$name" ] ||
+      die "REFUSED: $set_dir/$name is missing or not a regular file; nothing was created" 4
+    cp "$set_dir/$name" "$work/$name"
+  done
+  authentic "$work/SHA256SUMS" "$work/SHA256SUMS.hmac" ||
     die "REFUSED: $set_dir is not a backup set this key authenticated (SHA256SUMS.hmac); nothing was created" 4
-  [ -f "$set_dir/SHA256SUMS" ] && [ "$(awk '{ print $2 }' "$set_dir/SHA256SUMS" | tr '\n' ' ')" = "$SET_FILES " ] ||
+  [ "$(awk '{ print $2 }' "$work/SHA256SUMS" | tr '\n' ' ')" = "$SET_FILES " ] ||
     die "REFUSED: $set_dir/SHA256SUMS does not list exactly the files of a backup set; nothing was created" 4
-  (cd "$set_dir" && sum256 --check --quiet SHA256SUMS) >&2 ||
+  (cd "$work" && sum256 --check --quiet SHA256SUMS) >&2 ||
     die "REFUSED: the backup set does not match its SHA256SUMS (corrupt or truncated); nothing was created" 4
-  [ "$(info format "$set_dir")" = cocurrent-backup-1 ] || die "REFUSED: unknown backup format" 4
-  # Only plain files and directories inside the volume, never a link or a path out of it.
-  if tar -tvf "$set_dir/uploads.tar" | cut -c1 | grep -qv '[-d]' ||
-    tar -tf "$set_dir/uploads.tar" | grep -qE '^/|(^|/)\.\.(/|$)'; then
-    die "REFUSED: uploads.tar holds a link or a path outside the volume; nothing was created" 4
-  fi
+  [ "$(info format "$work")" = cocurrent-backup-1 ] || die "REFUSED: unknown backup format" 4
+  unsafe_archive "$work/uploads.tar" tar &&
+    die "REFUSED: uploads.tar holds a link, device or path outside the volume; nothing was created" 4
+
+  local from cluster seq prev epoch age max_age=${COCURRENT_RECORDS_MAX_AGE:-$RECORDS_MAX_AGE}
   if [ -n "$records" ]; then
     [ -f "$records" ] && [ -f "$records.hmac" ] ||
       die "REFUSED: $records or its $records.hmac is missing; nothing was created" 4
-    # Checked and applied from one private copy, so the file cannot change in between.
-    copy=$(mktemp)
-    trap 'rm -f "$copy"' EXIT
-    cp "$records" "$copy"
-    cp "$records.hmac" "$copy.hmac"
-    trap 'rm -f "$copy" "$copy.hmac"' EXIT
-    if ! valid_records "$copy"; then
+    cp "$records" "$work/records.tsv"
+    cp "$records.hmac" "$work/records.tsv.hmac"
+    valid_records "$work/records.tsv" ||
       die "REFUSED: $records holds a line that is not a revocation record; nothing was created" 4
-    fi
-    authentic "$copy" "$copy.hmac" ||
+    authentic "$work/records.tsv" "$work/records.tsv.hmac" ||
       die "REFUSED: $records is not authenticated by this key ($records.hmac); nothing was created" 4
-    # Bound to this backup: exported from the same stack, after the capture, and recently.
-    local from cluster epoch now
-    read -r _ _ _ _ _ _ from _ cluster _ epoch _ < <(head -1 "$copy")
-    now=$(date +%s)
-    [ "$from" = "$(info compose_project "$set_dir")" ] && [ "$cluster" = "$(info cluster "$set_dir")" ] ||
+    read -r from cluster seq prev epoch < <(header "$work/records.tsv")
+    # Bound to this backup: the same stack and cluster, exported after the capture ...
+    [ "$from" = "$(info compose_project "$work")" ] && [ "$cluster" = "$(info cluster "$work")" ] ||
       die "REFUSED: $records comes from $from (cluster $cluster), not the stack this backup was taken from; nothing was created" 4
-    [ "$epoch" -gt "$(info captured_epoch "$set_dir")" ] ||
+    [ "$epoch" -gt "$(info captured_epoch "$work")" ] ||
       die "REFUSED: $records is not newer than the backup, so it cannot hold the decisions since; nothing was created" 4
-    [ $((now - epoch)) -le "$RECORDS_MAX_AGE" ] && [ "$epoch" -le $((now + 300)) ] ||
-      die "REFUSED: $records was exported more than $RECORDS_MAX_AGE s ago (or in the future); export them again; nothing was created" 4
+    # ... the newest export beside it ...
+    local latest
+    latest=$(latest_export "$(dirname "$records")" "$from" "$cluster")
+    [ "$seq" -ge "${latest%% *}" ] ||
+      die "REFUSED: $records is export $seq, but export ${latest%% *} (${latest#* }) is newer beside it; nothing was created" 4
+    # ... and fresh, or explicitly and audibly accepted as stale.
+    [[ "$max_age" =~ ^[0-9]+$ ]] && [ "$max_age" -le "$RECORDS_MAX_AGE" ] ||
+      die "COCURRENT_RECORDS_MAX_AGE may only lower the limit of $RECORDS_MAX_AGE s" 2
+    age=$(($(date +%s) - epoch))
+    [ "$age" -ge -60 ] || die "REFUSED: $records is dated in the future; nothing was created" 4
+    if [ "$age" -gt "$max_age" ]; then
+      [ -n "$stale" ] ||
+        die "REFUSED: $records was exported $age s ago, more than $max_age s; export again, or pass --accept-stale-records=<reason> (logged); nothing was created" 4
+      [[ "$stale" =~ ^[A-Za-z0-9\ ._,:-]{1,200}$ ]] ||
+        die "--accept-stale-records takes a reason of letters, digits, spaces and . _ , : -" 2
+      printf '%s OVERRIDE stale revocation records %s (export %s, %s s old) accepted by %s for %s: %s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$records" "$seq" "$age" "${USER:-unknown}" "$COMPOSE_PROJECT_NAME" "$stale" |
+        tee -a "$(dirname "$records")/restore-overrides.log" >&2
+    fi
   fi
   local label="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
   if [ -n "$(docker container ls -aq --filter "$label")$(docker volume ls -q --filter "$label")" ]; then
     die "REFUSED: project $COMPOSE_PROJECT_NAME already has containers or volumes; restore only into a new project" 4
   fi
+  if [ -n "$records" ]; then
+    echo "restore: will re-apply export $seq of $from, exported $age s ago:" \
+      "$(tail -n +2 "$work/records.tsv" | cut -f1 | sort | uniq -c | awk '{ printf "%s%s %s", sep, $1, $2; sep = ", " }')"
+    echo "  Decisions taken after that export are NOT in it and will not be re-applied."
+    if [ "$confirm" != 1 ]; then
+      [ -t 0 ] || die "REFUSED: opening needs confirmation: answer at a terminal, or pass --confirm; nothing was created" 4
+      printf 'Type OPEN to restore into %s and open it with these records: ' "$COMPOSE_PROJECT_NAME"
+      read -r arg
+      [ "$arg" = OPEN ] || die "REFUSED: not confirmed; nothing was created" 4
+    fi
+  fi
 
   # 2. Database, into the new project's own fresh PostgreSQL, all or nothing.
-  trap 'rm -f "$copy" "$copy.hmac"; echo "FAILED: $COMPOSE_PROJECT_NAME holds an unverified restore and stays closed (the pilot was not started); inspect it, then remove it with docker compose down -v" >&2' EXIT
+  trap 'rm -rf "$work"; echo "FAILED: $COMPOSE_PROJECT_NAME holds an unverified restore and stays closed (the pilot was not started); inspect it, then remove it with docker compose down -v" >&2' EXIT
   compose up -d --wait postgres
   pg pg_restore -U cocurrent -d cocurrent --exit-on-error \
-    --single-transaction --no-owner --no-privileges <"$set_dir/database.dump"
-  fingerprint | diff -q "$set_dir/tables.txt" - >/dev/null ||
+    --single-transaction --no-owner --no-privileges <"$work/database.dump"
+  fingerprint | diff -q "$work/tables.txt" - >/dev/null ||
     die "FAILED: the restored tables differ from the backup's row counts and digests"
-  echo "restore: database restored; $(wc -l <"$set_dir/tables.txt" | tr -d ' ') tables match the backup's row counts and content digests"
+  echo "restore: database restored; $(wc -l <"$work/tables.txt" | tr -d ' ') tables match the backup's row counts and content digests"
 
   # 3. The image must ship exactly the migrations the backup applied: starting it must not
   #    upgrade (or refuse) the recovery copy.
@@ -333,34 +405,46 @@ restore() {
   shipped=$(tool sh -c 'cd /app/apps/server/migrations && sha256sum -- *.sql') ||
     die "FAILED: no one-off pilot container could run in $COMPOSE_PROJECT_NAME (see the error above)"
   [ "$shipped" = "$(psql_ -At -c "SELECT checksum || '  ' || filename FROM cocurrent_migrations ORDER BY version")" ] ||
-    die "FAILED: this image's migrations are not the backup's applied ledger (schema $(info schema_version "$set_dir")); use the recorded image $(info image "$set_dir")"
-  echo "restore: migration ledger at schema $(info schema_version "$set_dir"), identical to the image's migrations"
+    die "FAILED: this image's migrations are not the backup's applied ledger (schema $(info schema_version "$work")); use the recorded image $(info image "$work")"
+  echo "restore: migration ledger at schema $(info schema_version "$work"), identical to the image's migrations"
 
-  # 4. Uploads, into the new and still empty volume, then every reference re-hashed.
+  # 4. Uploads, into the new and still empty volume, then every reference re-hashed. The archive
+  #    is listed again by the very tar that extracts it, so two tar parsers cannot disagree.
+  ! unsafe_archive "$work/uploads.tar" "tool tar" ||
+    die "FAILED: the extracting tar sees a link, device or path outside the volume in uploads.tar"
   # shellcheck disable=SC2016 # expanded by the container's shell
-  tool sh -c 'test -z "$(ls -A "$1")" && tar -xf - -C "$1" --no-same-owner' sh "$DATA" <"$set_dir/uploads.tar"
-  verify_references "$set_dir/references.sha256" ||
+  tool sh -c 'test -z "$(ls -A "$1")" && tar -xf - -C "$1" --no-same-owner' sh "$DATA" <"$work/uploads.tar"
+  verify_references "$work/references.sha256" ||
     die "FAILED: a referenced blob or uploaded file is missing or does not hash to its digest"
-  echo "restore: uploads restored; $(wc -l <"$set_dir/references.sha256" | tr -d ' ') referenced files present with matching sha256"
+  echo "restore: uploads restored; $(wc -l <"$work/references.sha256" | tr -d ' ') referenced files present with matching sha256"
 
   # 5. CC-RETENTION-001: current revocations before any access, or the target stays closed.
   if [ -z "$records" ]; then
-    trap - EXIT
+    trap 'rm -rf "$work"' EXIT
     echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed (the pilot was not started)."
-    echo "  Export them from the current system with 'infra/backup.sh revocations <file>' and restore again; if none can be established, opening is an owner decision."
+    echo "  Export them from the current system with 'infra/backup.sh revocations <directory>' and restore again; if none can be established, opening is an owner decision."
     exit 3
   fi
-  echo "restore: re-applying $(($(wc -l <"$copy") - 1)) current revocation records ($(head -1 "$copy" | cut -c$((${#RECORDS_HEADER} + 2))-))"
-  reconcile "$copy" | sed 's/^/  reconciled /'
+  echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
+  reconcile "$work/records.tsv" | sed 's/^/  reconciled /'
 
   # 6. Open.
   compose up -d --wait
-  trap - EXIT
-  rm -f "$copy" "$copy.hmac"
-  echo "restore: $COMPOSE_PROJECT_NAME is serving the backup of $(info captured_at "$set_dir"); took $(($(date +%s) - started)) s"
+  trap 'rm -rf "$work"' EXIT
+  echo "restore: $COMPOSE_PROJECT_NAME is serving the backup of $(info captured_at "$work") with export $seq applied; took $(($(date +%s) - started)) s"
+}
+
+# unsafe_archive <tar file> <tar command>: true when the archive, as that tar lists it, holds anything
+# but plain files and directories inside it (links, devices, absolute or '..' paths), or when that
+# tar cannot list it at all.
+unsafe_archive() {
+  local listing names
+  # shellcheck disable=SC2086 # $2 is a command and its arguments
+  listing=$($2 -tvf - <"$1") && names=$($2 -tf - <"$1") || return 0
+  cut -c1 <<<"$listing" | grep -v '[-d]' >/dev/null || grep -E '^/|(^|/)\.\.(/|$)' <<<"$names" >/dev/null
 }
 
 case "${1:-}" in
   backup | revocations | restore) "$@" ;;
-  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <new-records-file> | restore <set-directory> [<records-file>]" 2 ;;
+  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>]" 2 ;;
 esac

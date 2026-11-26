@@ -9,9 +9,11 @@
 # and writes a note. It exports the current revocation records, encrypts the backup set the way it
 # would leave the host, DESTROYS the stack and its volumes, and restores the decrypted set into a
 # fresh project: database, uploads, re-applied revocations, then the checks below over TLS and
-# through the API. Corrupt or unauthenticated sets and records (SQL or a psql meta-command in
-# them, a forged or recomputed digest, records from another stack or older than the backup, no
-# key) must be refused without creating anything, and a restore without records must stay closed. One PASS/FAIL line per check; exits with the number of failed
+# through the API, while the set's files are overwritten mid-restore. Corrupt or unauthenticated
+# sets and records (SQL or a psql meta-command in them, a forged or recomputed digest, records from
+# another stack, older than the backup, superseded or over-age, no key, no confirmation) must be
+# refused without creating anything, and a restore without records must stay closed. One
+# PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed. Removes every container, network, volume, image and
 # temporary file it made.
 #
@@ -59,7 +61,8 @@ fi
 
 umask 077
 tmp=$(mktemp -d)
-mkdir "$tmp/work" "$tmp/backups" "$tmp/offhost" "$tmp/recovered" "$tmp/records" "$tmp/keys"
+mkdir "$tmp/work" "$tmp/backups" "$tmp/offhost" "$tmp/recovered" "$tmp/keys" \
+  "$tmp/records" "$tmp/records-early" "$tmp/records-other" "$tmp/race" "$tmp/damaged"
 openssl rand -hex 16 >"$tmp/work/admin_password"
 # Stands in for the operator's key: its own directory, apart from backups, records and the repository.
 export COCURRENT_BACKUP_KEY_FILE="$tmp/keys/backup.key"
@@ -172,7 +175,7 @@ client seed
 completed=1 # setup done; from here every problem is a counted FAIL
 
 # Authentic records that predate the backup, for the refusal checks at the end.
-infra/backup.sh revocations "$tmp/records/early.tsv" >/dev/null
+early=$(infra/backup.sh revocations "$tmp/records-early" | sed -n 's/^revocations \(.*\): sequence.*/\1/p')
 sleep 1
 
 # --- backup
@@ -200,9 +203,15 @@ fi
 
 # --- after the backup: decisions the backup does not know about
 client mutate
-records="$tmp/records/current.tsv"
-infra/backup.sh revocations "$records"
-pass "current revocation records exported from the live database ($(($(wc -l <"$records") - 1)) records: ids and timestamps)"
+export_records() { infra/backup.sh revocations "$1" | tee /dev/stderr | sed -n 's/^revocations \(.*\): sequence.*/\1/p'; }
+superseded=$(export_records "$tmp/records")
+records=$(export_records "$tmp/records")
+if [ "$(head -1 "$records" | awk '{ print $11 }')" = 2 ] &&
+  [ "$(head -1 "$records" | awk '{ print $13 }')" = "$(cat "$superseded.hmac")" ]; then
+  pass "current revocation records exported twice: export 2 carries the HMAC of export 1 ($(($(wc -l <"$records") - 1)) records: ids and timestamps)"
+else
+  fail "export sequence: $(head -1 "$records")"
+fi
 
 # --- the copy that leaves the host: encrypted with a key read from a file
 (cd "$tmp/backups" && tar -cf - "$set_name") |
@@ -240,13 +249,32 @@ compose down -v >/dev/null 2>&1
 
 # --- the restore
 use cocurrent-restore-rehearsal
+# As soon as the target exists (the set was authenticated), overwrite the set's files in place. The
+# restore must use what it authenticated, not what the directory holds by the time it reads.
+race="$tmp/race/$set_name"
+cp -R "$recovered" "$race"
+(
+  for _ in $(seq 240); do
+    [ -z "$(docker container ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ] || break
+    sleep 0.25
+  done
+  for f in database.dump tables.txt uploads.tar references.sha256; do echo "swapped after authentication" >"$race/$f"; done
+  touch "$tmp/race/swapped"
+) &
+swapper=$!
 restore_started=$(date +%s)
-if infra/backup.sh restore "$recovered" "$records"; then
+if infra/backup.sh restore "$race" "$records" --confirm; then
   restore_took=$(($(date +%s) - restore_started))
   pass "restore into a fresh project, revocations re-applied, serving in $restore_took s"
 else
   fail "restore: infra/backup.sh restore failed"
   exit 1
+fi
+wait "$swapper"
+if [ -e "$tmp/race/swapped" ] && grep -q "swapped after" "$race/database.dump"; then
+  pass "the set's files were overwritten during the restore; it restored its authenticated private copy"
+else
+  fail "the mid-restore overwrite did not happen"
 fi
 
 for _ in $(seq 30); do
@@ -286,19 +314,24 @@ else
 fi
 client check
 # Authentic records of ANOTHER stack (this restored one), for the refusal checks below.
-infra/backup.sh revocations "$tmp/records/other.tsv" >/dev/null
+other=$(infra/backup.sh revocations "$tmp/records-other" | sed -n 's/^revocations \(.*\): sequence.*/\1/p')
 
 # --- refused before anything is created: corrupt or unauthenticated sets and records
 use cocurrent-restore-refused
 untouched() {
   [ -z "$(docker container ls -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]
 }
-# refused <what> <reason> <set> <records> [<key file>]: exit 4 with REFUSED naming <reason>, and no
-# container or volume made. The reason is checked so that an earlier, unrelated refusal cannot pass.
+# refused <what> <reason> <set> <records> [<option or key file>]: exit 4 with REFUSED naming
+# <reason>, and no container or volume made. The reason is checked so that an earlier, unrelated
+# refusal cannot pass. --confirm unless the case is about confirmation; stdin is never a terminal.
 refused() {
-  local code=0
-  env COCURRENT_BACKUP_KEY_FILE="${5-$COCURRENT_BACKUP_KEY_FILE}" \
-    infra/backup.sh restore "$3" "$4" >/dev/null 2>"$tmp/refusal" || code=$?
+  local code=0 key=$COCURRENT_BACKUP_KEY_FILE confirm=--confirm
+  case "${5:-}" in
+    --no-confirm) confirm="" ;;
+    ?*) key=$5 ;;
+  esac
+  env COCURRENT_BACKUP_KEY_FILE="$key" \
+    infra/backup.sh restore "$3" "$4" $confirm </dev/null >/dev/null 2>"$tmp/refusal" || code=$?
   if [ "$code" = 4 ] && grep -q "^REFUSED: .*$2" "$tmp/refusal" && untouched; then
     pass "$1 is refused ($2) and the target gets no container or volume"
   else
@@ -309,7 +342,6 @@ digest() { sha256sum <"$1" | cut -d' ' -f1; }
 half() { head -c $(($(wc -c <"$1") / 2)) "$1"; }
 
 corrupt="$tmp/damaged/$set_name"
-mkdir "$tmp/damaged"
 cp -R "$recovered" "$corrupt"
 half "$recovered/database.dump" >"$corrupt/database.dump"
 refused "a truncated database.dump" "does not match its SHA256SUMS" "$corrupt" "$records"
@@ -330,8 +362,23 @@ grep -v "^device$(printf '\t')" "$records" >"$tmp/records/forged.tsv"
 digest "$tmp/records/forged.tsv" >"$tmp/records/forged.tsv.hmac"
 refused "records with the device revocation dropped and a recomputed sha256" "not authenticated by this key" \
   "$recovered" "$tmp/records/forged.tsv"
-refused "authentic records of another stack" "not the stack this backup was taken from" "$recovered" "$tmp/records/other.tsv"
-refused "authentic records older than the backup" "not newer than the backup" "$recovered" "$tmp/records/early.tsv"
+refused "authentic records of another stack" "not the stack this backup was taken from" "$recovered" "$other"
+refused "authentic records older than the backup" "not newer than the backup" "$recovered" "$early"
+refused "authentic export 1 while export 2 lies beside it" "is export 1, but export 2" "$recovered" "$superseded"
 refused "a restore without the key file" "COCURRENT_BACKUP_KEY_FILE must name" "$recovered" "$records" "$tmp/keys/absent.key"
+refused "a restore with records but no confirmation" "opening needs confirmation" "$recovered" "$records" --no-confirm
+sleep 2
+COCURRENT_RECORDS_MAX_AGE=1 refused "an export older than the freshness limit" "more than 1 s" "$recovered" "$records"
+# With the override it passes that check, and says so in the log; this target already exists, so
+# the restore still stops before creating anything.
+code=0
+COMPOSE_PROJECT_NAME=cocurrent-restore-rehearsal COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$recovered" "$records" \
+  --confirm "--accept-stale-records=rehearsal override check" </dev/null >/dev/null 2>"$tmp/refusal" || code=$?
+if [ "$code" = 4 ] && grep -q "already has containers" "$tmp/refusal" &&
+  grep -q "OVERRIDE stale revocation records .*rehearsal override check" "$tmp/records/restore-overrides.log"; then
+  pass "an over-age export passes only with --accept-stale-records=<reason>, written to restore-overrides.log and stderr"
+else
+  fail "stale override: exit $code, $(cat "$tmp/refusal")"
+fi
 
 echo "TIMINGS backup ${backup_took} s (pilot stopped ${backup_paused} s); restore ${restore_took} s from command to serving (proposed RTO 4 h, RPO 24 h)"
