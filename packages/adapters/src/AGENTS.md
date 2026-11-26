@@ -98,6 +98,13 @@ for the server's typed refusal: it writes the diagnostic to stderr, writes no co
 completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
 PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
 behaviour in a fresh clone under an isolated HOME.
+CC-007 (CR-07): per client, `doctor` keeps installed files, the exact client version
+(`QUALIFIED_VERSIONS`, from retained native evidence only), Codex hook discovery (Git layout:
+a linked worktree's hooks are not read by Codex 0.155.1), folder trust and hook activation as
+separate rows. Activation is never `ok` (per-hook review is invisible here) and `session
+delivery` is always `unknown`: never derive delivery from file presence or trust. Never auto-trust
+a hook or write a client's global configuration. Adding a version to `QUALIFIED_VERSIONS` needs
+a retained operator run of that exact version.
 
 # Last updated
 2026-10-06

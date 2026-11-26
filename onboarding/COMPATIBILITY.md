@@ -65,11 +65,21 @@ re-checked here: the pilot now has a supported entry point
 | 1 | MCP server configured | yes — written by the connector's `install`, workspace-scoped | yes — project `.codex/config.toml` (trusted project) or global `codex mcp add` | yes — project `opencode.json` |
 | 2 | Authenticated Cocurrent tools available | yes | yes | yes |
 | 3 | Authorized context fetched on request | yes — `/co-current context` or the MCP tool | yes — `cocurrent_pilot_context` | yes — `cocurrent_pilot_context` |
-| 4 | Automatic per-prompt context delivery | yes — `SessionStart` / `UserPromptSubmit` hooks | **no** | **no** |
-| 5 | Session activity reporting | yes — same hooks | **no** | **no** |
+| 4 | Automatic per-prompt context delivery | yes — `SessionStart` / `UserPromptSubmit` / `PreToolUse` hooks | **qualified only from a standalone clone** — project `.codex/hooks.json` (`SessionStart` / `UserPromptSubmit` / `PreToolUse`), after the operator trusts the folder and each hook | **no** |
+| 5 | Session activity reporting | yes — same hooks | the same three hooks, under the same qualification (no `SessionEnd` hook is installed) | **no** |
 
-Rows 4 and 5 are Claude-specific in the shipped implementation. Explicit
-retrieval is the supported baseline for Codex and OpenCode. A standing "fetch
+*Superseded 2026-10-06 (CC-007):* this table first said Codex had no hook delivery.
+`install --client codex` now writes project hooks. Retained evidence
+(`docs/mcp-collaboration/STATE.md`, "M8 A44 diagnosis" and rehearsal 3) for **Codex CLI
+0.155.1 only**: started in a linked `git worktree add` worktree, Codex reads project hooks
+from the MAIN worktree's `.codex/hooks.json` and ignores the linked worktree's, while it
+still loads the linked worktree's `.codex/config.toml`; from a standalone clone, with the
+folder and all three hooks trusted, a PreToolUse delivery was observed (coordinator-driven,
+trusted half only). Folder trust is not hook trust. Any other Codex version is
+unqualified. Claude Code delivery was observed at 2.1.280 (A41). `cocurrent-pilot doctor`
+reports these states separately and never reports delivery as proven. Explicit
+retrieval remains the supported baseline for OpenCode, and for Codex anywhere the
+hook path is not qualified. A standing "fetch
 context before starting a task" instruction in a project's `AGENTS.md` is an
 instruction to the model, not a gate either client enforces.
 
