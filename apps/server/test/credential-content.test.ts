@@ -27,6 +27,11 @@ function chars(label: string, n: number, alphabet = ALNUM): string {
 }
 
 const github = `ghp_${chars("github", 36)}`;
+const BASE64 = `${ALNUM}+/`;
+/** A PEM armor line, assembled at run time so no file here holds a private key header. */
+const armor = (label: string) => `${"-".repeat(5)}BEGIN ${label}${"-".repeat(5)}`;
+const pem = (label: string) =>
+  `${armor(label)}\\n${chars(`pem ${label}`, 64, BASE64)}\\n${chars(`pem2 ${label}`, 40, BASE64)}`;
 const POSITIVES: [string, string][] = [
   ["anthropic", `sk-ant-api03-${chars("anthropic", 93, URLSAFE)}AA`],
   ["openai", `sk-proj-${chars("openai", 64, URLSAFE)}`],
@@ -43,6 +48,7 @@ const POSITIVES: [string, string][] = [
   ["google", `AIza${chars("google", 35, URLSAFE)}`],
   ["stripe", `sk_live_${chars("stripe", 99)}`],
   ["huggingface", `hf_${chars("huggingface", 34)}`],
+  ["private_key", pem("PRIVATE KEY")],
   [
     "jwt",
     `eyJ${chars("jwt-h", 30, URLSAFE)}.eyJ${chars("jwt-p", 60, URLSAFE)}.${chars("jwt-s", 43, URLSAFE)}`,
@@ -59,6 +65,10 @@ const CONTROLS = [
   `${github}x\n`,
   `${github.slice(0, -1)}\n`,
   "export const greeting = 'sk-ant- ghp_ AKIA eyJ';\n",
+  `${armor("PUBLIC KEY")}\n${chars("pub", 64, BASE64)}\n`,
+  `${armor("RSA PUBLIC KEY")}\n${chars("rsa pub", 64, BASE64)}\n`,
+  `${armor("CERTIFICATE")}\n${chars("cert", 64, BASE64)}\n`,
+  `ssh-ed25519 ${chars("ssh pub", 68, BASE64)} user@host\n`,
 ];
 
 /** Raw-text spellings a token sits in without decoding: JSON escapes and URL-encoded bytes. */
@@ -131,6 +141,31 @@ describe("findCredentials", () => {
     for (const find of [findCredentials, companionFind]) {
       expect(find(Buffer.from(`ghp_${"abcd".repeat(9)}`)).map((f) => f.id)).toEqual(["github"]);
       expect(find(Buffer.from(`ghp_${"abc".repeat(12)}`))).toEqual([]);
+    }
+  });
+
+  test("a PEM private key header blocks in every variant, raw or JSON-escaped; public keys do not", () => {
+    for (const label of [
+      "PRIVATE KEY",
+      "RSA PRIVATE KEY",
+      "EC PRIVATE KEY",
+      "DSA PRIVATE KEY",
+      "OPENSSH PRIVATE KEY",
+      "ENCRYPTED PRIVATE KEY",
+    ]) {
+      const body = chars(`pem ${label}`, 64, BASE64);
+      for (const text of [
+        `${armor(label)}\n${body}\n`,
+        `${armor(label)}\r\n${body}\r\n`,
+        `{"type":"service_account","private_key":"${armor(label)}\\n${body}\\n"}`,
+      ]) {
+        for (const find of [findCredentials, companionFind]) {
+          expect([label, find(Buffer.from(text)).map((f) => [f.id, f.block])]).toEqual([
+            label,
+            [["private_key", true]],
+          ]);
+        }
+      }
     }
   });
 
