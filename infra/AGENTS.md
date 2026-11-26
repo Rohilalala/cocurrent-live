@@ -3,8 +3,10 @@ Deployment infrastructure. compose.yaml runs one isolated PostgreSQL per worktre
 development. compose.product.yaml plus Dockerfile and docker-entrypoint.sh package the pilot
 product itself — the pilot server, its own PostgreSQL, private named volumes — for a Docker
 host. compose.staging.yaml plus staging.Caddyfile are staging (docs/STAGING.md): the same image
-pulled by digest behind Caddy TLS; staging-rehearsal.sh rehearses it locally. The stacks are
-separate and share nothing.
+pulled by digest behind Caddy TLS; staging-rehearsal.sh rehearses it locally. backup.sh backs
+up and restores a stack's database and uploads as one set (docs/BACKUP.md);
+backup-rehearsal.sh rehearses that on the staging topology. The stacks are separate and share
+nothing.
 
 # Ownership
 Aditya. Read the root AGENTS.md and docs/REPOSITORY-MAP.md before editing.
@@ -27,6 +29,11 @@ directory is gitignored) and then, from the repository root:
 Staging: `docker compose -p cocurrent-staging -f infra/compose.staging.yaml config -q` with the
 inputs in docs/STAGING.md, and `infra/staging-rehearsal.sh` for the full local rehearsal (own
 project `cocurrent-staging-rehearsal`, ports 127.0.0.1:18443/18480, torn down on exit).
+
+Backup and restore: `infra/backup.sh backup|revocations|restore` with COMPOSE_PROJECT_NAME,
+COMPOSE_FILE and COCURRENT_BACKUP_KEY_FILE set (docs/BACKUP.md), and `infra/backup-rehearsal.sh` for the full local rehearsal
+(projects `cocurrent-backup-rehearsal`, `cocurrent-restore-*`, ports 127.0.0.1:18543/18580, edge
+subnet 10.250.244.0/28, torn down on exit).
 
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
@@ -61,6 +68,15 @@ startup detail.
   `x-caddy-address` together, and never publish the staging pilot's port.
 - `git archive | docker build -` (a tar context on stdin) ignores .dockerignore. Build from a
   directory; staging-rehearsal.sh extracts the archive first.
+- backup.sh stops the pilot while it copies, and restores only into a project with no container
+  or volume. A restore beside a running staging stack fails on the pinned edge subnet: the
+  target's one-off pilot containers create its edge network. Use another host or an override.
+- The pilot data directory /var/lib/cocurrent/pilot is stored inside every snapshot row's blob
+  path; backup.sh and every compose file assume it.
+- Never feed a file into psql as a script. The revocation records are validated line by line
+  and loaded with COPY; the SQL that applies them is fixed text in backup.sh.
+- Sets and records are trusted only through their HMAC under COCURRENT_BACKUP_KEY_FILE. Keep the
+  key out of argv and the environment (backup.sh reads it with `read` and uses builtins only).
 
 # Last updated
 2026-11-26

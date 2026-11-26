@@ -71,7 +71,8 @@ promotion pull request and archive them with the private release records.
       `git rev-parse <staging-tip>^{tree}` equals `git rev-parse <uat-candidate>^{tree}`, and that
       `artifact_digest`, `config_digest` and `schema_versions` equal the `uat` manifest's. Any
       difference means a different thing is being promoted: stop.
-- [ ] Back up database and blobs (CC-015) before migrating staging.
+- [ ] Back up database and blobs before migrating staging: `infra/backup.sh backup <dir>`
+      ([BACKUP.md](BACKUP.md)).
 - [ ] Deploy the same artifact. Migrate (`pnpm migrate`, or pilot-serve's startup migration);
       expect `schema version` equal to the last line of `docs/release/MIGRATIONS.sha256`.
 - [ ] Smoke: `GET /healthz` 200; `GET /readyz` 200 with `migrations` "schema at <version>"; sign
@@ -112,8 +113,8 @@ misbehaves, choose, in this order:
 1. **Forward repair.** Branch `hotfix/<name>` from `production`, fix in code or with a new
    migration, PR into `production`, rehearse it like any release, then back-merge.
 2. **Restore the pre-upgrade backup and redeploy the previous artifact.** Every write since the
-   backup is lost, so this needs the owner's explicit decision. The restore procedure is not
-   proven until CC-015.
+   backup is lost, so this needs the owner's explicit decision. The procedure is
+   [BACKUP.md](BACKUP.md), rehearsed locally but not yet at production size.
 
 Never delete or edit `cocurrent_migrations` rows to make an old binary start, and never redeploy a
 previous image against an upgraded database. A release that **added no migrations** (identical

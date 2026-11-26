@@ -53,8 +53,9 @@ of these is a secret).
 | `COCURRENT_STAGING_TLS_DIRECTIVE` | no | leave unset on a real host; the rehearsal sets `tls internal` |
 
 Owner inputs before provisioning: provider account and payer, region, the hostname and control of
-its DNS zone, the ACME contact, the image registry staging pulls from, a monthly cap, and two
-named operators with individual access.
+its DNS zone, the ACME contact, the image registry staging pulls from, a monthly cap, two named
+operators with individual access, and the backup key's holders, location and escrow
+([BACKUP.md](BACKUP.md)).
 
 ## Stand staging up
 
@@ -101,7 +102,7 @@ network, volume, image and temporary secret it made.
 | Explicit migration of an empty database to the ledger's last version | Upgrade migration of existing staging data (RELEASE.md rehearsal covers it on disposable data) |
 | Interactive first-admin bootstrap | Room verification, the runner boundary and the two-client core journey (blocked on D07) |
 | `/healthz` over TLS verified against the issuing CA, through Caddy | Native connector access: it accepts only literal loopback origins, so reaching a hostname needs either an authenticated local relay or a reviewed remote-origin change (open decision) |
-| http → https redirect, `/readyz` breakdown, dashboard served | Backups and restore (CC-015), alerts (CC-016) |
+| http → https redirect, `/readyz` breakdown, dashboard served | Alerts (CC-016). Backup and restore are rehearsed on this topology by `infra/backup-rehearsal.sh` ([BACKUP.md](BACKUP.md)) |
 | Cross-origin sign-in refused; same-origin sign-in sets a `Secure; HttpOnly` cookie that reads `/auth/me` | Client addresses on a real host. On Docker Desktop every client reaches Caddy from the network gateway (10.250.240.8), so the rehearsal shows "not Caddy, not the spoofed header", not distinct clients |
 | Throttle key is the client Caddy saw, not Caddy and not a spoofed `X-Forwarded-For` (fails with `TRUST_PROXY` removed) | Provider firewall, load balancer or CDN in front of Caddy |
 | No published database or pilot port; database network internal; full teardown | Sustained load and resource limits under load |
