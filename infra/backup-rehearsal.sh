@@ -151,20 +151,24 @@ client() {
 state() { node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).$1" "$tmp/work/state.json"; }
 # Past a restore's UNRECONCILED mark, as backup.sh itself is.
 sql() { compose exec -T -e PGOPTIONS=-cevent_triggers=off postgres psql -X -At -U cocurrent -d cocurrent -c "$1"; }
-# HMAC-SHA256 of stdin under key file $1, by openssl: independent of backup.sh's own HMAC.
-key_hmac() { openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat "$1")" | awk '{ print $NF }'; }
+# key_hmac <key file> <purpose>: backup.sh's tag of stdin (HMAC-SHA256 of the purpose line, then the
+# bytes), computed by openssl, independently of backup.sh.
+key_hmac() {
+  { printf 'cocurrent-%s-v1\n' "$2" && cat; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(cat "$1")" |
+    awk '{ print $NF }'
+}
 # seal <set> [<key file>]: recompute the set's SHA256SUMS and its HMAC (default: the real key).
 seal() {
   # shellcheck disable=SC2046 # the set's own fixed file names
   (cd "$1" && sha256sum $(awk '{ print $2 }' SHA256SUMS) >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
-  key_hmac "${2:-$COCURRENT_BACKUP_KEY_FILE}" <"$1/SHA256SUMS" >"$1/SHA256SUMS.hmac"
+  key_hmac "${2:-$COCURRENT_BACKUP_KEY_FILE}" set <"$1/SHA256SUMS" >"$1/SHA256SUMS.hmac"
 }
 # craft <file> <header after "from ">: records with that header and the current export's records,
 # authenticated with the real key. Each in its own directory, so the export sequence is its own.
 craft() {
   mkdir -p "$(dirname "$1")"
   { echo "# cocurrent revocation records v1 from $2" && tail -n +2 "$records"; } >"$1"
-  key_hmac "$COCURRENT_BACKUP_KEY_FILE" <"$1" >"$1.hmac"
+  key_hmac "$COCURRENT_BACKUP_KEY_FILE" records <"$1" >"$1.hmac"
 }
 
 sha=$(git rev-parse HEAD)
@@ -225,8 +229,8 @@ else
   fail "a password is in the backup set, or the plain-text dump lacks the note"
 fi
 rm "$tmp/plain.sql"
-if [ "$(key_hmac "$COCURRENT_BACKUP_KEY_FILE" <"$set_dir/SHA256SUMS")" = "$(cat "$set_dir/SHA256SUMS.hmac")" ]; then
-  pass "SHA256SUMS.hmac equals openssl's own HMAC-SHA256 of SHA256SUMS under the key"
+if [ "$(key_hmac "$COCURRENT_BACKUP_KEY_FILE" set <"$set_dir/SHA256SUMS")" = "$(cat "$set_dir/SHA256SUMS.hmac")" ]; then
+  pass "SHA256SUMS.hmac equals openssl's own HMAC-SHA256 of the set purpose line and SHA256SUMS under the key"
 else
   fail "SHA256SUMS.hmac is not openssl's HMAC-SHA256 under the key"
 fi
@@ -474,6 +478,10 @@ grep -v "^device$(printf '\t')" "$records" >"$tmp/crafted/forged.tsv"
 digest "$tmp/crafted/forged.tsv" >"$tmp/crafted/forged.tsv.hmac"
 refused "records with the device revocation dropped and a recomputed sha256" "not authenticated by this key" \
   "$recovered" "$tmp/crafted/forged.tsv"
+# `mac` as a signing oracle: its off-host tag over the very bytes of an export is not a records tag.
+cp "$records" "$tmp/crafted/oracle.tsv"
+infra/backup.sh mac "$tmp/crafted/oracle.tsv" >"$tmp/crafted/oracle.tsv.hmac"
+refused "an export whose tag was made by backup.sh mac" "not authenticated by this key" "$recovered" "$tmp/crafted/oracle.tsv"
 craft "$tmp/crafted-header/x.tsv" "$src cluster $cluster seq 1 prev none epoch $now $at; extra"
 refused "authentic records whose header has extra text" "not a revocation record" "$recovered" "$tmp/crafted-header/x.tsv"
 refused "authentic records of another stack" "not the stack this backup was taken from" "$recovered" "$other"

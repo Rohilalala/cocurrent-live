@@ -82,8 +82,10 @@ need_key() {
   done
 }
 
-# HMAC-SHA256 (RFC 2104) of stdin under the key. The key was read by the shell's own `read` and is
-# only ever passed to builtins, so it is in no process's arguments or environment.
+# hmac <purpose>: HMAC-SHA256 (RFC 2104) under the key of the line `cocurrent-<purpose>-v1`, then
+# stdin. The purpose (set, records or offhost) keeps the uses apart: a tag made for one never
+# verifies as another, so `mac` cannot sign a set or records. The key was read by the shell's own
+# `read` and is only ever passed to builtins, so it is in no process's arguments or environment.
 hmac() {
   local i byte ipad="" opad="" inner
   for ((i = 0; i < 64; i++)); do
@@ -93,11 +95,12 @@ hmac() {
     opad+=$(printf '\\x%02x' $((byte ^ 0x5c)))
   done
   # shellcheck disable=SC2059 # the pads are byte escapes built above
-  inner=$({ printf "$ipad" && cat; } | sum256 | cut -c1-64)
+  inner=$({ printf "$ipad" && printf 'cocurrent-%s-v1\n' "$1" && cat; } | sum256 | cut -c1-64)
   # shellcheck disable=SC2059,SC2001
   { printf "$opad" && printf "$(sed 's/../\\x&/g' <<<"$inner")"; } | sum256 | cut -c1-64
 }
-authentic() { [ -f "$2" ] && [ "$(hmac <"$1")" = "$(cat "$2")" ]; }
+# authentic <purpose> <file> <tag file>
+authentic() { [ -f "$3" ] && [ "$(hmac "$1" <"$2")" = "$(cat "$3")" ]; }
 
 # Row count and content digest of every table, in one fixed text form.
 # ponytail: string_agg holds a whole table in memory; hash in chunks once a table nears 1 GB.
@@ -175,7 +178,7 @@ backup() {
   } >"$partial/BACKUP-INFO"
   # shellcheck disable=SC2086 # SET_FILES is a fixed list of plain names
   (cd "$partial" && sum256 $SET_FILES >SHA256SUMS)
-  hmac <"$partial/SHA256SUMS" >"$partial/SHA256SUMS.hmac"
+  hmac set <"$partial/SHA256SUMS" >"$partial/SHA256SUMS.hmac"
   mv "$partial" "$set_dir"
   echo "backup $set_dir"
   echo "  schema $schema, $(wc -l <"$set_dir/tables.txt" | tr -d ' ') tables," \
@@ -229,7 +232,7 @@ SELECT kind, a, b FROM (
 SQL
   } >"$out.partial"
   valid_records "$out.partial" || die "FAILED: the export does not validate as revocation records"
-  hmac <"$out.partial" >"$out.hmac"
+  hmac records <"$out.partial" >"$out.hmac"
   mv "$out.partial" "$out"
   echo "revocations $out: sequence $seq, $(($(wc -l <"$out") - 1)) records, authenticated by $out.hmac"
 }
@@ -259,7 +262,7 @@ latest_export() {
   local f from cluster seq prev chain=""
   for f in "$1"/*.tsv; do
     [ -e "$f" ] || continue
-    { valid_records "$f" && authentic "$f" "$f.hmac"; } ||
+    { valid_records "$f" && authentic records "$f" "$f.hmac"; } ||
       die "REFUSED: $f is not an authentic revocations export (damaged, tampered with, or another key's); find out why before moving it aside; nothing was done" 4
     read -r from cluster seq prev _ < <(header "$f")
     [ "$from $cluster" != "$2 $3" ] || chain+="$seq $prev $(cat "$f.hmac") $f"$'\n'
@@ -362,7 +365,7 @@ restore() {
       die "REFUSED: $set_dir/$name is missing or not a regular file; nothing was created" 4
     cp "$set_dir/$name" "$work/$name"
   done
-  authentic "$work/SHA256SUMS" "$work/SHA256SUMS.hmac" ||
+  authentic set "$work/SHA256SUMS" "$work/SHA256SUMS.hmac" ||
     die "REFUSED: $set_dir is not a backup set this key authenticated (SHA256SUMS.hmac); nothing was created" 4
   [ "$(awk '{ print $2 }' "$work/SHA256SUMS" | tr '\n' ' ')" = "$SET_FILES " ] ||
     die "REFUSED: $set_dir/SHA256SUMS does not list exactly the files of a backup set; nothing was created" 4
@@ -380,7 +383,7 @@ restore() {
     cp "$records.hmac" "$work/records.tsv.hmac"
     valid_records "$work/records.tsv" ||
       die "REFUSED: $records holds a line that is not a revocation record; nothing was created" 4
-    authentic "$work/records.tsv" "$work/records.tsv.hmac" ||
+    authentic records "$work/records.tsv" "$work/records.tsv.hmac" ||
       die "REFUSED: $records is not authenticated by this key ($records.hmac); nothing was created" 4
     read -r from cluster seq prev epoch < <(header "$work/records.tsv")
     # Bound to this backup: the same stack and cluster, exported after the capture ...
@@ -504,12 +507,12 @@ $resets"
   echo "restore: $COMPOSE_PROJECT_NAME is serving the backup of $(info captured_at "$work") with export $seq applied; took $(($(date +%s) - started)) s"
 }
 
-# mac <file>: the HMAC of a file under the backup key, e.g. of the encrypted off-host copy, so it is
-# authenticated before it is decrypted (docs/BACKUP.md).
+# mac <file>: the off-host HMAC of a file (purpose `offhost`, never valid for a set or records), so
+# the encrypted copy is authenticated before it is decrypted (docs/BACKUP.md).
 mac() {
   [ -f "${1:-}" ] || die "usage: infra/backup.sh mac <file>" 2
   need_key "$(dirname "$1")"
-  hmac <"$1"
+  hmac offhost <"$1"
 }
 
 # unsafe_archive <tar file> <tar command>: true when the archive, as that tar lists it, holds anything
