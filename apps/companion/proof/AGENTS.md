@@ -27,7 +27,7 @@ manifest here. `proof/` itself stays dependency-free so it runs from a bare work
 Never use `git status` in capture code; it refreshes and rewrites the participant index, which breaks
 the preservation gate. Chokidar timing, upload transport and reconnect are NOT covered here.
 THREE skip classes, not interchangeable. `excluded` is policy-excluded artifacts and is harmless.
-`unsupported` is relevant source the pilot cannot represent (binary, oversize, symlink, submodule): its
+`unsupported` is relevant source the pilot cannot represent (binary, oversize, symlink, submodule, credential content in a file that differs from B): its
 state is KNOWN, so the capture is complete, but the v0.2.0 Snapshot has no field to say it was omitted,
 so the capture is NOT eligible for wire emission. `refusals` means the state is unknown: neither complete
 nor eligible. Never widen `excluded` to quiet an ineligible capture, and never read `complete` as
