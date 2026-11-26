@@ -192,6 +192,13 @@ function* adversarial(): Generator<[string, Buffer]> {
   ];
 }
 
+/** Milliseconds `find` takes on `bytes`. */
+function elapsed(find: (bytes: Buffer) => unknown, bytes: Buffer): number {
+  const started = performance.now();
+  find(bytes);
+  return performance.now() - started;
+}
+
 /** Each finding of `token` as [signature, blocks]. */
 const blocks = (token: string) => findCredentials(Buffer.from(token)).map((f) => [f.id, f.block]);
 
@@ -439,6 +446,9 @@ describe("findCredentials", () => {
     ]);
   });
 
+  // The two tests below are CPU-bound: about 3 s and 9 s on an M-series Mac; one pass over the
+  // adversarial buffers (both implementations) takes 3.2 s in node:24.20.0-bookworm with --cpus=2.
+  // A shared CI runner is several times slower, hence 60 s and 120 s, not vitest's 5 s.
   test("agrees with the companion's capture gate on every buffer (same spec file)", () => {
     const buffers = [
       ...POSITIVES.map(([, token]) => Buffer.from(`k=${token}\n`)),
@@ -453,21 +463,22 @@ describe("findCredentials", () => {
     for (const [id, buffer] of adversarial()) {
       expect([id, companionFind(buffer)]).toEqual([id, findCredentials(buffer)]);
     }
-  });
+  }, 60_000);
 
-  test("no pattern backtracks: each adversarial 1 MiB buffer scans in under 250 ms", () => {
+  test("no pattern backtracks: each adversarial buffer scans in linear time (1 MiB, then 2 MiB)", () => {
     for (const [name, find] of [
       ["contracts", findCredentials],
       ["companion", companionFind],
     ] as const) {
       for (const [id, buffer] of adversarial()) {
-        const started = performance.now();
-        find(buffer);
-        const ms = performance.now() - started;
-        expect([name, id, ms < 250]).toEqual([name, id, true]);
+        const once = elapsed(find, buffer);
+        const twice = elapsed(find, Buffer.concat([buffer, buffer]));
+        // Doubling the input doubles a linear scan and quadruples a backtracking one; a ratio holds
+        // on a slow runner where a wall-clock budget does not. 20 ms absorbs timer and GC noise.
+        expect([name, id, twice < 3 * once + 20]).toEqual([name, id, true]);
       }
     }
-  });
+  }, 120_000);
 
   test("docs/SECURITY.md names every signature of specs/credential-signatures.json", () => {
     const doc = readFileSync(new URL("../../../docs/SECURITY.md", import.meta.url), "utf8");
