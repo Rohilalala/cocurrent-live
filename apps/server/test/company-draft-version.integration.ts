@@ -154,12 +154,96 @@ describe.skipIf(DATABASE_URL === "")("a draft's version", () => {
     expect(after.draft.state === "proposed" ? !retired : retired).toBe(true);
   });
 
+  test("submit and a record save race: exactly one wins, and the proposal holds what was submitted", async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const view = await newDraft();
+      const id = view.draft.id as string;
+      const [submit, save] = await Promise.all([
+        fx.send("engineer", "POST", `${drafts()}/${id}/submit`, { version: 1 }),
+        fx.send("engineer", "PUT", `${drafts()}/${id}/records/ctr.email`, {
+          ...contract(view, "Saved while submitting"),
+          version: 1,
+        }),
+      ]);
+      expect([submit.status, save.status].toSorted()).toEqual([200, 409]);
+      const after = await read(id);
+      const proposal = await pool.query<{ graph: Json }>(
+        "SELECT p.graph FROM collab_spec_proposals p JOIN collab_spec_drafts d ON d.proposal_id = p.id WHERE d.id = $1",
+        [id],
+      );
+      const proposed = proposal.rows[0]?.graph.nodes.find((n: Json) => n.id === "ctr.email");
+      if (submit.status === 200) {
+        expect(after.draft).toMatchObject({ state: "proposed", version: 2 });
+        expect(proposed?.description).not.toBe("Saved while submitting");
+      } else {
+        expect(after.draft).toMatchObject({ state: "open", version: 2 });
+        expect(proposal.rows).toEqual([]);
+      }
+    }
+  });
+
+  test("fifteen parallel submits of fifteen drafts all succeed (one connection each)", async () => {
+    const views = [];
+    for (let i = 0; i < 15; i += 1) views.push(await newDraft());
+    const results = await Promise.all(
+      views.map((v) =>
+        fx.send("engineer", "POST", `${drafts()}/${v.draft.id as string}/submit`, { version: 1 }),
+      ),
+    );
+    expect(results.map((r) => r.status)).toEqual(Array(15).fill(200));
+  });
+
+  test("a stale write to a draft submitted elsewhere is told it was submitted, not that it changed", async () => {
+    const view = await newDraft();
+    const id = view.draft.id as string;
+    expect(
+      (await fx.send("engineer", "POST", `${drafts()}/${id}/submit`, { version: 1 })).status,
+    ).toBe(200);
+    for (const [what, method, url, body] of writes(id, view)) {
+      const res = await fx.send("engineer", method, url, { ...body, version: 1 });
+      expect([what, res.status, res.json.error?.message, res.json.error?.details]).toEqual([
+        what,
+        409,
+        "this draft was already submitted",
+        undefined,
+      ]);
+    }
+  });
+
+  test("a draft's document is read with its stored text and the draft's version", async () => {
+    const view = await newDraft();
+    const id = view.draft.id as string;
+    const saved = await fx.send("engineer", "PUT", `${drafts()}/${id}/documents`, {
+      sourceId: "src-notes",
+      path: "docs/notes.md",
+      content: "[NOTE]\nKept as typed.\n",
+      version: 1,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const doc = await fx.get("viewer", `${drafts()}/${id}/documents/src-notes`);
+    expect(doc.status, JSON.stringify(doc.json)).toBe(200);
+    expect(doc.json.data).toMatchObject({
+      id: "src-notes",
+      path: "docs/notes.md",
+      version: 2,
+      content: "[NOTE]\nKept as typed.\n",
+    });
+    expect((await fx.get("viewer", `${drafts()}/${id}/documents/src-none`)).status).toBe(404);
+    expect((await fx.get("outsider", `${drafts()}/${id}/documents/src-notes`)).status).toBe(404);
+    const elsewhere = `/projects/${fx.payroll}/drafts/${id}/documents/src-notes`;
+    expect((await fx.get("twoCo", elsewhere)).status).toBe(404);
+  });
+
   test("a browser must send the version; nothing changes without it", async () => {
     const view = await newDraft();
     const id = view.draft.id as string;
     for (const [what, method, url, body] of writes(id, view)) {
       const res = await fx.send("engineer", method, url, body);
       expect([what, res.status, res.json.error?.code]).toEqual([what, 400, "INVALID_INPUT"]);
+      // What an old tab shows: reloading it would empty the form, so copying comes first.
+      expect(res.json.error?.message).toBe(
+        "this page is out of date: copy what you typed, then reload the page, paste it back and save again",
+      );
     }
     for (const version of ["1", 0, 1.5, null, -1]) {
       const res = await fx.send("engineer", "PUT", `${drafts()}/${id}/records/ctr.email`, {

@@ -206,9 +206,15 @@ export function checkGraph(graph: RequirementsGraph): void {
  */
 function versionOf(access: Access, body: Record<string, unknown>): number | null {
   const version = body.version;
-  if (version === undefined && access.actor.kind === "device") return null;
+  if (version === undefined) {
+    if (access.actor.kind === "device") return null;
+    // Only a dashboard tab loaded before versions existed sends none; reloading it empties its form.
+    throw invalid(
+      "this page is out of date: copy what you typed, then reload the page, paste it back and save again",
+    );
+  }
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
-    throw invalid("version is required: reload the draft, then save again");
+    throw invalid("version must be the draft's version, a whole number from 1");
   }
   return version;
 }
@@ -334,6 +340,22 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         reply,
         await draftView(pool, access, await readDraft(pool, access.projectId, req.params.draftId)),
       );
+    },
+  );
+
+  /** One reference document of a draft with its stored text (null when only a hash is known). */
+  app.get<{ Params: { projectId: string; draftId: string; sourceId: string } }>(
+    "/projects/:projectId/drafts/:draftId/documents/:sourceId",
+    async (req, reply) => {
+      const access = await projectAccess(deps, req, req.params.projectId, "project.read");
+      const row = await readDraft(pool, access.projectId, req.params.draftId);
+      const source = row.graph.sources.find((s) => s.id === req.params.sourceId);
+      if (source === undefined) throw notFound("no such document in this draft");
+      const doc = await pool.query<{ content: string }>(
+        "SELECT content FROM collab_spec_documents WHERE pilot_project_id = $1 AND sha256 = $2",
+        [access.projectId, source.sha256],
+      );
+      return ok(reply, { ...source, version: row.version, content: doc.rows[0]?.content ?? null });
     },
   );
 
@@ -486,10 +508,9 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
           throw forbidden("only the draft's author submits it");
         if (row.state !== "open") throw conflict("this draft was already submitted");
         requireVersion(row, version);
-        // ponytail: the proposal commits on its own connection before the draft row; a crash in
-        // between leaves the draft open and a resubmit makes a second proposal. Acceptable while
-        // proposals are reviewed by a person; move proposeSpec onto this client if that changes.
-        const proposal = await proposeSpec(pool, principalOf(access), {
+        // On this client, inside the row lock: one connection per submit, and the proposal and the
+        // draft's state commit together.
+        const proposal = await proposeSpec(client, principalOf(access), {
           pilotProjectId: access.projectId,
           graph: row.graph,
           sourceManifest: await manifestFor(client, access.projectId, row.graph, row.base_revision),
