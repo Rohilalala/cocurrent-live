@@ -9,8 +9,10 @@
  * whether a credential is present and usable, never its value.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 
@@ -34,7 +36,11 @@ import {
   type PilotBinding,
   type PilotSnapshot,
 } from "./pilot-client.js";
-import { validateKnowledgeImport } from "@cocurrent/contracts";
+import {
+  isTransportExcludedPath,
+  transportName,
+  validateKnowledgeImport,
+} from "@cocurrent/contracts";
 import {
   deviceIdentity,
   listFiles,
@@ -52,19 +58,33 @@ import {
 } from "./pilot-commands.js";
 import {
   createDevicePairing,
+  fetchCheckpoint,
+  fetchCheckpointBlob,
   fetchCurrentContext,
+  fetchDelivery,
   readDevicePairing,
   reportSessionEvent,
+  reportSessionOutput,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
+  PILOT_MAX_INJECTED_CHARACTERS,
   blockingMessage,
   hookOutput,
   readHookIdentity,
+  renderDelivery,
   renderFullInjection,
   renderReceiptInjection,
   type PilotHookInput,
 } from "./pilot-hooks.js";
+import { callOperation } from "./collab-client.js";
+import {
+  LEASE_WAIT_MS,
+  deliverToSession,
+  sessionStateDir,
+  writeAll,
+  type DeliverOutcome,
+} from "./session-store.js";
 
 const EXIT_OK = 0;
 const EXIT_ERROR = 1;
@@ -387,55 +407,131 @@ async function reportQuietly(
   }
 }
 
+/* ------------------------------------------------------------------ hooks (M5) */
+
+type HookEvent = "SessionStart" | "UserPromptSubmit" | "PreToolUse";
+
 /**
- * SessionStart — deliver the full bundle for a new or resumed session.
- *
- * A resumed session gets the full bundle too. Cached context from a previous process must never
- * be assumed to have survived, and a session that resumed after a role change must not continue
- * on the old bundle.
+ * Keep the `changes` baseline (the pilot items fingerprints of the last delivered pilot bundle).
+ * Runs INSIDE the output lease, after completion, so two hooks of one session can no longer lose
+ * each other's update (D4). The pilot bundle is re-read only when the delivered pilot section
+ * changed, and recorded only when it is exactly the delivered one.
+ */
+async function refreshChangesBaseline(
+  sessionId: string,
+  sessionKey: string,
+  binding: PilotBinding,
+  http: PilotHttpOptions,
+  pilotHash: string,
+): Promise<{ prepared: string | null; started: boolean }> {
+  const identity = identityOf(binding);
+  const stored = readSessionState(sessionId);
+  const state = stored !== null && stateIdentityMatches(stored, identity) ? stored : null;
+  let current = state?.current ?? null;
+  let previous = state?.previous ?? null;
+  let prepared: string | null = null;
+  if (current?.bundleHash !== pilotHash) {
+    const fresh = await fetchCurrentContext({ ...http, timeoutMs: 2_000 }, null);
+    if (fresh.receipt.bundleHash === pilotHash) {
+      previous = current;
+      current = snapshotOf(fresh);
+      prepared = pilotHash;
+    }
+  }
+  writeSessionState(sessionId, {
+    sessionKey,
+    identity,
+    lastBundleHash: current?.bundleHash ?? null,
+    startedReported: true,
+    current,
+    previous,
+  });
+  return { prepared, started: !(state?.startedReported ?? false) };
+}
+
+/**
+ * One hook's delivery through the serialized per-session output (PLAN §7.4). The prompt text,
+ * tool input and transcript path on stdin are never read or sent.
+ */
+async function deliverForHook(
+  event: HookEvent,
+  sessionId: string,
+  binding: PilotBinding,
+  http: PilotHttpOptions,
+): Promise<DeliverOutcome> {
+  const sessionKey = sessionKeyFor(sessionId);
+  let bookkeeping: { prepared: string | null; started: boolean } = {
+    prepared: null,
+    started: false,
+  };
+  const outcome = await deliverToSession({
+    stateDir: sessionStateDir(pilotHome(), binding, sessionKey),
+    origin: binding.origin,
+    waitMs: LEASE_WAIT_MS[event],
+    fetch: (afterSeq, page) => fetchDelivery({ ...http, timeoutMs: 5_000 }, afterSeq, page),
+    render: (input) => renderDelivery({ ...input, sessionKey }),
+    budget: PILOT_MAX_INJECTED_CHARACTERS,
+    write: (text) => writeAll(1, hookOutput(event, text)),
+    report: async (report) => {
+      await reportSessionOutput({ ...http, timeoutMs: 2_000 }, report);
+    },
+    sessionKey,
+    onlyWhenNew: event === "PreToolUse",
+    fullState: event === "SessionStart",
+    onCompleted: async (_record, delivery) => {
+      bookkeeping = await refreshChangesBaseline(
+        sessionId,
+        sessionKey,
+        binding,
+        http,
+        delivery.stable.sections.pilot.bundleHash,
+      );
+    },
+  });
+  // Pilot activity reports: best effort, after the lease, never a claim the model read anything.
+  if (outcome.status === "written") {
+    if (bookkeeping.started || event === "SessionStart") {
+      await reportQuietly(http, "session.started", sessionKey);
+    }
+    if (bookkeeping.prepared !== null) {
+      await reportQuietly(http, "context.prepared", sessionKey, bookkeeping.prepared);
+    } else {
+      await reportQuietly(http, "session.active", sessionKey);
+    }
+  }
+  return outcome;
+}
+
+/**
+ * SessionStart — full state for a new, resumed, cleared or compacted session: the conversation
+ * cannot be assumed to hold any earlier Cocurrent output. It cannot block a prompt, so every
+ * failure (including a busy lease past 5 s) exits 0; the next prompt delivers.
  */
 async function commandHookSessionStart(): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
-  if (binding === null) return EXIT_OK; /* unbound workspace: stay completely out of the way */
-
-  let http: PilotHttpOptions;
+  if (binding === null || sessionId === "") return EXIT_OK;
   try {
-    ({ http } = loadBound(cwd));
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_OK; /* SessionStart cannot block a prompt; the next prompt will */
-    }
-    throw cause;
-  }
-
-  try {
-    const context = await fetchCurrentContext(http, null);
-    const text = renderFullInjection(
-      context,
-      sessionId === "" ? undefined : sessionKeyFor(sessionId),
-    );
-    process.stdout.write(hookOutput("SessionStart", text));
-    if (sessionId !== "") {
-      const key = sessionKeyFor(sessionId);
-      /* A fresh or resumed session starts with no baseline: its first retrieval is not a delta. */
-      writeSessionState(sessionId, {
-        sessionKey: key,
-        identity: identityOf(binding),
-        lastBundleHash: context.receipt.bundleHash,
-        startedReported: true,
-        current: snapshotOf(context),
-        previous: null,
-      });
-      await reportQuietly(http, "session.started", key);
-      await reportQuietly(http, "context.prepared", key, context.receipt.bundleHash);
-    }
+    const { http } = loadBound(cwd);
+    await deliverForHook("SessionStart", sessionId, binding, http);
     return EXIT_OK;
   } catch (cause) {
     if (cause instanceof PilotRefusal) {
       err(blockingMessage(cause, binding.origin));
+      return EXIT_OK;
+    }
+    // A render overflow the session store throws locally is the same fact for this hook as the
+    // server's typed refusal: SessionStart reports it and exits 0 (M8). Nothing was written, so
+    // no delivery completed, no cursor moved and a pending recovery state stands. The next
+    // prompt still blocks: UserPromptSubmit keeps its exit 2.
+    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
+      err(
+        blockingMessage(
+          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
+          binding.origin,
+        ),
+      );
       return EXIT_OK;
     }
     throw cause;
@@ -443,79 +539,25 @@ async function commandHookSessionStart(): Promise<number> {
 }
 
 /**
- * UserPromptSubmit — refresh before each newly submitted prompt.
- *
- * The submitted prompt text and the transcript path are present on stdin and are never read.
- * Nothing derived from them is sent anywhere.
- *
- * A bound workspace that cannot obtain its required context BLOCKS the prompt, because answering
- * without mandatory approved context is exactly the failure this product exists to prevent. An
- * unbound workspace never blocks.
+ * UserPromptSubmit — refresh before each newly submitted prompt. A bound workspace that cannot
+ * obtain its required context BLOCKS the prompt (exit 2), including when another process still
+ * holds this session's output lease past 7 s: required context is unconfirmed, so the user
+ * resends. An unbound workspace never blocks.
  */
 async function commandHookUserPromptSubmit(): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
   if (binding === null) return EXIT_OK;
-
-  let http: PilotHttpOptions;
   try {
-    ({ http } = loadBound(cwd));
-  } catch (cause) {
-    if (cause instanceof PilotRefusal) {
-      err(blockingMessage(cause, binding.origin));
-      return EXIT_BLOCK_PROMPT;
+    const { http } = loadBound(cwd);
+    if (sessionId === "") {
+      throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
     }
-    throw cause;
-  }
-
-  /*
-   * Delivery state is per Claude session. A second fresh session in the same workspace has no
-   * known hash of its own and therefore receives a full initial bundle, even though another
-   * session already holds the identical one.
-   */
-  /*
-   * Cached state from a different server, project or device is discarded rather than reused: a
-   * session id survives a re-pairing, and comparing across bindings would report a fabricated
-   * delta. Discarding it simply yields a full delivery, which is the correct answer anyway.
-   */
-  const identity = identityOf(binding);
-  const stored = sessionId === "" ? null : readSessionState(sessionId);
-  const state =
-    stored === null
-      ? null
-      : stateIdentityMatches(stored, identity)
-        ? stored
-        : { ...stored, identity, lastBundleHash: null, current: null, previous: null };
-  const known = state === null ? null : state.lastBundleHash;
-
-  try {
-    const context = await fetchCurrentContext(http, known);
-    const receipt = context.receipt;
-    const changed = context.unchanged === false;
-    const publishedKey = state?.sessionKey;
-    const text = changed
-      ? renderFullInjection(context, publishedKey)
-      : renderReceiptInjection(context, publishedKey);
-    process.stdout.write(hookOutput("UserPromptSubmit", text));
-
-    if (sessionId !== "" && state !== null) {
-      const key = state.sessionKey;
-      if (!state.startedReported) await reportQuietly(http, "session.started", key);
-      /*
-       * Capture the outgoing bundle as `previous` BEFORE the refresh replaces it, so an explicit
-       * `changes` call in the same turn still has the baseline this refresh moved away from.
-       */
-      writeSessionState(sessionId, {
-        sessionKey: key,
-        identity,
-        lastBundleHash: receipt.bundleHash,
-        startedReported: true,
-        current: changed ? snapshotOf(context) : state.current,
-        previous: changed ? state.current : state.previous,
-      });
-      if (changed) await reportQuietly(http, "context.prepared", key, receipt.bundleHash);
-      else await reportQuietly(http, "session.active", key);
+    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http);
+    if (outcome.status === "busy") {
+      err("Cocurrent context delivery is still in progress in another process; resend the prompt");
+      return EXIT_BLOCK_PROMPT;
     }
     return EXIT_OK;
   } catch (cause) {
@@ -523,8 +565,52 @@ async function commandHookUserPromptSubmit(): Promise<number> {
       err(blockingMessage(cause, binding.origin));
       return EXIT_BLOCK_PROMPT;
     }
+    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
+      err(
+        blockingMessage(
+          new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message),
+          binding.origin,
+        ),
+      );
+      return EXIT_BLOCK_PROMPT;
+    }
     throw cause;
   }
+}
+
+/** A PreToolUse checkpoint polls the server at most once per interval per session. */
+const CHECKPOINT_INTERVAL_MS = 5_000;
+
+/**
+ * PreToolUse — the supported checkpoint DURING active work (ported from `8be48cf`). It never
+ * blocks a tool: every path exits 0, a busy lease (2 s) or an offline server only writes a note to
+ * stderr. It never invents a first delivery and writes nothing when nothing is new. The tool input
+ * on stdin is never read.
+ */
+async function commandHookPreToolUse(): Promise<number> {
+  const input = await readHookStdin();
+  const { sessionId, cwd } = readHookIdentity(input, process.cwd());
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null || sessionId === "") return EXIT_OK;
+  const stamp = path.join(
+    sessionStateDir(pilotHome(), binding, sessionKeyFor(sessionId)),
+    "checkpoint.stamp",
+  );
+  try {
+    if (Date.now() - fs.statSync(stamp).mtimeMs < CHECKPOINT_INTERVAL_MS) return EXIT_OK;
+  } catch {
+    /* no stamp yet */
+  }
+  try {
+    const { http } = loadBound(cwd);
+    fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(stamp, "", { mode: 0o600 });
+    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http);
+    if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
+  } catch (cause) {
+    err(`cocurrent: update deferred (${(cause as { code?: string }).code ?? "error"})`);
+  }
+  return EXIT_OK;
 }
 
 /**
@@ -580,6 +666,644 @@ function backup(file: string): void {
 const HOOK_MARKER = "pilot-cli.js";
 
 /**
+ * The delivery hooks and their client timeouts (seconds). A timeout covers the prefetch (5 s), the
+ * event's output-lease wait (PLAN §7.4 step 12: 5/7/2 s) and a refetch under the lease (5 s), so
+ * the client does not kill a hook that is still inside its own bounds.
+ */
+const HOOKS: readonly (readonly [string, string, number])[] = [
+  ["SessionStart", "session-start", 15],
+  ["UserPromptSubmit", "user-prompt-submit", 20],
+  ["PreToolUse", "pre-tool-use", 10],
+];
+
+/** Every event a Claude installation registers: the three above plus the session-end notice. */
+const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
+  ...HOOKS,
+  ["SessionEnd", "session-end", 5],
+];
+
+/** Replace this installer's entry for one event, keeping every unrelated hook. */
+function replaceHook(
+  hooks: Record<string, unknown>,
+  event: string,
+  command: string,
+  timeout: number,
+): void {
+  const existing = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
+  const kept = existing.filter((entry) => !JSON.stringify(entry).includes(HOOK_MARKER));
+  kept.push({ hooks: [{ type: "command", command, timeout }] });
+  hooks[event] = kept;
+}
+
+/**
+ * Whether Codex records this project as trusted, read (never written) from
+ * `$CODEX_HOME/config.toml` (default `~/.codex`). Project `.codex/` hooks and MCP servers load only
+ * in a trusted project.
+ */
+function codexTrusts(workspace: string): boolean {
+  const home = process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex");
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  const header = `[projects.${JSON.stringify(workspace)}]`;
+  const start = text.indexOf(header);
+  if (start === -1) return false;
+  const body = text.slice(start + header.length).split(/\n\s*\[/)[0] ?? "";
+  return /^\s*trust_level\s*=\s*"trusted"\s*$/m.test(body);
+}
+
+/**
+ * Codex install: PROJECT files only (`<workspace>/.codex/hooks.json` and the
+ * `[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`). Nothing is written
+ * under `~/.codex`; trusting the project is the user's own step in Codex.
+ */
+function installCodex(workspace: string, runner: string, selfPath: string): number {
+  const codexDir = path.join(workspace, ".codex");
+  fs.mkdirSync(codexDir, { recursive: true });
+  const hooksFile = path.join(codexDir, "hooks.json");
+  backup(hooksFile);
+  const config = readJsonFile(hooksFile);
+  const hooks = (config.hooks ?? {}) as Record<string, unknown>;
+  for (const [event, sub, timeout] of HOOKS)
+    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+  config.hooks = hooks;
+  fs.writeFileSync(hooksFile, `${JSON.stringify(config, null, 2)}\n`);
+
+  const tomlFile = path.join(codexDir, "config.toml");
+  backup(tomlFile);
+  const table = "[mcp_servers.cocurrent-pilot]";
+  const existing = fs.existsSync(tomlFile) ? fs.readFileSync(tomlFile, "utf8") : "";
+  // Drop only our own table (up to the next table header); every other line is kept as written.
+  const kept: string[] = [];
+  let ours = false;
+  for (const line of existing.split("\n")) {
+    if (/^\s*\[/.test(line)) ours = line.trim() === table;
+    if (!ours) kept.push(line);
+  }
+  const server = [
+    table,
+    `command = ${JSON.stringify(process.execPath)}`,
+    `args = [${JSON.stringify(path.join(path.dirname(selfPath), "pilot-mcp-server.js"))}]`,
+    `env = { COCURRENT_PILOT_WORKSPACE = ${JSON.stringify(workspace)} }`,
+  ].join("\n");
+  const before = kept.join("\n").trimEnd();
+  fs.writeFileSync(tomlFile, `${before === "" ? "" : `${before}\n\n`}${server}\n`);
+
+  const trusted = codexTrusts(workspace);
+  out("Installed the Cocurrent connector for Codex into this project only.");
+  out(`  hooks:  ${hooksFile}  (SessionStart, UserPromptSubmit, PreToolUse)`);
+  out(`  mcp:    ${tomlFile}  [mcp_servers.cocurrent-pilot]`);
+  out("Nothing was written under ~/.codex.");
+  out("");
+  if (trusted) {
+    out("Codex records this project as trusted: the project hooks and MCP server load, and each");
+    out("session's context is delivered through its hooks (session delivery, per native session).");
+    out("Review them in Codex with /hooks.");
+  } else {
+    out("Codex does not record this project as trusted, so it will NOT load these project hooks");
+    out("or this MCP server. Trust the project when Codex asks at start-up (your decision; this");
+    out("installer never edits ~/.codex), then review the hooks with /hooks.");
+    out(
+      "Fallback without trust: call the `cocurrent_context` tool explicitly (register the server",
+    );
+    out("yourself with `codex mcp add`, which is global). Without a sessionKey its answer is a");
+    out("point-in-time response, not recorded as session delivery.");
+  }
+  return EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ doctor (M8) */
+
+type Health = "ok" | "missing" | "unknown";
+
+interface Check {
+  readonly name: string;
+  readonly health: Health;
+  readonly detail: string;
+  /** What the human would do next; empty when nothing is needed. */
+  readonly next: string;
+}
+
+const check = (name: string, health: Health, detail: string, next = ""): Check => ({
+  name,
+  health,
+  detail,
+  next,
+});
+
+/**
+ * Split a hook command into argv the way the installer wrote it.
+ *
+ * `commandInstall` writes `JSON.stringify(process.execPath) + " " + JSON.stringify(selfPath) + " hook <sub>"`,
+ * so the two paths are double-quoted and the rest are bare words. This understands exactly that
+ * much, and nothing configured here is ever executed: a health check that ran the command it is
+ * judging would be a remote-code path in a diagnostic.
+ *
+ * Review 26: where a shell would read the command differently, it yields no argv. A quote still
+ * open at the end (a shell refuses the command) is not the installer's four arguments, and inside
+ * double quotes a backslash escapes only `"`, `\`, `$` or a backquote, as in POSIX; any other
+ * backslash stays in the word, so `".../\pilot-cli.js"` never reads as this build's CLI.
+ */
+function argvOf(command: string): string[] {
+  const argv: string[] = [];
+  let token = "";
+  let quoted = false;
+  let started = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i] as string;
+    if (quoted) {
+      if (ch === "\\" && '"\\$`'.includes(command[i + 1] ?? "\n")) {
+        i += 1;
+        token += command[i] as string;
+      } else if (ch === '"') quoted = false;
+      else token += ch;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      started = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (started) argv.push(token);
+      token = "";
+      started = false;
+      continue;
+    }
+    token += ch;
+    started = true;
+  }
+  if (quoted) return [];
+  if (started) argv.push(token);
+  return argv;
+}
+
+/** Whether this path is a regular file doctor can see. Never executed, only inspected. */
+function existingFile(candidate: string): boolean {
+  if (candidate === "") return false;
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a configured interpreter is a Node runtime this diagnosis can support.
+ *
+ * Review 24: an existing, executable file is NOT proof of a runtime — `/usr/bin/false` satisfies
+ * that and will never start a connector. The installer writes `process.execPath`, so THIS build's
+ * own runtime is `ok`; another real `node` binary is `unknown`, because this process cannot vouch
+ * for a runtime it is not running in; anything else is `missing`. Nothing is executed to find out:
+ * running a configured command as a health probe would be a remote-code path in a diagnostic.
+ */
+function runtimeHealth(configured: string): Health {
+  if (configured === "" || !existingFile(configured)) return "missing";
+  const resolved = path.resolve(configured);
+  if (resolved === path.resolve(process.execPath)) return "ok";
+  return /^node(\.exe)?$/.test(path.basename(resolved)) ? "unknown" : "missing";
+}
+
+/** This build's own CLI and bridge: what an installation written by THIS build points at. */
+function ownPaths(): { cli: string; bridge: string } {
+  const selfPath = process.argv[1] ?? "";
+  const cli = selfPath === "" ? "" : path.resolve(selfPath);
+  return { cli, bridge: cli === "" ? "" : path.join(path.dirname(cli), "pilot-mcp-server.js") };
+}
+
+/**
+ * Judge one configured script path against this build's own.
+ *
+ * `ok` — it is this build's file. `unknown` — a real file of the right name from another build or
+ * another checkout, which this process cannot vouch for. `missing` — nothing usable is there.
+ */
+function scriptHealth(configured: string, own: string, basename: string): Health {
+  if (configured === "" || !existingFile(configured)) return "missing";
+  const resolved = path.resolve(configured);
+  if (own !== "" && resolved === own) return "ok";
+  return path.basename(resolved) === basename ? "unknown" : "missing";
+}
+
+const worst = (states: readonly Health[]): Health =>
+  states.includes("missing") ? "missing" : states.includes("unknown") ? "unknown" : "ok";
+
+/** The command strings registered under one event of a hooks object. */
+function hookCommands(json: Record<string, unknown>, event: string): string[] {
+  const events = (json.hooks ?? {}) as Record<string, unknown>;
+  const entries = Array.isArray(events[event]) ? (events[event] as unknown[]) : [];
+  return entries.flatMap((entry) => {
+    const hooks = (entry as { hooks?: unknown }).hooks;
+    if (!Array.isArray(hooks)) return [];
+    return hooks
+      .filter((h) => (h as { type?: unknown }).type === "command")
+      .map((h) => String((h as { command?: unknown }).command ?? ""));
+  });
+}
+
+/**
+ * Whether `file` registers THIS connector's hook for every event the installer writes.
+ *
+ * Structural on purpose: the command has to sit under the right event, run this CLI and end with
+ * that event's subcommand. An unrelated hook whose text merely mentions `hook session-start`, or
+ * our command registered under the wrong event, is not an installation, and reporting it as one
+ * would send a human into a native session that silently delivers nothing.
+ */
+function hooksInstalledIn(
+  file: string,
+  events: readonly (readonly [string, string, number])[],
+): Health {
+  if (!fs.existsSync(file)) return "missing";
+  let json: Record<string, unknown>;
+  try {
+    json = readJsonFile(file);
+  } catch {
+    return "unknown";
+  }
+  const own = ownPaths().cli;
+  // Per event, the BEST entry decides: an unrelated hook beside ours never lowers the verdict, and
+  // a hook that merely mentions our words never raises it.
+  return worst(
+    events.map(([event, sub]) => {
+      const states = hookCommands(json, event).map((command) => {
+        const argv = argvOf(command);
+        // EXACTLY the installer's four arguments, in its order: runtime, this CLI, `hook`, this
+        // event's own subcommand. Review 25: checking argv[1] and the last two arguments accepted
+        // `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
+        if (argv.length !== 4) return "missing" as Health;
+        if (argv[2] !== "hook" || argv[3] !== sub) return "missing";
+        // `<node> <this cli> hook <sub>`: the interpreter has to be a supported runtime and the
+        // script this connector's own CLI. `echo pilot-cli.js hook session-start` is neither, and
+        // `/usr/bin/false <this cli> hook session-start` runs nothing whatever the path says.
+        const runtime = runtimeHealth(argv[0] as string);
+        if (runtime === "missing") return "missing";
+        const script = scriptHealth(argv[1] as string, own, HOOK_MARKER);
+        return script === "missing" ? "missing" : worst([runtime, script]);
+      });
+      return states.includes("ok")
+        ? ("ok" as Health)
+        : states.includes("unknown")
+          ? ("unknown" as Health)
+          : ("missing" as Health);
+    }),
+  );
+}
+
+/** Whether `.mcp.json` holds this connector's entry: a command AND this build's bridge in argv. */
+function mcpInstalledIn(file: string): Health {
+  if (!fs.existsSync(file)) return "missing";
+  let json: Record<string, unknown>;
+  try {
+    json = readJsonFile(file);
+  } catch {
+    return "unknown";
+  }
+  const servers = json.mcpServers;
+  if (servers === null || typeof servers !== "object") return "missing";
+  const entry = (servers as Record<string, unknown>)["cocurrent-pilot"];
+  if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return "missing";
+  const { command, args } = entry as { command?: unknown; args?: unknown };
+  if (typeof command !== "string") return "missing";
+  const runtime = runtimeHealth(command);
+  if (runtime === "missing") return "missing";
+  // The installer writes `args: [<bridge>]` — exactly one string, and it is the bridge. Review 24:
+  // only `args` may supply it. Review 25: it must also be the ONLY argument, because
+  // `["--version", <bridge>]` prints a version and exits without starting a bridge.
+  if (!Array.isArray(args) || args.length !== 1 || typeof args[0] !== "string") return "missing";
+  return worst([runtime, scriptHealth(args[0], ownPaths().bridge, "pilot-mcp-server.js")]);
+}
+
+/** The same, for Codex: our own `[mcp_servers.cocurrent-pilot]` table, not the word anywhere. */
+/** A TOML basic-string body with its two escapes the installer can produce undone. */
+const unquote = (s: string) => s.replaceAll("\\\\", "\\").replaceAll('\\"', '"');
+
+function codexMcpInstalledIn(file: string): Health {
+  if (!fs.existsSync(file)) return "missing";
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return "unknown";
+  }
+  let inside = false;
+  let command = "";
+  const bridges: string[] = [];
+  for (const raw of text.split("\n")) {
+    // A COMMENT naming the bridge is not an installation: strip comments outside quotes first.
+    let line = "";
+    let quoted = false;
+    for (const ch of raw) {
+      if (ch === '"') quoted = !quoted;
+      if (ch === "#" && !quoted) break;
+      line += ch;
+    }
+    if (/^\s*\[/.test(line)) {
+      inside = line.trim() === "[mcp_servers.cocurrent-pilot]";
+      continue;
+    }
+    if (!inside) continue;
+    // Key by key. Review 24: gathering every quoted string in the table let a bridge path sitting
+    // in an unrelated `review_debug` field stand in for the argument array that was never written.
+    const assignment = /^\s*([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(.*)$/.exec(line);
+    if (assignment === null) continue;
+    const key = assignment[1] as string;
+    const value = (assignment[2] as string).trim();
+    // Only the two literal forms the installer writes are recognised: `command = "<path>"` and
+    // `args = ["<bridge>"]`, a ONE-element string array. Anything else — more elements, a bare
+    // value, a value that merely contains quoted strings — is not this installer's invocation.
+    if (key === "command") {
+      const literal = /^"((?:[^"\\]|\\.)*)"$/.exec(value);
+      command = literal === null ? "" : unquote(literal[1] ?? "");
+    } else if (key === "args") {
+      const single = /^\[\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\]$/.exec(value);
+      bridges.push(single === null ? "" : unquote(single[1] ?? ""));
+    }
+  }
+  const runtime = runtimeHealth(command);
+  if (runtime === "missing") return "missing";
+  if (bridges.length !== 1 || bridges[0] === "") return "missing";
+  return worst([
+    runtime,
+    scriptHealth(bridges[0] as string, ownPaths().bridge, "pilot-mcp-server.js"),
+  ]);
+}
+
+/** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
+function dockerHealth(): Check {
+  const probe = spawnSync("docker", ["info", "--format", "{{.ServerVersion}}"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (probe.error !== undefined && (probe.error as { code?: string }).code === "ENOENT") {
+    return check(
+      "docker",
+      "unknown",
+      "no docker CLI on PATH",
+      "install Docker to run verification here; the server can also run it elsewhere",
+    );
+  }
+  if (probe.status !== 0) {
+    return check(
+      "docker",
+      "missing",
+      "the Docker daemon did not answer",
+      "start Docker Desktop; candidate verification cannot run without it",
+    );
+  }
+  return check("docker", "ok", `daemon ${probe.stdout.trim()}`);
+}
+
+/**
+ * `doctor` — a READ-ONLY report on this workspace and this device.
+ *
+ * It answers what is healthy, what is missing and what it cannot know, with one next step each.
+ * It creates no room, appoints no lead, approves nothing, enables no join, starts no companion
+ * and invents no runner configuration, and it writes no file and no project state. It is not
+ * literally side-effect free: authenticating this device makes the server stamp that device's own
+ * `last_seen_at`, exactly as every other authenticated command does. That stamp is liveness data,
+ * not project state, and whether a diagnosis should avoid it is an open decision (HD-E); the test
+ * `collab-m8-doctor.e2e.ts` asserts it is the ONLY thing that moves. What it can see is the local
+ * installation, this device's pairing and what the server tells this device. It cannot certify
+ * the server's join policy, approval authority or production readiness, and says so.
+ */
+async function commandDoctor(argv: readonly string[]): Promise<number> {
+  const workspace = canonicalRoot(flag(argv, "workspace") ?? process.cwd());
+  const client = flag(argv, "client");
+  if (client !== undefined && client !== "claude" && client !== "codex") {
+    err("--client must be claude or codex");
+    return EXIT_ERROR;
+  }
+  const checks: Check[] = [];
+  const binding = bindingForWorkspace(workspace);
+
+  /* pairing, credential, server ---------------------------------------- */
+  let http: PilotHttpOptions | null = null;
+  if (binding === null) {
+    checks.push(
+      check(
+        "pairing",
+        "missing",
+        "this workspace is not paired",
+        `cocurrent-pilot pair --project <projectId> --workspace ${workspace}`,
+      ),
+      check("credential", "unknown", "no pairing, so no credential is expected"),
+      check("server", "unknown", "not contacted without a pairing"),
+    );
+  } else {
+    checks.push(
+      check("pairing", "ok", `project ${binding.projectId}, device ${binding.deviceName}`),
+    );
+    try {
+      const { value, permissionCheck } = readSecretFile(binding.credentialFile);
+      checks.push(check("credential", "ok", `stored, permission check ${permissionCheck}`));
+      http = { origin: binding.origin, credential: value };
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "UNREADABLE";
+      checks.push(
+        check(
+          "credential",
+          "missing",
+          `unusable (${code})`,
+          "cocurrent-pilot logout, then pair again",
+        ),
+      );
+    }
+  }
+  if (http !== null) {
+    try {
+      // READ-ONLY on purpose. `GET /context/current` would answer this just as well, but it is a
+      // DELIVERY: it writes `pilot_context_deliveries` and a `context.delivered` activity row, so
+      // a diagnosis would manufacture provenance for context no session ever received. The device
+      // identity route reads. (Every authenticated request updates this device's own
+      // `last_seen_at`; that is the authenticator's liveness stamp, not application state.)
+      const identity = await deviceIdentity(http);
+      checks.push(
+        check(
+          "server",
+          "ok",
+          `${binding?.origin ?? ""} answered; device ${identity.device.name} as ${identity.user.username}` +
+            ` (${identity.taskRole}, ${identity.authority}), context revision ${String(identity.contextRevision)}`,
+        ),
+      );
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "ERROR";
+      checks.push(
+        check(
+          "server",
+          "missing",
+          `${binding?.origin ?? ""} refused or was unreachable (${code})`,
+          "check the forward or the server, then: cocurrent-pilot status",
+        ),
+      );
+      http = null;
+    }
+  }
+
+  /* room, companion ------------------------------------------------------ */
+  let roomId: string | null = null;
+  if (http === null) {
+    checks.push(
+      check("room", "unknown", "the server was not reached"),
+      check("companion", "unknown", "presence is a server observation; the server was not reached"),
+    );
+  } else {
+    try {
+      const inspected = await callOperation(http, "project.inspect", {});
+      const data = inspected.data as {
+        binding: { projectId: string; sessionId: string } | null;
+        rooms?: { roomId: string }[];
+      };
+      roomId = data.binding?.projectId ?? null;
+      if (roomId === null) {
+        const rooms = (data.rooms ?? []).map((r) => r.roomId);
+        checks.push(
+          check(
+            "room",
+            "missing",
+            rooms.length === 0
+              ? "this device is in no room, and the server offers none to join"
+              : `this device is in no room; offered: ${rooms.slice(0, 3).join(", ")}`,
+            rooms.length === 0
+              ? "ask whoever runs the server to configure a room (who may create or join one is an open decision)"
+              : "join one with the cocurrent_project_join tool, or the /co-current command",
+          ),
+          check("companion", "unknown", "no room binding, so no presence to report"),
+        );
+      } else {
+        checks.push(check("room", "ok", `bound to ${roomId} as ${data.binding?.sessionId ?? "?"}`));
+        const status = await callOperation(http, "status", {});
+        const room = (status.data as { room?: { participants?: Record<string, any>[] } }).room;
+        const mine = (room?.participants ?? []).find(
+          (p) => p.sessionId === data.binding?.sessionId,
+        );
+        const verification = (
+          status.data as { verification?: { state?: string; reasons?: { detail?: string }[] } }
+        ).verification;
+        if (verification?.state === "setup_required") {
+          checks.push(
+            check(
+              "room setup",
+              "missing",
+              verification.reasons?.[0]?.detail ?? "the room is not configured for verification",
+              "whoever runs the server configures the room's epoch, baseline and approved profile",
+            ),
+          );
+        } else if (verification?.state === undefined) {
+          checks.push(check("room setup", "unknown", "the server reported no verification state"));
+        } else {
+          checks.push(check("room setup", "ok", `verification ${verification.state}`));
+        }
+        const presence = mine?.companion?.presence as string | undefined;
+        checks.push(
+          presence === "observed"
+            ? check("companion", "ok", "the server observed this device's companion recently")
+            : check(
+                "companion",
+                presence === undefined ? "unknown" : "missing",
+                presence === undefined
+                  ? "the server reported no presence for this device"
+                  : `the server last saw this companion as ${presence}`,
+                `start it in this workspace: cocurrent-pilot companion --room ${roomId}`,
+              ),
+        );
+      }
+    } catch (cause) {
+      const code = cause instanceof PilotRefusal ? cause.code : "ERROR";
+      checks.push(
+        check("room", "unknown", `the room could not be read (${code})`),
+        check("companion", "unknown", "the room could not be read"),
+      );
+    }
+  }
+
+  checks.push(dockerHealth());
+
+  /* installation, per client --------------------------------------------- */
+  const wants = client === undefined ? (["claude", "codex"] as const) : ([client] as const);
+  for (const which of wants) {
+    if (which === "claude") {
+      const settings = path.join(workspace, ".claude", "settings.local.json");
+      const mcp = path.join(workspace, ".mcp.json");
+      const skill = path.join(workspace, ".claude", "skills", "co-current", "SKILL.md");
+      const hooks = hooksInstalledIn(settings, INSTALLED_HOOKS);
+      const server = mcpInstalledIn(mcp);
+      const skillHealth: Health =
+        fs.existsSync(skill) && fs.statSync(skill).size > 0 ? "ok" : "missing";
+      const parts = [`hooks ${hooks}`, `mcp ${server}`, `skill ${skillHealth}`];
+      const health: Health =
+        hooks === "ok" && server === "ok" && skillHealth === "ok"
+          ? "ok"
+          : hooks === "unknown" || server === "unknown"
+            ? "unknown"
+            : "missing";
+      checks.push(
+        check(
+          "claude install",
+          health,
+          parts.join(", "),
+          health === "ok" ? "" : `cocurrent-pilot install --client claude --workspace ${workspace}`,
+        ),
+      );
+    } else {
+      const hooksFile = path.join(workspace, ".codex", "hooks.json");
+      const tomlFile = path.join(workspace, ".codex", "config.toml");
+      const hooks = hooksInstalledIn(hooksFile, HOOKS);
+      const toml = codexMcpInstalledIn(tomlFile);
+      const health: Health =
+        hooks === "ok" && toml === "ok"
+          ? "ok"
+          : hooks === "unknown" || toml === "unknown"
+            ? "unknown"
+            : "missing";
+      checks.push(
+        check(
+          "codex install",
+          health,
+          `hooks ${hooks}, mcp ${toml}`,
+          health === "ok" ? "" : `cocurrent-pilot install --client codex --workspace ${workspace}`,
+        ),
+      );
+      checks.push(
+        codexTrusts(workspace)
+          ? check("codex trust", "ok", "Codex records this project as trusted")
+          : check(
+              "codex trust",
+              "missing",
+              "Codex does not record this project as trusted, so it loads neither these hooks nor this MCP server",
+              "trust the project when Codex asks at start-up; this tool never edits ~/.codex",
+            ),
+      );
+    }
+  }
+
+  /* report ---------------------------------------------------------------- */
+  out(`workspace:   ${workspace}`);
+  const width = Math.max(...checks.map((c) => c.name.length));
+  for (const c of checks) {
+    out(`${c.name.padEnd(width)}   ${c.health.toUpperCase().padEnd(7)} ${c.detail}`);
+    if (c.next !== "") out(`${" ".repeat(width)}   →       ${c.next}`);
+  }
+  const missing = checks.filter((c) => c.health === "missing");
+  const unknown = checks.filter((c) => c.health === "unknown");
+  out("");
+  out(
+    `${String(checks.length - missing.length - unknown.length)} ok, ${String(missing.length)} missing, ${String(unknown.length)} unknown.`,
+  );
+  out("This reports your workspace and this device only. It writes no file here and no project");
+  out("state on the server: no room, no lead, no approval, no join, no companion, no delivery and");
+  out("no context record. One thing it does change, because it authenticates like any other");
+  out(
+    "command: the server stamps this device's own last-seen time. Whether that stamp stays is an",
+  );
+  out("open decision (HD-E).");
+  out("It cannot tell you whether the server's rooms, joins or approvals are production policy: a");
+  out("server configured for tests answers exactly like one that is not.");
+  return missing.length === 0 ? EXIT_OK : EXIT_ERROR;
+}
+
+/**
  * Install the connector into ONE workspace.
  *
  * Deliberately project-scoped rather than global: hooks live in that workspace's
@@ -601,6 +1325,12 @@ function commandInstall(argv: readonly string[]): number {
 
   const selfPath = process.argv[1] ?? "";
   const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(selfPath)}`;
+  const client = flag(argv, "client") ?? "claude";
+  if (client === "codex") return installCodex(workspace, runner, selfPath);
+  if (client !== "claude") {
+    err("--client must be claude or codex");
+    return EXIT_ERROR;
+  }
 
   /* hooks -------------------------------------------------------------- */
   const claudeDir = path.join(workspace, ".claude");
@@ -610,17 +1340,9 @@ function commandInstall(argv: readonly string[]): number {
   const settings = readJsonFile(settingsFile);
   const hooks = (settings.hooks ?? {}) as Record<string, unknown>;
 
-  const install = (event: string, sub: string, timeout: number): void => {
-    const existing = Array.isArray(hooks[event]) ? (hooks[event] as unknown[]) : [];
-    const kept = existing.filter((entry) => !JSON.stringify(entry).includes(HOOK_MARKER));
-    kept.push({
-      hooks: [{ type: "command", command: `${runner} hook ${sub}`, timeout }],
-    });
-    hooks[event] = kept;
-  };
-  install("SessionStart", "session-start", 10);
-  install("UserPromptSubmit", "user-prompt-submit", 10);
-  install("SessionEnd", "session-end", 5);
+  for (const [event, sub, timeout] of HOOKS)
+    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+  replaceHook(hooks, "SessionEnd", `${runner} hook session-end`, 5);
   settings.hooks = hooks;
   fs.writeFileSync(settingsFile, `${JSON.stringify(settings, null, 2)}\n`);
 
@@ -909,6 +1631,191 @@ async function commandSmoke(argv: readonly string[]): Promise<number> {
   return EXIT_OK;
 }
 
+/* ---------------------------------------------------------------- companion */
+
+/**
+ * `cocurrent-pilot companion [--room <ws.id>]`: the M4 companion for THIS bound workspace
+ * (apps/companion/src/companion.mjs). It watches only the bound worktree, keeps its private
+ * state under `<pilot home>/state/<binding digest>/`, and runs until SIGTERM/SIGINT or until the
+ * server says the participant finished. One JSON line per event on stderr; nothing on stdout.
+ */
+async function commandCompanion(argv: readonly string[]): Promise<number> {
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) {
+    err("this workspace is not bound; run `cocurrent-pilot pair` first");
+    return EXIT_ERROR;
+  }
+  const credential = readSecretFile(binding.credentialFile).value;
+  let room = flag(argv, "room");
+  if (room === undefined) {
+    const inspected = await callOperation(
+      { origin: binding.origin, credential },
+      "project.inspect",
+      {},
+    );
+    const bound = inspected.ok
+      ? (inspected.data as { binding: { projectId: string } | null }).binding
+      : null;
+    if (bound === null) {
+      err("this device has no room binding; join a room first");
+      return EXIT_ERROR;
+    }
+    room = bound.projectId;
+  }
+  const digest = createHash("sha256")
+    .update([binding.origin, binding.deviceId, room, binding.workspaceRoot].join("\0"))
+    .digest("hex")
+    .slice(0, 32);
+  const stateDir = path.join(pilotHome(), "state", digest);
+  const companion = (await import(
+    new URL("../../../apps/companion/src/companion.mjs", import.meta.url).href
+  )) as {
+    runCompanion: (options: Record<string, unknown>) => Promise<{
+      stop: (why?: string) => Promise<string>;
+      done: Promise<string>;
+    }>;
+  };
+  const handle = await companion.runCompanion({
+    origin: binding.origin,
+    credential,
+    roomId: room,
+    worktree: binding.workspaceRoot,
+    stateDir,
+    log: (event: string, fields: Record<string, unknown>) =>
+      void process.stderr.write(`${JSON.stringify({ companion: event, ...fields })}\n`),
+  });
+  process.on("SIGTERM", () => void handle.stop("sigterm"));
+  process.on("SIGINT", () => void handle.stop("sigint"));
+  await handle.done;
+  return EXIT_OK;
+}
+
+/**
+ * `checkpoint materialize --handoff <ho.id> --into <new directory>` (PLAN §7.8, ACCEPTANCE A36,
+ * A54): copies an open offer's in-scope checkpoint content into a directory that must NOT exist
+ * yet, and lists its deletions. Every blob is downloaded and verified before the directory is
+ * created, so a missing or corrupt blob leaves nothing behind. It never writes into the bound
+ * worktree, never runs Git and never applies a deletion: the human brings the content into their
+ * worktree, and only the receiver's next admitted capture makes the offer ready.
+ */
+async function commandCheckpoint(argv: readonly string[]): Promise<number> {
+  const handoffId = flag(argv, "handoff");
+  const into = flag(argv, "into");
+  if (argv[1] !== "materialize" || handoffId === undefined || into === undefined) {
+    err("usage: cocurrent-pilot checkpoint materialize --handoff <ho.id> --into <new directory>");
+    return EXIT_ERROR;
+  }
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const binding = bindingForWorkspace(cwd);
+  if (binding === null) {
+    err("this workspace is not bound; run `cocurrent-pilot pair` first");
+    return EXIT_ERROR;
+  }
+  const target = path.resolve(into);
+  // An existing path is refused before anything is read or written.
+  if (fs.existsSync(target) || isSymlink(target)) {
+    err(`refused: ${target} already exists; materialize writes only into a new directory`);
+    return EXIT_ERROR;
+  }
+  let parent: string;
+  try {
+    parent = fs.realpathSync(path.dirname(target));
+  } catch {
+    err(`refused: the parent of ${target} does not exist`);
+    return EXIT_ERROR;
+  }
+  const workspace = fs.realpathSync(binding.workspaceRoot);
+  const within = (root: string) => parent === root || parent.startsWith(`${root}${path.sep}`);
+  // The target itself counts: materialize creates it, and a directory named `.git` (or `.git.`,
+  // which Windows opens as `.git`) would hold the checkpoint's files as a Git directory.
+  const inGit = [...parent.split(path.sep), path.basename(target)].some(
+    (s) => transportName(s).toLowerCase() === ".git",
+  );
+  if (within(workspace) || inGit) {
+    err("refused: the target must be outside your bound worktree and any Git directory");
+    return EXIT_ERROR;
+  }
+  const http = { origin: binding.origin, credential: readSecretFile(binding.credentialFile).value };
+  try {
+    let room = flag(argv, "room");
+    if (room === undefined) {
+      const inspected = await callOperation(http, "project.inspect", {});
+      const bound = inspected.ok
+        ? (inspected.data as { binding: { projectId: string } | null }).binding
+        : null;
+      if (bound === null) {
+        err("this device has no room binding");
+        return EXIT_ERROR;
+      }
+      room = bound.projectId;
+    }
+    const listing = await fetchCheckpoint(http, room, handoffId);
+    if (listing.availability === "unavailable") {
+      err(`refused: CHECKPOINT_BLOBS_MISSING: ${listing.missingPaths.join(", ")}`);
+      return EXIT_ERROR;
+    }
+    // Paths are relative, safe and inside the target, or nothing is written. A path source
+    // transport never carries is refused whole: a `.git` directory would run its config here, and
+    // so would a file named HEAD in any letter case, because Git recognizes a directory as a
+    // repository, bare or through a commondir, only when it holds HEAD.
+    const safe = (relative: string) =>
+      relative !== "" &&
+      !path.isAbsolute(relative) &&
+      !relative.split("/").some((part) => part === "" || part === "." || part === "..") &&
+      !relative.includes("\\") &&
+      !isTransportExcludedPath(relative) &&
+      path.resolve(target, relative).startsWith(`${target}${path.sep}`);
+    const unsafe = [...listing.files.map((f) => f.path), ...listing.deletions].filter(
+      (p) => !safe(p),
+    );
+    if (unsafe.length > 0) {
+      err(`refused: unsafe checkpoint paths: ${unsafe.slice(0, 5).join(", ")}`);
+      return EXIT_ERROR;
+    }
+    const blobs: Buffer[] = [];
+    for (const file of listing.files)
+      blobs.push(await fetchCheckpointBlob(http, room, handoffId, file));
+    // Exclusive create: a directory that appeared meanwhile is refused, never merged into.
+    fs.mkdirSync(target, { mode: 0o755 });
+    for (const [index, file] of listing.files.entries()) {
+      const destination = path.join(target, file.path);
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
+      fs.writeFileSync(destination, blobs[index] as Buffer, {
+        flag: "wx",
+        mode: file.mode === "100755" ? 0o755 : 0o644,
+      });
+    }
+    out(`materialized ${String(listing.files.length)} file(s) of ${handoffId} into ${target}`);
+    out(`scope: ${listing.scopePaths.join(", ")}`);
+    out(`availability for you now: ${listing.availability}`);
+    if (listing.deletions.length > 0) {
+      out("deleted in the checkpoint (not applied; decide in your own worktree):");
+      for (const deleted of listing.deletions) out(`  ${deleted}`);
+    }
+    out(
+      "Nothing was written to your worktree or Git. Bring these files into your worktree yourself; the offer becomes ready only after your companion's next admitted capture holds the same content.",
+    );
+    return EXIT_OK;
+  } catch (cause) {
+    if (cause instanceof PilotRefusal) {
+      err(
+        `refused: ${cause.code}: ${cause.message}${cause.details.length > 0 ? ` (${cause.details.slice(0, 5).join(", ")})` : ""}`,
+      );
+      return EXIT_ERROR;
+    }
+    throw cause;
+  }
+}
+
+function isSymlink(target: string): boolean {
+  try {
+    return fs.lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 /* ----------------------------------------------------------------- dispatch */
 
 async function main(): Promise<number> {
@@ -947,10 +1854,16 @@ async function main(): Promise<number> {
       return commandDraft(argv);
     case "help":
       return commandHelp();
+    case "doctor":
+      return commandDoctor(argv);
     case "status":
       return commandStatus(argv);
     case "smoke":
       return commandSmoke(argv);
+    case "companion":
+      return commandCompanion(argv);
+    case "checkpoint":
+      return commandCheckpoint(argv);
     case "logout":
     case "disconnect":
       return commandLogout(argv);
@@ -960,6 +1873,8 @@ async function main(): Promise<number> {
           return commandHookSessionStart();
         case "user-prompt-submit":
           return commandHookUserPromptSubmit();
+        case "pre-tool-use":
+          return commandHookPreToolUse();
         case "session-end":
           return commandHookSessionEnd();
         default:
@@ -1534,12 +2449,15 @@ const HELP_TEXT = `cocurrent-pilot — Cocurrent commands for this bound workspa
 
 Setup (once)
   pair --project <id> [--origin <url>]   Pair this device; a member approves in the browser
-  install                                Register hooks, the /co-current skill and the MCP server
+  install [--client claude|codex]        Register hooks, the /co-current skill and the MCP server
+                                         in this project only (codex: .codex/hooks.json and
+                                         .codex/config.toml; nothing under ~/.codex)
   logout                                 Forget this workspace's binding and delete its credential
 
 Read
   identity [--session-key <key>]         Who this device is, per the server
   status                                 Connectivity and credential diagnostics
+  doctor [--client claude|codex]         Read-only readiness report for this workspace
   context                                Authorized items, reasons, revision and omissions
   files                                  Authorized file metadata
   notes                                  Authorized notes
@@ -1556,6 +2474,9 @@ Write  (the server enforces authority; PM/Admin where required)
 
 Local
   draft <path> [--validate knowledge]    Write a draft from stdin; never overwrites
+  companion [--room <ws.id>]             Capture and upload this worktree's saved source (runs until stopped)
+  checkpoint materialize --handoff <ho.id> --into <new dir>
+                                         Copy an open offer's checkpoint scope into a NEW directory (lists deletions)
   smoke                                  End-to-end client check; invokes no model
 
 Not available from a device credential (browser only, by contract):

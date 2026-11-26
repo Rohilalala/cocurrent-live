@@ -7,7 +7,12 @@ import ajvFormatsModule from "ajv-formats";
 // correct both at runtime and under moduleResolution: nodenext.
 const Ajv2020 = ajv2020Module.default;
 const addFormats = ajvFormatsModule.default;
-import { PROTOCOL_SCHEMA_ID, protocolSchema, requirementsSchema } from "./schemas.js";
+import {
+  PROTOCOL_SCHEMA_ID,
+  checkProfileSchema,
+  protocolSchema,
+  requirementsSchema,
+} from "./schemas.js";
 import { defNameFor, isOperation } from "./operations.js";
 
 export interface ValidationIssue {
@@ -113,4 +118,19 @@ export function validateRequirementsGraph(value: unknown): ValidationOutcome {
   return requirementsValidator(value)
     ? { ok: true }
     : { ok: false, issues: toIssues(requirementsValidator.errors) };
+}
+
+let checkProfileValidator: ValidateFunction | null = null;
+
+/**
+ * Validate a check profile against specs/check-profile.schema.json, with the same strict Ajv
+ * instance: unknown properties are refused rather than removed, and nothing is coerced. A profile
+ * that fails here has no approvable identity, because `checkProfileDigest` covers exactly the
+ * fields this schema defines.
+ */
+export function validateCheckProfile(value: unknown): ValidationOutcome {
+  checkProfileValidator ??= ajv.compile(checkProfileSchema as object);
+  return checkProfileValidator(value)
+    ? { ok: true }
+    : { ok: false, issues: toIssues(checkProfileValidator.errors) };
 }

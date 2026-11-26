@@ -105,6 +105,11 @@ export type ProjectDemoStatusInput = {
   snapshots: readonly SnapshotSummary[];
   /** Declared scopes for the bound sessions. Server supplied. */
   scopes: readonly DeclaredScope[];
+  /**
+   * Required participants the candidate deliberately left out, as the server's selection
+   * recorded them. Non-empty makes the evidence coverage-limited. Absent means none.
+   */
+  excludedSessions?: readonly string[];
 };
 
 /**
@@ -321,7 +326,7 @@ function evidenceRefFor(result: DemoRunnerResult, checkId: string): string {
  * what it ran; it is compared against the approved identity downstream and it attests
  * nothing on its own.
  */
-function buildEvidence(input: ProjectDemoStatusInput): ExecutionEvidence {
+export function buildEvidence(input: ProjectDemoStatusInput): ExecutionEvidence {
   const approvedFor = new Map(input.profile.commands.map((command) => [command.checkId, [...command.acceptanceIds]]));
   const checks: CheckOutcome[] = input.result.checks.map((check) => {
     const base = {
@@ -345,7 +350,7 @@ function buildEvidence(input: ProjectDemoStatusInput): ExecutionEvidence {
     executedImageDigest: input.job.runnerImageDigest,
     status: input.result.status,
     checks,
-    excludedSessions: [],
+    excludedSessions: [...(input.excludedSessions ?? [])],
   };
 }
 

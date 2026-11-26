@@ -7,7 +7,7 @@
     "node": ">=24.20.0 <25"
   },
   "scripts": {
-    "test": "node --test watcher/test/*.test.mjs demo/test/*.test.mjs",
+    "test": "node --test watcher/test/*.test.mjs demo/test/*.test.mjs src/test/*.test.mjs",
     "test:proof": "sh proof/run-proof.sh",
     "test:watcher": "node --test watcher/test/watcher.test.mjs",
     "typecheck": "node -e \"console.log('no TypeScript sources in @cocurrent/companion yet; typecheck is a no-op until the port is dispatched')\"",

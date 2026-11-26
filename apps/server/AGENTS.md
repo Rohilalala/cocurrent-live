@@ -80,6 +80,14 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   "different but still valid job" fixture.
 - Never assert equality on the whole migration list, in any test file. Compare a PREFIX. Two
   test files have now had to be corrected for exactly this.
+- A pilot context read (current, preview, session staleness) must run inside `inSnapshot`
+  (`src/pilot/project-routes.ts`): separate `pool.query` calls let a concurrent publish land
+  between statements, so a receipt names one revision while the content carries another
+  (`test/pilot-context-order.integration.ts`, D1). Membership role and generation are re-read
+  inside the same snapshot.
+- `context.prepared` may replace the recorded prepared delivery only when the issued delivery's
+  `(member_generation, context_revision)` is not older in either component; arrival order never
+  decides (D2). Any route that changes `task_role` or `authority` must bump `generation`.
 
 # Last updated
 2026-09-06

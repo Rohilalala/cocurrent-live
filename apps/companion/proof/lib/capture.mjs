@@ -179,11 +179,24 @@ export function isSafeRepoPath(p) {
  * copies of this list would drift, and a drifted watcher filter that is mistaken
  * for capture scope is exactly how source silently stops being captured.
  */
+/**
+ * The name a Windows receiver resolves a path component to (trailing dots and spaces dropped,
+ * `name:stream` is a stream of `name`), the same as the server's `transportName`.
+ */
+function transportName(segment) {
+  return segment.split(':')[0].replace(/[. ]+$/, '');
+}
+
 export function isExcludedPath(p) {
-  const segments = p.split('/');
-  if (segments.some((s) => EXCLUDED_SEGMENTS.has(s))) return true;
-  const base = segments[segments.length - 1];
-  return base === '.env' || (base.startsWith('.env.') && base !== '.env.example');
+  const segments = p.split('/').map(transportName);
+  // `.git` and the `.env` family in any letter case: a case-insensitive file system (macOS) opens
+  // `.ENV` as `.env`, and the server refuses them in any case (isTransportExcludedPath, review 32).
+  // Decided 2026-09-24: every `.env*` name except `.env.example`, and any file named HEAD.
+  if (segments.some((s) => EXCLUDED_SEGMENTS.has(s) || s.toLowerCase() === '.git')) return true;
+  const base = segments[segments.length - 1].toLowerCase();
+  // The template exception is the exact name only (`.env.example.` is another file on macOS).
+  const raw = p.split('/').pop().toLowerCase();
+  return base === 'head' || (base.startsWith('.env') && raw !== '.env.example');
 }
 
 const isExcluded = isExcludedPath;

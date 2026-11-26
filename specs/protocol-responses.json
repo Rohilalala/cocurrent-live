@@ -165,11 +165,28 @@
         "eventCursor"
       ]
     },
+    "handoff.accept": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_handoff_accept",
+      "requiredData": [
+        "handoff",
+        "decision",
+        "effective",
+        "canStart",
+        "eventCursor"
+      ]
+    },
     "finish": {
       "schemaRef": "protocol.schema.json#/$defs/Result_finish",
       "requiredData": [
         "binding",
         "eventCursor"
+      ]
+    },
+    "contribution.withdraw": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_contribution_withdraw",
+      "requiredData": [
+        "contribution",
+        "eventSeq"
       ]
     },
     "doctor": {
@@ -188,6 +205,39 @@
         "profileDigest",
         "baselineCommit",
         "eventCursor"
+      ]
+    },
+    "message": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_message",
+      "requiredData": [
+        "message",
+        "eventSeq",
+        "notice"
+      ]
+    },
+    "messages": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_messages",
+      "requiredData": [
+        "messages",
+        "nextAfter",
+        "hasMore",
+        "notice"
+      ]
+    },
+    "plan": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_plan",
+      "requiredData": [
+        "step",
+        "eventSeq",
+        "notice"
+      ]
+    },
+    "ack": {
+      "schemaRef": "protocol.schema.json#/$defs/Result_ack",
+      "requiredData": [
+        "ackId",
+        "recordedAt",
+        "meaning"
       ]
     }
   }

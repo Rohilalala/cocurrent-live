@@ -11,21 +11,47 @@
  *    read or publish as somebody else;
  *  - no role granting and no token retrieval — the credential never leaves this process, and no
  *    tool returns it, echoes it or reports its value;
- *  - no transcript access of any kind.
+ *  - no transcript access of any kind;
+ *  - no approval of any kind — the collaboration tools below are the registry operations M3-M6
+ *    implement (join, inspect, tasks, define/change, context, status, finish, message, messages,
+ *    plan, ack); none approves a spec, and a teammate's message is data, never an approval.
  *
  * Every tool result is bounded, and every refusal states the server's own authorization answer
  * rather than a guess.
+ *
+ * `cocurrent_context` with a `sessionKey` is SESSION DELIVERY (M5, PLAN §7.4): the same serialized
+ * per-session output protocol as the hooks, with the tool-result frame as the output, written in
+ * full inside the output lease. Without a key it is a point-in-time answer, labelled as such, that
+ * takes no lease and moves no session cursor.
  */
 
 import process from "node:process";
 
-import { PilotRefusal, bindingForWorkspace, readSecretFile } from "./pilot-client.js";
+import {
+  PROTOCOL_VERSION,
+  commandFor,
+  describeIssues,
+  protocolSchema,
+  validateOperationInput,
+} from "@cocurrent/contracts";
+import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
+import {
+  PilotRefusal,
+  bindingForWorkspace,
+  pilotHome,
+  readSecretFile,
+  type PilotBinding,
+} from "./pilot-client.js";
 import {
   fetchAuthorizedFileText,
   fetchCurrentContext,
+  fetchDelivery,
+  reportSessionOutput,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import { deviceIdentity, listFiles, publishNote } from "./pilot-commands.js";
+import { PILOT_MAX_INJECTED_CHARACTERS, renderDelivery } from "./pilot-hooks.js";
+import { LEASE_WAIT_MS, deliverToSession, sessionStateDir, writeAll } from "./session-store.js";
 
 const SERVER_NAME = "cocurrent-pilot";
 const SERVER_VERSION = "0.1.0";
@@ -34,25 +60,44 @@ const SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"];
 const MAX_LINE_BYTES = 1_048_576;
 const MAX_REPLY_BYTES = 262_144;
 const MAX_TEXT_CHARS = 20_000;
+/** Registry answers are structured and are refused when too large, never cut. */
+const MAX_REGISTRY_TEXT_CHARS = 120_000;
 
 /** Diagnostics go to stderr only; stdout carries JSON-RPC frames and nothing else. */
 function log(message: string): void {
   process.stderr.write(`[cocurrent-pilot] ${message}\n`);
 }
 
-function send(message: unknown): void {
+/**
+ * Write one JSON-RPC frame. The bound is on the COMPLETE encoded frame (UTF-8 bytes after JSON
+ * escaping, envelope included), and an oversized reply is refused under the SAME request id, so the
+ * caller's outstanding request always gets its own answer. Nothing is truncated into a success.
+ */
+function send(message: {
+  readonly jsonrpc: "2.0";
+  readonly id: unknown;
+  readonly result?: unknown;
+  readonly error?: unknown;
+}): void {
   let line = `${JSON.stringify(message)}\n`;
-  if (Buffer.byteLength(line, "utf8") > MAX_REPLY_BYTES) {
-    line = `${JSON.stringify({
-      jsonrpc: "2.0",
-      id: null,
-      result: {
-        content: [{ type: "text", text: "COCURRENT REFUSED (OVERSIZED_REPLY)" }],
-        isError: true,
-      },
-    })}\n`;
+  const bytes = Buffer.byteLength(line, "utf8");
+  if (bytes > MAX_REPLY_BYTES) {
+    const text = `COCURRENT REFUSED (OVERSIZED_REPLY): the reply is ${String(bytes)} bytes, over this connector's ${String(MAX_REPLY_BYTES)}-byte limit; nothing was truncated.`;
+    const isToolResult =
+      typeof message.result === "object" && message.result !== null && "content" in message.result;
+    line = `${JSON.stringify(
+      isToolResult
+        ? {
+            jsonrpc: "2.0",
+            id: message.id ?? null,
+            result: { content: [{ type: "text", text }], isError: true },
+          }
+        : { jsonrpc: "2.0", id: message.id ?? null, error: { code: -32603, message: text } },
+    )}\n`;
   }
-  process.stdout.write(line);
+  // Synchronous and complete: a session-delivery frame is written inside its output lease, so no
+  // frame may sit in an asynchronous stdout buffer that a later synchronous write could overtake.
+  writeAll(1, line);
 }
 
 function textResult(text: string, isError = false): unknown {
@@ -67,7 +112,12 @@ function textResult(text: string, isError = false): unknown {
  * The workspace is fixed at install time through `COCURRENT_PILOT_WORKSPACE`, falling back to
  * the process working directory. It is never taken from a tool argument.
  */
-function bound(): { projectId: string; http: PilotHttpOptions; origin: string } {
+function bound(): {
+  projectId: string;
+  http: PilotHttpOptions;
+  origin: string;
+  binding: PilotBinding;
+} {
   const workspace = process.env.COCURRENT_PILOT_WORKSPACE ?? process.cwd();
   const binding = bindingForWorkspace(workspace);
   if (binding === null) {
@@ -78,10 +128,111 @@ function bound(): { projectId: string; http: PilotHttpOptions; origin: string } 
     projectId: binding.projectId,
     origin: binding.origin,
     http: { origin: binding.origin, credential: value },
+    binding,
   };
 }
 
-const TOOLS = [
+/** The tool result was already written inside the session output lease; send nothing more. */
+const SENT = Symbol("sent");
+
+/**
+ * One stdio bridge process serves one native session, so it keeps the first sessionKey it is given
+ * and refuses another: a key copied from another session must not move that session's cursor.
+ */
+let sessionKeyOfThisBridge: string | null = null;
+
+/**
+ * The first keyed call (context or ack) pins this bridge to that session key, taken only from the
+ * call's own argument; any other key is refused BEFORE a request is sent, so nothing is written for
+ * another native session (M6 correction). Calls without a key stay participant-scoped.
+ */
+function pinnedSessionRefusal(sessionKey: string): unknown {
+  sessionKeyOfThisBridge ??= sessionKey;
+  if (sessionKey === sessionKeyOfThisBridge) return null;
+  return textResult(
+    "COCURRENT REFUSED (SESSION_KEY_MISMATCH): this connector serves another native session; use the sessionKey from this session's own Cocurrent header.",
+    true,
+  );
+}
+
+/** A keyed ack: validated, then fenced by the pinned session, then sent. */
+async function sessionAck(args: Record<string, unknown>): Promise<unknown> {
+  const input = validateOperationInput("ack", {
+    protocolVersion: PROTOCOL_VERSION,
+    requestId: "rq.session-ack",
+    projectId: null,
+    sessionId: null,
+    args,
+  });
+  if (!input.ok) {
+    return textResult(
+      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(input.issues).join("; ")}`,
+      true,
+    );
+  }
+  const refusal = pinnedSessionRefusal(args.sessionKey as string);
+  if (refusal !== null) return refusal;
+  return registryResult(await callOperation(bound().http, "ack", args));
+}
+
+async function sessionContext(id: unknown, args: Record<string, unknown>): Promise<unknown> {
+  const input = validateOperationInput("context", {
+    protocolVersion: PROTOCOL_VERSION,
+    requestId: "rq.session-context",
+    projectId: null,
+    sessionId: null,
+    args,
+  });
+  if (!input.ok) {
+    return textResult(
+      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(input.issues).join("; ")}`,
+      true,
+    );
+  }
+  const sessionKey = args.sessionKey as string;
+  const refusal = pinnedSessionRefusal(sessionKey);
+  if (refusal !== null) return refusal;
+  const context = bound();
+  let written = false;
+  const delivered = deliverToSession({
+    stateDir: sessionStateDir(pilotHome(), context.binding, sessionKey),
+    origin: context.origin,
+    waitMs: LEASE_WAIT_MS.context,
+    fetch: (afterSeq, page) => fetchDelivery({ ...context.http, timeoutMs: 5_000 }, afterSeq, page),
+    render: (render) => renderDelivery({ ...render, sessionKey }),
+    budget: PILOT_MAX_INJECTED_CHARACTERS,
+    write: (text) => {
+      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+      written = true;
+    },
+    report: async (report) => {
+      await reportSessionOutput({ ...context.http, timeoutMs: 2_000 }, report);
+    },
+    sessionKey,
+  });
+  const outcome = await delivered.catch((cause: unknown) => {
+    // The request already has its answer: a second frame under the same id would be a protocol
+    // error. The next holder recovers the output's fate from the durable intent.
+    if (written) return null;
+    if ((cause as { code?: unknown }).code === "CONTEXT_TOO_LARGE") {
+      throw new PilotRefusal("CONTEXT_TOO_LARGE", (cause as Error).message);
+    }
+    throw cause;
+  });
+  if (outcome === null) {
+    log("session delivery failed after its output was written");
+    return SENT;
+  }
+  if (outcome.status === "busy") {
+    return textResult(
+      "COCURRENT REFUSED (DELIVERY_BUSY): another process is still writing this session's Cocurrent output; call again.",
+      true,
+    );
+  }
+  return SENT;
+}
+
+const TOOLS: { name: string; description: string; inputSchema: unknown }[] = [
   {
     name: "cocurrent_pilot_identity",
     description:
@@ -132,9 +283,94 @@ const TOOLS = [
   },
 ];
 
-async function callTool(name: unknown, args: Record<string, unknown>): Promise<unknown> {
+/** Inline `#/$defs/...` references so a client sees one self-contained input schema. */
+function inlineRefs(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(inlineRefs);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const record = schema as Record<string, unknown>;
+  if (typeof record.$ref === "string" && record.$ref.startsWith("#/$defs/")) {
+    return inlineRefs(protocolSchema.$defs[record.$ref.slice("#/$defs/".length)]);
+  }
+  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, inlineRefs(value)]));
+}
+
+/** Registry collaboration tools, named and shaped by specs/commands.json. */
+const REGISTRY_TOOLS = COLLAB_OPERATIONS.map((operation) => {
+  const command = commandFor(operation);
+  if (command === undefined) throw new Error(`${operation} is not catalogued`);
+  return {
+    operation,
+    name: command.mcpTool,
+    description: `${command.description} Answered by the Cocurrent server from your device's own identity.`,
+    inputSchema: inlineRefs(command.argsSchema),
+  };
+});
+
+TOOLS.push(
+  ...REGISTRY_TOOLS.map(({ name, description, inputSchema }) => ({
+    name,
+    description,
+    inputSchema,
+  })),
+);
+
+/** `context` without a sessionKey: an answer, not a delivery; it moves no session cursor. */
+function labelPointInTime(result: unknown): unknown {
+  const answer = result as { content: { type: string; text: string }[]; isError: boolean };
+  if (answer.isError) return answer;
+  const label =
+    "Point-in-time response; not recorded as session delivery (no sessionKey: no output lease taken, no session cursor moved).";
+  return {
+    ...answer,
+    content: answer.content.map((c) => ({ ...c, text: `${label}\n${c.text}` })),
+  };
+}
+
+/** A server answer as tool text: a summary line, `---`, then the answer's data as JSON. */
+function registryResult(envelope: OperationEnvelope): unknown {
+  if (!envelope.ok || envelope.error !== null) {
+    const error = envelope.error;
+    return textResult(
+      [
+        `COCURRENT REFUSED (${error?.code ?? "INTERNAL"}): ${error?.message ?? "refused"}`,
+        ...(error?.details ?? []).map((detail) => `  - ${detail}`),
+      ].join("\n"),
+      true,
+    );
+  }
+  // Teammate words travel under their labels: every notice leads the tool text (M6, M7).
+  const data = envelope.data as { notice?: unknown; handoffNotice?: unknown } | null;
+  const notices = [data?.notice, data?.handoffNotice].filter(
+    (n): n is string => typeof n === "string",
+  );
+  const text = `${notices.map((n) => `${n}\n`).join("")}${envelope.operation} answered at revision ${String(envelope.revision)} (request ${envelope.requestId})\n---\n${JSON.stringify(envelope.data)}`;
+  if (text.length > MAX_REGISTRY_TEXT_CHARS) {
+    return textResult(
+      "COCURRENT REFUSED (OVERSIZED_REPLY): the answer is larger than this connector returns; it was not truncated.",
+      true,
+    );
+  }
+  return { content: [{ type: "text", text }], isError: false };
+}
+
+async function callTool(
+  name: unknown,
+  args: Record<string, unknown>,
+  id: unknown = null,
+): Promise<unknown> {
   try {
+    const registry = REGISTRY_TOOLS.find((tool) => tool.name === name);
+    if (registry?.operation === "context" && args.sessionKey !== undefined) {
+      return await sessionContext(id, args);
+    }
+    if (registry?.operation === "ack" && typeof args.sessionKey === "string") {
+      return await sessionAck(args);
+    }
     const context = bound();
+    if (registry !== undefined) {
+      const result = registryResult(await callOperation(context.http, registry.operation, args));
+      return registry.operation === "context" ? labelPointInTime(result) : result;
+    }
     switch (name) {
       case "cocurrent_pilot_identity": {
         const me = await deviceIdentity(context.http);
@@ -267,7 +503,8 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
         typeof params?.arguments === "object" && params.arguments !== null
           ? (params.arguments as Record<string, unknown>)
           : {};
-      send({ jsonrpc: "2.0", id, result: await callTool(params?.name, args) });
+      const result = await callTool(params?.name, args, id);
+      if (result !== SENT) send({ jsonrpc: "2.0", id, result });
       return;
     }
     case "resources/list":

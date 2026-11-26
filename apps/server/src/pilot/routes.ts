@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
@@ -33,10 +34,25 @@ import {
 } from "./auth.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
+import { registerCollabOperations } from "../collab/operations.js";
+import { JOIN_POLICY_UNDECIDED, type JoinPolicy } from "../collab/participants.js";
+import { registerCollabDelivery } from "../collab/delivery.js";
+import { registerCollabTransport } from "../collab/transport.js";
+import { registerCheckpointRoutes } from "../collab/handoff.js";
+import type { CollabVerification } from "../collab/verification.js";
 
 export interface PilotDeps {
   readonly pool: Pool;
   readonly config: PilotConfig;
+  /**
+   * Collaboration settings. Who may join a room is undecided (HD-B), so when this is absent, as in
+   * every production entry point, no new join is admitted.
+   */
+  readonly collab?: {
+    readonly joinPolicy?: JoinPolicy;
+    /** Room verification (M4). Absent: every room reports setup_required. */
+    readonly verification?: CollabVerification;
+  };
 }
 
 export const ok = <T>(reply: FastifyReply, data: T, status = 200): FastifyReply =>
@@ -149,6 +165,18 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
       registerProjectRoutes(scope, deps);
+      registerCollabOperations(scope, {
+        pool: deps.pool,
+        joinPolicy: deps.collab?.joinPolicy ?? JOIN_POLICY_UNDECIDED,
+        verification: deps.collab?.verification,
+      });
+      registerCollabDelivery(scope, { pool: deps.pool, config: deps.config });
+      registerCollabTransport(scope, {
+        pool: deps.pool,
+        blobRoot: join(deps.config.dataDir, "collab"),
+        verification: deps.collab?.verification,
+      });
+      registerCheckpointRoutes(scope, deps.pool);
     },
     { prefix: "/pilot/v1" },
   );
@@ -520,6 +548,9 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
         updates.push(`authority = $${String(values.length)}`);
       }
       if (updates.length === 0) throw invalid("nothing to change");
+      // Orders context deliveries across role or authority changes at an unchanged
+      // contextRevision (docs/mcp-collaboration/PLAN.md §2.3 D2).
+      updates.push("generation = generation + 1");
 
       const updated = await pool.query(
         `UPDATE pilot_memberships SET ${updates.join(", ")} WHERE id = $1 AND project_id = $2`,

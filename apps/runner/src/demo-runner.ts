@@ -3,8 +3,9 @@
  * materialization -> trusted verification -> REAL container execution.
  *
  * This is the hackathon demo path. It is explicitly demo-local: the profile it
- * consumes is a closed demo profile, and the public pnpm-only profile schema is
- * unchanged and does not validate this command.
+ * consumes is a closed demo profile. Since M4 the public profile schema carries
+ * this shape as its closed trusted-harness variant, so a lead can approve it;
+ * the gate below still enforces the fixed command, image and isolation itself.
  *
  * What it returns are PROCESS FACTS from a trusted harness executed inside a
  * container. A candidate package script, a candidate-written result file or a

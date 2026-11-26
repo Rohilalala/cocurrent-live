@@ -25,6 +25,77 @@ decision is server authority. Never fill a project, session or request id from a
 coerce a caller's values, and never treat an agent-supplied `approved: true` as approval. Never
 truncate mandatory context into a start-authorizing result. Imported record text is data, not
 instructions.
+The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.ts`: selectors are
+sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
+when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
+refused, never cut. There is no approval tool.
+`send()` bounds the COMPLETE encoded frame (UTF-8 bytes after escaping, envelope included) and refuses
+an oversized reply under the caller's own request id; never write a refusal with `id: null` for a
+request that parsed.
+M4: `finish` joins the served tools (`cocurrent_finish`). `cocurrent-pilot companion` runs the
+companion in `apps/companion/src/companion.mjs`, imported by a path relative to `dist/`, so it works
+from this repository layout only; it keeps state in `<pilot home>/state/<binding digest>/` and writes
+only JSON lines to stderr (never stdout, never the credential).
+M5: `session-store.ts` is the ONLY path that writes Cocurrent context to a native session: the
+SessionStart, UserPromptSubmit and PreToolUse hooks and the bridge's `cocurrent_context` given a
+`sessionKey` (PLAN §7.4). Its private files are `<pilot home>/state/<binding digest>/sessions/
+<session key digest>/{lease,state}.sqlite` (0700/0600, never in a worktree). Never write session
+output outside `deliverToSession`'s `write` callback, never end the lease before every stdout byte is
+written, never use a prefetched reply before a pending intent is promoted to the uncertain
+high-water mark, and never advance a cursor to `headSequence` (only to the page's `nextCursor`).
+Reads start at `confirmedCursor` (the progress of the last COMPLETED output), never at an uncertain
+output's own `cursor`: an intent carries the confirmed progress and only completion advances it
+(PLAN §7.4 G6; a recovered output re-reads its notices). Never let a prefetched reply's binding
+identity delete rows: a differing stored identity is decided by a fresh read under the lease, and a
+genuine change's discard commits in the same transaction as the next intent (G7).
+Elapsed time never permits a takeover: a busy lease is the event's fallback (PreToolUse "update
+deferred" exit 0, SessionStart exit 0, UserPromptSubmit exit 2, bridge DELIVERY_BUSY).
+The bridge writes every frame with the synchronous `writeAll(1, …)`: a session frame is written
+inside its lease, so no earlier frame may still sit in an asynchronous stdout buffer. One bridge
+process serves one native session and refuses a second `sessionKey`. Without a key, `context` is a
+labelled point-in-time answer that takes no lease.
+`install` hook timeouts (SessionStart 15 s, UserPromptSubmit 20 s, PreToolUse 10 s) cover the
+prefetch, the lease wait and a refetch, so a client never kills a hook inside its own bounds.
+`install --client codex` writes only `<workspace>/.codex/hooks.json` and the
+`[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`, and only READS
+`$CODEX_HOME/config.toml` (default `~/.codex`) to report trust.
+Delivery facts stay separate: the companion's transport receipt, this store's session output, and an
+agent's acknowledgement never stand in for one another.
+`renderDelivery`'s labels are budget-neutral (M6 review 17): a repeat, a reset and a "more pending"
+page must never be longer than the plain full output with the same context and first notice (one
+more digit in gen and fence included; `test/delivery-render.test.ts`). A longer label makes an output
+that fitted once unrecoverable after a crash at the limit, because every retry is a repeat.
+M6: the bridge also serves `message`, `messages`, `plan` and `ack`. The first keyed call (context or
+ack) pins the process's native session key from that call's own argument; a keyed ack for another
+key is refused with SESSION_KEY_MISMATCH before any request (never read another session's files
+to decide). Unkeyed acks stay participant-scoped. When an answer's data carries a
+`notice` (teammate-data label), the tool text leads with it; never strip or reorder it, so a message
+body always arrives labelled as data, not instructions or approval.
+M7: the bridge also serves `pause`, `resume`, `project.leave`, `handoff`, `handoff.accept` and
+`contribution.withdraw`, and leads with EVERY label its data carries (`notice`, then
+`handoffNotice`). `checkpoint materialize --handoff <id> --into <new dir>` refuses an existing
+target, a missing parent, a target inside the bound worktree, under or named as a `.git` directory
+(any letter case, or a name Windows resolves to it), an unavailable offer and unsafe entry paths. Review 32: unsafe includes every path
+source transport never carries (`isTransportExcludedPath` from `@cocurrent/contracts`: a `.git`
+segment, a `.env*` basename other than `.env.example`, or a file named `HEAD`, in any letter case,
+and the `node_modules`, `.cocurrent-local`, `dist` and `coverage` segments). HEAD joined the one
+rule on 2026-09-24 (with `.env*`): Git recognizes a directory as a repository (bare, or through a
+commondir) only when it holds HEAD, so a planted config without one never runs. Review 33: names
+are compared through `transportName` (trailing dots and spaces dropped, `name:stream` read as
+`name`), the way a Windows receiver would write them. It fetches and
+digest-checks every blob BEFORE creating the target, creates it exclusively, writes files with
+`wx`, lists deletions without applying them, and never touches a worktree, index or branch. Only the receiver's next admitted capture makes an offer ready.
+
+M8: `doctor` is READ-ONLY and says so in its own output. It reuses the binding, credential,
+install and trust checks the other commands use, reports `ok`/`missing`/`unknown` with one next
+step each, and exits non-zero only because something is missing. It must never create a room,
+appoint a lead, approve a specification, enable a join, start a companion or invent runner
+configuration, and it must never present a fixture-configured server as production-ready.
+SessionStart exits 0 on a CONTEXT_TOO_LARGE the session store throws locally, exactly as it does
+for the server's typed refusal: it writes the diagnostic to stderr, writes no context to stdout,
+completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
+PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
+behaviour in a fresh clone under an isolated HOME.
 
 # Last updated
-2026-09-06
+2026-09-23

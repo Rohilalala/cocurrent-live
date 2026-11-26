@@ -34,6 +34,12 @@ importers:
 
   apps/server:
     dependencies:
+      '@cocurrent/analysis':
+        specifier: workspace:*
+        version: link:../../packages/analysis
+      '@cocurrent/context':
+        specifier: workspace:*
+        version: link:../../packages/context
       '@cocurrent/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts

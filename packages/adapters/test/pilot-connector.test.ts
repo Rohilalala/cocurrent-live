@@ -84,6 +84,9 @@ function itemsFor(): {
   ];
 }
 
+/** The fake member generation, advanced when the steered task role changes. */
+const generation = { role: "backend", value: 1 };
+
 function bundleFor(): { rendered: string; hash: string } {
   const rendered = [
     "## Knowledge (authority: pm)",
@@ -185,6 +188,73 @@ beforeAll(async () => {
           return;
         }
 
+        if (url.startsWith("/pilot/v1/collab/context")) {
+          if (state.malformed) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{not json");
+            return;
+          }
+          if (state.oversized) {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(`{"ok":true,"data":{"x":"${"A".repeat(2_000_000)}"}}`);
+            return;
+          }
+          // M5 delivery read for a pilot-only binding. Like the real server, a published note
+          // advances contextRevision and a role change advances the member generation.
+          if (state.taskRole !== generation.role) {
+            generation.role = state.taskRole;
+            generation.value += 1;
+          }
+          const { rendered, hash } = bundleFor();
+          const after = Number(new URL(url, origin).searchParams.get("afterSeq") ?? "0");
+          send(res, 200, {
+            ok: true,
+            data: {
+              binding: {
+                pilotProjectId: "p1",
+                deviceId: "dev.one",
+                memberId: "mem.one",
+                participantId: null,
+                participantGeneration: null,
+                roomId: null,
+              },
+              vector: {
+                memberGeneration: generation.value,
+                contextRevision: state.contextRevision + state.notes.length,
+                specRevision: 0,
+                roomRevision: 0,
+              },
+              bundleHash: hash,
+              stable: {
+                renderedContext: rendered,
+                sections: {
+                  pilot: {
+                    bundleHash: hash,
+                    contextRevision: state.contextRevision,
+                    taskRole: state.taskRole,
+                    itemCount: 1 + state.notes.length,
+                  },
+                  task: null,
+                  room: null,
+                },
+              },
+              page: {
+                afterSeq: after,
+                nextCursor: 0,
+                headSequence: 0,
+                hasMore: false,
+                resync: after > 0,
+                pageDigest: "0".repeat(64),
+                items: [],
+              },
+            },
+          });
+          return;
+        }
+        if (url === "/pilot/v1/collab/session-outputs" && req.method === "POST") {
+          send(res, 200, { ok: true, data: { accepted: true, recorded: "output" } });
+          return;
+        }
         if (url.startsWith("/pilot/v1/context/current")) {
           if (state.malformed) {
             res.writeHead(200, { "content-type": "application/json" });
@@ -480,7 +550,7 @@ describe("credential handling", () => {
     bindWorkspace();
     await run(["hook", "user-prompt-submit"], hookInput("s-auth"));
     const contextCalls = requests.filter((entry) =>
-      entry.url.startsWith("/pilot/v1/context/current"),
+      entry.url.startsWith("/pilot/v1/collab/context"),
     );
     expect(contextCalls.length).toBe(1);
     expect(contextCalls[0]?.authorization).toBe(`Bearer ${state.credential}`);
@@ -509,7 +579,7 @@ describe("hooks", () => {
     await run(["hook", "user-prompt-submit"], hookInput("s2"));
     await run(["hook", "user-prompt-submit"], hookInput("s2"));
     const contextCalls = requests.filter((entry) =>
-      entry.url.startsWith("/pilot/v1/context/current"),
+      entry.url.startsWith("/pilot/v1/collab/context"),
     );
     expect(contextCalls.length).toBe(3);
   });

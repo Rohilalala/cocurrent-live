@@ -10,15 +10,20 @@
  * module returns it to a caller.
  */
 
+import { createHash } from "node:crypto";
 import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
-import type {
-  PilotCurrentContext,
-  PilotDevicePairingCreated,
-  PilotDevicePairingStatus,
-  PilotFile,
-  PilotNote,
-  PilotSessionEvent,
-  PilotSessionEventAccepted,
+import {
+  validateDef,
+  type AckRecord,
+  type PilotCurrentContext,
+  type PilotDevicePairingCreated,
+  type PilotDevicePairingStatus,
+  type PilotFile,
+  type PilotNote,
+  type PilotSessionEvent,
+  type PilotSessionEventAccepted,
+  type SessionDelivery,
+  type SessionOutputReport,
 } from "@cocurrent/contracts";
 
 /** Default deadline for a single request. Short: a hook blocks a prompt. */
@@ -49,9 +54,14 @@ interface PilotEnvelopeError {
  * Streaming rather than `response.text()` so an oversized or endless body is refused after a
  * bounded number of bytes instead of being buffered in full.
  */
-async function readCapped(response: Response, maxBytes: number): Promise<string> {
+export async function readCapped(response: Response, maxBytes: number): Promise<string> {
+  return (await readCappedBytes(response, maxBytes)).toString("utf8");
+}
+
+/** `readCapped`'s bytes, undecoded: the reader is released and the body cancelled on every ending. */
+async function readCappedBytes(response: Response, maxBytes: number): Promise<Buffer> {
   const body = response.body;
-  if (body === null) return "";
+  if (body === null) return Buffer.alloc(0);
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -73,7 +83,24 @@ async function readCapped(response: Response, maxBytes: number): Promise<string>
     reader.releaseLock();
     await body.cancel().catch(() => undefined);
   }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8");
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}
+
+/**
+ * What a failure while asking OR while reading the answer means. One deadline covers both
+ * (review 26: the timer used to stop when the headers arrived, and a stalled body then kept the
+ * call pending with no deadline at all). Our own refusals, such as the byte cap, pass through.
+ */
+export function transportRefusal(
+  cause: unknown,
+  deadline: AbortSignal,
+  timeout: string,
+  unreachable: string,
+): PilotRefusal {
+  if (cause instanceof PilotRefusal) return cause;
+  return deadline.aborted
+    ? new PilotRefusal("TIMEOUT", timeout)
+    : new PilotRefusal("UNREACHABLE", unreachable);
 }
 
 /**
@@ -114,22 +141,21 @@ export async function pilotRequest<T>(
   const init: RequestInit = { method, headers, redirect: "error", signal: controller.signal };
   if (body !== undefined) init.body = JSON.stringify(body);
 
-  let response: Response;
+  let raw: string;
   try {
-    response = await doFetch(target, init);
-  } catch {
-    if (controller.signal.aborted) {
-      throw new PilotRefusal("TIMEOUT", `the server did not answer within ${timeoutMs}ms`);
-    }
-    throw new PilotRefusal(
-      "UNREACHABLE",
+    const response = await doFetch(target, init);
+    raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      `the server did not answer within ${timeoutMs}ms`,
       "the Cocurrent server could not be reached on the bound loopback origin",
     );
   } finally {
     clearTimeout(timer);
   }
 
-  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -303,6 +329,7 @@ export async function fetchAuthorizedFileText(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const doFetch = options.fetchImpl ?? fetch;
   let response: Response;
+  let raw: string;
   try {
     response = await doFetch(target, {
       method: "GET",
@@ -311,13 +338,17 @@ export async function fetchAuthorizedFileText(
       redirect: "error",
       signal: controller.signal,
     } satisfies RequestInit);
-  } catch {
-    if (controller.signal.aborted) throw new PilotRefusal("TIMEOUT", "the file download timed out");
-    throw new PilotRefusal("UNREACHABLE", "the Cocurrent server could not be reached");
+    raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      "the file download timed out",
+      "the Cocurrent server could not be reached",
+    );
   } finally {
     clearTimeout(timer);
   }
-  const raw = await readCapped(response, PILOT_MAX_RESPONSE_BYTES);
   if (!response.ok) {
     /* An error on this route still arrives as the shared envelope. */
     try {
@@ -352,4 +383,163 @@ export async function publishNote(
     `/pilot/v1/projects/${encodeURIComponent(projectId)}/notes`,
     { body, audience },
   );
+}
+
+/* ------------------------------------------------------ M5 session delivery */
+
+/**
+ * One delivery read (PLAN §7.4 step 1): the stable context and its vector, and the relevant events
+ * after `afterSeq`, from one server snapshot. The answer is checked against the shared contract
+ * before anything reads it.
+ */
+export async function fetchDelivery(
+  options: PilotHttpOptions,
+  afterSeq: number,
+  page: { readonly limit?: number; readonly fullState?: boolean } = {},
+): Promise<SessionDelivery> {
+  const query = [
+    `afterSeq=${String(afterSeq)}`,
+    ...(page.limit === undefined ? [] : [`limit=${String(page.limit)}`]),
+    ...(page.fullState === true ? ["state=full"] : []),
+  ].join("&");
+  const delivery = await pilotRequest<SessionDelivery>(
+    options,
+    "GET",
+    `/pilot/v1/collab/context?${query}`,
+  );
+  const checked = validateDef("SessionDelivery", delivery);
+  if (!checked.ok) {
+    throw new PilotRefusal("MALFORMED_RESPONSE", "the delivery did not match the contract");
+  }
+  return delivery;
+}
+
+/** Report one completed session output (best effort; the server fences stale reports). */
+export async function reportSessionOutput(
+  options: PilotHttpOptions,
+  report: SessionOutputReport,
+): Promise<{ accepted: boolean; recorded: string }> {
+  return pilotRequest(options, "POST", "/pilot/v1/collab/session-outputs", report);
+}
+
+/** Store an agent's acknowledgement. It moves no delivery cursor. */
+export async function postAck(
+  options: PilotHttpOptions,
+  ack: AckRecord,
+): Promise<{ ackId: string }> {
+  return pilotRequest(options, "POST", "/pilot/v1/collab/acks", ack);
+}
+
+/* ------------------------------------------------ M7 checkpoint materialize */
+
+export interface CheckpointFile {
+  readonly path: string;
+  readonly operation: "upsert";
+  readonly sha256: string;
+  readonly size: number;
+  readonly mode: "100644" | "100755";
+}
+
+export interface CheckpointListing {
+  readonly handoffId: string;
+  readonly revision: number;
+  readonly availability: "unavailable" | "available_not_ready" | "ready" | "superseded";
+  readonly missingPaths: readonly string[];
+  readonly scopePaths: readonly string[];
+  readonly scopeDigest: string;
+  readonly files: readonly CheckpointFile[];
+  readonly deletions: readonly string[];
+}
+
+/** The in-scope checkpoint of an open offer made to this device's participant (PLAN §8.3). */
+export async function fetchCheckpoint(
+  options: PilotHttpOptions,
+  room: string,
+  handoffId: string,
+): Promise<CheckpointListing> {
+  return pilotRequest<CheckpointListing>(
+    options,
+    "GET",
+    `/pilot/v1/rooms/${encodeURIComponent(room)}/handoffs/${encodeURIComponent(handoffId)}/checkpoint`,
+  );
+}
+
+/**
+ * One checkpoint blob, read under the request deadline and refused unless it has its declared
+ * size and hashes to its name. Review 27: the declared size is checked before anything is asked
+ * (a whole number no larger than the 1 MiB response cap, the same bound the server puts on a blob
+ * it accepts), and it caps the body AS IT ARRIVES — the answer is cancelled at the first byte past
+ * it, without waiting for EOF or the deadline.
+ */
+export async function fetchCheckpointBlob(
+  options: PilotHttpOptions,
+  room: string,
+  handoffId: string,
+  file: CheckpointFile,
+): Promise<Buffer> {
+  const origin = canonicalLoopbackOrigin(options.origin);
+  // Review 28: the digest names the route, so it is checked before any URL exists. The listing is
+  // only statically typed: `../../context/current` once sent this device's credential to another
+  // route, and the final digest check came too late to stop that request.
+  if (typeof file.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} names no valid blob digest`, [
+      file.path,
+    ]);
+  }
+  if (!Number.isSafeInteger(file.size) || file.size < 0 || file.size > PILOT_MAX_RESPONSE_BYTES) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} declares an impossible size`, [
+      file.path,
+    ]);
+  }
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? PILOT_REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let bytes: Buffer;
+  try {
+    const response = await (options.fetchImpl ?? fetch)(
+      new URL(
+        `${origin}/pilot/v1/rooms/${encodeURIComponent(room)}/handoffs/${encodeURIComponent(handoffId)}/checkpoint/blobs/${file.sha256}`,
+      ),
+      {
+        method: "GET",
+        headers: { authorization: `Bearer ${String(options.credential)}` },
+        redirect: "error",
+        signal: controller.signal,
+      },
+    );
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `the server did not return ${file.path}`, [
+        file.path,
+      ]);
+    }
+    bytes = await readCappedBytes(response, file.size).catch((cause: unknown) => {
+      if (cause instanceof PilotRefusal && cause.code === "RESPONSE_TOO_LARGE") {
+        throw new PilotRefusal(
+          "CHECKPOINT_BLOBS_MISSING",
+          `${file.path} is larger than its declared ${String(file.size)} bytes`,
+          [file.path],
+        );
+      }
+      throw cause;
+    });
+  } catch (cause) {
+    throw transportRefusal(
+      cause,
+      controller.signal,
+      `the server did not answer within ${timeoutMs}ms`,
+      "the Cocurrent server could not be reached",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  if (
+    bytes.byteLength !== file.size ||
+    createHash("sha256").update(bytes).digest("hex") !== file.sha256
+  ) {
+    throw new PilotRefusal("CHECKPOINT_BLOBS_MISSING", `${file.path} does not match its digest`, [
+      file.path,
+    ]);
+  }
+  return bytes;
 }

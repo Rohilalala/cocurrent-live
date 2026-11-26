@@ -227,6 +227,7 @@ export interface ContextService {
     proposal: unknown,
     previous: RequirementsGraph | null,
     sourceManifest: SourceManifest | null,
+    previousRevision?: number | null,
   ): ValidationResult;
   buildContext(
     approvedGraph: RequirementsGraph,

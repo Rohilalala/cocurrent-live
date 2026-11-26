@@ -26,11 +26,12 @@ Keep source, credentials, local paths, and native transcripts out of committed d
 only manifest in this tree. `apps/companion/proof/` must still NOT get one of its own.
 Adding that manifest brought this package into the root oxlint scope; keep it at zero findings.
 `apps/companion/proof/` is a labelled proof harness, not the production companion: no transport, no local
-SQLite cache, no sequence persistence. Do not cite it as product end-to-end evidence. Its repeat-capture
+SQLite cache, no sequence persistence. The production companion (M4) is `src/` (see src/AGENTS.md), started
+by `cocurrent-pilot companion`; it wraps `demo/index.mjs` rather than re-implementing capture. Do not cite it as product end-to-end evidence. Its repeat-capture
 suite proves EXPLICIT full-scan recovery, never watcher timing or reconnect.
 Only edit dispatched paths. Never treat examples, simulated results, or a plan as implemented behavior.
 Do not publish, push, deploy remotely, delete data, or merge a PR without the authorization described in your dispatch.
 Create a directory guide before adding source in a new directory. Keep per-agent reports separate.
 
 # Last updated
-2026-09-06
+2026-09-18

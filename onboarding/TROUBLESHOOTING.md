@@ -5,7 +5,21 @@ Diagnose before repairing. Every check here is read-only. In Claude Code,
 
 Where a message is quoted, it is the connector's own text.
 
-## First, five read-only checks
+## First, one read-only command
+
+```bash
+CLI="$HOME/.cocurrent/connector/packages/adapters/dist/pilot-cli.js"
+
+node "$CLI" doctor --workspace "<workspace>"          # or --client claude|codex
+```
+
+`doctor` reports pairing, credential, server, room, room setup, companion presence,
+Docker and each client's install shape and trust as `OK`, `MISSING` or `UNKNOWN`,
+with one next step per missing item. It writes nothing, starts nothing and creates
+nothing; it exits non-zero when something is missing. It cannot tell you whether the
+server's rooms, joins or approvals are production policy, and it says so.
+
+## The same ground, by hand
 
 ```bash
 CLI="$HOME/.cocurrent/connector/packages/adapters/dist/pilot-cli.js"

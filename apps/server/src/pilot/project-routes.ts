@@ -232,7 +232,7 @@ function revisionPayload(r: KnowledgeRow, projectId: string): Record<string, unk
 }
 
 export async function currentKnowledge(
-  pool: Pool,
+  pool: { query: Pool["query"] },
   projectId: string,
 ): Promise<KnowledgeRow | null> {
   const res = await pool.query<KnowledgeRow>(
@@ -250,8 +250,8 @@ export async function currentKnowledge(
  * is a handful of small files; add a content cache keyed by sha256 only if a
  * measurement says it matters.
  */
-async function loadContextSources(
-  pool: Pool,
+export async function loadContextSources(
+  pool: { query: Pool["query"] },
   config: PilotConfig,
   projectId: string,
 ): Promise<ContextSources> {
@@ -329,6 +329,29 @@ async function loadContextSources(
     notes,
     files,
   };
+}
+
+/**
+ * One consistency point for a read. Every statement inside `read` sees the same committed
+ * state, so a receipt's revision can never disagree with the content it describes
+ * (docs/mcp-collaboration/PLAN.md §2.3 D1).
+ */
+async function inSnapshot<T>(
+  pool: Pool,
+  read: (db: { query: Pool["query"] }) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const result = await read(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (cause) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw cause;
+  } finally {
+    client.release();
+  }
 }
 
 /** Advance the project's context revision in the caller's transaction. */
@@ -529,38 +552,40 @@ function registerContextRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const query = (req.query ?? {}) as { memberId?: unknown };
       const memberId = requireUuid(query.memberId, "memberId");
 
-      const target = await pool.query<{
-        member_id: string;
-        user_id: string;
-        username: string;
-        display_name: string;
-        authority: PilotAuthority;
-        task_role: string;
-        device_count: string;
-      }>(
-        `SELECT m.id AS member_id, u.id AS user_id, u.username, u.display_name,
-                m.authority, m.task_role,
-                (SELECT count(*) FROM pilot_devices d
-                  WHERE d.user_id = u.id AND d.project_id = m.project_id
-                    AND d.revoked_at IS NULL) AS device_count
-           FROM pilot_memberships m JOIN pilot_users u ON u.id = m.user_id
-          WHERE m.id = $1 AND m.project_id = $2`,
-        [memberId, projectId],
-      );
-      const subject = target.rows[0];
-      if (subject === undefined) throw notFound("no such member in this project");
+      const { subject, bundle } = await inSnapshot(pool, async (db) => {
+        const target = await db.query<{
+          member_id: string;
+          user_id: string;
+          username: string;
+          display_name: string;
+          authority: PilotAuthority;
+          task_role: string;
+          device_count: string;
+        }>(
+          `SELECT m.id AS member_id, u.id AS user_id, u.username, u.display_name,
+                  m.authority, m.task_role,
+                  (SELECT count(*) FROM pilot_devices d
+                    WHERE d.user_id = u.id AND d.project_id = m.project_id
+                      AND d.revoked_at IS NULL) AS device_count
+             FROM pilot_memberships m JOIN pilot_users u ON u.id = m.user_id
+            WHERE m.id = $1 AND m.project_id = $2`,
+          [memberId, projectId],
+        );
+        const row = target.rows[0];
+        if (row === undefined) throw notFound("no such member in this project");
 
-      // Self always; a PM within their own project; an Admin anywhere.
-      const isSelf = subject.user_id === actor.userId;
-      const isPm = actor.access.membership?.authority === "pm";
-      if (!isSelf && !isPm && !actor.isProductAdmin) {
-        throw forbidden("you may inspect only your own context");
-      }
+        // Self always; a PM within their own project; an Admin anywhere.
+        const isSelf = row.user_id === actor.userId;
+        const isPm = actor.access.membership?.authority === "pm";
+        if (!isSelf && !isPm && !actor.isProductAdmin) {
+          throw forbidden("you may inspect only your own context");
+        }
 
-      const sources = await loadContextSources(pool, config, projectId);
-      const bundle = buildContextBundle(sources, {
-        memberId: subject.member_id,
-        taskRole: subject.task_role,
+        const sources = await loadContextSources(db, config, projectId);
+        return {
+          subject: row,
+          bundle: buildContextBundle(sources, { memberId: row.member_id, taskRole: row.task_role }),
+        };
       });
       await recordActivity(pool, {
         projectId,
@@ -593,26 +618,38 @@ function registerContextRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const query = (req.query ?? {}) as { knownBundleHash?: unknown };
     const known = typeof query.knownBundleHash === "string" ? query.knownBundleHash : null;
 
-    const sources = await loadContextSources(pool, config, device.projectId);
-    const bundle = buildContextBundle(sources, {
-      memberId: device.memberId,
-      taskRole: device.taskRole,
+    // The role and generation are re-read inside the same snapshot as the content, so the
+    // bundle is built for exactly the membership state its revision describes.
+    const { bundle, generation } = await inSnapshot(pool, async (db) => {
+      const member = await db.query<{ task_role: string; generation: number }>(
+        "SELECT task_role, generation FROM pilot_memberships WHERE id = $1",
+        [device.memberId],
+      );
+      const row = member.rows[0];
+      if (row === undefined) throw unauthenticated("the device no longer identifies a member");
+      const sources = await loadContextSources(db, config, device.projectId);
+      return {
+        bundle: buildContextBundle(sources, { memberId: device.memberId, taskRole: row.task_role }),
+        generation: row.generation,
+      };
     });
 
-    // Provenance for a later context.prepared event. Written ONCE per
-    // (device, hash): a re-delivery after a role change must not rewrite what
-    // was issued, so the original role and revision survive.
+    // Provenance for a later context.prepared event. The role and revision are part of the
+    // hashed content, so they never differ between issues of one (device, hash); only the
+    // generation of the latest issue is raised, never lowered.
     await pool.query(
       `INSERT INTO pilot_context_deliveries
-         (device_id, bundle_hash, member_id, task_role, context_revision)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (device_id, bundle_hash) DO NOTHING`,
+         (device_id, bundle_hash, member_id, task_role, context_revision, member_generation)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (device_id, bundle_hash) DO UPDATE SET member_generation =
+         GREATEST(pilot_context_deliveries.member_generation, EXCLUDED.member_generation)`,
       [
         device.deviceId,
         bundle.bundleHash,
         device.memberId,
         bundle.taskRole,
         bundle.contextRevision,
+        generation,
       ],
     );
 
@@ -688,8 +725,11 @@ async function readSessionActivity(
   projectId: string,
   filter: { deviceId?: string; userId?: string; limit?: number },
 ): Promise<Record<string, unknown>[]> {
-  const res = await pool.query<SessionRow>(
-    `SELECT s.device_id, s.session_key, s.project_id, s.user_id, u.username, s.member_id,
+  // Session rows and the members' current bundles come from ONE snapshot, so staleness is
+  // judged against the context that existed when those rows were read.
+  const { rows, sources } = await inSnapshot(pool, async (db) => {
+    const res = await db.query<SessionRow>(
+      `SELECT s.device_id, s.session_key, s.project_id, s.user_id, u.username, s.member_id,
             d.name AS device_name, s.client, s.started_at, s.last_event,
             s.last_event_received_at, s.last_observed_at, s.ended_at,
             s.prepared_bundle_hash, s.prepared_task_role, s.prepared_context_revision,
@@ -705,11 +745,13 @@ async function readSessionActivity(
         AND ($3::uuid IS NULL OR s.user_id = $3::uuid)
       ORDER BY s.last_event_received_at DESC
       LIMIT $4`,
-    [projectId, filter.deviceId ?? null, filter.userId ?? null, filter.limit ?? 200],
-  );
-  if (res.rows.length === 0) return [];
+      [projectId, filter.deviceId ?? null, filter.userId ?? null, filter.limit ?? 200],
+    );
+    if (res.rows.length === 0) return { rows: res.rows, sources: null };
+    return { rows: res.rows, sources: await loadContextSources(db, config, projectId) };
+  });
+  if (sources === null) return [];
 
-  const sources = await loadContextSources(pool, config, projectId);
   // One build per distinct member, reused across that member's sessions.
   const currentByMember = new Map<string, PilotContextBundle | null>();
   const currentFor = (memberId: string, taskRole: string): PilotContextBundle | null => {
@@ -726,7 +768,7 @@ async function readSessionActivity(
   };
 
   const now = Date.now();
-  return res.rows.map((r) => {
+  return rows.map((r) => {
     const current = currentFor(r.member_id, r.current_task_role);
     const currentHash = current?.bundleHash ?? "";
     return {
@@ -756,6 +798,11 @@ async function readSessionActivity(
     };
   });
 }
+
+/** SQL predicate for the upsert above: the incoming prepared delivery is not older. */
+const NEWER_PREPARED = `(EXCLUDED.prepared_bundle_hash IS NOT NULL AND (s.prepared_bundle_hash IS NULL OR
+    (EXCLUDED.prepared_member_generation >= COALESCE(s.prepared_member_generation, 0)
+     AND EXCLUDED.prepared_context_revision >= s.prepared_context_revision)))`;
 
 function registerSessionRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool, config } = deps;
@@ -803,14 +850,19 @@ function registerSessionRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
     let preparedRole: string | null = null;
     let preparedRevision: number | null = null;
+    let preparedGeneration: number | null = null;
     let bundleHash: string | null = null;
 
     if (event === "context.prepared") {
       bundleHash = requireString(body, "bundleHash", 128);
       // Resolve against what the SERVER issued. The connector reports no role
       // and therefore cannot spoof one, and an unrecognised hash is refused.
-      const delivery = await pool.query<{ task_role: string; context_revision: number }>(
-        `SELECT task_role, context_revision FROM pilot_context_deliveries
+      const delivery = await pool.query<{
+        task_role: string;
+        context_revision: number;
+        member_generation: number;
+      }>(
+        `SELECT task_role, context_revision, member_generation FROM pilot_context_deliveries
           WHERE device_id = $1 AND bundle_hash = $2`,
         [device.deviceId, bundleHash],
       );
@@ -823,29 +875,36 @@ function registerSessionRoutes(app: FastifyInstance, deps: PilotDeps): void {
       }
       preparedRole = issued.task_role;
       preparedRevision = issued.context_revision;
+      preparedGeneration = issued.member_generation;
     } else if (body.bundleHash !== undefined || body.contextRevision !== undefined) {
       throw invalid("bundleHash and contextRevision are accepted only on context.prepared");
     }
 
+    // A prepared report replaces the recorded one only when the delivery it names is not older
+    // in EITHER component of (generation, revision). Reports arrive in any order, so arrival
+    // order must never decide (docs/mcp-collaboration/PLAN.md §2.3 D2). An older or
+    // incomparable report is still recorded as activity; it just does not rewrite prepared_*.
     const received = await pool.query<{ last_event_received_at: Date }>(
-      `INSERT INTO pilot_session_activity
+      `INSERT INTO pilot_session_activity AS s
          (device_id, session_key, project_id, user_id, member_id, client,
           last_event, last_observed_at, ended_at,
-          prepared_bundle_hash, prepared_task_role, prepared_context_revision, prepared_at)
+          prepared_bundle_hash, prepared_task_role, prepared_context_revision,
+          prepared_member_generation, prepared_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
                CASE WHEN $7 = 'session.ended' THEN now() ELSE NULL END,
-               $9, $10, $11, CASE WHEN $9::text IS NULL THEN NULL ELSE now() END)
+               $9, $10, $11, $12, CASE WHEN $9::text IS NULL THEN NULL ELSE now() END)
        ON CONFLICT (device_id, session_key) DO UPDATE SET
-         client = COALESCE(EXCLUDED.client, pilot_session_activity.client),
+         client = COALESCE(EXCLUDED.client, s.client),
          member_id = EXCLUDED.member_id,
          last_event = EXCLUDED.last_event,
          last_event_received_at = now(),
-         last_observed_at = COALESCE(EXCLUDED.last_observed_at, pilot_session_activity.last_observed_at),
-         ended_at = COALESCE(pilot_session_activity.ended_at, EXCLUDED.ended_at),
-         prepared_bundle_hash = COALESCE(EXCLUDED.prepared_bundle_hash, pilot_session_activity.prepared_bundle_hash),
-         prepared_task_role = COALESCE(EXCLUDED.prepared_task_role, pilot_session_activity.prepared_task_role),
-         prepared_context_revision = COALESCE(EXCLUDED.prepared_context_revision, pilot_session_activity.prepared_context_revision),
-         prepared_at = COALESCE(EXCLUDED.prepared_at, pilot_session_activity.prepared_at)
+         last_observed_at = COALESCE(EXCLUDED.last_observed_at, s.last_observed_at),
+         ended_at = COALESCE(s.ended_at, EXCLUDED.ended_at),
+         prepared_bundle_hash = CASE WHEN ${NEWER_PREPARED} THEN EXCLUDED.prepared_bundle_hash ELSE s.prepared_bundle_hash END,
+         prepared_task_role = CASE WHEN ${NEWER_PREPARED} THEN EXCLUDED.prepared_task_role ELSE s.prepared_task_role END,
+         prepared_context_revision = CASE WHEN ${NEWER_PREPARED} THEN EXCLUDED.prepared_context_revision ELSE s.prepared_context_revision END,
+         prepared_member_generation = CASE WHEN ${NEWER_PREPARED} THEN EXCLUDED.prepared_member_generation ELSE s.prepared_member_generation END,
+         prepared_at = CASE WHEN ${NEWER_PREPARED} THEN EXCLUDED.prepared_at ELSE s.prepared_at END
        RETURNING last_event_received_at`,
       [
         device.deviceId,
@@ -859,6 +918,7 @@ function registerSessionRoutes(app: FastifyInstance, deps: PilotDeps): void {
         bundleHash,
         preparedRole,
         preparedRevision,
+        preparedGeneration,
       ],
     );
 

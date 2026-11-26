@@ -66,6 +66,44 @@ export function comparePaths(a: string, b: string): number {
   }
 }
 
+const TRANSPORT_EXCLUDED_SEGMENTS = new Set([
+  "node_modules",
+  ".cocurrent-local",
+  "dist",
+  "coverage",
+]);
+
+/**
+ * A path source transport never carries (docs/PRODUCT-RULES.md R12, docs/SECURITY.md "Source
+ * admission"): the companion's own capture exclusion (`isExcludedPath` in
+ * apps/companion/proof/lib/capture.mjs), re-checked wherever a path crosses a trust boundary.
+ * `.git` and the `.env` family match in any letter case, because a case-insensitive file system
+ * treats `.GIT` as `.git`; a Git directory planted in a materialized checkpoint runs its config.
+ * Decided 2026-09-24: the `.env` family is SECURITY.md's `.env*` (every name starting `.env`,
+ * `.envrc` included) except `.env.example`, and a file named HEAD is never carried, because Git
+ * recognizes a directory as a repository (bare, or through a commondir) only when it holds HEAD.
+ */
+/**
+ * The name a Windows receiver resolves a path component to: it drops trailing dots and spaces from
+ * every component, and `name:stream` opens a stream of `name` on NTFS. Compared this way, `.git.`
+ * and `.git::$INDEX_ALLOCATION` are the `.git` directory they would be written as there.
+ */
+export function transportName(segment: string): string {
+  return (segment.split(":")[0] ?? "").replace(/[. ]+$/, "");
+}
+
+export function isTransportExcludedPath(path: string): boolean {
+  const segments = path.split("/").map(transportName);
+  if (segments.some((s) => s.toLowerCase() === ".git" || TRANSPORT_EXCLUDED_SEGMENTS.has(s))) {
+    return true;
+  }
+  const base = (segments.at(-1) ?? "").toLowerCase();
+  // The template exception is the exact name only: `.env.example.` or `.env.example:x` is another
+  // file on macOS and Linux, and still a `.env*` name.
+  const raw = (path.split("/").at(-1) ?? "").toLowerCase();
+  return base === "head" || (base.startsWith(".env") && raw !== ".env.example");
+}
+
 /**
  * Reject a manifest the server must not normalise on the submitter's behalf.
  * Silently reordering or de-duplicating would make the two sides disagree about

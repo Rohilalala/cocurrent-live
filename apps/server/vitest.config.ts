@@ -21,6 +21,30 @@ export default defineConfig({
           fileParallelism: false,
         },
       },
+      {
+        // A46's capacity run: five participants saving for fifteen minutes with the real Docker
+        // runner. Its own project so the gate suites stay fast; opt in with `pnpm test:capacity`.
+        test: {
+          name: "capacity",
+          include: ["test/**/*.capacity.ts"],
+          environment: "node",
+          testTimeout: 1_800_000,
+          hookTimeout: 300_000,
+          fileParallelism: false,
+        },
+      },
+      {
+        // The M4 real-process proof: spawned companions and bridges, the real Docker runner.
+        // Opt in with `pnpm test:e2e` (needs the database, Docker and a built workspace).
+        test: {
+          name: "e2e",
+          include: ["test/**/*.e2e.ts"],
+          environment: "node",
+          testTimeout: 600_000,
+          hookTimeout: 120_000,
+          fileParallelism: false,
+        },
+      },
     ],
   },
 });

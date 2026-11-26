@@ -200,10 +200,15 @@ test('source hashes and anchors are checked against the prepared manifest, not t
   assert.ok(codes(validateProposal(invented, null, manifest).diagnostics).includes('SOURCE_ANCHOR'));
 });
 
-test('update validation against a previous revision reports itself as unimplemented', () => {
-  const result = validateProposal(EXAMPLE, EXAMPLE, preparedManifest());
-  assert.deepEqual(codes(result.diagnostics), ['UNIMPLEMENTED_UPDATE_VALIDATION']);
-  assert.equal(result.approvable, false);
+test('an update is validated against the revision it names, never treated as an initial proposal', () => {
+  // Without the previous revision number the base identity cannot be checked.
+  const unnamed = validateProposal(EXAMPLE, EXAMPLE, preparedManifest());
+  assert.deepEqual(codes(unnamed.diagnostics), ['PREVIOUS_REVISION_REQUIRED']);
+  assert.equal(unnamed.approvable, false);
+  // EXAMPLE says it was authored against revision 0, not the approved revision 1.
+  const stale = validateProposal(EXAMPLE, EXAMPLE, preparedManifest(), 1);
+  assert.deepEqual(codes(stale.diagnostics), ['BASE_REVISION_MISMATCH']);
+  assert.equal(stale.approvable, false);
 });
 
 test('frontend task receives the shared contract, rules and acceptance without the backend plan', () => {
@@ -1108,8 +1113,8 @@ test('removed nodes keep their historical affected identity', () => {
   assert.deepEqual(result.affectedComponentIds, ['cmp.iso']);
   // Observing a removal is not declaring the retirement authorized.
   assert.deepEqual(
-    codes(validateProposal(removed, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
-    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+    codes(validateProposal({ ...removed, baseRevision: 1 }, IMPACT_PREVIOUS, preparedManifest(), 1).diagnostics),
+    ['UNRETIRED_REMOVAL'],
   );
 
   const added = structuredClone(IMPACT_PREVIOUS);
@@ -1269,11 +1274,13 @@ test('computeImpact is reachable through the provisional service object', () => 
     contextService.computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
     computeImpact(IMPACT_PREVIOUS, IMPACT_NEXT_CONTRACT),
   );
-  // Diff and impact do not unlock update approval.
+  // Update validation, not diff or impact, decides approvability, and it needs the base revision.
   assert.deepEqual(
     codes(contextService.validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
-    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+    ['PREVIOUS_REVISION_REQUIRED'],
   );
+  const rebased = { ...IMPACT_NEXT_CONTRACT, baseRevision: 1 };
+  assert.equal(contextService.validateProposal(rebased, IMPACT_PREVIOUS, preparedManifest(), 1).approvable, true);
 });
 
 // --- IMP1: impact covers the context actually delivered ----------------------
@@ -1480,11 +1487,10 @@ test('IMP2: unique graphs with other semantic defects are still analysable', () 
     () => computeImpact(IMPACT_PREVIOUS, otherProject),
     (error: unknown) => error instanceof ImpactInputError && error.code === 'PROJECT_MISMATCH',
   );
-  // Impact never unlocks update approval.
-  assert.deepEqual(
-    codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
-    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
-  );
+  // The same pair is refused by update validation as a diagnostic, never approved.
+  const crossProject = validateProposal({ ...otherProject, baseRevision: 1 }, IMPACT_PREVIOUS, preparedManifest(), 1);
+  assert.ok(codes(crossProject.diagnostics).includes('PROJECT_MISMATCH'));
+  assert.equal(crossProject.approvable, false);
 });
 
 // --- Interface review compatibility rows (CTX-01-007) ------------------------
@@ -1785,10 +1791,10 @@ test('graph identity is not approval, proposal identity or an approved revision'
   assert.ok(codes(result.diagnostics).includes('BLOCKING_QUESTION'));
   assert.equal(result.sourceVerification, 'skipped');
 
-  // And the decided boundary still leaves updates unapprovable.
+  // And an update is never approvable without the revision identity it was authored against.
   assert.deepEqual(
     codes(validateProposal(IMPACT_NEXT_CONTRACT, IMPACT_PREVIOUS, preparedManifest()).diagnostics),
-    ['UNIMPLEMENTED_UPDATE_VALIDATION'],
+    ['PREVIOUS_REVISION_REQUIRED'],
   );
 });
 
@@ -2589,4 +2595,207 @@ test.skipIf(!CLI_BUILT)('the real CLI reports no location for a slash-bearing un
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- Update validation (CTX-02 portion, M2 correction) ------------------------
+//
+// Rules from docs/GRAPH-IMPORT.md steps 5-6 and prompts/PM-CONVERT.md "Stable
+// identity and updates": project and base identity, removal only through explicit
+// retiredIds, retirements that name an approved record and leave no live
+// reference, and source hashes/anchors re-verified against the prepared manifest.
+// Rules the documents leave open stop only the proposals that depend on them.
+// None of this proves that a kept ID still means the same thing; the lead does.
+
+/** EXAMPLE as approved revision 1, and an update authored against it. */
+const REVISION_1 = EXAMPLE;
+function updateOf(mutate: (graph: RequirementsGraph) => void = () => {}): RequirementsGraph {
+  const graph = structuredClone(REVISION_1);
+  graph.baseRevision = 1;
+  mutate(graph);
+  return graph;
+}
+/** Retire con.lead correctly: node and its only incoming edge removed, ID listed. */
+function retireLead(graph: RequirementsGraph): void {
+  graph.nodes = graph.nodes.filter((node) => node.id !== 'con.lead');
+  graph.edges = graph.edges.filter((edge) => edge.to !== 'con.lead');
+  graph.retiredIds = [...graph.retiredIds, 'con.lead'];
+}
+
+test('a valid update against revision 1 is approvable', () => {
+  const next = updateOf((graph) => {
+    const contract = graph.nodes.find((node) => node.id === 'ctr.email');
+    assert.ok(contract);
+    contract.details.contractText += ' Responses include the normalized address.';
+  });
+  const result = validateProposal(next, REVISION_1, preparedManifest(), 1);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.approvable, true);
+  assert.equal(result.sourceVerification, 'verified');
+  assert.deepEqual(diffGraphs(REVISION_1, next).modifiedNodeIds, ['ctr.email']);
+});
+
+test('retiring a record removes it, lists it and leaves no live reference', () => {
+  const next = updateOf(retireLead);
+  const result = validateProposal(next, REVISION_1, preparedManifest(), 1);
+  assert.deepEqual(result.diagnostics, []);
+  assert.equal(result.approvable, true);
+  // Record order cannot change the outcome.
+  const shuffled = structuredClone(next);
+  shuffled.nodes.reverse();
+  shuffled.edges.reverse();
+  assert.deepEqual(validateProposal(shuffled, REVISION_1, preparedManifest(), 1), result);
+  assert.deepEqual(diffGraphs(REVISION_1, next).removedNodeIds, ['con.lead']);
+});
+
+test('a removal without an explicit retirement is refused', () => {
+  const next = updateOf((graph) => {
+    retireLead(graph);
+    graph.retiredIds = [];
+  });
+  const result = validateProposal(next, REVISION_1, preparedManifest(), 1);
+  assert.deepEqual(codes(result.diagnostics), ['UNRETIRED_REMOVAL']);
+  assert.deepEqual(result.diagnostics[0]?.ids, ['con.lead']);
+  assert.equal(result.approvable, false);
+});
+
+test('retiring an ID the approved revision never declared is refused', () => {
+  const next = updateOf((graph) => {
+    graph.retiredIds = ['con.ghost'];
+  });
+  const result = validateProposal(next, REVISION_1, preparedManifest(), 1);
+  assert.deepEqual(codes(result.diagnostics), ['UNKNOWN_RETIREMENT']);
+  assert.deepEqual(result.diagnostics[0]?.ids, ['con.ghost']);
+});
+
+test('a retirement with a remaining incoming edge is refused', () => {
+  const next = updateOf((graph) => {
+    graph.nodes = graph.nodes.filter((node) => node.id !== 'con.lead');
+    graph.retiredIds = ['con.lead'];
+  });
+  const result = validateProposal(next, REVISION_1, preparedManifest(), 1);
+  assert.deepEqual(codes(result.diagnostics), ['DANGLING_EDGE', 'RETIRED_ID_REFERENCED']);
+  const referenced = result.diagnostics.find((diagnostic) => diagnostic.code === 'RETIRED_ID_REFERENCED');
+  assert.deepEqual(referenced?.ids, ['con.lead', 'ctr.email']);
+  assert.equal(result.approvable, false);
+});
+
+test('a retired ID that is still declared live is refused', () => {
+  const next = updateOf((graph) => {
+    graph.retiredIds = ['con.lead'];
+  });
+  // Its incoming edge is also a live reference to a retired ID.
+  assert.deepEqual(codes(validateProposal(next, REVISION_1, preparedManifest(), 1).diagnostics), [
+    'LIVE_RETIRED_ID',
+    'RETIRED_ID_REFERENCED',
+  ]);
+});
+
+test('an update stays in its project and names the revision it was authored against', () => {
+  const manifest = preparedManifest();
+  const otherProject = updateOf((graph) => {
+    graph.projectId = 'another-project';
+  });
+  assert.deepEqual(codes(validateProposal(otherProject, REVISION_1, manifest, 1).diagnostics), ['PROJECT_MISMATCH']);
+  for (const baseRevision of [0, 2]) {
+    const wrongBase = updateOf((graph) => {
+      graph.baseRevision = baseRevision;
+    });
+    assert.deepEqual(codes(validateProposal(wrongBase, REVISION_1, manifest, 1).diagnostics), [
+      'BASE_REVISION_MISMATCH',
+    ]);
+  }
+  for (const previousRevision of [0, -1, 1.5, Number.NaN]) {
+    assert.deepEqual(codes(validateProposal(updateOf(), REVISION_1, manifest, previousRevision).diagnostics), [
+      'PREVIOUS_REVISION_REQUIRED',
+    ]);
+  }
+  // An update validated without its previous graph is not an initial proposal.
+  assert.deepEqual(codes(validateProposal(updateOf(), null, manifest).diagnostics), ['PREVIOUS_REVISION_REQUIRED']);
+});
+
+test('the decided update rules (U1-U3, option a) stop only the proposals that break them', () => {
+  const manifest = preparedManifest();
+  const cases: [string, RequirementsGraph, RequirementsGraph, SourceManifest][] = [];
+
+  // Reinstating (or forgetting) a retired ID.
+  const retired = updateOf(retireLead);
+  const reinstated = structuredClone(REVISION_1);
+  reinstated.baseRevision = 2;
+  cases.push(['RETIRED_ID_REINSTATED', retired, reinstated, manifest]);
+
+  // One ID now denotes another kind of record.
+  cases.push([
+    'ID_KIND_CHANGED',
+    REVISION_1,
+    updateOf((graph) => {
+      const lead = graph.nodes.find((node) => node.id === 'con.lead');
+      assert.ok(lead);
+      lead.kind = 'decision';
+    }),
+    manifest,
+  ]);
+
+  // One source ID now names a different path.
+  const moved = 'fixtures/sources/account-prd-moved.md';
+  const movedManifest = structuredClone(manifest);
+  (movedManifest.entries[0] as { path: string }).path = moved;
+  cases.push([
+    'SOURCE_RETARGETED',
+    REVISION_1,
+    updateOf((graph) => {
+      (graph.sources[0] as { path: string }).path = moved;
+    }),
+    movedManifest,
+  ]);
+
+  for (const [code, previous, next, sourceManifest] of cases) {
+    const result = validateProposal(next, previous, sourceManifest, previous === retired ? 2 : 1);
+    assert.deepEqual(codes(result.diagnostics), [code], code);
+    assert.equal(result.approvable, false, code);
+    assert.match(result.diagnostics[0]?.message ?? '', /\(U[123], decided\)/, `${code} names the decided rule`);
+    assert.doesNotMatch(result.diagnostics[0]?.message ?? '', /Undecided|Options:/, `${code} offers no options`);
+  }
+});
+
+test('a changed source document under the same ID and path is an ordinary, re-verified update', () => {
+  const manifest = preparedManifest();
+  const edited = structuredClone(manifest);
+  (edited.entries[0] as { sha256: string }).sha256 = 'f'.repeat(64);
+  const next = updateOf((graph) => {
+    (graph.sources[0] as { sha256: string }).sha256 = 'f'.repeat(64);
+  });
+  assert.deepEqual(validateProposal(next, REVISION_1, edited, 1).diagnostics, []);
+  // The declared hash is still checked against what the prepare step read.
+  assert.ok(codes(validateProposal(next, REVISION_1, manifest, 1).diagnostics).includes('SOURCE_HASH_MISMATCH'));
+  // A kept record citing an anchor the new document no longer has is refused.
+  const shrunk = structuredClone(edited);
+  (shrunk.entries[0] as { anchors: string[] }).anchors = ['REQ-EMAIL'];
+  assert.ok(codes(validateProposal(next, REVISION_1, shrunk, 1).diagnostics).includes('SOURCE_ANCHOR'));
+});
+
+test('every existing invalid-graph refusal still applies to an update, without throwing', () => {
+  const manifest = preparedManifest();
+  for (const entry of INDEX.invalid) {
+    const graph = readJson(entry.file) as RequirementsGraph;
+    const next = { ...graph, baseRevision: 1 };
+    const result = validateProposal(next, REVISION_1, manifest, 1);
+    for (const expected of entry.expectedCodes) {
+      assert.ok(codes(result.diagnostics).includes(expected), `${entry.file} still reports ${expected}`);
+    }
+    assert.equal(result.approvable, false, `${entry.file} stays unapprovable`);
+  }
+  // An ambiguous update cannot be compared, and says so.
+  const duplicate = updateOf((graph) => {
+    graph.nodes.push(structuredClone(graph.nodes[0] as RequirementsGraph['nodes'][number]));
+  });
+  assert.deepEqual(codes(validateProposal(duplicate, REVISION_1, manifest, 1).diagnostics), [
+    'DUPLICATE_ID',
+    'UPDATE_NOT_COMPARABLE',
+  ]);
+});
+
+test('an unusable previous graph is refused rather than trusted', () => {
+  const result = validateProposal(updateOf(), { nodes: [] } as unknown as RequirementsGraph, preparedManifest(), 1);
+  assert.deepEqual(codes(result.diagnostics), ['INVALID_PREVIOUS']);
+  assert.equal(result.approvable, false);
 });

@@ -252,10 +252,8 @@ triple differ. Node and edge array order, and object key order, cannot
 manufacture a change.
 
 A node present in `previous` and absent from `next` is reported as removed. The
-diff observes the removal; it cannot declare the retirement authorized. Approved
-retirement, `retiredIds` bookkeeping and the remaining provenance checks stay
-with the still-unimplemented update validation, so `validateProposal` continues
-to return `UNIMPLEMENTED_UPDATE_VALIDATION` for a non-null `previous`.
+diff observes the removal; it cannot declare the retirement authorized. That is
+update validation's job (next section).
 
 ### changedIds
 
@@ -329,6 +327,39 @@ conservative rather than precise:
 `diffGraphs`, `GraphDiff`, `EdgeKey` and `ImpactInputError` are local helpers,
 not a new wire operation. Any change to the shared boundary goes through a
 contract request rather than a silent extension.
+
+## Update validation
+
+`validateProposal(proposal, previous, sourceManifest, previousRevision)` checks
+an update against the approved graph it was authored against, on top of every
+other check. The rules come from docs/GRAPH-IMPORT.md steps 5-6 and
+prompts/PM-CONVERT.md "Stable identity and updates"; the diff is `diffGraphs`
+itself.
+
+| Code | Rule |
+|---|---|
+| `PREVIOUS_REVISION_REQUIRED` | An update names its base: `previous` plus its approved revision number (≥ 1). A proposal with `baseRevision > 0` and no `previous` is never validated as an initial proposal. |
+| `INVALID_PREVIOUS` | The supplied previous graph fails the shape boundary. |
+| `BASE_REVISION_MISMATCH` | `baseRevision` must equal the previous revision number. |
+| `PROJECT_MISMATCH` | Same `projectId` as the previous revision. |
+| `UPDATE_NOT_COMPARABLE` | Ambiguous identity (repeated ID or edge triple) leaves nothing to compare. |
+| `UNRETIRED_REMOVAL` | A record removed from the previous revision is listed in `retiredIds`. |
+| `UNKNOWN_RETIREMENT` | A newly retired ID names a record of the previous revision. |
+| `RETIRED_ID_REFERENCED` | No edge references a retired ID. |
+
+Source hashes and anchors of every record, carried or new, are re-verified
+against the new prepared manifest by the existing `SOURCE_*` checks; a changed
+document under the same source ID and path is an ordinary update. Three
+update rules, decided on 2026-09-24 (U1-U3, option a, in
+docs/mcp-collaboration/STATE.md), make only the proposals that break them
+unapprovable: `RETIRED_ID_REINSTATED` (retirement is permanent: a retired ID
+stays in `retiredIds` and is never reused), `ID_KIND_CHANGED` (an ID keeps its
+kind; a new kind needs a new ID) and `SOURCE_RETARGETED` (a source ID keeps its
+path; a moved document gets a new source ID).
+
+Deterministic checks do not show that a kept ID still means the same thing, nor
+that a regeneration did not re-ID wholesale; `UNRETIRED_REMOVAL` makes a re-ID
+visible as explicit retirements plus additions, and the lead judges meaning.
 
 ## Approved graph content identity
 
