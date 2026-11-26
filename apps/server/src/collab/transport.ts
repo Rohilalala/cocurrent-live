@@ -366,11 +366,13 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         // R12, defence in depth behind the companion's capture gate: never store a credential.
         const credential = findCredentials(body).find((f) => f.block);
         if (credential !== undefined) {
+          // A finding in the NUL-free (UTF-16/32) view has no line: say so, never "line 0".
+          const line = credential.line === null ? [] : [`line ${String(credential.line)}`];
           throw refuse(
             "INVALID_INPUT",
             "BLOB_CREDENTIAL_REFUSED",
-            `the bytes hold a ${credential.id} credential at line ${String(credential.line)}`,
-            [credential.id, `line ${String(credential.line)}`],
+            `the bytes hold a ${credential.id} credential ${line.length === 0 ? "(line unknown)" : `at ${line.join("")}`}`,
+            [credential.id, ...line],
           );
         }
         const stored = await storeBlob(roomBlobDir(blobRoot, room.project_id), sha256, body);

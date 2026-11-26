@@ -182,13 +182,13 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
   test("R12: a blob holding a credential is refused and never stored; warn-only ones are stored", async () => {
     // Token-shaped bytes built at run time; no token literal is committed.
     const token = `ghp_${sha("R12 transport blob").slice(0, 36)}`;
-    const refused: [Buffer, number][] = [
+    const refused: [Buffer, number | null][] = [
       [Buffer.from(`{\n  "GITHUB_TOKEN": "${token}"\n}\n`), 2],
       // Deep in the blob, and as UTF-16 after an ASCII head: the route holds on its own.
       [Buffer.from(`${"x".repeat(100_000)}\ntoken=${token}\n`), 2],
       [
         Buffer.concat([Buffer.from("a".repeat(8100)), Buffer.from(`NAME=${token}\n`, "utf16le")]),
-        0, // found in the NUL-free view, whose line is unknown
+        null, // found in the NUL-free view, whose line is unknown: no "line 0"
       ],
     ];
     for (const [bytes, line] of refused) {
@@ -199,10 +199,16 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
         `/rooms/${R1.ws}/blobs/${shaOf(bytes)}`,
         bytes,
       );
-      expect([res.status, res.json.error?.code, res.json.error?.details]).toEqual([
+      expect([
+        res.status,
+        res.json.error?.code,
+        res.json.error?.details,
+        res.json.error?.message,
+      ]).toEqual([
         400,
         "INVALID_INPUT",
-        ["BLOB_CREDENTIAL_REFUSED", "github", `line ${String(line)}`],
+        ["BLOB_CREDENTIAL_REFUSED", "github", ...(line === null ? [] : [`line ${String(line)}`])],
+        `the bytes hold a github credential ${line === null ? "(line unknown)" : `at line ${String(line)}`}`,
       ]);
       expect(JSON.stringify(res.json)).not.toContain(token.slice(4));
       expect(existsSync(join(server.dataDir, "collab", R1.ws, "blobs", shaOf(bytes)))).toBe(false);

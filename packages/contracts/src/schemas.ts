@@ -45,7 +45,7 @@ export const credentialSignatures = loadSpec("credential-signatures.json") as {
   keyMaterial: {
     window: number;
     min: number;
-    escape: string;
+    decode: [string, string][];
     armorLine: string;
     stop: string;
     run: string;
@@ -56,6 +56,7 @@ export const credentialSignatures = loadSpec("credential-signatures.json") as {
     prefixes: string[];
     pattern: string;
     keyMaterial?: boolean;
+    base64Of?: string;
   }[];
 };
 export const protocolResponses = loadSpec("protocol-responses.json") as {

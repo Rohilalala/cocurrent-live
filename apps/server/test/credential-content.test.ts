@@ -34,6 +34,9 @@ const armor = (label: string) => `${"-".repeat(5)}BEGIN ${label}${"-".repeat(5)}
 const pem = (label: string) =>
   `${armor(label)}\\n${chars(`pem ${label}`, 64, BASE64)}\\n${chars(`pem2 ${label}`, 40, BASE64)}`;
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const BECH32 = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
+const base64Pem = (label: string, n = 64) =>
+  Buffer.from(`${armor(label)}\n${chars(`b64 ${label}`, n, BASE64)}\n`).toString("base64");
 const slackBody = () => `${chars("slack-a", 12, "0123456789")}-${chars("slack-b", 24)}`;
 /** One random-bodied token per provider VARIANT, grouped in spec order. */
 const POSITIVES: [string, string][] = [
@@ -78,6 +81,8 @@ const POSITIVES: [string, string][] = [
   ["stripe_test", `rk_test_${chars("stripe-rk-test", 40)}`],
   ["huggingface", `hf_${chars("huggingface", 34)}`],
   ["private_key", pem("PRIVATE KEY")],
+  ["private_key_base64", base64Pem("PRIVATE KEY")],
+  ["age", `AGE-SECRET-KEY-1${chars("age", 58, BECH32)}`],
   [
     "jwt",
     `eyJ${chars("jwt-h", 30, URLSAFE)}.eyJ${chars("jwt-p", 60, URLSAFE)}.${chars("jwt-s", 43, URLSAFE)}`,
@@ -111,6 +116,10 @@ const CONTROLS = [
   `${armor("RSA PUBLIC KEY")}\n${chars("rsa pub", 64, BASE64)}\n`,
   `${armor("CERTIFICATE")}\n${chars("cert", 64, BASE64)}\n`,
   `ssh-ed25519 ${chars("ssh pub", 68, BASE64)} user@host\n`,
+  // An age identity one character short, and base64 of a header alone or of a certificate.
+  `AGE-SECRET-KEY-1${chars("age short", 57, BECH32)}\n`,
+  `tls.key: ${Buffer.from(armor("PRIVATE KEY")).toString("base64")}\n`,
+  `tls.crt: ${base64Pem("CERTIFICATE")}\n`,
 ];
 
 /** Raw-text spellings a token sits in without decoding: JSON escapes and URL-encoded bytes. */
@@ -174,6 +183,13 @@ function* adversarial(): Generator<[string, Buffer]> {
   ];
   yield ["private_key", fill(`${armor("PRIVATE KEY")}\n${`${"A".repeat(15)} `.repeat(20)}`)];
   yield ["private_key", fill(`${armor("PRIVATE KEY")}${" ,'\"#>:-".repeat(300)}`)];
+  // The decode list's quote joiner, an armor line of one long word, and base64 of key headers.
+  yield ["private_key", fill(`${armor("PRIVATE KEY")}${'" . "'.repeat(400)}`)];
+  yield ["private_key", fill(`${armor("PRIVATE KEY")}\nA: ${"x".repeat(2040)}\n`)];
+  yield [
+    "private_key_base64",
+    fill(Buffer.from(`${armor("PRIVATE KEY")}\n`.repeat(400)).toString("base64")),
+  ];
 }
 
 /** Each finding of `token` as [signature, blocks]. */
@@ -243,6 +259,56 @@ describe("findCredentials", () => {
     }
   });
 
+  test("the key window ends mid-line at a character no layout uses, and not at one a layout uses", () => {
+    const body = [0, 1, 2, 3].map((i) => chars(`stop ${String(i)}`, 64, BASE64)).join("\n");
+    const cases: [string, boolean][] = [
+      ...[..."().;=|#>*%<&_{}[]!?@$"].map((c): [string, boolean] => [c, false]),
+      ...[":", "-", "`", ",", '"', "'", "\\", "+", "/", "\t", " "].map((c): [string, boolean] => [
+        c,
+        true,
+      ]),
+    ];
+    for (const [c, want] of cases) {
+      const text = `${armor("RSA PRIVATE KEY")}\nx${c}\n${body}\n`;
+      for (const find of [findCredentials, companionFind]) {
+        const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
+        expect([c, blocked]).toEqual([c, want]);
+      }
+    }
+  });
+
+  test("a base64-encoded PEM (a Secret's data:) blocks at each byte alignment, on one line or wrapped; a header alone, a certificate or a public key does not", () => {
+    const table = [...KEY_LAYOUTS, ...NOT_KEYS];
+    const cases: [string, boolean][] = [
+      ["PEM", true],
+      ["legacy encrypted PEM", true],
+      ["PGP block with a version header", true],
+      ["a parser constant", false],
+      ["47 base64 characters before the END line", false],
+      ["a header right before a certificate", false],
+      ["a public key", false],
+      ["a certificate", false],
+    ];
+    for (const [label, want] of cases) {
+      const text = table.find(([l]) => l === label)?.[1] ?? "";
+      for (const lead of ["", "{", '{"']) {
+        const b64 = Buffer.from(`${lead}${text}`).toString("base64");
+        for (const value of [b64, `|\n    ${(b64.match(/.{1,76}/g) ?? []).join("\n    ")}`]) {
+          const secret = `apiVersion: v1\nkind: Secret\ndata:\n  tls.key: ${value}\n`;
+          for (const find of [findCredentials, companionFind]) {
+            const found = find(Buffer.from(secret)).filter((f) => f.block);
+            expect([label, lead, value === b64, found.map((f) => f.id)]).toEqual([
+              label,
+              lead,
+              value === b64,
+              want ? ["private_key_base64"] : [],
+            ]);
+          }
+        }
+      }
+    }
+  });
+
   test("placeholder words: the whole body, dashes or underscores, lowercase only", () => {
     const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     const blocking = [
@@ -265,6 +331,7 @@ describe("findCredentials", () => {
   test("GitHub body bounds: classic 36, or 37 to 255 with a digit; fine-grained 22-255 _ 59-255", () => {
     const digit = (label: string, n: number) => `${chars(label, n - 1)}7`;
     const cases: [string, boolean][] = [
+      [`ghp_${digit("min", 37)}`, true],
       [`ghp_${digit("max", 255)}`, true],
       [`ghp_${digit("over", 256)}`, false],
       [`ghs_${chars("camel", 41, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")}`, false],
@@ -304,7 +371,7 @@ describe("findCredentials", () => {
       ]);
       // UTF-16 findings come from the NUL-free view: line unknown.
       expect(find(Buffer.from(`NAME=${github}\n`, "utf16le")).map((f) => [f.id, f.line])).toEqual([
-        ["github", 0],
+        ["github", null],
       ]);
     }
   });
