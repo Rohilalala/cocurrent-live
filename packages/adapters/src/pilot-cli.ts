@@ -47,6 +47,7 @@ import {
   listNotes,
   listProposals,
   publishNote,
+  sessionNotesLines,
   shareFile,
   submitProposal,
   uploadFile,
@@ -2323,6 +2324,7 @@ async function commandPublish(argv: readonly string[]): Promise<number> {
   out(`  actor           ${result.actor.username} (${result.actor.authority})`);
   out(`  audience        ${JSON.stringify(result.note.audience)}`);
   out(`  contextRevision ${String(result.contextRevision)}`);
+  for (const line of sessionNotesLines(result)) out(line);
   out("");
   out("--- stored body, as returned by the server ---");
   out(result.note.body);

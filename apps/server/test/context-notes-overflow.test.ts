@@ -1,0 +1,237 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PILOT_RENDER_LIMIT_CHARS } from "@cocurrent/contracts";
+import type { RequirementsGraph } from "@cocurrent/context";
+import { describe, expect, test } from "vitest";
+import {
+  buildContextBundle,
+  type ContextNoteSource,
+  type ContextSources,
+} from "../src/pilot/context.js";
+import { PilotError } from "../src/pilot/errors.js";
+
+/**
+ * Owner decision (2026-11-26): too many PM notes never block a prompt. When the notes do not all
+ * fit, the newest that fit are delivered whole, in their usual order, and one line says how many
+ * were left out and where to read them. The approved context is never dropped or cut: alone over
+ * the limit, it still refuses.
+ */
+
+const DEMO = JSON.parse(
+  readFileSync(join(import.meta.dirname, "../../../demo/graph.json"), "utf8"),
+) as RequirementsGraph;
+
+const LINE = (left: number, of: number) =>
+  `Left out for space: ${String(left)} of ${String(of)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
+
+/** A PM's project-wide note, n-th in time. */
+const pmNote = (
+  n: number,
+  body: string,
+  authority: "pm" | "engineer" = "pm",
+): ContextNoteSource => ({
+  id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  title: `Note ${String(n)}`,
+  body,
+  audienceKind: "project",
+  audienceRoleKeys: [],
+  authorAuthority: authority,
+  createdAt: new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString(),
+});
+
+/** About 640 characters, distinct per note, so a cut or a mix-up is visible. */
+const loadBody = (n: number) => `note-${String(n)}-start ${"p".repeat(610)} note-${String(n)}-end`;
+
+function sources(
+  notes: readonly ContextNoteSource[],
+  approved: ContextSources["approved"] = { revision: 3, graph: structuredClone(DEMO) },
+): ContextSources {
+  return { projectId: "p1", contextRevision: 7, knowledge: null, approved, notes, files: [] };
+}
+
+const member = { memberId: "m1", taskRole: "backend" };
+const build = (s: ContextSources, inRoom = false) =>
+  buildContextBundle(s, inRoom ? { ...member, inRoom } : member);
+const noteIds = (b: ReturnType<typeof build>) =>
+  b.items.filter((i) => i.kind === "note").map((i) => i.id);
+const omittedIds = (b: ReturnType<typeof build>) =>
+  b.omittedOptionalItems.filter((o) => o.kind === "note").map((o) => o.id);
+
+describe("PM notes beyond the context budget", () => {
+  test("(a) the load test's eleven 640-character notes deliver the newest that fit, whole, in order, with a count line", () => {
+    const notes = Array.from({ length: 11 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const bundle = build(sources(notes));
+    expect(bundle.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(bundle.renderedCharacters).toBe(bundle.renderedContext.length);
+
+    const kept = noteIds(bundle);
+    const left = 11 - kept.length;
+    expect(left).toBeGreaterThan(0);
+    expect(kept.length).toBeGreaterThan(0);
+    // The newest ones, in the existing (oldest-first) order; the oldest are the ones left out.
+    expect(kept).toEqual(notes.slice(left).map((n) => n.id));
+    expect(omittedIds(bundle)).toEqual(notes.slice(0, left).map((n) => n.id));
+    expect(bundle.omittedOptionalItems.slice(0, left)).toEqual(
+      notes.slice(0, left).map((n) => ({
+        id: n.id,
+        kind: "note",
+        title: n.title,
+        sourceRef: `note:${n.id}`,
+        reason: "render_budget",
+        fileId: null,
+      })),
+    );
+    // Every delivered note is whole; nothing of a left-out note appears.
+    for (const n of notes.slice(left)) expect(bundle.renderedContext).toContain(n.body);
+    for (let n = 1; n <= left; n += 1) {
+      expect(bundle.renderedContext).not.toContain(`note-${String(n)}-start`);
+    }
+    const positions = notes.slice(left).map((n) => bundle.renderedContext.indexOf(n.body));
+    expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+    // One plain line under the heading, before the notes.
+    expect(bundle.renderedContext).toContain(
+      `## Shared by teammates, not approved context\n\n${LINE(left, 11)}\n\n### Note ${String(left + 1)}\n`,
+    );
+    // The approved context is all there.
+    expect(bundle.items.filter((i) => i.kind === "approved")).toHaveLength(DEMO.nodes.length);
+  });
+
+  test("(a) the same inputs give the same text and hash, whatever order the notes arrive in", () => {
+    const notes = Array.from({ length: 11 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const a = build(sources(notes));
+    const b = build(sources(notes.toReversed()));
+    expect(b.renderedContext).toBe(a.renderedContext);
+    expect(b.bundleHash).toBe(a.bundleHash);
+    expect(b.omittedOptionalItems).toEqual(a.omittedOptionalItems);
+  });
+
+  test("(b) exactly at the limit every note is delivered; one character over, the oldest is left out and counted", () => {
+    const probe = [pmNote(1, "a".repeat(3_000)), pmNote(2, "b".repeat(3_000))];
+    const room = PILOT_RENDER_LIMIT_CHARS - build(sources(probe, null)).renderedCharacters;
+    const exact = [pmNote(1, "a".repeat(3_000)), pmNote(2, "b".repeat(3_000 + room))];
+    const at = build(sources(exact, null));
+    expect(at.renderedCharacters).toBe(PILOT_RENDER_LIMIT_CHARS);
+    expect(noteIds(at)).toEqual(exact.map((n) => n.id));
+    expect(at.omittedOptionalItems).toEqual([]);
+    expect(at.renderedContext).not.toContain("Left out for space");
+
+    const over = [pmNote(1, "a".repeat(3_000)), pmNote(2, "b".repeat(3_000 + room + 1))];
+    const one = build(sources(over, null));
+    expect(one.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(noteIds(one)).toEqual([over[1]?.id]);
+    expect(omittedIds(one)).toEqual([over[0]?.id]);
+    expect(one.renderedContext).toContain(LINE(1, 2));
+    expect(one.renderedContext).toContain(over[1]?.body);
+    expect(one.renderedContext).not.toContain("aaaa");
+  });
+
+  test("(b) once notes are left out, the newest note that exactly fills what the heading and the line leave arrives; one character more and it is left out", () => {
+    const heading = "## Shared by teammates, not approved context\n\n";
+    const base = build(sources([], null)).renderedCharacters;
+    const overhead =
+      build(sources([pmNote(2, "")], null)).renderedCharacters - base - heading.length;
+    const room = PILOT_RENDER_LIMIT_CHARS - base - heading.length - `${LINE(2, 2)}\n\n`.length;
+    const newest = (extra: number) => pmNote(2, "n".repeat(room - overhead + extra));
+
+    const exact = build(sources([pmNote(1, "a".repeat(3_000)), newest(0)], null));
+    expect(exact.renderedCharacters).toBe(PILOT_RENDER_LIMIT_CHARS);
+    expect(noteIds(exact)).toEqual([newest(0).id]);
+    expect(exact.renderedContext).toContain(LINE(1, 2));
+
+    const over = build(sources([pmNote(1, "a".repeat(3_000)), newest(1)], null));
+    expect(over.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(noteIds(over)).toEqual([pmNote(1, "").id]);
+    expect(omittedIds(over)).toEqual([newest(1).id]);
+    expect(over.renderedContext).toContain(LINE(1, 2));
+    expect(over.renderedContext).not.toContain("nnnn");
+  });
+
+  test("(c) a note too long for the room on its own is left out and counted, never cut; the others still arrive", () => {
+    const huge = `huge-start ${"h".repeat(7_900)} huge-end`;
+    const notes = [pmNote(1, "older small note"), pmNote(2, "middle small note"), pmNote(3, huge)];
+    const bundle = build(sources(notes));
+    expect(bundle.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(omittedIds(bundle)).toEqual([notes[2]?.id]);
+    expect(noteIds(bundle)).toEqual([notes[0]?.id, notes[1]?.id]);
+    expect(bundle.renderedContext).toContain(LINE(1, 3));
+    expect(bundle.renderedContext).not.toContain("huge-start");
+    expect(bundle.renderedContext).not.toContain("hhhh");
+
+    const alone = build(sources([pmNote(1, huge)]));
+    expect(noteIds(alone)).toEqual([]);
+    expect(alone.renderedContext).toContain(LINE(1, 1));
+    expect(alone.renderedContext).not.toContain("huge-start");
+  });
+
+  test("(d) the approved context alone over the limit still refuses, and notes are not blamed", () => {
+    const big = structuredClone(DEMO);
+    for (const n of big.nodes) n.description = `${n.description} ${"detail ".repeat(200)}`;
+    let thrown: unknown;
+    try {
+      build(sources([pmNote(1, "a short note")], { revision: 9, graph: big }));
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(PilotError);
+    expect(thrown).toMatchObject({ code: "CONTEXT_TOO_LARGE" });
+    const details = (thrown as PilotError).details.join(" ");
+    expect(details).toMatch(/approved records/);
+    expect(details).not.toMatch(/note/);
+  });
+
+  test("(d) approved context that fits is never shortened to make room for notes", () => {
+    const without = build(sources([]));
+    const notes = Array.from({ length: 30 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const withNotes = build(sources(notes));
+    expect(withNotes.renderedContext.startsWith(without.renderedContext)).toBe(true);
+    expect(withNotes.items.filter((i) => i.kind !== "note")).toEqual(without.items);
+  });
+
+  test("(d) when not even the heading and the count line fit, no note text is shown and every note is still accounted for", () => {
+    const g = structuredClone(DEMO);
+    const base = build(sources([], { revision: 3, graph: g })).renderedCharacters;
+    const first = g.nodes[0];
+    if (first === undefined) throw new Error("no node");
+    first.description += "z".repeat(PILOT_RENDER_LIMIT_CHARS - base - 20);
+    const tight = build(sources([pmNote(1, "x"), pmNote(2, "y")], { revision: 3, graph: g }));
+    expect(tight.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(tight.renderedContext).not.toContain("## Shared by teammates");
+    expect(noteIds(tight)).toEqual([]);
+    expect(omittedIds(tight)).toHaveLength(2);
+  });
+
+  test("(f) once older notes are left out, one more note still delivers: it arrives and the count moves", () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const before = build(sources(eleven));
+    const twelve = [...eleven, pmNote(12, loadBody(12))];
+    const after = build(sources(twelve));
+    expect(noteIds(after).at(-1)).toBe(twelve[11]?.id);
+    expect(after.renderedContext).toContain(loadBody(12));
+    const leftBefore = omittedIds(before).length;
+    expect(omittedIds(after)).toHaveLength(leftBefore + 1);
+    expect(after.renderedContext).toContain(LINE(leftBefore + 1, 12));
+    expect(after.bundleHash).not.toBe(before.bundleHash);
+  });
+
+  test("in a room the pilot bundle fits its notes the same way", () => {
+    const notes = Array.from({ length: 14 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const bundle = build(sources(notes), true);
+    expect(bundle.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    expect(bundle.items.some((i) => i.kind === "approved")).toBe(false);
+    const left = omittedIds(bundle).length;
+    expect(left).toBeGreaterThan(0);
+    expect(bundle.renderedContext).toContain(LINE(left, 14));
+  });
+
+  test("engineers' shares stay optional behind the PM notes and are never counted in the PM line", () => {
+    const notes = [
+      ...Array.from({ length: 11 }, (_, i) => pmNote(i + 1, loadBody(i + 1))),
+      pmNote(20, "an engineer tip", "engineer"),
+    ];
+    const bundle = build(sources(notes));
+    expect(bundle.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    const left = omittedIds(bundle).filter((id) => id !== notes[11]?.id).length;
+    expect(bundle.renderedContext).toContain(LINE(left, 11));
+    expect(bundle.renderedContext.match(/## Shared by teammates/g)).toHaveLength(1);
+  });
+});

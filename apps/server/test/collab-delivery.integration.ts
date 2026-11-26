@@ -3288,25 +3288,27 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(confirmedOf(p2b, two)).toBe(second.eventSeq);
   }, 90_000);
 
-  test("M6 correction: a genuine mandatory-context overflow is still refused, with guidance about the approved context", async () => {
-    // LAST on purpose: two 8,000-character notes make the approved project context too large.
+  test("owner decision 2026-11-26 (replaces the M6 note overflow): two 8,000-character PM notes are left out and counted, and every hook still delivers", async () => {
+    // LAST on purpose: it leaves two oversized notes in the project. They used to make the server
+    // refuse every session. The server's approved-context refusal is in
+    // test/context-notes-overflow.test.ts; the connector's own budget refusals are A71 and "ov".
     const settled = `m6-over-init-${randomUUID()}`;
     expect((await hook(p1, "SessionStart", settled)).code).toBe(0);
     await publish("oversize-1", `oversize ${"k".repeat(7_900)}`);
     await publish("oversize-2", `oversize ${"m".repeat(7_900)}`);
+    const counted =
+      /Left out for space: 2 of \d+ notes \(older ones first; no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard\./;
     const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
-    expect(run.code).toBe(2);
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
-    expect(run.stderr).toContain("approved context");
-    expect(run.stderr).toContain("does not fit");
-    // Hook-specific, recorded: the server refuses before anything is rendered, so SessionStart
-    // reports the refusal and exits 0, and PreToolUse defers without blocking the tool.
+    expect(run.code, run.stderr).toBe(0);
+    const out = must(parse(run.stdout));
+    expect(out.text).toMatch(counted);
+    expect(out.text).not.toContain("oversize");
+    expect(out.text.length).toBeLessThanOrEqual(10_000);
     const start = await hook(p1, "SessionStart", `m6-over-start-${randomUUID()}`);
-    expect([start.code, start.stdout]).toEqual([0, ""]);
-    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect([start.code, start.stderr]).toEqual([0, ""]);
+    expect(must(parse(start.stdout)).text).toMatch(counted);
     const tool = await hook(p1, "PreToolUse", settled);
-    expect([tool.code, tool.stdout]).toEqual([0, ""]);
-    expect(tool.stderr).toContain("update deferred (CONTEXT_TOO_LARGE)");
+    expect(tool.code, tool.stderr).toBe(0);
+    expect(must(parse(tool.stdout)).text).toMatch(counted);
   });
 });

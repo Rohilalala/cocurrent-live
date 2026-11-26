@@ -12,6 +12,7 @@ import {
   type PilotNoteAuthority,
   type PilotPublisherAuthority,
   type PilotSessionEvent,
+  type PilotSessionNotes,
   storedDocument,
   validateKnowledgeImport,
 } from "@cocurrent/contracts";
@@ -383,6 +384,47 @@ async function inSnapshot<T>(
   } finally {
     client.release();
   }
+}
+
+/**
+ * For a PM (owner decision 2026-11-26): when PM notes no longer all fit, how many reach the member
+ * whose sessions receive the fewest, out of how many; null while every note reaches everyone.
+ * Measured on each member's project bundle outside a room, where approved records take room too.
+ *
+ * ponytail: one build per member on every call, as the session listing does; cache by
+ * contextRevision only if a measurement says it matters.
+ */
+export async function sessionNotes(
+  pool: Pool,
+  config: PilotConfig,
+  projectId: string,
+): Promise<PilotSessionNotes | null> {
+  return inSnapshot(pool, async (db) => {
+    const sources = await loadContextSources(db, config, projectId);
+    const pmNotes = new Set(
+      sources.notes.filter((n) => n.authorAuthority !== "engineer").map((n) => n.id),
+    );
+    const members = await db.query<{ id: string; task_role: string }>(
+      "SELECT id, task_role FROM pilot_memberships WHERE project_id = $1",
+      [projectId],
+    );
+    let fewest: PilotSessionNotes | null = null;
+    for (const m of members.rows) {
+      let bundle: PilotContextBundle;
+      try {
+        bundle = buildContextBundle(sources, { memberId: m.id, taskRole: m.task_role });
+      } catch {
+        // The approved context alone does not fit this member: refused by its own rule.
+        continue;
+      }
+      const left = bundle.omittedOptionalItems.filter((o) => pmNotes.has(o.id)).length;
+      const delivered = bundle.items.filter((i) => pmNotes.has(i.id)).length;
+      if (left > 0 && (fewest === null || delivered < fewest.delivered)) {
+        fewest = { delivered, total: delivered + left };
+      }
+    }
+    return fewest;
+  });
 }
 
 /** Advance the project's context revision in the caller's transaction. */
@@ -1366,6 +1408,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
           note: notePayload(row),
           contextRevision,
           actor: { userId: actor.userId, username: actor.username, authority },
+          sessionNotes: await sessionNotes(pool, deps.config, projectId),
         },
         201,
       );

@@ -50,6 +50,14 @@ export function Shared({ projectId }: { projectId: string }) {
             In this project, shares stay here. Sessions don't receive them.
           </p>
         )}
+        {load.state === "ready" && load.data.sessionNotes != null && (
+          <p className="notice quiet">
+            Sessions receive only {load.data.sessionNotes.delivered} of{" "}
+            {load.data.sessionNotes.total} PM notes: the other{" "}
+            {load.data.sessionNotes.total - load.data.sessionNotes.delivered}, older ones first, are
+            left out for space. Everyone can still read them here.
+          </p>
+        )}
         {load.state === "ready" && load.data.shares.length === 0 && (
           <div className="card">
             <Empty icon={Share08Icon} title="Nothing shared yet">

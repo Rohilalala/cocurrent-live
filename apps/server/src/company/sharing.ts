@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { PILOT_NOTE_LIMITS } from "@cocurrent/contracts";
 import { PilotError, invalid } from "../pilot/errors.js";
-import { bumpRevision } from "../pilot/project-routes.js";
+import { bumpRevision, sessionNotes } from "../pilot/project-routes.js";
 import {
   bodyObject,
   ok,
@@ -110,6 +110,10 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
       })),
       canShare: can(access, "share.write"),
       deliverToSessions: access.settings.sharing.deliverToSessions,
+      // Only a PM is told how many notes reach sessions: the count spans other roles' notes.
+      ...(access.projectRole === "pm"
+        ? { sessionNotes: await sessionNotes(pool, deps.config, access.projectId) }
+        : {}),
     });
   });
 

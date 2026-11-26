@@ -95,6 +95,7 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   decides (D2). Any route that changes `task_role` or `authority` must bump `generation`.
 
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
+- PM and admin notes never refuse a context (owner decision 2026-11-26; it replaces company-dashboard ruling 5.2). `buildContextBundle` fits the newest whole notes into what the approved context leaves of `PILOT_RENDER_LIMIT_CHARS`, under one count line, and lists the rest in `omittedOptionalItems`, so `bundleHash` covers what was left out. Only approved records and knowledge refuse with CONTEXT_TOO_LARGE. Open: inside a room the pilot section still counts as mandatory against `DELIVERY_TEXT_BUDGET`, so many notes beside a large task context can still be refused by the connector.
 
 # Last updated
-2026-10-06
+2026-11-26

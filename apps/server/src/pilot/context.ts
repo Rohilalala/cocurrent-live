@@ -97,6 +97,16 @@ function matchRole(
   return roleKeys.includes(taskRole) ? roleRule(taskRole) : null;
 }
 
+/** A note left out of the render, named so the reader can find it. */
+const leftOut = (item: PilotContextItem): PilotOmittedItem => ({
+  id: item.id,
+  kind: "note",
+  title: item.title,
+  sourceRef: item.sourceRef,
+  reason: "render_budget",
+  fileId: null,
+});
+
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -135,9 +145,13 @@ function describeReason(reason: PilotInclusionReason): string {
 /**
  * Build the bundle.
  *
- * Approved records, knowledge, relationships and PM or admin notes are MANDATORY: they are never
- * shortened and never dropped. If they alone exceed the render budget the call fails with
- * CONTEXT_TOO_LARGE rather than delivering a quietly incomplete context.
+ * Approved records, knowledge and relationships are MANDATORY: they are never shortened and never
+ * dropped. If they alone exceed the render budget the call fails with CONTEXT_TOO_LARGE rather
+ * than delivering a quietly incomplete context.
+ *
+ * PM and admin notes never make a context refuse (owner decision 2026-11-26): the newest that fit
+ * are delivered whole, in their usual order, under one line that counts the rest and says where to
+ * read them; the rest are reported in omittedOptionalItems. A note is never cut.
  *
  * An engineer's share (company dashboard, D7) is OPTIONAL: whole when it fits in what is left,
  * otherwise named with where to read it, and reported in omittedOptionalItems. A teammate can
@@ -382,13 +396,9 @@ export function buildContextBundle(
   }
   // D7's label, kept to one line: it shares the connector budget with room notices.
   const sharesHeader = `## Shared by teammates, not approved context\n\n`;
-  if (noteItems.length > 0) {
-    rendered += sharesHeader;
-    for (const item of noteItems) rendered += knowledgeBlock(item);
-  }
 
   if (rendered.length > PILOT_RENDER_LIMIT_CHARS) {
-    const biggest = [...approvedItems, ...knowledgeItems, ...noteItems]
+    const biggest = [...approvedItems, ...knowledgeItems]
       .toSorted((a, b) => b.body.length - a.body.length)
       .slice(0, 3)
       .map((i) => `${i.sourceRef} (${String(i.body.length)} characters)`);
@@ -397,7 +407,7 @@ export function buildContextBundle(
       "the required context for this member exceeds the context budget",
       [
         `rendered ${String(rendered.length)} characters against a limit of ${String(PILOT_RENDER_LIMIT_CHARS)}`,
-        `${String(approvedItems.length)} approved records, ${String(knowledgeItems.length)} knowledge items, ${String(noteItems.length)} notes`,
+        `${String(approvedItems.length)} approved records, ${String(knowledgeItems.length)} knowledge items`,
         ...(biggest.length === 0 ? [] : [`largest: ${biggest.join("; ")}`]),
         approved === null
           ? "reduce a node body, or narrow roleKeys so fewer items select for this role"
@@ -408,12 +418,46 @@ export function buildContextBundle(
 
   const omitted: PilotOmittedItem[] = [];
 
+  // PM and admin notes: all of them when they fit. Otherwise newest first, each whole if it fits
+  // what is left after the heading and the count line, which is sized for the largest count.
+  let includedNotes = noteItems;
+  let notesHeaded = noteItems.length > 0;
+  const allNotes = sharesHeader + noteItems.map(knowledgeBlock).join("");
+  if (noteItems.length > 0 && rendered.length + allNotes.length > PILOT_RENDER_LIMIT_CHARS) {
+    const countLine = (left: number) =>
+      `Left out for space: ${String(left)} of ${String(noteItems.length)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.\n\n`;
+    let room =
+      PILOT_RENDER_LIMIT_CHARS -
+      rendered.length -
+      sharesHeader.length -
+      countLine(noteItems.length).length;
+    const kept = new Set<PilotContextItem>();
+    for (const item of noteItems.toReversed()) {
+      const cost = knowledgeBlock(item).length;
+      if (cost > room) continue;
+      kept.add(item);
+      room -= cost;
+    }
+    includedNotes = noteItems.filter((item) => kept.has(item));
+    const left = noteItems.filter((item) => !kept.has(item));
+    omitted.push(...left.map(leftOut));
+    // With less room than the heading and the line, no note text at all: the omissions above
+    // still name every note.
+    notesHeaded = room >= 0;
+    if (notesHeaded) {
+      rendered +=
+        sharesHeader + countLine(left.length) + includedNotes.map(knowledgeBlock).join("");
+    }
+  } else if (notesHeaded) {
+    rendered += allNotes;
+  }
+
   // Optional teammate shares: whole when they fit, otherwise named with where to read them.
   const includedShares: PilotContextItem[] = [];
   let shareSection = "";
   let shareRefs = "";
   for (const item of shareItems) {
-    const headerCost = noteItems.length === 0 && shareSection === "" ? sharesHeader.length : 0;
+    const headerCost = !notesHeaded && shareSection === "" ? sharesHeader.length : 0;
     const remaining =
       PILOT_RENDER_LIMIT_CHARS -
       rendered.length -
@@ -426,21 +470,14 @@ export function buildContextBundle(
       shareSection += full;
       continue;
     }
-    omitted.push({
-      id: item.id,
-      kind: "note",
-      title: item.title,
-      sourceRef: item.sourceRef,
-      reason: "render_budget",
-      fileId: null,
-    });
+    omitted.push(leftOut(item));
     const ref = `- ${item.title} (${item.sourceRef}): not included for space; read it with \`cocurrent-pilot notes\`\n`;
     // The newline that closes the list is counted too; a reference that cannot fit is only listed
     // in omittedOptionalItems.
     if (ref.length + 1 <= remaining) shareRefs += ref;
   }
   if (shareSection !== "" || shareRefs !== "") {
-    if (noteItems.length === 0) rendered += sharesHeader;
+    if (!notesHeaded) rendered += sharesHeader;
     rendered += shareSection + (shareRefs === "" ? "" : `${shareRefs}\n`);
   }
 
@@ -500,7 +537,7 @@ export function buildContextBundle(
     ...referenceItems,
     ...knowledgeItems,
     ...edgeItems,
-    ...noteItems,
+    ...includedNotes,
     ...includedShares,
     ...includedFiles,
   );

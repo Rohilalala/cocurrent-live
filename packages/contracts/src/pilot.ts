@@ -820,6 +820,19 @@ export interface PilotNoteResult {
   /** The project's contextRevision AFTER this committed mutation. */
   readonly contextRevision: number;
   readonly actor: PilotPublicationActor;
+  /** Null while every PM note reaches every member's sessions. Absent from older servers. */
+  readonly sessionNotes?: PilotSessionNotes | null;
+}
+
+/**
+ * When PM notes no longer all fit a member's context, the newest that fit are delivered and the
+ * rest are left out for space. This is the member whose sessions receive the fewest.
+ */
+export interface PilotSessionNotes {
+  /** PM notes that member's sessions receive. */
+  readonly delivered: number;
+  /** PM notes addressed to that member. */
+  readonly total: number;
 }
 
 export interface PilotFileShareResult {
