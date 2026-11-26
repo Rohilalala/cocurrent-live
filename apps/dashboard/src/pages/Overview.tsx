@@ -16,12 +16,12 @@ import { Icon } from "../ui/Icon.js";
 import { Link } from "../ui/Link.js";
 import { Dot } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
-import { ErrorState, Loading } from "../ui/States.js";
+import { ErrorState, Freshness, Loading } from "../ui/States.js";
 import { ROLE_LABEL } from "./Pick.js";
-import { VERIFICATION } from "./Room.js";
+import { verdict } from "./Room.js";
 
 export function Overview({ projectId }: { projectId: string }) {
-  const load = useApi<OverviewData>(`/projects/${projectId}/overview`);
+  const load = useApi<OverviewData>(`/projects/${projectId}/overview`, { live: true });
   return (
     <>
       <PageHead
@@ -30,12 +30,17 @@ export function Overview({ projectId }: { projectId: string }) {
       />
       {load.state === "loading" && <Loading />}
       {load.state === "error" && <ErrorState error={load.error} onRetry={load.reload} />}
-      {load.state === "ready" && <OverviewBody data={load.data} />}
+      {load.state === "ready" && (
+        <>
+          <Freshness current={load.current} at={load.at} unconfirmed={load.unconfirmed} />
+          <OverviewBody data={load.data} current={load.current} />
+        </>
+      )}
     </>
   );
 }
 
-function OverviewBody({ data }: { data: OverviewData }) {
+function OverviewBody({ data, current }: { data: OverviewData; current: boolean }) {
   const active = data.activeRevision;
   const counts = new Map(data.collections.map((c) => [c.key, c.count]));
   return (
@@ -80,7 +85,7 @@ function OverviewBody({ data }: { data: OverviewData }) {
         </div>
       </section>
 
-      <Health data={data} />
+      <Health data={data} current={current} />
 
       <SectionHead icon={Layers01Icon}>Collections</SectionHead>
       <section className="card">
@@ -180,8 +185,8 @@ function Attention({ data }: { data: OverviewData }) {
   );
 }
 
-/** Open rooms and their checks. Green only for a current, complete pass. */
-function Health({ data }: { data: OverviewData }) {
+/** Open rooms and their checks. Green only for a current, complete pass, on a current page. */
+function Health({ data, current }: { data: OverviewData; current: boolean }) {
   const p = data.project.id;
   const { health } = data;
   return (
@@ -191,9 +196,11 @@ function Health({ data }: { data: OverviewData }) {
         aside={
           health.summary === "no_rooms"
             ? undefined
-            : health.summary === "all_passing"
-              ? "All checks passed"
-              : "Some checks need attention"
+            : !current
+              ? "Not current"
+              : health.summary === "all_passing"
+                ? "All checks passed"
+                : "Some checks need attention"
         }
       >
         Rooms and checks
@@ -206,7 +213,7 @@ function Health({ data }: { data: OverviewData }) {
         ) : (
           <ul className="rows">
             {health.rooms.map((r) => {
-              const v = VERIFICATION[r.verification];
+              const v = verdict(r.verification, current);
               return (
                 <li key={r.id}>
                   <Link className="row" to={{ name: "room", projectId: p, roomId: r.id }}>
