@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,12 @@ export interface GatedChild {
   release(name: string): void;
   signal(signal: NodeJS.Signals): void;
   stdout(): string;
+  /**
+   * stdout once this process holds every byte the child reported writing by gate `name`. A gate
+   * marker can appear before the pipe's bytes reach this process, so `stdout()` right after
+   * `reached()` may still be short.
+   */
+  stdoutAt(name: string, timeoutMs?: number): Promise<string>;
   stderr(): string;
   waitForOutput(text: string, timeoutMs?: number): Promise<void>;
   /** Let the child run for a while, so a negative assertion is not made before it could fail. */
@@ -62,8 +68,12 @@ export function startGatedChild(
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
+  let outBytes = 0;
   let err = "";
-  child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+  child.stdout.on("data", (chunk: Buffer) => {
+    out += chunk.toString("utf8");
+    outBytes += chunk.length;
+  });
   child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
   let exited: ChildExit | null = null;
   const exitPromise = new Promise<ChildExit>((resolve) => {
@@ -83,6 +93,16 @@ export function startGatedChild(
       child.kill(signal);
     },
     stdout: () => out,
+    stdoutAt: async (name, timeoutMs = 10_000) => {
+      const marker = join(dir, `${name}.reached`);
+      const held = () => {
+        // `<pid> <bytes written>`; empty while the child is still writing the marker.
+        const wrote = existsSync(marker) ? Number(readFileSync(marker, "utf8").split(" ")[1]) : NaN;
+        return Number.isSafeInteger(wrote) && outBytes >= wrote;
+      };
+      await until(held, timeoutMs, `the stdout written by gate ${name}`);
+      return out;
+    },
     stderr: () => err,
     waitForOutput: (text, timeoutMs = 10_000) =>
       until(() => out.includes(text), timeoutMs, `output ${JSON.stringify(text)}`),

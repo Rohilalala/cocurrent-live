@@ -3,7 +3,8 @@
 // sibling directory of the fixture's own temp scratch, containing only bytes
 // this file wrote. No real source, credential or user path is involved.
 import assert from 'node:assert/strict';
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { describe } from 'node:test';
 
@@ -366,6 +367,155 @@ describe('CC-004: credential files are never opened or captured', () => {
       assert.equal(overlay.eligible, true);
       const snapshot = buildSnapshot({ ...IDS, overlay });
       assert.ok(!JSON.stringify(snapshot).includes(sha256Hex(Buffer.from(CANARY))));
+    });
+  });
+});
+
+// R12: a plaintext credential inside ordinary source (not a credential LOCATION) blocks emission.
+// Token-shaped bytes are derived from a hash at run time; no token literal is committed.
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+const URLSAFE = `${ALNUM}_-`;
+
+/** `n` characters of `alphabet`, derived from `label`. */
+function chars(label, n, alphabet = ALNUM) {
+  let out = '';
+  for (let i = 0; out.length < n; i += 1) {
+    for (const byte of createHash('sha256').update(`${label}:${i}`).digest()) out += alphabet[byte % alphabet.length];
+  }
+  return out.slice(0, n);
+}
+
+function putFiles(root, files) {
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    writeFileSync(path.join(root, rel), text);
+  }
+}
+
+describe('R12: credential content makes a capture ineligible, and its bytes never leave', () => {
+  test('a token in ordinary config is read, refused as credential_content, never handed to onBytes', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const tokens = {
+        '.mcp.json': `ghp_${chars('safety-github', 36)}`,
+        '.claude/settings.json': `sk-ant-api03-${chars('safety-anthropic', 93, URLSAFE)}`,
+        '.codex/config.toml': `sk-proj-${chars('safety-openai', 64, URLSAFE)}`,
+      };
+      const files = {
+        '.mcp.json': `{\n  "mcpServers": { "gh": { "env": { "GITHUB_TOKEN": "${tokens['.mcp.json']}" } } }\n}\n`,
+        '.claude/settings.json': `{ "env": { "ANTHROPIC_API_KEY": "${tokens['.claude/settings.json']}" } }\n`,
+        '.codex/config.toml': `[env]\nOPENAI_API_KEY = "${tokens['.codex/config.toml']}"\n`,
+        'src/ordinary.ts': 'export const ordinary = 1;\n',
+      };
+      putFiles(root, files);
+
+      const opened = [];
+      const handed = [];
+      const overlay = withPatchedFs(recordingOpens(opened), () => captureOverlay({
+        root, baseCommit: fixture.baseCommit, onBytes: (entry) => handed.push(entry.path),
+      }));
+
+      assert.equal(overlay.complete, true);
+      assert.equal(overlay.eligible, false);
+      assert.deepEqual(overlay.unsupported, [
+        { path: '.claude/settings.json', reason: 'credential_content', signature: 'anthropic', line: 1 },
+        { path: '.codex/config.toml', reason: 'credential_content', signature: 'openai', line: 2 },
+        { path: '.mcp.json', reason: 'credential_content', signature: 'github', line: 2 },
+      ]);
+      for (const rel of Object.keys(tokens)) {
+        assert.ok(opened.includes(path.join(root, rel)), `${rel}: a content rule reads the bytes`);
+        assert.ok(!handed.includes(rel), `${rel} must never reach onBytes`);
+        assert.ok(!overlay.files.some((f) => f.path === rel), `${rel} must not be in the manifest`);
+      }
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+      // Nothing derived from a matched value: no token byte and no digest of the file.
+      const report = JSON.stringify(overlay);
+      for (const rel of Object.keys(tokens)) {
+        assert.ok(!report.includes(tokens[rel].slice(-16)), rel);
+        assert.ok(!report.includes(sha256Hex(Buffer.from(files[rel]))), rel);
+      }
+      assert.throws(() => buildSnapshot({ ...IDS, overlay }), (error) => error.code === 'overlay_ineligible'
+        && Object.values(tokens).every((t) => !error.message.includes(t.slice(-16))));
+    });
+  });
+
+  test('a token committed in the baseline is not scanned until the file changes', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const token = `ghp_${chars('safety-baseline', 36)}`;
+      putFiles(root, { '.mcp.json': `{ "env": { "GITHUB_TOKEN": "${token}" } }\n` });
+      fixtureGit(root, ['add', '.mcp.json']);
+      fixtureGit(root, ['commit', '-q', '-m', 'synthetic baseline token']);
+      const baseCommit = fixtureGit(root, ['rev-parse', 'HEAD']);
+      putFiles(root, { 'src/ordinary.ts': 'export const ordinary = 1;\n' });
+
+      const handed = [];
+      const capture = () => captureOverlay({ root, baseCommit, onBytes: (entry) => handed.push(entry.path) });
+      const unchanged = capture();
+      assert.equal(unchanged.eligible, true);
+      assert.deepEqual(unchanged.files.map((f) => f.path), ['src/ordinary.ts']);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+
+      // A mode-only change is an upload too (same bytes, new mode): it is scanned and blocks.
+      chmodSync(path.join(root, '.mcp.json'), 0o755);
+      handed.length = 0;
+      const modeOnly = capture();
+      assert.equal(modeOnly.eligible, false);
+      assert.deepEqual(modeOnly.unsupported.map((u) => [u.path, u.reason]), [['.mcp.json', 'credential_content']]);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+      chmodSync(path.join(root, '.mcp.json'), 0o644);
+
+      // Now it would be uploaded: the same token in a changed file blocks emission.
+      putFiles(root, { '.mcp.json': `{ "env": { "GITHUB_TOKEN": "${token}" }, "x": 1 }\n` });
+      handed.length = 0;
+      const changed = capture();
+      assert.equal(changed.eligible, false);
+      assert.deepEqual(changed.unsupported, [
+        { path: '.mcp.json', reason: 'credential_content', signature: 'github', line: 1 },
+      ]);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+    });
+  });
+
+  test('an ASCII token as UTF-16 after an 8 KB ASCII head (no NUL where the binary sniff looks) blocks', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const token = `ghp_${chars('safety-utf16', 36)}`;
+      writeFileSync(path.join(root, 'notes.txt'), Buffer.concat([
+        Buffer.from('a'.repeat(8100)), Buffer.from(`NAME=${token}\n`, 'utf16le'),
+      ]));
+      const handed = [];
+      const overlay = captureOverlay({ root, baseCommit: fixture.baseCommit, onBytes: (e) => handed.push(e.path) });
+      assert.deepEqual(overlay.unsupported, [
+        { path: 'notes.txt', reason: 'credential_content', signature: 'github', line: 0 },
+      ]);
+      assert.deepEqual(handed, []);
+    });
+  });
+
+  test('a reference, an EXAMPLE placeholder, a JWT-shaped string and ordinary source still capture', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const files = {
+        '.mcp.json': '{ "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" } }\n',
+        '.codex/config.toml': `aws_access_key_id = "AKIA${chars('safety-aws', 9, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567')}EXAMPLE"\n`,
+        '.claude/settings.json': `{ "sample": "eyJ${chars('h', 30, URLSAFE)}.eyJ${chars('p', 60, URLSAFE)}.${chars('s', 43, URLSAFE)}" }\n`,
+        'src/ordinary.ts': 'export const ordinary = 1;\n',
+      };
+      putFiles(root, files);
+
+      const handed = [];
+      const overlay = captureOverlay({
+        root, baseCommit: fixture.baseCommit, onBytes: (entry) => handed.push(entry.path),
+      });
+
+      assert.deepEqual(overlay.unsupported, []);
+      assert.equal(overlay.eligible, true);
+      for (const [rel, text] of Object.entries(files)) {
+        assert.ok(overlay.files.some((f) => f.path === rel && f.sha256 === sha256Hex(Buffer.from(text))), rel);
+      }
+      assert.deepEqual(handed.toSorted(), Object.keys(files).toSorted());
+      assert.equal(buildSnapshot({ ...IDS, overlay }).files.length, 4);
     });
   });
 });

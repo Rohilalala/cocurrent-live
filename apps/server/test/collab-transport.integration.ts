@@ -7,6 +7,7 @@ import { signManifest } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
+import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
 import {
   call,
   fixtureRoom,
@@ -31,6 +32,7 @@ const EPOCH = "epoch.m4";
 const BASE = "a".repeat(40);
 
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const shaOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** A signed manifest for `who` in `room`, with one upsert per [path, content] (null = delete). */
 function manifest(
@@ -175,6 +177,75 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
       sha("export const a = 1;\n"),
     ]);
     expect(existsSync(join(server.dataDir, "collab", R2.ws, "blobs", sha("x")))).toBe(false);
+  });
+
+  test("R12: a blob holding a credential is refused and never stored; warn-only ones are stored", async () => {
+    // Token-shaped bytes built at run time; no token literal is committed.
+    const token = `ghp_${sha("R12 transport blob").slice(0, 36)}`;
+    const refused: [Buffer, number][] = [
+      [Buffer.from(`{\n  "GITHUB_TOKEN": "${token}"\n}\n`), 2],
+      // Deep in the blob, and as UTF-16 after an ASCII head: the route holds on its own.
+      [Buffer.from(`${"x".repeat(100_000)}\ntoken=${token}\n`), 2],
+      [
+        Buffer.concat([Buffer.from("a".repeat(8100)), Buffer.from(`NAME=${token}\n`, "utf16le")]),
+        0, // found in the NUL-free view, whose line is unknown
+      ],
+    ];
+    for (const [bytes, line] of refused) {
+      const res = await call(
+        server.origin,
+        fx.devices.p1,
+        "PUT",
+        `/rooms/${R1.ws}/blobs/${shaOf(bytes)}`,
+        bytes,
+      );
+      expect([res.status, res.json.error?.code, res.json.error?.details]).toEqual([
+        400,
+        "INVALID_INPUT",
+        ["BLOB_CREDENTIAL_REFUSED", "github", `line ${String(line)}`],
+      ]);
+      expect(JSON.stringify(res.json)).not.toContain(token.slice(4));
+      expect(existsSync(join(server.dataDir, "collab", R1.ws, "blobs", shaOf(bytes)))).toBe(false);
+    }
+    const warnOnly = Buffer.from(
+      [
+        `eyJ${sha("h").slice(0, 20)}.eyJ${sha("p").slice(0, 40)}.${sha("s").slice(0, 43)}`,
+        `AIza${sha("google").slice(0, 35)}`,
+        `sk_test_${sha("stripe test").slice(0, 40)}`,
+      ].join("\n"),
+    );
+    const stored = await call(
+      server.origin,
+      fx.devices.p3,
+      "PUT",
+      `/rooms/${R2.ws}/blobs/${shaOf(warnOnly)}`,
+      warnOnly,
+    );
+    expect(stored.status, JSON.stringify(stored.json)).toBe(200);
+  });
+
+  test("R12: the blob route refuses every private-key layout and stores a header without key material", async () => {
+    for (const [want, table] of [
+      [400, KEY_LAYOUTS],
+      [200, NOT_KEYS],
+      [400, KEY_BOUNDARIES],
+    ] as const) {
+      for (const [label, text] of table) {
+        const bytes = Buffer.from(text);
+        const res = await call(
+          server.origin,
+          fx.devices.p3,
+          "PUT",
+          `/rooms/${R2.ws}/blobs/${shaOf(bytes)}`,
+          bytes,
+        );
+        expect([label, res.status, res.json.error?.details?.[1] ?? null]).toEqual([
+          label,
+          want,
+          want === 400 ? "private_key" : null,
+        ]);
+      }
+    }
   });
 
   test("A19 at the route: exact retry replays, changed manifest conflicts, gaps admitted, lower unseen stale", async () => {

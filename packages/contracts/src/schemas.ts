@@ -44,6 +44,27 @@ export const sensitivePaths = loadSpec("sensitive-paths.json") as {
   paths: string[];
   extensions: string[];
 };
+/** Credential signatures source transport never carries in file content (R12); see findCredentials. */
+export const credentialSignatures = loadSpec("credential-signatures.json") as {
+  tokenByte: string;
+  placeholderBody: string;
+  startBoundary: string;
+  keyMaterial: {
+    window: number;
+    min: number;
+    escape: string;
+    armorLine: string;
+    stop: string;
+    run: string;
+  };
+  signatures: {
+    id: string;
+    block: boolean;
+    prefixes: string[];
+    pattern: string;
+    keyMaterial?: boolean;
+  }[];
+};
 export const protocolResponses = loadSpec("protocol-responses.json") as {
   schemaVersion: string;
   status: string;

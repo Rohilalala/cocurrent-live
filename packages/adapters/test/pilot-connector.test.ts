@@ -476,11 +476,26 @@ function editCodexHooks(edit: (command: string) => string): void {
   fs.writeFileSync(file, JSON.stringify(json));
 }
 
+/**
+ * doctor's environment here. `docker` and `codex` are fakes that fail at once, as in
+ * doctor-client-readiness.test.ts: no test in this file reads those rows, and the real ones let a
+ * daemon's answer time (bounded at 10 s by doctor) decide whether a 5 s test passes.
+ */
+function doctorEnv(): Record<string, string> {
+  const bin = path.join(home, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  for (const name of ["docker", "codex"]) {
+    fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  return {
+    CODEX_HOME: path.join(home, "codex-home"),
+    PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+  };
+}
+
 /** The `codex install` row of doctor's report for this workspace. */
 async function codexInstallRow(): Promise<string> {
-  const result = await run(["doctor", "--client", "codex"], "", {
-    CODEX_HOME: path.join(home, "codex-home"),
-  });
+  const result = await run(["doctor", "--client", "codex"], "", doctorEnv());
   return result.stdout.split("\n").find((line) => line.startsWith("codex install")) ?? "";
 }
 
@@ -902,9 +917,10 @@ describe("installer", () => {
       .map((entry) => (JSON.parse(entry.body) as { client: string }).client);
     expect(clients.length).toBeGreaterThan(0);
     expect(new Set(clients)).toEqual(new Set(["codex"]));
-    const doctor = await run(["doctor", "--client", "codex"], "", env);
+    const doctor = await run(["doctor", "--client", "codex"], "", doctorEnv());
     expect(doctor.stdout).toMatch(/codex install\s+OK/);
-  });
+    // Three real CLI processes: up to 3.1 s measured on a loaded 2-CPU runner.
+  }, 20_000);
 
   it("doctor reads a Codex install from before --client codex as outdated, other shapes as missing", async () => {
     bindWorkspace();
@@ -928,7 +944,8 @@ describe("installer", () => {
 
     editCodexHooks((command) => command.replace(/ --client claude$/, " --client codex junk"));
     expect(await codexInstallRow()).toMatch(/^codex install\s+MISSING\s+hooks missing,/);
-  });
+    // Five real CLI processes: up to 3.3 s measured on a loaded 2-CPU runner.
+  }, 20_000);
 
   it("refuses to install into an unpaired workspace", async () => {
     const result = await run(["install"]);

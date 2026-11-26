@@ -1,5 +1,5 @@
 import { canonicalHash, canonicalJson } from "./canonical.js";
-import { sensitivePaths } from "./schemas.js";
+import { credentialSignatures, sensitivePaths } from "./schemas.js";
 
 /**
  * Snapshot manifest identity, per docs/SNAPSHOTS.md:13 and the coordinator's
@@ -110,6 +110,72 @@ function isSensitivePath(path: string): boolean {
       segments.some((_, i) => entry.every((part, j) => segments[i + j] === part)),
     )
   );
+}
+
+const CREDENTIAL_SIGNATURES = credentialSignatures.signatures.map((s) => ({
+  ...s,
+  regex: new RegExp(`${credentialSignatures.startBoundary}(?:${s.pattern})`, "g"),
+}));
+const TOKEN_BYTE = new RegExp(credentialSignatures.tokenByte);
+const PLACEHOLDER_BODY = new RegExp(credentialSignatures.placeholderBody);
+const KEY = credentialSignatures.keyMaterial;
+const KEY_ESCAPE = new RegExp(KEY.escape, "g");
+const KEY_ARMOR = new RegExp(KEY.armorLine, "gm");
+const KEY_STOP = new RegExp(KEY.stop);
+const KEY_RUN = new RegExp(KEY.run, "g");
+
+/** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
+function keyMaterialAfter(text: string, from: number, prefixes: string[]): boolean {
+  let window = text.slice(from, from + KEY.window);
+  for (const p of prefixes) if (window.includes(p)) window = window.slice(0, window.indexOf(p)); // next header
+  window = window.replace(KEY_ESCAPE, "\n").replace(KEY_ARMOR, "");
+  const stop = window.search(KEY_STOP);
+  const runs = (stop < 0 ? window : window.slice(0, stop)).match(KEY_RUN) ?? [];
+  return runs.join("").length >= KEY.min;
+}
+
+/** A signature match: which signature, where. Nothing derived from the matched value. */
+export interface CredentialFinding {
+  id: string;
+  block: boolean;
+  /** Byte offset into the scanned buffer (into its NUL-free view for a UTF-16/32 finding). */
+  offset: number;
+  /** 1-based line of `offset`; 0 when found only in the NUL-free view (line unknown). */
+  line: number;
+}
+
+/**
+ * Credential signatures in `bytes`, per specs/credential-signatures.json (R12), in signature order
+ * then by offset. The same rule as the companion's `findCredentials` (capture.mjs), pinned by
+ * apps/server/test/credential-content.test.ts. Scanned as latin1 so offsets are byte-exact; the
+ * start boundary (spec `startBoundary`) is a lookbehind so the engine never rescans inside a
+ * token run.
+ */
+export function findCredentials(bytes: Buffer): CredentialFinding[] {
+  const raw = bytes.toString("latin1");
+  const found: CredentialFinding[] = [];
+  // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too. That view
+  // only adds signatures the raw view did not find, and its line numbers are unknown (0).
+  for (const text of raw.includes("\0") ? [raw, raw.replaceAll("\0", "")] : [raw]) {
+    const seen = new Set(found.map((f) => f.id));
+    for (const { id, block, prefixes, regex, keyMaterial } of CREDENTIAL_SIGNATURES) {
+      if (seen.has(id) || !prefixes.some((p) => text.includes(p))) continue;
+      let line = 1;
+      let counted = 0;
+      for (const m of text.matchAll(regex)) {
+        const end = m.index + m[0].length;
+        if (end < text.length && TOKEN_BYTE.test(text.charAt(end))) continue;
+        const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
+        if (body.includes("EXAMPLE") || new Set(body).size <= 3 || PLACEHOLDER_BODY.test(body)) {
+          continue;
+        }
+        if (keyMaterial === true && !keyMaterialAfter(text, end, prefixes)) continue;
+        for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
+        found.push({ id, block, offset: m.index, line: text === raw ? line : 0 });
+      }
+    }
+  }
+  return found;
 }
 
 export function isTransportExcludedPath(path: string): boolean {

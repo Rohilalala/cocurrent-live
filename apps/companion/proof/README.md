@@ -14,7 +14,7 @@ network, no native client. It is not product end-to-end evidence.
 | A committed change later undone in the saved file produces no overlay entry | `test/capture.test.mjs` |
 | Staged, unstaged, new, deleted and mode-only changes all appear with correct semantics | `lib/capture.mjs` |
 | Deletions carry `sha256: null`, `size: 0` and the baseline mode | `lib/capture.mjs` |
-| Unsupported inputs (symlink, oversize, binary, submodule) are reported, never silently dropped | `lib/capture.mjs` |
+| Unsupported inputs (symlink, oversize, binary, submodule, credential content) are reported, never silently dropped | `lib/capture.mjs` |
 | Baseline-tracked excluded paths (`.env.local`, `dist/`) are refused even though `.gitignore` cannot help | `lib/capture.mjs` |
 | Manifest paths are safe, normalized POSIX, sorted and unique | `lib/capture.mjs` |
 | `manifestHash` is the SHA-256 of the canonical snapshot excluding `manifestHash` itself | `lib/capture.mjs` |
@@ -65,7 +65,9 @@ network, no native client. It is not product end-to-end evidence.
 excluded `dist/` must not condemn an otherwise usable project.
 
 `unsupported` — relevant source inside captured scope that the pilot cannot represent: binary, oversize,
-symlink, submodule. Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
+symlink, submodule, and a changed text file holding a blocking signature from
+`specs/credential-signatures.json` (`credential_content`, R12; a file equal to B is not scanned, and a
+matching file's bytes never reach `onBytes`). Its state is *known*, so the capture is complete. But the v0.2.0 Snapshot has no field
 to record the omission, and an omitted path is indistinguishable from an unchanged one, so the capture is
 **not eligible** for wire emission. A tracked source file turned binary must not silently keep its old
 baseline meaning.
@@ -191,11 +193,13 @@ here until a dispatch names the accepted source baseline and file ownership.
 | `buildSnapshot({ projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay })` | wire `Snapshot`, or throws `overlay_ineligible` |
 | `canonicalJson(value)` / `compareCodePoints(a, b)` / `sha256Hex(buffer)` | canonicalization primitives |
 | `isSafeRepoPath(p)` | repo-relative POSIX path validation |
+| `findCredentials(buffer)` | `[{ id, block, offset, line }]` per `specs/credential-signatures.json`; nothing derived from the value |
 | `DEFAULT_LIMITS`, `EXCLUDED_REASONS`, `UNSUPPORTED_REASONS`, `REFUSAL_REASONS`, `LIMITATION_REASONS` | policy tables |
 | errors | `BaselineMismatchError` (`baseline_mismatch`), `OverlayCapError` (`overlay_cap_exceeded`), `IneligibleOverlayError` (`overlay_ineligible`, carrying `unsupported[]` and `refusals[]`) |
 
 `files[]` entries are `{ path, operation: 'upsert'|'delete', sha256: hex|null, size, mode: '100644'|'100755' }`.
-`excluded`/`unsupported`/`refusals` entries are `{ path, reason }`. Assert on `error.code`, never class
+`excluded`/`unsupported`/`refusals` entries are `{ path, reason }`; a `credential_content` entry also carries
+`signature` (the signature id) and `line`. Assert on `error.code`, never class
 identity: a named import of a newer export breaks when a regression is replayed against an older revision.
 
 **Local versus server authority.** Everything above is a LOCAL observation.
