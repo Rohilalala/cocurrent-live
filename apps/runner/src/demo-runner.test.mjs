@@ -117,7 +117,7 @@ function submitSnapshot(s, sessionId, changes, sequence = 1) {
 function jobFor(s, snapshots) {
   return {
     policyVersion: '0.2.0', ...IDS, baseCommit: s.baseCommit, specRevision: 1,
-    checkProfileDigest: 'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89',
+    checkProfileDigest: '0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387',
     runnerImageDigest: PROFILE.runnerImageDigest,
     imageIdentityKind: 'registry-manifest',
     participants: snapshots.map(({ manifest }) => ({
@@ -349,8 +349,8 @@ describe('demo runner: refusals happen before any container is created', () => {
     assert.equal(demoFixtureDigest([
       { path: 'account/contract.ts', sha256: '112e396dbad9a7eec83545c0cad49ba17e8c13cd5611c5c5452bb6b258aa0e57' },
       { path: 'account/scenario.ts', sha256: 'e839c40fff1266aa8ae38abebbaea46119d00467244f0a4638b2e8dc50d4637c' },
-      { path: 'trusted-check/harness/run-check.mjs', sha256: '2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1' },
-    ]), 'd97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43');
+      { path: 'trusted-check/harness/run-check.mjs', sha256: 'dd42a7e27d4f6e03ae21ab53c58119c7039996e960e86532b4201da55878c6c9' },
+    ]), 'ef166997aaa2da5d4f44b1a2f5cdf850263c567552b0cabf5b5f6c0c9af6d38e');
   });
 });
 
@@ -518,7 +518,7 @@ describe('actual profile binding', () => {
 
   test('the demo profile digest matches the published value', () => {
     assert.equal(demoCheckProfileDigest(PROFILE),
-      'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89');
+      '0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387');
   });
 });
 

@@ -27,7 +27,7 @@ const example = JSON.parse(
 
 test('the published example names the exact export path callers use', () => {
   assert.equal(example.exportPath, "import { projectDemoStatus } from '@cocurrent/analysis'");
-  assert.equal(example.checkProfileDigest, 'b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89');
+  assert.equal(example.checkProfileDigest, '0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387');
   assert.deepEqual(Object.keys(example.cases).toSorted(), ['failed', 'passed']);
 });
 

@@ -1,7 +1,7 @@
 {
   "note": "Runner-owned TEST fixture. It records where these expectations came from so the test is reproducible. It is NOT a production approval, NOT an aggregate fixtureDigest, and NOT authorization to execute anything.",
   "sourceRepository": "cocurrent-live",
-  "sourceCommit": "b151386125eb5c4b2a99a0dd05b659d653040fcd",
+  "sourceCommit": "f417ea52b3c45f604c01fe0f5aec028e3e86223e",
   "sourceOwner": "priyanshu (packages/analysis)",
   "sourceIndex": "packages/analysis/fixtures/trusted-check/index.json",
   "obtainedBy": "sha256 recomputed from the raw file bytes at that commit with `git show <commit>:<path>`, then cross-checked against the digests recorded in the source index. Not copied from a truncated report value.",
@@ -10,7 +10,7 @@
   "inventory": [
     {
       "path": "fixtures/trusted-check/harness/run-check.mjs",
-      "sha256": "2520efbe3efad00c9c67aa20335b40b020f301a70b262b7c1b4695960eb183c1",
+      "sha256": "dd42a7e27d4f6e03ae21ab53c58119c7039996e960e86532b4201da55878c6c9",
       "role": "harness entry point"
     },
     {
