@@ -8,6 +8,7 @@ import {
   type PilotProposalState,
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
+import { assertKnowledgeOpen } from "../company/knowledge.js";
 import { PilotError, invalid, notFound } from "./errors.js";
 import {
   type NoteRow,
@@ -204,6 +205,11 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
       if (membership === null) {
         throw new PilotError("FORBIDDEN", "only a current member of this project may propose");
       }
+      // Viewers read only (docs/company-dashboard/SPEC.md §5 fixed rules).
+      if (membership.authority === "viewer") {
+        throw new PilotError("FORBIDDEN", "a viewer reads this project but does not propose");
+      }
+      await assertKnowledgeOpen(pool, projectId);
       const body = bodyObject(req);
       rejectUnknown(body, [
         "title",
@@ -471,6 +477,7 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
       const proposalId = requireUuid(req.params.proposalId, "proposalId");
       const actor = await resolveProjectActor(deps, req, projectId, "browser", true);
       const authority = requirePublish(actor);
+      await assertKnowledgeOpen(pool, projectId);
       const body = bodyObject(req);
       rejectUnknown(body, ["note", "expectedContextRevision"]);
 

@@ -1,0 +1,59 @@
+/**
+ * The one way the dashboard talks to the server: same-origin `/pilot/v1`, the session riding in
+ * its HttpOnly cookie. Nothing is cached or stored here; every screen reads the server.
+ */
+
+export class ApiError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+    readonly details: readonly string[] = [],
+  ) {
+    super(message);
+  }
+
+  /** The approved-spec engine's own code (REVISION_CONFLICT…), which rides as the first detail. */
+  get reason(): string | undefined {
+    return this.details[0];
+  }
+}
+
+const signedOut = new Set<() => void>();
+
+/** Called whenever the server says the session is gone. Returns the unsubscribe. */
+export function onSignedOut(fn: () => void): () => void {
+  signedOut.add(fn);
+  return () => signedOut.delete(fn);
+}
+
+export async function api<T>(
+  path: string,
+  init: { method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown } = {},
+): Promise<T> {
+  const res = await fetch(`/pilot/v1${path}`, {
+    method: init.method ?? "GET",
+    credentials: "same-origin",
+    headers: init.body === undefined ? {} : { "content-type": "application/json" },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  let envelope: {
+    ok?: boolean;
+    data?: T;
+    error?: { code?: string; message?: string; details?: string[] };
+  };
+  try {
+    envelope = (await res.json()) as typeof envelope;
+  } catch {
+    throw new ApiError("NETWORK", "The server could not be reached. Try again.", res.status);
+  }
+  if (envelope.ok === true) return envelope.data as T;
+  const code = envelope.error?.code ?? "NETWORK";
+  if (code === "UNAUTHENTICATED") for (const fn of signedOut) fn();
+  throw new ApiError(
+    code,
+    envelope.error?.message ?? "The request failed.",
+    res.status,
+    envelope.error?.details ?? [],
+  );
+}

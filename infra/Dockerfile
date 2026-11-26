@@ -23,9 +23,9 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 
 # Only what pilot-serve-cli.js actually loads: @cocurrent/server and, through
-# its project reference, @cocurrent/contracts. The runner and companion apps are
-# not part of this image.
-RUN pnpm --filter "@cocurrent/server..." --sequential build
+# its project reference, @cocurrent/contracts, plus the dashboard it serves.
+# The runner and companion apps are not part of this image.
+RUN pnpm --filter "@cocurrent/server..." --filter @cocurrent/dashboard --sequential build
 
 # Drop the build toolchain: 154 MB of virtual store down to 16 MB. dist/ and
 # migrations/ are files on disk that neither step touches, so this shrinks
@@ -55,9 +55,9 @@ WORKDIR /app
 # The whole workspace, at the same path, so pnpm's node_modules symlinks stay
 # valid and @cocurrent/contracts still finds /app/specs. This also keeps the
 # documented paths intact: /app/apps/server/dist/pilot-serve-cli.js is the entry
-# point and /app/apps/web is the web root, exactly as in the repository. The
-# dashboard is plain ES modules with no build step, so its source directory IS
-# the artifact.
+# point and /app/apps/dashboard/dist is the web root, exactly as in the
+# repository. The dashboard is built in the build stage above; its dist/ is the
+# artifact.
 COPY --from=build --chown=node:node /app /app
 COPY infra/docker-entrypoint.sh /usr/local/bin/cocurrent-entrypoint
 
@@ -79,7 +79,7 @@ ENV COCURRENT_PILOT_ENABLED=1 \
     COCURRENT_PILOT_HOST=0.0.0.0 \
     COCURRENT_PILOT_PORT=4325 \
     COCURRENT_PILOT_DATA_DIR=/var/lib/cocurrent/pilot \
-    COCURRENT_PILOT_WEB_DIR=/app/apps/web
+    COCURRENT_PILOT_WEB_DIR=/app/apps/dashboard/dist
 
 EXPOSE 4325
 

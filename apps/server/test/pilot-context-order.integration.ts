@@ -201,6 +201,11 @@ describe.skipIf(DATABASE_URL === "")("pilot context ordering (D1, D2)", () => {
       `INSERT INTO pilot_organizations (id, name, name_key, created_by) VALUES ($1, $2, lower($2), $3)`,
       [orgId, `Org ${tag}`, adminId],
     );
+    // The admin changes memberships as the company's admin (D12), not as the operator (D4).
+    await pool.query(
+      "INSERT INTO pilot_company_members (organization_id, user_id, role) VALUES ($1, $2, 'admin')",
+      [orgId, adminId],
+    );
     await pool.query(
       `INSERT INTO pilot_projects (id, organization_id, name, name_key, created_by)
        VALUES ($1, $2, $3, lower($3), $4)`,

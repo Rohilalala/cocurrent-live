@@ -78,6 +78,7 @@ import {
   type PilotHookInput,
 } from "./pilot-hooks.js";
 import { callOperation } from "./collab-client.js";
+import { callCompanyTool } from "./company-tools.js";
 import {
   LEASE_WAIT_MS,
   deliverToSession,
@@ -1852,6 +1853,12 @@ async function main(): Promise<number> {
       return commandPropose(argv);
     case "draft":
       return commandDraft(argv);
+    case "request-approval":
+      return company(argv, "cocurrent_request_approval", { proposalId: argv[1] });
+    case "threads":
+      return company(argv, "cocurrent_threads", argv[1] === undefined ? {} : { threadId: argv[1] });
+    case "rooms":
+      return company(argv, "cocurrent_rooms", argv[1] === "new" ? { title: argv[2] } : {});
     case "help":
       return commandHelp();
     case "doctor":
@@ -1933,7 +1940,42 @@ async function commandIdentity(argv: readonly string[]): Promise<number> {
 }
 
 /** `context` — the authorized bundle with its items, reasons and omissions. */
+/**
+ * The company context and change commands (docs/company-dashboard, slice 3): the same calls and
+ * text as the MCP tools in company-tools.ts, answered for this device's owner.
+ */
+async function company(argv: readonly string[], tool: string, args: Record<string, unknown>) {
+  const cwd = flag(argv, "workspace") ?? process.cwd();
+  const { binding, http } = loadBound(cwd);
+  const text = await callCompanyTool(tool, args, {
+    http,
+    projectId: binding.projectId,
+    origin: binding.origin,
+  });
+  out(text ?? "");
+  return EXIT_OK;
+}
+
+const positional = (argv: readonly string[]): string[] => {
+  const words: string[] = [];
+  for (let i = 1; i < argv.length; i++) {
+    const word = argv[i] as string;
+    if (word.startsWith("--")) i++;
+    else words.push(word);
+  }
+  return words;
+};
+
 async function commandContext(argv: readonly string[]): Promise<number> {
+  const [sub, ...rest] = positional(argv);
+  if (sub === "list")
+    return company(
+      argv,
+      "cocurrent_collections",
+      rest[0] === undefined ? {} : { collection: rest[0] },
+    );
+  if (sub === "search") return company(argv, "cocurrent_search", { query: rest.join(" ") });
+  if (sub === "show") return company(argv, "cocurrent_record", { id: rest[0] });
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const { http } = loadBound(cwd);
   /* Always fetch the full bundle: a receipt alone cannot show items and reasons. */
@@ -2044,6 +2086,21 @@ function audienceFrom(
 
 /** `share` — publish an existing file to an explicit audience. PM/Admin, enforced server-side. */
 async function commandShare(argv: readonly string[]): Promise<number> {
+  // `share note "<body>" --title "<t>" [--with project|team]`: a teammate share (D7).
+  if (argv[1] === "note") {
+    const title = flag(argv, "title");
+    const body = argv[2];
+    const audience = flag(argv, "with");
+    if (title === undefined || body === undefined || body.startsWith("--")) {
+      err('usage: cocurrent-pilot share note "<body>" --title "<title>" [--with project|team]');
+      return EXIT_ERROR;
+    }
+    return company(argv, "cocurrent_share", {
+      title,
+      body,
+      ...(audience === undefined ? {} : { audience }),
+    });
+  }
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const fileId = argv[1];
   const audience = audienceFrom(argv);
@@ -2092,7 +2149,14 @@ async function commandPublish(argv: readonly string[]): Promise<number> {
 }
 
 /** `propose` — submit a member-authorized change proposal. Never marks anything approved. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function commandPropose(argv: readonly string[]): Promise<number> {
+  // `propose <draftId>` submits a draft of the approved context; the titled form below is the
+  // older pilot-knowledge proposal.
+  if (UUID.test(argv[1] ?? "") && flag(argv, "title") === undefined) {
+    return company(argv, "cocurrent_propose", { draftId: argv[1] });
+  }
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const title = flag(argv, "title");
   const requestedChange =
@@ -2267,7 +2331,50 @@ function findSessionByKey(sessionKey: string): ReturnType<typeof readSessionStat
  *
  * Drafting is the model's job; not destroying an existing file is not. This never overwrites.
  */
-function commandDraft(argv: readonly string[]): number {
+/** `draft new|edit|retire|document`: a draft of the approved context on the server. */
+async function commandSpecDraft(argv: readonly string[]): Promise<number> {
+  const [sub, a, b, c, d] = positional(argv);
+  switch (sub) {
+    case "new":
+      return company(argv, "cocurrent_draft", { title: a });
+    case "edit": {
+      if (a === undefined || b === undefined) {
+        err("usage: cocurrent-pilot draft edit <draftId> <record.json | ->");
+        return EXIT_ERROR;
+      }
+      const parsed = JSON.parse(fs.readFileSync(b === "-" ? 0 : path.resolve(b), "utf8")) as {
+        node?: unknown;
+        edges?: unknown;
+      };
+      const record = parsed.node ?? parsed;
+      return company(argv, "cocurrent_draft", {
+        draftId: a,
+        record,
+        ...(parsed.node !== undefined && parsed.edges !== undefined ? { edges: parsed.edges } : {}),
+      });
+    }
+    case "retire":
+      return company(argv, "cocurrent_draft", { draftId: a, retire: b });
+    case "document":
+      if (a === undefined || b === undefined || c === undefined || d === undefined) {
+        err("usage: cocurrent-pilot draft document <draftId> <sourceId> <repo path> <file | ->");
+        return EXIT_ERROR;
+      }
+      return company(argv, "cocurrent_draft", {
+        draftId: a,
+        document: {
+          sourceId: b,
+          path: c,
+          content: fs.readFileSync(d === "-" ? 0 : path.resolve(d), "utf8"),
+        },
+      });
+    default:
+      return EXIT_ERROR;
+  }
+}
+
+function commandDraft(argv: readonly string[]): number | Promise<number> {
+  if (["new", "edit", "retire", "document"].includes(argv[1] ?? "")) return commandSpecDraft(argv);
   const target = argv[1];
   if (target === undefined || target.startsWith("--")) {
     err("usage: cocurrent-pilot draft <path> [--validate knowledge]   (content on stdin)");
@@ -2459,10 +2566,15 @@ Read
   status                                 Connectivity and credential diagnostics
   doctor [--client claude|codex]         Read-only readiness report for this workspace
   context                                Authorized items, reasons, revision and omissions
+  context list [<collection>]            The approved collections, or one collection's records
+  context search <words>                 Search approved records and reference documents
+  context show <id>                      One approved record: text, approval, relations, history
   files                                  Authorized file metadata
   notes                                  Authorized notes
   proposals                              Proposals visible to this member
   changes --session-key <key>            What moved since this session's previous delivery
+  threads [<threadId>]                   The project's conversations, or one thread (read only)
+  rooms                                  The project's rooms
 
 Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
@@ -2470,7 +2582,15 @@ Write  (the server enforces authority; PM/Admin where required)
   publish --body-file <path> --title "<t>"     exact bytes, never retyped
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
+  share note "<body>" --title "<t>" [--with project|team]   a note for teammates, not approved context
+  rooms new "<title>"                          open a room at the approved revision (PMs)
   propose "<change>" --title "<t>" --rationale "<why>"
+  draft new "<title>"                          a draft of the approved context, on the server
+  draft edit <draftId> <record.json | ->       replace or add one record (its edges kept if omitted)
+  draft retire <draftId> <recordId>
+  draft document <draftId> <sourceId> <repo path> <file | ->
+  propose <draftId>                            submit a draft; the approver decides in the dashboard
+  request-approval <proposalId>                ask the approver to look; prints the review link
 
 Local
   draft <path> [--validate knowledge]    Write a draft from stdin; never overwrites
@@ -2480,6 +2600,7 @@ Local
   smoke                                  End-to-end client check; invokes no model
 
 Not available from a device credential (browser only, by contract):
+  approving or rejecting, members, roles, the approver and settings,
   proposal review and proposal publication, another member's context preview,
   the project activity feed and the cross-session activity list.
 `;

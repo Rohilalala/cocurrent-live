@@ -1,0 +1,31 @@
+# apps/dashboard
+
+## Purpose
+The company dashboard of docs/company-dashboard/SPEC.md: a hand-built React app (no component library) that reads and acts only through `/pilot/v1`. It is built to `dist/` and served by the pilot server's static handler.
+
+## Run / test
+```sh
+corepack pnpm --filter @cocurrent/dashboard test        # router, api client
+corepack pnpm --filter @cocurrent/dashboard typecheck
+corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
+# serve it: COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js
+```
+
+## Debug
+- Blank page with CSP errors in the console: something was inlined. The server CSP allows `'self'` only; no `style={}` attributes, no inline scripts, fonts as files (`assetsInlineLimit: 0`).
+- Every fetch 401: the session cookie is HttpOnly and same-origin; the page must be served by the pilot server, not opened from disk.
+
+## Landmines
+- No credential or content is kept client-side (a test scans for storage APIs). Every screen re-reads the server; state is keyed by project so switching company never shows another company's data.
+- Server messages are not UI copy; map error codes in `ui/States.tsx`.
+- Out-of-scope reads are NOT_FOUND by design: never tell a user a project exists that they cannot read.
+- Fonts: Geist, Geist Mono, Lexend Giga (wordmark only). Icons: Hugeicons, `strokeWidth` 1.5.
+- Colours are tokens in `styles/tokens.css`, with a dark set under `data-theme` and `prefers-color-scheme`. A literal colour in a stylesheet breaks the dark theme; only the brand mark and avatar keep literals.
+- The stylesheets are hand-compacted. Never run prettier on `src/styles/`: it rewrites every line.
+- Siblings need distinct keys even when they are different components. Two siblings both keyed by a revision number left stale copies of a form after a save.
+- `Dialog` gives focus back to its opener when it closes or unmounts; most dialogs here are unmounted, not closed, so keep that in the component.
+- Muted and label greys are the lightest that pass 4.5:1 on the hover surface. Measure before lightening any text token.
+- `useApi(null)` reads nothing. Use it when a page must not ask the server, for example a join list that an admin does not need.
+
+## Last updated
+2026-09-24

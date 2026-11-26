@@ -337,6 +337,28 @@ describe.skipIf(DATABASE_URL === "")(
       );
     });
 
+    test("review 34: when an offer's only target leaves, the offer is declined and the offerer's claims come back", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+      const p2 = await party(room, "frontend", null, []);
+      await save(p1, room, [["src/producer.ts", "offered\n"]]);
+      const claim = await claimId(p1, "src/producer.ts");
+      const offered = (await offer(p1, toParticipant(p2), [claim])).json.data.handoff;
+      expect(await claimRow(claim)).toMatchObject({ owner: p1.pt, state: "offered" });
+      // The target leaves (a PM's release of an absent target ends it through the same code).
+      const left = await op(p2, "project.leave", {});
+      expect(left.status, JSON.stringify(left.json)).toBe(200);
+      const row = await pool.query<{ state: string }>(
+        "SELECT state FROM collab_handoffs WHERE id = $1",
+        [offered.handoffId.slice(3)],
+      );
+      expect(row.rows[0]?.state).toBe("declined");
+      expect(await claimRow(claim)).toMatchObject({ owner: p1.pt, state: "live" });
+      expect(await eventTypes(room.id)).toContain("handoff.declined");
+      // The offerer is no longer stuck: it can pause.
+      expect((await op(p1, "pause", { reason: "done for today" })).status).toBe(200);
+    });
+
     test("offered-scope change: the offerer's newer save supersedes readiness and accept refuses; nothing moves", async () => {
       const room = await roomIn(fx.project, fx.profileId);
       const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);

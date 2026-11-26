@@ -26,8 +26,8 @@ import {
  * (docs/mcp-collaboration/PLAN.md §7.1-§7.3, §8.2; ACCEPTANCE A03-A08, A14-A16, A57).
  *
  * LABELLED TEST FIXTURES (HD-A, HD-B): the designated lead, the rooms and the join policy below
- * exist only in this file. Production registers the undecided join policy, which refuses every
- * new join; `production join path stays closed` proves it. Devices are inserted with SQL, but
+ * exist only in this file. Production joins follow the project's room settings (company dashboard
+ * D9); `the production join path follows the project's room settings` proves it. Devices are inserted with SQL, but
  * every request authenticates through the real device credential check.
  */
 
@@ -478,15 +478,32 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       expect(other.body.data.rooms.map((r: { roomId: string }) => r.roomId)).toEqual([room.RB]);
     });
 
-    test("the production join path stays closed until HD-B is decided", async () => {
+    test("the production join path follows the project's room settings (D9, closing HD-B)", async () => {
       const production = buildApp(false);
       await production.ready();
       try {
-        const refused = await op("d1", "project.join", { projectId: room.R1 }, {}, production);
-        expect(refused.status).toBe(501);
-        expect(refused.body.error?.code).toBe("CAPABILITY_MISSING");
-        expect(refused.body.error?.details.join(" ")).toContain("HD-B");
-        expect(await count("SELECT count(*) AS n FROM collab_participants")).toBe(0);
+        // Defaults: PMs and engineers join; these devices belong to engineers.
+        const joined = await op("d1", "project.join", { projectId: room.R1 }, {}, production);
+        expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+        // LABELLED FIXTURE: a project that lets only PMs join, as its settings page would store it.
+        const project = await pool.query<{ pilot_project_id: string }>(
+          "SELECT pilot_project_id FROM collab_rooms WHERE project_id = $1",
+          [room.R1],
+        );
+        await pool.query(
+          `INSERT INTO pilot_settings (scope, scope_id, settings) VALUES ('project', $1, $2::jsonb)
+           ON CONFLICT (scope, scope_id) DO UPDATE SET settings = EXCLUDED.settings`,
+          [project.rows[0]?.pilot_project_id, JSON.stringify({ rooms: { join: ["pm"] } })],
+        );
+        try {
+          const refused = await op("d2", "project.join", { projectId: room.R1 }, {}, production);
+          expect(refused.status).toBe(403);
+          expect(refused.body.error?.code).toBe("FORBIDDEN");
+        } finally {
+          await pool.query("DELETE FROM pilot_settings WHERE scope = 'project' AND scope_id = $1", [
+            project.rows[0]?.pilot_project_id,
+          ]);
+        }
       } finally {
         await production.close();
       }

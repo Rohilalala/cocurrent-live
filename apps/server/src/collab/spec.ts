@@ -31,9 +31,9 @@ import { appendEvent } from "./events.js";
  *
  * Authority comes from two facts only: the principal the server's OWN authentication produced,
  * and the stored designated-lead relationship. No input field can assert approval, a role or a
- * lead; unknown input fields are refused. How a lead is appointed (HD-A), the surface on which a
- * human approves (HD-D) and who configures rooms (HD-B) are open decisions: nothing here writes a
- * lead row, and no route exposes these functions yet.
+ * lead; unknown input fields are refused. The human approves or rejects in the company dashboard
+ * with a password re-check (docs/company-dashboard/SPEC.md D2, closing HD-D); nothing here writes
+ * a lead row.
  *
  * Approved specification is separate from published pilot knowledge: nothing here reads or
  * writes pilot knowledge, notes or `context_revision`.
@@ -258,7 +258,7 @@ function validateAgainst(graph: unknown, base: Base, manifest: SourceManifest): 
 }
 
 /** Revision 0 holds nothing: an initial proposal's diff adds every record. */
-function emptyGraph(projectId: string): RequirementsGraph {
+export function emptyGraph(projectId: string): RequirementsGraph {
   return {
     schemaVersion: "0.2.0",
     projectId,
@@ -273,15 +273,16 @@ function emptyGraph(projectId: string): RequirementsGraph {
 }
 
 /**
- * The review diff: `diffGraphs` and `computeImpact` against the proposal's own base, summarized
- * in the shared `Diff` shape. `changedIds` also carries the endpoints of changed edges, so an
- * edge-only change stays visible; added and newly retired IDs are listed only where they belong.
+ * The review diff: `diffGraphs` and `computeImpact` against a base graph (null: revision 0),
+ * summarized in the shared `Diff` shape. `changedIds` also carries the endpoints of changed edges,
+ * so an edge-only change stays visible; added and newly retired IDs are listed only where they
+ * belong. Drafts show the same diff their proposal's review will.
  */
-function diffAgainst(
-  base: Base,
+export function diffForReview(
+  previousGraph: RequirementsGraph | null,
   graph: RequirementsGraph,
 ): { diff: DataSpecReview["diff"]; graphDiff: GraphDiff; impact: ImpactResult } {
-  const previous = base.graph ?? emptyGraph(graph.projectId);
+  const previous = previousGraph ?? emptyGraph(graph.projectId);
   const graphDiff = diffGraphs(previous, graph);
   const impact = computeImpact(previous, graph);
   const retiredIds = graph.retiredIds.filter((id) => !previous.retiredIds.includes(id)).toSorted();
@@ -296,6 +297,13 @@ function diffAgainst(
     graphDiff,
     impact,
   };
+}
+
+function diffAgainst(
+  base: Base,
+  graph: RequirementsGraph,
+): { diff: DataSpecReview["diff"]; graphDiff: GraphDiff; impact: ImpactResult } {
+  return diffForReview(base.graph, graph);
 }
 
 const diagnosticCodes = (diagnostics: readonly { code: string }[]): string[] =>
@@ -420,8 +428,9 @@ export interface SpecReview {
 
 /**
  * Review read: the proposal as stored, re-hashed, with validation, diff and impact recomputed
- * against its own base revision. Readable by the designated lead and the submitter; anyone else
- * gets NOT_FOUND. One snapshot, so `stale`, `currentRevision` and the base describe one moment.
+ * against its own base revision. Readable by every member of the project (the dashboard's review
+ * list); anyone else gets NOT_FOUND. One snapshot, so `stale`, `currentRevision` and the base
+ * describe one moment.
  */
 export async function reviewSpecProposal(
   pool: Pool,
@@ -435,22 +444,14 @@ export async function reviewSpecProposal(
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await requireMember(client, principal, pilotProjectId);
-    const res = await client.query<StoredContent & { state: string; submitted_by_user: string }>(
+    const res = await client.query<StoredContent & { state: string }>(
       `SELECT graph, graph_hash, source_manifest, source_manifest_hash, proposal_digest, base_revision,
-              state, submitted_by_user
+              state
          FROM collab_spec_proposals WHERE id = $1 AND pilot_project_id = $2`,
       [proposalId, pilotProjectId],
     );
     const row = res.rows[0];
-    const lead = await client.query<{ lead_user_id: string }>(
-      "SELECT lead_user_id FROM collab_project_leads WHERE pilot_project_id = $1",
-      [pilotProjectId],
-    );
-    const mayRead =
-      row !== undefined &&
-      (principal.userId === row.submitted_by_user ||
-        principal.userId === lead.rows[0]?.lead_user_id);
-    if (row === undefined || !mayRead) throw new SpecRefusal("NOT_FOUND", "no such proposal");
+    if (row === undefined) throw new SpecRefusal("NOT_FOUND", "no such proposal");
     verifyStored(row, "the proposal");
     const graph = row.graph as RequirementsGraph;
     const manifest = row.source_manifest as SourceManifest;
@@ -527,7 +528,7 @@ async function lockDesignatedLead(db: PoolClient, pilotProjectId: string): Promi
   return lead;
 }
 
-/** Only the stored designated lead, still a member, acting as a human. */
+/** Only the stored designated lead, still a PM or engineer of the project (D3), acting as a human. */
 async function authorizeLead(
   db: PoolClient,
   principal: SpecPrincipal,
@@ -537,12 +538,16 @@ async function authorizeLead(
   if (principal.userId !== leadUserId) {
     throw new SpecRefusal("FORBIDDEN", "only the project's designated lead may approve");
   }
-  const member = await db.query(
-    "SELECT 1 FROM pilot_memberships WHERE project_id = $1 AND user_id = $2 FOR SHARE",
+  const member = await db.query<{ authority: string }>(
+    "SELECT authority FROM pilot_memberships WHERE project_id = $1 AND user_id = $2 FOR SHARE",
     [pilotProjectId, leadUserId],
   );
-  if (member.rowCount === 0) {
+  const authority = member.rows[0]?.authority;
+  if (authority === undefined) {
     throw new SpecRefusal("FORBIDDEN", "the designated lead is no longer a member of this project");
+  }
+  if (authority !== "pm" && authority !== "member") {
+    throw new SpecRefusal("FORBIDDEN", "the approver must be a PM or engineer of this project");
   }
 }
 
@@ -580,10 +585,17 @@ async function inApproval<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): 
  * (`replayed: true`) and writes nothing, after re-hashing both the proposal and the approved
  * revision it became; `revision` is that recorded revision, `currentRevision` the project's now.
  */
+/** Where a human approval was made, from the server's own session; stored with the revision. */
+export interface ApprovalSurface {
+  readonly surface: "browser";
+  readonly sessionId: string;
+}
+
 export async function approveSpecProposal(
   pool: Pool,
   principal: SpecPrincipal,
   input: unknown,
+  approval?: ApprovalSurface,
 ): Promise<{
   /** The revision THIS proposal became; on a replay, possibly older than `currentRevision`. */
   revision: number;
@@ -685,11 +697,18 @@ export async function approveSpecProposal(
     await db.query(
       `INSERT INTO collab_spec_revisions
          (pilot_project_id, revision, proposal_id, graph, graph_hash, source_manifest,
-          source_manifest_hash, proposal_digest, approved_by_user)
+          source_manifest_hash, proposal_digest, approved_by_user, approval_surface,
+          approval_session_id)
        SELECT pilot_project_id, $2, id, graph, graph_hash, source_manifest, source_manifest_hash,
-              proposal_digest, $3
+              proposal_digest, $3, $4, $5
          FROM collab_spec_proposals WHERE id = $1`,
-      [proposalId, revision, principal.userId],
+      [
+        proposalId,
+        revision,
+        principal.userId,
+        approval?.surface ?? null,
+        approval?.sessionId ?? null,
+      ],
     );
     await db.query("UPDATE collab_spec_proposals SET state = 'approved' WHERE id = $1", [
       proposalId,
@@ -731,6 +750,65 @@ export async function approveSpecProposal(
       roomsAdvanced: rooms.rows.map((r) => r.id),
       replayed: false,
     };
+  });
+}
+
+const MAX_REJECTION_REASON = 2000;
+
+/**
+ * Reject one pending proposal, as the designated approver, with a reason. Same transaction style
+ * and lock order as approval (lead row, the approver's membership, the proposal row); the digest
+ * binds the rejection to the proposal that was reviewed. A rejected proposal is never approvable.
+ */
+export async function rejectSpecProposal(
+  pool: Pool,
+  principal: SpecPrincipal,
+  input: unknown,
+): Promise<{ proposalId: string; state: "rejected" }> {
+  const record = exactInput(input, [
+    "pilotProjectId",
+    "proposalId",
+    "expectedProposalDigest",
+    "reason",
+  ]);
+  const pilotProjectId = uuidOf(record, "pilotProjectId");
+  const proposalId = uuidOf(record, "proposalId");
+  const expectedDigest = digestOf(record, "expectedProposalDigest");
+  const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+  if (reason === "" || [...reason].length > MAX_REJECTION_REASON) {
+    throw new SpecRefusal(
+      "INVALID_INPUT",
+      `reason must be 1 to ${String(MAX_REJECTION_REASON)} characters`,
+    );
+  }
+  refuseDevice(principal);
+
+  return inApproval(pool, async (db) => {
+    await requireMember(db, principal, pilotProjectId);
+    const leadUserId = await lockDesignatedLead(db, pilotProjectId);
+    await authorizeLead(db, principal, leadUserId, pilotProjectId);
+    const found = await db.query<StoredContent & { state: string }>(
+      `SELECT graph, graph_hash, source_manifest, source_manifest_hash, proposal_digest, base_revision, state
+         FROM collab_spec_proposals WHERE id = $1 AND pilot_project_id = $2 FOR UPDATE`,
+      [proposalId, pilotProjectId],
+    );
+    const proposal = found.rows[0];
+    if (proposal === undefined)
+      throw new SpecRefusal("NOT_FOUND", "no such proposal in this project");
+    verifyStored(proposal, "the proposal");
+    if (proposal.state !== "pending") {
+      throw new SpecRefusal("PROPOSAL_NOT_PENDING", `this proposal is ${proposal.state}`);
+    }
+    if (expectedDigest !== proposal.proposal_digest) {
+      throw new SpecRefusal("DIGEST_MISMATCH", "the proposal is not the one that was reviewed");
+    }
+    await db.query(
+      `UPDATE collab_spec_proposals
+          SET state = 'rejected', rejected_by = $2, rejected_at = now(), rejection_reason = $3
+        WHERE id = $1`,
+      [proposalId, principal.userId, reason],
+    );
+    return { proposalId, state: "rejected" as const };
   });
 }
 

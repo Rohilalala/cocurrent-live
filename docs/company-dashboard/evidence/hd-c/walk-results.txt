@@ -1,0 +1,15 @@
+# walk.mjs output, 2026-09-25 (demo server from codex/company-dashboard-hdc on 127.0.0.1:4392, seeded by scripts/dashboard/seed-demo.mjs + ../../../../.cocurrent-local/hdc-walk/setup.mjs)
+# Retained after review 34 noted that only 5 screenshots backed the 13 checks. The run itself was not repeated.
+PASS an engineer sees no Release action (0)
+PASS light: the PM sees the engineer working, not seen, with a claim (Working, not seen)
+PASS light: the PM sees Release on that row
+PASS light: the dialog opens from the keyboard with focus on the reason (release-reason)
+PASS axe: light: release dialog
+PASS Escape closes it and focus returns to Release (Release)
+PASS dark: the PM sees the engineer working, not seen, with a claim (Working, not seen)
+PASS dark: the PM sees Release on that row
+PASS dark: the dialog opens from the keyboard with focus on the reason (release-reason)
+PASS axe: dark: release dialog
+PASS after release the row reads Left and claims nothing (Left, not seen, claims nothing)
+PASS the Release action is gone
+PASS the overview activity names the release

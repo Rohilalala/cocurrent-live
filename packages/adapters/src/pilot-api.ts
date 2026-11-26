@@ -111,7 +111,7 @@ export function transportRefusal(
  */
 export async function pilotRequest<T>(
   options: PilotHttpOptions,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   routePath: string,
   body?: unknown,
 ): Promise<T> {

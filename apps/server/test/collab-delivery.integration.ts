@@ -1065,8 +1065,14 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const before = must(parse((await hook(p2, "SessionStart", roleSession)).stdout));
     const a = child(p2, "UserPromptSubmit", roleSession, ["prefetched"]);
     await a.c.reached("prefetched"); // A holds a reply computed BEFORE the change
-    // LABELLED FIXTURE: the fixture lead is a Product Admin, signing in through the real route.
-    await pool.query("UPDATE pilot_users SET is_product_admin = true WHERE id = $1", [fx.lead]);
+    // LABELLED FIXTURE: the fixture lead administers the company (D12: a company admin changes a
+    // membership), signing in through the real route. The operator no longer can (D4).
+    await pool.query(
+      `INSERT INTO pilot_company_members (organization_id, user_id, role)
+       SELECT organization_id, $2, 'admin' FROM pilot_projects WHERE id = $1
+       ON CONFLICT (organization_id, user_id) DO UPDATE SET role = 'admin'`,
+      [fx.project, fx.lead],
+    );
     const username = (
       await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [
         fx.lead,

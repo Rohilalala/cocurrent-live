@@ -89,5 +89,7 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   `(member_generation, context_revision)` is not older in either component; arrival order never
   decides (D2). Any route that changes `task_role` or `authority` must bump `generation`.
 
+- Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
+
 # Last updated
 2026-09-06

@@ -24,3 +24,8 @@ Any unsupported native human-approval path requires a specific user scope decisi
 2026-09-06 publication update — D10 is superseded for the user-authorized coordinator publication of the reviewed foundation. No open-source license is invented, no existing private repository changes visibility, and no implementation agents are automatically launched. The latest prompt index includes all five complete W0 prompts and the reported Max/Pro allocation.
 
 2026-09-06 — User adds Aditya 2 on the shared laptop. RUN-01..03/apps/runner ownership transfers to Aditya 2; Priyanshu owns ANA-01..03/packages/analysis. Six unique session IDs and 18 tickets are now enforced. Agent prompts omit subscription details. Existing worktree source is preserved; new sessions resolve launch-v0.2.1.
+
+2026-09-24 company dashboard amendment (docs/company-dashboard/SPEC.md, the owner's answers of 2026-09-23):
+- D05 now reads: one designated approver per project, a PM or engineer of the project, appointed or replaced by a company admin in the dashboard and recorded with who, when and the previous holder (SPEC D3; HD-A closed).
+- Human approval is the dashboard, not a native path: sessions request approval, and the approver confirms in the browser with a password re-check, bound to digest and revision. No MCP tool or device credential approves, rejects, or changes members, roles, the approver or settings (SPEC D2; HD-D closed). This is the user scope decision the paragraph above requires for a non-native approval path.
+- Who may join a room is the project's room setting: PMs and engineers by default, viewers never (SPEC D9; HD-B closed). Rooms are opened by PMs at the approved revision and closed by a PM in the dashboard once nobody is working in them.

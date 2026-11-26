@@ -150,13 +150,19 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
   });
 
   test("admin creates an organization, project, member and second user", async () => {
+    // The operator creates the company with its first admin, here the same bootstrap account,
+    // which then acts as that company's admin (docs/company-dashboard/SPEC.md D4, D12).
+    const bootstrap = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_users WHERE username_key = $1",
+      [adminName],
+    );
     const org = await app.inject({
       method: "POST",
       url: "/pilot/v1/organizations",
       headers: asAdmin(),
-      payload: { name: `org-${tag}` },
+      payload: { name: `org-${tag}`, firstAdminUserId: bootstrap.rows[0]?.id },
     });
-    expect(org.statusCode).toBe(201);
+    expect(org.statusCode, org.payload).toBe(201);
 
     const project = await app.inject({
       method: "POST",
@@ -509,9 +515,9 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
     });
     expect(note.statusCode).toBe(201);
     const revisionFromMutation = data(note).contextRevision as number;
-    // Product Admin outranks the PM membership the same account also holds, and
-    // the publication records the higher authority.
-    expect((data(note).actor as { authority: string }).authority).toBe("admin");
+    // The account is also the operator, but operator authority never applies inside a
+    // project (docs/company-dashboard/SPEC.md D4): the publication records its PM role.
+    expect((data(note).actor as { authority: string }).authority).toBe("pm");
 
     const after = await app.inject({
       method: "GET",
@@ -630,8 +636,8 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
     });
     expect(shared.statusCode).toBe(200);
     // The SHARER's authority, recorded at share time, and separate from the
-    // uploader's. Product Admin outranks the PM membership the account holds.
-    expect((data(shared).file as { sharedByAuthority: string }).sharedByAuthority).toBe("admin");
+    // uploader's: the PM role, since operator authority never applies in a project (D4).
+    expect((data(shared).file as { sharedByAuthority: string }).sharedByAuthority).toBe("pm");
 
     const afterShare = await app.inject({
       method: "GET",
@@ -649,7 +655,14 @@ describe.skipIf(DATABASE_URL === "")("pilot vertical slice", () => {
       method: "POST",
       url: "/pilot/v1/organizations",
       headers: asAdmin(),
-      payload: { name: `other-org-${tag}` },
+      payload: {
+        name: `other-org-${tag}`,
+        firstAdminUserId: (
+          await pool.query<{ id: string }>("SELECT id FROM pilot_users WHERE username_key = $1", [
+            adminName,
+          ])
+        ).rows[0]?.id,
+      },
     });
     const other = await app.inject({
       method: "POST",

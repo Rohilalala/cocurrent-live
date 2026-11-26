@@ -12,7 +12,7 @@
 | apps/runner/ | Private Git assembly and constrained check execution | Aditya 2 |
 | packages/analysis/ | Deterministic findings and verification test cases | Priyanshu |
 | packages/context/, fixtures/ | Graph/context/import logic and approved demo fixtures | Aayush |
-| apps/web/ | Deferred placeholder; no v1 implementation ticket | None |
+| apps/dashboard/ | Company dashboard (docs/company-dashboard/) | Coordinator |
 | prompts/, skills/ | Build prompts, PM conversion and reusable workflows | Coordinator |
 | coordination/STATE/BACKLOG/dispatches | Assignment and integration baseline | Coordinator |
 | coordination/agents/<id>/, reports/<id>/ | Agent's durable memory and evidence handoff | Named agent only |

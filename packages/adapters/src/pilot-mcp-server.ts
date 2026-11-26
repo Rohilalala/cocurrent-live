@@ -35,6 +35,7 @@ import {
   validateOperationInput,
 } from "@cocurrent/contracts";
 import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
+import { COMPANY_TOOLS, callCompanyTool } from "./company-tools.js";
 import {
   PilotRefusal,
   bindingForWorkspace,
@@ -307,6 +308,7 @@ const REGISTRY_TOOLS = COLLAB_OPERATIONS.map((operation) => {
 });
 
 TOOLS.push(
+  ...COMPANY_TOOLS,
   ...REGISTRY_TOOLS.map(({ name, description, inputSchema }) => ({
     name,
     description,
@@ -367,6 +369,14 @@ async function callTool(
       return await sessionAck(args);
     }
     const context = bound();
+    if (typeof name === "string") {
+      const company = await callCompanyTool(name, args, {
+        http: context.http,
+        projectId: context.projectId,
+        origin: context.origin,
+      });
+      if (company !== null) return textResult(company);
+    }
     if (registry !== undefined) {
       const result = registryResult(await callOperation(context.http, registry.operation, args));
       return registry.operation === "context" ? labelPointInTime(result) : result;

@@ -65,7 +65,7 @@ directory or an ancestor of it; the longest match wins.
 | `/healthz` is 200 but `/pilot/v1/...` is 404 | the pilot surface is not enabled on that server (`COCURRENT_PILOT_ENABLED=1` mounts it) | the operator's fix. Do not work around it locally |
 | `401` on every device request after a role change | the membership changed or the device was revoked; both take effect on the **next** request | a project admin restores it. Re-pairing does not bypass it |
 | Every browser mutation answers `FORBIDDEN` | missing or mismatched `Origin` header | let the browser send it, or set it explicitly on `curl` |
-| Dashboard loads, every fetch fails silently | the meta CSP in `apps/web/index.html` lost `connect-src 'self'` | server-side; report it |
+| Dashboard is blank or every fetch fails | the page is not served by the pilot server (opened from disk or another origin), or the build inlined something the CSP blocks | open it from the server's own URL; otherwise report it |
 | Login succeeds but `/auth/me` is 401 | the cookie was not stored — `Secure` is set on plain loopback HTTP | leave `COCURRENT_PILOT_SECURE_COOKIES` off without HTTPS |
 | Upload answers 415 | the media type is outside `text/plain`, `text/markdown`, `application/json` | only `.txt`, `.md`, `.json` are supported |
 

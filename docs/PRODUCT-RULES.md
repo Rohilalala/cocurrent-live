@@ -6,7 +6,7 @@ R02. Approved specification, declared intent, observed snapshot and verification
 
 R03. Requirements JSON exists for stable IDs, explicit typed dependencies, provenance, deterministic routing and validation. It is not a prompt dump, a code index or a secret source of inferred truth.
 
-R04. Only the designated lead can approve specification/contract revisions. Approval is bound to proposal digest and expected active revision. Native human confirmation must be proven; an agent boolean is insufficient.
+R04. Only the project's designated approver can approve or reject specification/contract revisions: one PM or engineer of the project, appointed by a company admin, with every appointment recorded. Approval is a signed-in human act in the company dashboard with a password re-check, bound to proposal digest and expected active revision. Sessions and device credentials may request approval but never approve, reject, or change members, roles, the approver or settings; an agent boolean is insufficient. (Amended 2026-09-24 by docs/company-dashboard/SPEC.md D2 and D3.)
 
 R05. New context includes task, implementing requirements, affected components, provided/consumed contracts, governing constraints/decisions and acceptance/check mappings. Relevant global constraints must be explicitly tagged global. Never silently truncate mandatory records.
 

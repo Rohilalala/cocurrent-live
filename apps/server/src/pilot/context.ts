@@ -5,9 +5,11 @@ import {
   type PilotContextItem,
   type PilotInclusionReason,
   type PilotKnowledgeImport,
+  type PilotNoteAuthority,
   type PilotOmittedItem,
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
+import type { RequirementsGraph } from "@cocurrent/context";
 import { PilotError } from "./errors.js";
 
 /**
@@ -29,9 +31,13 @@ export interface ContextNoteSource {
   readonly id: string;
   readonly title: string;
   readonly body: string;
-  readonly audienceKind: "project" | "roles";
+  readonly audienceKind: "project" | "roles" | "team";
   readonly audienceRoleKeys: readonly string[];
-  readonly authorAuthority: PilotPublisherAuthority;
+  /** For a team share: its team, and the project memberships that may read it (resolved on load). */
+  readonly audienceTeamId?: string;
+  readonly audienceMemberIds?: readonly string[];
+  /** A PM or admin note is required context; an engineer's share is optional and bounded (D7). */
+  readonly authorAuthority: PilotNoteAuthority;
   /** ISO string, used only for ordering. Never enters the hash. */
   readonly createdAt: string;
 }
@@ -47,10 +53,18 @@ export interface ContextFileSource {
   readonly excerpt: string;
 }
 
+/** The project's active approved revision (docs/company-dashboard/SPEC.md §7). */
+export interface ContextApprovedSource {
+  readonly revision: number;
+  readonly graph: Pick<RequirementsGraph, "nodes" | "edges" | "sources">;
+}
+
 export interface ContextSources {
   readonly projectId: string;
   readonly contextRevision: number;
+  /** Delivered only while `approved` is null: approved collections replace it (D7). */
   readonly knowledge: ContextKnowledgeSource | null;
+  readonly approved: ContextApprovedSource | null;
   readonly notes: readonly ContextNoteSource[];
   readonly files: readonly ContextFileSource[];
 }
@@ -58,6 +72,12 @@ export interface ContextSources {
 export interface ContextMember {
   readonly memberId: string;
   readonly taskRole: string;
+  /**
+   * The session is in a room, which delivers the approved records for its declared tasks (a
+   * subset of the same revision) as the room's task context, so the project bundle adds no
+   * approved text of its own (pilot knowledge stays suppressed all the same).
+   */
+  readonly inRoom?: boolean;
 }
 
 /** Smallest excerpt worth including; below this an item is omitted outright. */
@@ -94,23 +114,34 @@ function describeReason(reason: PilotInclusionReason): string {
       return `your task role is ${reason.roleKey}`;
     case "relationship_endpoints_included":
       return "both endpoints are in your context";
+    // Notes are teammate shares (D7); the wording is short because every note repeats it.
     case "note_audience_project":
-      return "published to the whole project";
+      return "shared with the project";
     case "note_audience_role":
-      return `published to task role ${reason.roleKey}`;
+      return `shared with task role ${reason.roleKey}`;
+    case "note_audience_team":
+      return "shared with your team";
     case "file_shared_project":
       return "shared with the whole project";
     case "file_shared_role":
       return `shared with task role ${reason.roleKey}`;
+    case "approved_project_wide":
+      return "approved for the whole project (no role tag)";
+    case "approved_role":
+      return `approved for task role ${reason.roleKey}`;
   }
 }
 
 /**
  * Build the bundle.
  *
- * Knowledge, relationships and notes are MANDATORY: they are never shortened
- * and never dropped. If they alone exceed the render budget the call fails with
+ * Approved records, knowledge, relationships and PM or admin notes are MANDATORY: they are never
+ * shortened and never dropped. If they alone exceed the render budget the call fails with
  * CONTEXT_TOO_LARGE rather than delivering a quietly incomplete context.
+ *
+ * An engineer's share (company dashboard, D7) is OPTIONAL: whole when it fits in what is left,
+ * otherwise named with where to read it, and reported in omittedOptionalItems. A teammate can
+ * never make another member's context refuse.
  *
  * File excerpts are OPTIONAL: they may be shortened with an explicit marker or
  * omitted, and every shortening or omission is reported with an authorised file
@@ -123,13 +154,86 @@ export function buildContextBundle(
   const { taskRole } = member;
   const items: PilotContextItem[] = [];
 
+  /* ---- 0: the approved revision's records for this role, their relations, documents ---- */
+  const approvedItems: PilotContextItem[] = [];
+  const approvedEdges: PilotContextItem[] = [];
+  const referenceItems: PilotContextItem[] = [];
+  const approved = sources.approved;
+  const pointer = approved !== null && member.inRoom === true;
+  if (approved !== null && !pointer) {
+    const rev = `spec:rev:${String(approved.revision)}`;
+    const chosen = new Set<string>();
+    const nodes = approved.graph.nodes.toSorted(
+      (a, b) => compare(a.kind, b.kind) || compare(a.id, b.id),
+    );
+    for (const node of nodes) {
+      const roles = node.tags.filter((t) => t.startsWith("role:")).map((t) => t.slice(5));
+      const reason: PilotInclusionReason | null =
+        roles.length === 0
+          ? { rule: "approved_project_wide" }
+          : roles.includes(taskRole)
+            ? { rule: "approved_role", roleKey: taskRole }
+            : null;
+      if (reason === null) continue;
+      chosen.add(node.id);
+      const details = [
+        node.details.contractText === "" ? null : `contract: ${node.details.contractText}`,
+        node.details.acceptanceText === "" ? null : `acceptance: ${node.details.acceptanceText}`,
+        node.details.checkProfileId === "" ? null : `check profile: ${node.details.checkProfileId}`,
+        node.paths.length === 0 ? null : `paths: ${node.paths.join(", ")}`,
+        node.sourceRefs.length === 0 ? null : `sources: ${node.sourceRefs.join(", ")}`,
+      ].filter((line): line is string => line !== null);
+      approvedItems.push({
+        id: node.id,
+        kind: "approved",
+        title: `[${node.kind}] ${node.title} (${node.id})`,
+        sourceRef: `${rev}#${node.id}`,
+        authority: "approver",
+        inclusionReason: reason,
+        body: [node.description, ...details].join("\n"),
+        truncated: false,
+      });
+    }
+    const edges = approved.graph.edges.toSorted(
+      (a, b) => compare(a.from, b.from) || compare(a.type, b.type) || compare(a.to, b.to),
+    );
+    for (const edge of edges) {
+      if (!chosen.has(edge.from) || !chosen.has(edge.to)) continue;
+      const id = `${edge.from} ${edge.type} ${edge.to}`;
+      approvedEdges.push({
+        id,
+        kind: "relationship",
+        title: id.replaceAll("_", " "),
+        sourceRef: `${rev}#${edge.from}.${edge.type}.${edge.to}`,
+        authority: "approver",
+        inclusionReason: { rule: "relationship_endpoints_included" },
+        body: "",
+        truncated: false,
+      });
+    }
+    for (const source of approved.graph.sources.toSorted((a, b) => compare(a.id, b.id))) {
+      referenceItems.push({
+        id: source.id,
+        kind: "reference",
+        title: source.path,
+        sourceRef: `${rev}#source:${source.id}`,
+        authority: "approver",
+        inclusionReason: { rule: "approved_project_wide" },
+        body: "",
+        truncated: false,
+      });
+    }
+  }
+
   /* ---- 1 & 2: knowledge nodes, then edges whose endpoints both survived ---- */
   const selectedNodeIds = new Set<string>();
   const knowledgeItems: PilotContextItem[] = [];
   const edgeItems: PilotContextItem[] = [];
 
-  if (sources.knowledge !== null) {
-    const { revision, publishedAuthority, document } = sources.knowledge;
+  // Approved collections are the only authoritative context once a revision exists (D7).
+  const knowledge = approved === null ? sources.knowledge : null;
+  if (knowledge !== null) {
+    const { revision, publishedAuthority, document } = knowledge;
     const nodes = document.nodes.toSorted((a, b) => compare(a.kind, b.kind) || compare(a.id, b.id));
     for (const node of nodes) {
       const reason: PilotInclusionReason | null =
@@ -176,16 +280,23 @@ export function buildContextBundle(
   const notes = sources.notes.toSorted(
     (a, b) => compare(a.createdAt, b.createdAt) || compare(a.id, b.id),
   );
+  // Engineers' shares are optional: placed after the required context, within what is left.
+  const shareItems: PilotContextItem[] = [];
   for (const note of notes) {
-    const reason = matchRole(
-      note.audienceKind,
-      note.audienceRoleKeys,
-      taskRole,
-      { rule: "note_audience_project" },
-      (roleKey) => ({ rule: "note_audience_role", roleKey }),
-    );
+    const reason: PilotInclusionReason | null =
+      note.audienceKind === "team"
+        ? (note.audienceMemberIds ?? []).includes(member.memberId)
+          ? { rule: "note_audience_team", teamId: note.audienceTeamId ?? "" }
+          : null
+        : matchRole(
+            note.audienceKind,
+            note.audienceRoleKeys,
+            taskRole,
+            { rule: "note_audience_project" },
+            (roleKey) => ({ rule: "note_audience_role", roleKey }),
+          );
     if (reason === null) continue;
-    noteItems.push({
+    (note.authorAuthority === "engineer" ? shareItems : noteItems).push({
       id: note.id,
       kind: "note",
       title: note.title,
@@ -233,9 +344,31 @@ export function buildContextBundle(
     `- project: ${sources.projectId}\n` +
     `- member: ${member.memberId}\n` +
     `- task role: ${taskRole}\n` +
-    `- context revision: ${String(sources.contextRevision)}\n\n`;
+    `- context revision: ${String(sources.contextRevision)}\n` +
+    (approved === null || pointer ? "" : `- approved revision: ${String(approved.revision)}\n`) +
+    "\n";
 
   let rendered = header;
+  // In a room nothing is added: the room's "Approved task context (spec revision N)" section
+  // carries the records and names the revision, and every character here would come out of the
+  // notices that share the connector's budget. The revision still enters the hash.
+  if (approved !== null && !pointer) {
+    rendered += `## Approved context (revision ${String(approved.revision)})\n\n`;
+    rendered += `Approved by the project's approver. This is the project's authoritative context.\n\n`;
+    for (const item of approvedItems) rendered += knowledgeBlock(item);
+    if (approvedEdges.length > 0) {
+      rendered += `### Approved relations\n\n`;
+      for (const item of approvedEdges) rendered += `- ${item.title}\n`;
+      rendered += "\n";
+    }
+    if (referenceItems.length > 0) {
+      rendered += `### Reference documents\n\n`;
+      for (const item of referenceItems) {
+        rendered += `- ${item.title} (${item.id}): read it with cocurrent_record ${item.id}\n`;
+      }
+      rendered += "\n";
+    }
+  }
   if (knowledgeItems.length > 0) {
     rendered += `## Project knowledge\n\n`;
     for (const item of knowledgeItems) rendered += knowledgeBlock(item);
@@ -247,30 +380,71 @@ export function buildContextBundle(
     }
     rendered += "\n";
   }
+  // D7's label, kept to one line: it shares the connector budget with room notices.
+  const sharesHeader = `## Shared by teammates, not approved context\n\n`;
   if (noteItems.length > 0) {
-    rendered += `## Shared notes\n\n`;
+    rendered += sharesHeader;
     for (const item of noteItems) rendered += knowledgeBlock(item);
   }
 
   if (rendered.length > PILOT_RENDER_LIMIT_CHARS) {
-    const biggest = [...knowledgeItems, ...noteItems]
+    const biggest = [...approvedItems, ...knowledgeItems, ...noteItems]
       .toSorted((a, b) => b.body.length - a.body.length)
       .slice(0, 3)
       .map((i) => `${i.sourceRef} (${String(i.body.length)} characters)`);
     throw new PilotError(
       "CONTEXT_TOO_LARGE",
-      "the required knowledge and notes for this member exceed the context budget",
+      "the required context for this member exceeds the context budget",
       [
         `rendered ${String(rendered.length)} characters against a limit of ${String(PILOT_RENDER_LIMIT_CHARS)}`,
-        `${String(knowledgeItems.length)} knowledge items, ${String(noteItems.length)} notes`,
+        `${String(approvedItems.length)} approved records, ${String(knowledgeItems.length)} knowledge items, ${String(noteItems.length)} notes`,
         ...(biggest.length === 0 ? [] : [`largest: ${biggest.join("; ")}`]),
-        "reduce a node body, or narrow roleKeys so fewer items select for this role",
+        approved === null
+          ? "reduce a node body, or narrow roleKeys so fewer items select for this role"
+          : "tag approved records role:<task role> so fewer select for this role, or shorten them in a draft",
       ],
     );
   }
 
-  const fileHeader = `## Shared file excerpts\n\n`;
   const omitted: PilotOmittedItem[] = [];
+
+  // Optional teammate shares: whole when they fit, otherwise named with where to read them.
+  const includedShares: PilotContextItem[] = [];
+  let shareSection = "";
+  let shareRefs = "";
+  for (const item of shareItems) {
+    const headerCost = noteItems.length === 0 && shareSection === "" ? sharesHeader.length : 0;
+    const remaining =
+      PILOT_RENDER_LIMIT_CHARS -
+      rendered.length -
+      shareSection.length -
+      shareRefs.length -
+      headerCost;
+    const full = knowledgeBlock(item);
+    if (full.length <= remaining) {
+      includedShares.push(item);
+      shareSection += full;
+      continue;
+    }
+    omitted.push({
+      id: item.id,
+      kind: "note",
+      title: item.title,
+      sourceRef: item.sourceRef,
+      reason: "render_budget",
+      fileId: null,
+    });
+    const ref = `- ${item.title} (${item.sourceRef}): not included for space; read it with \`cocurrent-pilot notes\`\n`;
+    // The newline that closes the list is counted too; a reference that cannot fit is only listed
+    // in omittedOptionalItems.
+    if (ref.length + 1 <= remaining) shareRefs += ref;
+  }
+  if (shareSection !== "" || shareRefs !== "") {
+    if (noteItems.length === 0) rendered += sharesHeader;
+    rendered += shareSection + (shareRefs === "" ? "" : `${shareRefs}\n`);
+  }
+
+  const fileHeader = `## Shared file excerpts\n\n`;
   const includedFiles: PilotContextItem[] = [];
   let fileSection = "";
 
@@ -320,7 +494,16 @@ export function buildContextBundle(
 
   if (includedFiles.length > 0) rendered += fileHeader + fileSection;
 
-  items.push(...knowledgeItems, ...edgeItems, ...noteItems, ...includedFiles);
+  items.push(
+    ...approvedItems,
+    ...approvedEdges,
+    ...referenceItems,
+    ...knowledgeItems,
+    ...edgeItems,
+    ...noteItems,
+    ...includedShares,
+    ...includedFiles,
+  );
 
   /**
    * Identity and content only. The fetch timestamp is deliberately absent, so
@@ -331,6 +514,9 @@ export function buildContextBundle(
     memberId: member.memberId,
     taskRole,
     contextRevision: sources.contextRevision,
+    // Present only with an approved revision, so bundles without one hash as before.
+    ...(approved === null ? {} : { approvedRevision: approved.revision }),
+    ...(pointer ? { inRoom: true } : {}),
     items: items.map((i) => ({
       id: i.id,
       kind: i.kind,

@@ -1,7 +1,7 @@
 /**
  * Frozen wire contract for the pilot demo platform (`/pilot/v1`).
  *
- * This file is the single source of truth shared by apps/server, apps/web and
+ * This file is the single source of truth shared by apps/server, apps/dashboard and
  * the local connector. Types here describe the JSON on the wire, nothing else:
  * no database rows, no secrets, no server-internal state.
  *
@@ -65,7 +65,7 @@ export const PILOT_STATUS_BY_CODE: Readonly<Record<PilotErrorCode, number>> = Ob
 /* -------------------------------------------------------------- authority */
 
 /** Project-scoped authority. Global Product Admin is a user flag, not this. */
-export const PILOT_AUTHORITIES = ["pm", "member"] as const;
+export const PILOT_AUTHORITIES = ["pm", "member", "viewer"] as const;
 export type PilotAuthority = (typeof PILOT_AUTHORITIES)[number];
 
 /**
@@ -277,7 +277,13 @@ export interface PilotKnowledgeImportResult {
 /* --------------------------------------------------------- notes and files */
 
 export type PilotAudience =
-  { readonly kind: "project" } | { readonly kind: "roles"; readonly roleKeys: readonly string[] };
+  | { readonly kind: "project" }
+  | { readonly kind: "roles"; readonly roleKeys: readonly string[] }
+  /** A teammate share addressed to one team and the teams inside it (company dashboard, D7). */
+  | { readonly kind: "team"; readonly teamId: string };
+
+/** Who wrote a note: a publisher, or (company dashboard, D7) an engineer sharing with teammates. */
+export type PilotNoteAuthority = PilotPublisherAuthority | "engineer";
 
 /** Authority of the publisher AT PUBLICATION TIME. Recorded, not recomputed. */
 export const PILOT_PUBLISHER_AUTHORITIES = ["admin", "pm"] as const;
@@ -291,7 +297,7 @@ export interface PilotNote {
   readonly audience: PilotAudience;
   readonly authorUserId: string;
   readonly authorUsername: string;
-  readonly authorAuthority: PilotPublisherAuthority;
+  readonly authorAuthority: PilotNoteAuthority;
   readonly createdAt: string;
 }
 
@@ -457,6 +463,10 @@ export const PILOT_CONTEXT_ITEM_KINDS = [
   "relationship",
   "note",
   "file-excerpt",
+  /** A record of the project's active approved revision (company dashboard, D8). */
+  "approved",
+  /** A reference document of that revision, listed by title; read with cocurrent_record. */
+  "reference",
 ] as const;
 
 export type PilotContextItemKind = (typeof PILOT_CONTEXT_ITEM_KINDS)[number];
@@ -471,8 +481,14 @@ export type PilotInclusionReason =
   | { readonly rule: "relationship_endpoints_included" }
   | { readonly rule: "note_audience_project" }
   | { readonly rule: "note_audience_role"; readonly roleKey: string }
+  /** A teammate share addressed to the reader's team, or a team above it. */
+  | { readonly rule: "note_audience_team"; readonly teamId: string }
   | { readonly rule: "file_shared_project" }
-  | { readonly rule: "file_shared_role"; readonly roleKey: string };
+  | { readonly rule: "file_shared_role"; readonly roleKey: string }
+  /** An approved record with no `role:` tag. */
+  | { readonly rule: "approved_project_wide" }
+  /** An approved record tagged `role:<task role>`. */
+  | { readonly rule: "approved_role"; readonly roleKey: string };
 
 export interface PilotContextItem {
   readonly id: string;
@@ -484,7 +500,7 @@ export interface PilotContextItem {
    * Publishing authority recorded at publication time. For a file excerpt this
    * is the authority of the actor who SHARED the file, not of its uploader.
    */
-  readonly authority: PilotPublisherAuthority;
+  readonly authority: PilotNoteAuthority | "approver";
   readonly inclusionReason: PilotInclusionReason;
   readonly body: string;
   /** True when `body` was shortened; the marker is also inside `body`. */

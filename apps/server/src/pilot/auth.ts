@@ -5,8 +5,8 @@ import {
   type PilotAuthority,
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
-import { credentialDigest } from "./crypto.js";
-import { forbidden, notFound, rateLimited, unauthenticated } from "./errors.js";
+import { credentialDigest, verifyPassword } from "./crypto.js";
+import { forbidden, invalid, notFound, rateLimited, unauthenticated } from "./errors.js";
 
 export type Db = Pool | PoolClient;
 
@@ -153,6 +153,29 @@ export async function clearRateLimit(db: Db, bucketKey: string): Promise<void> {
   await db.query("DELETE FROM pilot_rate_limits WHERE bucket_key = $1", [bucketKey]);
 }
 
+/**
+ * Re-check a signed-in person's own password before an act that decides or grants access. A
+ * wrong password is FORBIDDEN, not UNAUTHENTICATED: the session is still valid.
+ */
+export async function confirmPassword(
+  db: Db,
+  userId: string,
+  password: unknown,
+  bucketKey: string,
+): Promise<void> {
+  if (typeof password !== "string" || password === "") throw invalid("password is required");
+  await consumeRateLimit(db, bucketKey, 5, 900, 900, "too many password attempts; try again later");
+  const res = await db.query<{ password_hash: string }>(
+    "SELECT password_hash FROM pilot_users WHERE id = $1 AND disabled_at IS NULL",
+    [userId],
+  );
+  const hash = res.rows[0]?.password_hash;
+  if (hash === undefined || !(await verifyPassword(password, hash))) {
+    throw forbidden("the password is incorrect");
+  }
+  await clearRateLimit(db, bucketKey);
+}
+
 /** Never a user-controlled string: only the peer address Fastify resolved. */
 export function clientKey(req: FastifyRequest): string {
   return req.ip;
@@ -200,6 +223,7 @@ export async function requireBrowserUser(db: Db, req: FastifyRequest): Promise<B
         AND s.revoked_at IS NULL
         AND s.expires_at > now()
         AND u.id = s.user_id
+        AND u.disabled_at IS NULL
       RETURNING s.id AS session_id, s.expires_at,
                 u.id, u.username, u.display_name, u.is_product_admin, u.created_at`,
     [credentialDigest(token)],
@@ -271,6 +295,7 @@ export async function requireDevice(db: Db, req: FastifyRequest): Promise<Device
         AND d.revoked_at IS NULL
         AND p.id = d.project_id
         AND u.id = d.user_id
+        AND u.disabled_at IS NULL
         AND m.project_id = d.project_id
         AND m.user_id = d.user_id
       RETURNING d.id AS device_id, d.name AS device_name,
@@ -314,7 +339,7 @@ export interface ProjectAccess {
 
 /** True when the caller may publish knowledge, notes and file shares here. */
 export function canPublish(access: ProjectAccess): boolean {
-  return access.isProductAdmin || access.membership?.authority === "pm";
+  return access.membership?.authority === "pm";
 }
 
 /** Authority recorded ON a publication. Admin outranks a PM membership. */
@@ -352,10 +377,12 @@ export async function requireProjectAccess(
   );
   const row = res.rows[0];
   if (row === undefined) throw notFound("no such project");
-  if (row.member_id === null && !user.is_product_admin) throw notFound("no such project");
+  // Project content is read only as a project member: the operator (D4) and a company admin
+  // who is not a member (D5) are answered exactly as for a project that does not exist.
+  if (row.member_id === null) throw notFound("no such project");
   return {
     projectId,
-    isProductAdmin: user.is_product_admin,
+    isProductAdmin: false,
     contextRevision: row.context_revision,
     membership:
       row.member_id === null || row.authority === null || row.task_role === null
