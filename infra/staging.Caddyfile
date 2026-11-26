@@ -68,7 +68,7 @@
 		# Caddy redacts only Authorization, Proxy-Authorization, Cookie and Set-Cookie. The pilot's
 		# one other secret-bearing header is the pairing poll secret: whoever reads it from a log
 		# can poll the pairing after approval and take the one-time device credential. The
-		# request URI is logged too, so no route takes a secret in its query string.
+		# request URI is logged as is, so a secret must never travel in a query string (none does).
 		format filter {
 			wrap json
 			request>headers>X-Cocurrent-Pairing-Secret delete

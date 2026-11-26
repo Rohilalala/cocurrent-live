@@ -261,7 +261,7 @@ if [ "$code" = 200 ] && grep -q 'HttpOnly' <<<"$cookie" && grep -q 'Secure' <<<"
   grep -q '"rehearsal-admin"' "$tmp/body"; then
   pass "sign-in over TLS issues a Secure HttpOnly session that reads /pilot/v1/auth/me"
 else
-  fail "sign-in: HTTP $code, cookie [$cookie]"
+  fail "sign-in: HTTP $code, cookie attributes [${cookie#*;}]"
 fi
 
 psql=("${compose[@]}" exec -T postgres psql -U cocurrent -d cocurrent -tAc)
@@ -305,7 +305,7 @@ fi
 if [ "$direct_status" = 200 ] && grep -q '; Secure' <<<"$direct_cookie"; then
   pass "a sign-in over plain http straight to the pilot still gets a Secure cookie"
 else
-  fail "direct sign-in: HTTP [$direct_status], cookie [$direct_cookie]"
+  fail "direct sign-in: HTTP [$direct_status], cookie attributes [${direct_cookie#*;}]"
 fi
 
 # The pilot's own 1 MiB limit answers before Caddy's 2 MB cap can trip, so from outside the cap
