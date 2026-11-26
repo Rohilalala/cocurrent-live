@@ -109,12 +109,13 @@ describe.skipIf(DATABASE_URL === "")(
       await fx.send("approver", "PUT", `${p()}/drafts/${draft.draft.id}/records/ctr.email`, {
         node,
         edges: draft.graph.edges.filter((e: Node) => e.from === "ctr.email"),
+        version: 1,
       });
       const submitted = await fx.send(
         "approver",
         "POST",
         `${p()}/drafts/${draft.draft.id}/submit`,
-        {},
+        { version: 2 },
       );
       const { proposalId, proposalDigest } = submitted.json.data;
       const bodies = {
@@ -164,12 +165,13 @@ describe.skipIf(DATABASE_URL === "")(
       await fx.send("approver", "PUT", `${p()}/drafts/${draft.draft.id}/records/cmp.api`, {
         node,
         edges: draft.graph.edges.filter((e: Node) => e.from === "cmp.api"),
+        version: 1,
       });
       const submitted = await fx.send(
         "approver",
         "POST",
         `${p()}/drafts/${draft.draft.id}/submit`,
-        {},
+        { version: 2 },
       );
       const approved = await fx.send(
         "approver",
