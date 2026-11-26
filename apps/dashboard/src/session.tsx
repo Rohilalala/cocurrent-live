@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, newSession, onSignedOut } from "./api.js";
-import { applyTheme, type Theme } from "./theme.js";
+import { applyTheme, themesApplied, type Theme } from "./theme.js";
 import type { Me, ProjectSummary } from "./types.js";
 
 export type Session =
@@ -40,9 +40,11 @@ export function sessionControl(show: (session: Session) => void) {
       const me = await api<Me>("/me");
       if (mine !== turn) return;
       set({ status: "signedIn", me });
-      // The person's theme; the page stays usable in the system palette if this fails.
+      // The person's theme; the page stays usable in the system palette if this fails. A theme
+      // applied meanwhile (a save in MySettings) is newer than this answer.
+      const applied = themesApplied();
       api<{ effective: { theme: Theme } }>(`/settings/user/${me.user.id}`).then(
-        (s) => mine === turn && applyTheme(s.effective.theme),
+        (s) => mine === turn && applied === themesApplied() && applyTheme(s.effective.theme),
         () => undefined,
       );
     } catch (e) {

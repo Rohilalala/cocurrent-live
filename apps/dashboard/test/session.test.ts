@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, onSignedOut } from "../src/api.js";
 import { ME_MS, sessionControl, startSession, type Session } from "../src/session.js";
+import { applyTheme } from "../src/theme.js";
 
 /** A request the test answers when it chooses: held responses, released in any order. */
 interface Held {
@@ -171,6 +172,18 @@ describe("a late session reply never changes who is signed in (CR-05)", () => {
     expect(root.dataset.theme).toBeUndefined();
   });
 
+  test("a theme re-read sent before the person changed their theme does not undo the change", async () => {
+    const { control } = started();
+    const reading = control.refresh();
+    take("/me").answer(200, OK(A));
+    await reading;
+    const theme = take("/settings/user/a");
+    applyTheme("dark"); // what MySettings does once the save is answered
+    theme.answer(200, OK({ effective: { theme: "light" } }));
+    await flush();
+    expect(root.dataset.theme).toBe("dark");
+  });
+
   test("signing out, or the server ending the session, puts the theme back to the system's", async () => {
     for (const end of ["signOut", "server"] as const) {
       const { control } = started();
@@ -207,12 +220,12 @@ describe("who is signed in is re-read, so changes made by others arrive", () => 
   afterEach(() => vi.useRealTimers());
   const ADMIN_NOW = { ...A, companies: [{ id: "c", name: "Co", role: "admin", projects: [] }] };
 
-  test("a signed-in session reads /me again every ME_MS and takes the new membership", async () => {
+  test("a signed-in session reads /me again every minute and takes the new membership", async () => {
     const { stop, last } = mounted();
     take("/me").answer(200, OK(A));
     await flush();
     take("/settings/user/a");
-    vi.advanceTimersByTime(ME_MS);
+    vi.advanceTimersByTime(60_000);
     take("/me").answer(200, OK(ADMIN_NOW));
     await flush();
     expect(last()).toEqual({ status: "signedIn", me: ADMIN_NOW });
