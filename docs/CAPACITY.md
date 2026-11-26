@@ -1,0 +1,142 @@
+# Capacity (CC-023, R18)
+
+**This is a laptop baseline, not a target-host result.** Every number below was measured on one developer laptop running Docker Desktop beside other agents' containers and test suites, with the staging shape's container limits imitated by Docker. It shows how the shipped pilot behaves and where it first runs out under a declared load; it does not show what the staging or production host will sustain. R18 stays open until the same command runs on the target host.
+
+## What is measured
+The shipped entry point (`apps/server/dist/pilot-serve-cli.js`, in the image `infra/Dockerfile` builds, verification off as in `infra/compose.product.yaml`) over its real HTTP API only. The load driver is `apps/server/test/support/pilot-load.ts`, run by `apps/server/test/pilot-load.capacity.ts` in the existing `test:capacity` project beside A46 (`collab-m8-capacity.capacity.ts`, the in-process five-companion run with the Docker runner). It never touches the server's database: a separate seed step writes a labelled fixture and a credential file, and the load step needs only an origin and that file.
+
+Measurement sources: client-side latency of every request (send to parsed body, by route template), the server's own `/metrics` scraped every 5 s (pool gauges, request histograms, room gauges), read-only `pg_stat_activity`, `pg_locks`, `pg_stat_statements` (with planning time), `pg_stat_database` and `pg_stat_wal`, `docker stats` for both containers, host load average, the driver's own event-loop delay, and the macOS power log. Room verification, the runner and its queue are not exercised: the staging shape serves without verification (`COCURRENT_COLLAB_VERIFICATION=off`), so `/readyz` is 503 by design and the verification gauges stay at zero.
+
+## Rerun on a real host
+Seed once, from a machine that reaches the target's database (an SSH tunnel to staging's private PostgreSQL), after the server has started and migrated it. The seed only adds rows; it never resets or deletes anything, and nothing removes the synthetic tenants afterwards.
+
+```sh
+export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
+corepack pnpm install --frozen-lockfile && corepack pnpm build
+COCURRENT_LOAD_SEED_DATABASE_URL=postgresql://… COCURRENT_LOAD_CREDENTIAL_FILE=/abs/cc023-fixture.json \
+  COCURRENT_LOAD_TENANTS=64 corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
+```
+
+Then the one command, from the load machine, parameterised only by origin and credential file:
+
+```sh
+COCURRENT_LOAD_ORIGIN=https://staging.example COCURRENT_LOAD_CREDENTIAL_FILE=/abs/cc023-fixture.json \
+  corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
+```
+
+Raw output goes to `$TMPDIR/cocurrent-load-<time>/` unless `COCURRENT_LOAD_OUT` names a directory: `result.json` (every summary below), `samples.jsonl` (one line per request: route, start, ms, status, code), `scrapes.jsonl`, `db.jsonl`, `journal.jsonl`. Optional: `COCURRENT_LOAD_DATABASE_URL` (read-only sampling through the same tunnel; preload `pg_stat_statements` with `track_planning` on to get statement evidence), `COCURRENT_LOAD_CONTAINER_STATS` (a JSONL file of `docker stats` lines stamped `{"t": ms, "s": …}`), `COCURRENT_LOAD_PHASES`, `COCURRENT_LOAD_STABLE_MINUTES`, `COCURRENT_LOAD_STEP_SECONDS`. The credential file holds device credentials of synthetic tenants: keep it 0600 and off shared storage. The origin is never written into the output.
+
+The laptop rehearsal that produced this document, start to teardown (image from the committed tree, both containers with the staging limits, seed, sampler, three runs, cleanup):
+
+```sh
+infra/capacity-rehearsal.sh /abs/raw-output-dir-outside-the-repository 3
+```
+
+## Load shape
+A tenant is one synthetic company: one project with the account specification and check profile approved (real M2 functions), a PM who is the designated lead, five engineers, one device each, and one room pinned to a synthetic epoch and baseline (labelled fixture: leads and pins have no production writer yet). Four project-wide notes of about 640 characters are published at setup. Each engineer is one session and behaves as the shipped clients do:
+
+| Source (shipped client) | Requests | Nominal interval |
+|---|---|---|
+| Companion heartbeat | `POST /participants/heartbeat` | 15 s |
+| Companion event poll | `GET /rooms/:roomId/events` paged to the head, then `POST /rooms/:roomId/receipts` when the cursor moved | 5 s |
+| Companion save | `GET /rooms/:roomId/snapshots/latest`, `PUT /rooms/:roomId/blobs/:sha256` for every overlay file (three files of 3,000 bytes, one changed per save, as the companion re-sends every upsert), `POST /rooms/:roomId/snapshots` | 30 s mean (15–45 s uniform), plus a room-wide burst every 5 min where all five save at once |
+| Hook delivery (PreToolUse checkpoint) | `GET /collab/context` (the first one `state=full`); `POST /collab/session-outputs` when it delivered something; `GET /context/current` when the pilot bundle changed; `POST /sessions/events` on the first and every 12th delivery (a prompt) | 5 s |
+| PM | `POST /projects/:projectId/notes` to the PM's own role (moves the context revision for every reader), `GET /projects/:projectId/rooms/:roomId` (room view) | 5 min, 30 s |
+
+That is about 0.9 requests per second per session, 4.5 per tenant. Each loop of each session never overlaps itself (the companion's rule), so when the server slows, ticks are skipped rather than queued; offered, run and skipped ticks are counted and achieved request rates are reported, never offered ones. Client timeouts are the shipped clients' own: 30 s for companion calls, 5 s for a delivery, 2 s for reports and the refresh read; a timeout is an error. Speed `xN` divides every interval by N, so `t64x2` is 64 tenants (320 sessions) at twice the nominal cadence.
+
+Phases, each followed by a drain (no new ticks, in-flight work finishes, every session pages its room to the head, then the idle pool is read):
+
+- **stable**: one tenant (five sessions, one project) for 15 minutes on a freshly started pilot. Windows: whole run, cold (first minute), warm (minute 2 to 15).
+- **ladder**: 1, 2, 4, 8, 16, 32 and 64 tenants at nominal cadence, then 64 tenants at x2, x3, x4, x6 and x8, each 30 s warm-up plus 90 s measured. It stops after the first step that is overloaded (context or save p95 above 5 s, or more than 10 % errors).
+- **recovery**: back to one tenant at nominal cadence, 30 s plus 90 s.
+
+Targets are the proposed pilot targets of R18: approved-context response p95 at most 1 s (`GET /collab/context` and `GET /context/current`) and lightweight feedback p95 at most 3 s after a stable save. Here "save" is the client-measured chain latest + blobs + snapshot, the server's part of the feedback; the watcher's debounce and capture happen in the companion and are A46's measurement. The idle-runner queue (5 s) and small-profile execution (60 s) targets need verification on and are not measured.
+
+## Host and limits
+Apple M5 Pro laptop (15 cores, 24 GiB, macOS 27.2.1, on mains power, awake throughout: the power log shows no sleep or dark wake inside any run), Docker Desktop 29.5.2 with its Linux VM at 8 CPUs and 5.8 GiB, shared with other agents' containers and test suites, so every number is noisy. Pilot: the image `infra/Dockerfile` builds from the committed tree (Node 24.20.0), `--cpus 1 --memory 512m`, `COCURRENT_COLLAB_VERIFICATION=off`, request log on. PostgreSQL 17.6 (`postgres:17.6-alpine`), `--cpus 1 --memory 1g`, default settings plus `pg_stat_statements` with `track_planning`. Pool: the server's own `createPool`, 10 connections. The driver runs on the host (Node 24.20.0) and reaches the pilot through Docker Desktop's loopback port forward; there is no TLS proxy or network distance, so client latency here is server time plus a local forward, a lower bound for any real path. Each run starts on a new database seeded with 64 tenants and a freshly started pilot. Source: see "Raw output" for the commit and image digest of each run.
+
+## Which runs count
+The protocol asks for at least three independent runs. Three runs were taken on a quiet host and are the authoritative laptop baseline: run A (the first rehearsal attempt's run 1, 06:49–07:25 UTC) and runs B and C (the second attempt's runs 1 and 2, 08:04–09:16 UTC), each on a new database and a cold pilot, same server code, same driver behaviour. In all three the host's one-minute load average, sampled every 5 s by the driver, stayed at or below 5.5 on 15 cores (the run itself accounts for about 3) except where noted. Foreign containers were recorded only from 09:11 UTC (`host-load.jsonl`); before that, quiet is judged by the load average alone. From 09:12 UTC other agents started PostgreSQL and Compose stacks on the same machine (load 10–12, up to ten foreign containers, `host-load.jsonl`): run C's top ladder step and its recovery step fall in that window and are excluded, so the overload step has two authoritative samples. Discarded and kept only as evidence: the first attempt's runs 2 and 3 (F1 below) and the second attempt's run 3 (taken under outside load, reported last as a non-authoritative comparison). Tables give the median of the counted runs and, in brackets, their minimum and maximum.
+
+## Results: five sessions, one project, 15 minutes
+Achieved 4.0 requests per second and no error of any kind in any run. Every offered hook, poll and heartbeat tick ran (900, 900 and 300 per run: exactly five sessions times 15 minutes at 5, 5 and 15 s). Latency in milliseconds, client-measured, all requests of the 15 minutes:
+
+| Route | Samples (3 runs) | p50 | p95 | p99 | max |
+|---|---:|---|---|---|---|
+| `GET /collab/context` (hook delivery) | 2,700 | 16.7 (15.1–18.4) | 21.4 (21.2–21.8) | 25.6 (24.1–26.9) | 33 (32–35) |
+| `GET /context/current` (refresh after a revision change) | 45 | 7.8 (7.0–8.1) | 10.6 (10.3–22.2) | 10.6 (10.3–22.2) | 11 (10–22) |
+| Save: latest + 3 blobs + snapshot | 489 | 34.1 (29.5–34.6) | 48.2 (43.5–49.0) | 56.4 (55.8–59.0) | 59 (57–64) |
+| `POST /rooms/:roomId/snapshots` | 489 | 7.7 (7.4–7.9) | 11.8 (9.8–12.2) | 20.5 (13.3–21.5) | 22 (14–23) |
+| `PUT /rooms/:roomId/blobs/:sha256` | 1,467 | 5.3 (4.7–5.6) | 7.6 (7.6–7.7) | 9.3 (8.1–10.3) | 16 (15–19) |
+| `GET /rooms/:roomId/events` | 2,700 | 8.6 (6.0–8.9) | 10.8 (10.5–11.1) | 13.5 (12.6–14.6) | 25 (15–61) |
+| `POST /participants/heartbeat` | 900 | 8.3 (7.1–8.8) | 10.9 (10.9–10.9) | 12.1 (11.9–15.2) | 32 (14–87) |
+| `GET /projects/:projectId/rooms/:roomId` (room view) | 90 | 16.1 (15.4–17.5) | 19.7 (18.4–20.7) | 34.3 (25.6–37.4) | 34 (26–37) |
+
+Cold (the first minute after the pilot started; it had served only the ~1,930 setup requests) against warm (minutes 2 to 15): context p95 21.4 (21.1–22.3) against 21.4 (21.2–21.8), save p95 55.2 (43.7–57.9) against 48.2 (45.8–49.0). The difference is inside the run-to-run spread; with three samples per cold minute it is not a measured effect. Event delivery (a save admitted to the moment each of the room's five companions held its `snapshot.accepted` event): 2,445 deliveries, p50 2,497 ms (2,300–2,508), mean 2,544 (2,427–2,548), p95 4,800, p99 4,948, none missing, none duplicated. Pilot CPU 1.4 % of its one CPU (1.2–1.8), resident memory at most 63 MiB (62–65) of 512; PostgreSQL CPU 1.8 % (1.4–2.2), at most 80 MiB (76–88) of 1 GiB; pool at most 10 connections, never a waiting request. Drain: nothing was in flight, every session was at its room head within 15–38 ms. The driver's own event-loop delay stayed below 25 ms at p99 (the monitor's resolution is 20 ms), so the client side is not inflating these numbers.
+
+One observation not explained by this data: the same reads are about twice as fast at 64 tenants (context p50 8 ms) as at one tenant (15–17 ms). Plausible causes are the pool closing connections idle for 30 s (at 4 requests per second it held 2.6 connections on average and new backends plan with cold catalog caches) and CPU frequency scaling on an idle VM; neither was tested.
+
+## Results: the ladder
+Each step 90 s measured after 30 s of warm-up; "sessions" is concurrent sessions, at the step's cadence.
+
+| Step | Sessions | Runs | Achieved req/s | Context p95 ms | Save p95 ms | Errors % | Pool waiting (max) | Pilot CPU % | PostgreSQL CPU % | Event delivery p50 ms |
+|---|---:|---:|---|---|---|---|---|---|---|---|
+| t1x1 | 5 | 3 | 4 (4–4) | 23 (21–24) | 40 (38–40) | 0 | 0 | 1 | 2 (1–2) | 1,959 (1,899–2,848) |
+| t2x1 | 10 | 3 | 8 (8–8) | 20 (20–21) | 40 (38–49) | 0 | 0 | 2 | 3 (2–4) | 2,533 (2,450–2,970) |
+| t4x1 | 20 | 3 | 16 (16–16) | 19 (19–20) | 37 (35–41) | 0 | 0 | 4 (3–4) | 5 | 2,583 (2,427–2,696) |
+| t8x1 | 40 | 3 | 32 (31–33) | 18 (18–18) | 35 (35–37) | 0 | 0 | 6 (6–7) | 9 (9–10) | 2,478 (2,472–2,835) |
+| t16x1 | 80 | 3 | 64 (63–65) | 17 (17–19) | 33 (32–34) | 0 | 0 | 10 (9–10) | 16 (15–16) | 2,596 (2,569–2,598) |
+| t32x1 | 160 | 3 | 128 (126–129) | 13 (13–14) | 30 (28–30) | 0 | 0 | 15 (14–15) | 24 (23–24) | 2,457 (2,437–2,509) |
+| t64x1 | 320 | 3 | 256 (255–257) | 11 (11–11) | 24 (23–25) | 0 | 0 | 22 (21–23) | 37 (36–37) | 2,484 (2,425–2,498) |
+| t64x2 | 320 | 3 | 510 (507–512) | 17 (14–18) | 31 (26–37) | 0 | 14 (0–16) | 38 (36–38) | 68 (67–68) | 1,257 (1,237–1,271) |
+| t64x3 | 320 | 2 | 564 (560–568) | 2,001 (2,001–2,001) | 8,330 (8,232–8,428) | 0.5 (0.3–0.7) | 906 (893–918) | 52 (52–52) | 101 (101–101) | 1,602 (1,600–1,603) |
+
+The ladder stopped after t64x3 in every run (overloaded). Offered load at t64x3 is about 1.5 times t64x2's achieved rate, roughly 765 requests per second (derived: t64x2 skipped no tick, and x3 is 1.5 times its cadence); 564 were served. Across each whole run, 20 % of event-poll ticks and 7 % of save ticks were skipped because the previous one had not finished, nearly all of them in t64x3.
+
+**Where the targets are first missed.** Both at the same step, between t64x2 and t64x3: at 507–512 requests per second context p95 is 14–18 ms and save p95 26–37 ms; at 560–568 the refresh read (`GET /context/current`) reaches its 2 s client timeout at p95 (164–209 timeouts per run), `GET /collab/context` has p95 1.6 s and the save chain 8.2–8.4 s. On this shape the pilot saturates at about 560 requests per second, which is 320 sessions at twice the shipped clients' cadence (as a rough equivalent, 640 to 960 sessions at the real cadence, 128 to 192 five-session companies, with the caveat that compressed cadence concentrates work per room). The five-session acceptance workload uses under 1 % of that. No intermediate step between x2 and x3 was run.
+
+**Overload behaviour and recovery.** Under overload nothing failed with a server error and nothing was dropped: every route slowed together (p50 1.2–2.4 s for all of them, heartbeats included), the only errors were client timeouts of the two 2 s report/refresh calls, and after the drain every admitted save had been delivered to every room member exactly once (0 missing, 0 duplicated, 0 cross-tenant items, in all runs). Stopping the load, in-flight work finished within 1.4–1.8 s and every session had paged to its room head within 3.1–4.0 s. Back at one tenant, context p95 was 21.3 ms and save p95 42–46 ms, the same as before the ladder.
+
+**Non-authoritative comparison: the same run under outside load.** The second attempt's run 3 (09:16–09:52 UTC) ran while other agents' suites kept the host's load average at 3–11 without this run's share (`host-load.jsonl`). Its low steps match the quiet runs within their spread, but the knee moved down a step: at t64x2 it served 507 requests per second with context p95 1.4 s and save p95 3.7 s (both targets missed), and t64x3 saturated at 465 instead of 560–568, with PostgreSQL again at 101 % and the pilot at 57 %. Correctness counters stayed at zero. That spread is the size of the noise a shared laptop adds near the knee, and the reason a target-host run is needed before any limit is set from these numbers.
+
+## First bottleneck: PostgreSQL CPU, spent on per-statement planning
+Evidence, at t64x3 in both authoritative runs unless stated:
+
+- **PostgreSQL is at its CPU limit and the pilot is not.** PostgreSQL averaged 100.7–100.8 % of its one CPU (p95 102–103 %); the pilot 52 % of its one CPU, 130 MiB of 512. At t64x2 PostgreSQL was already at 67–68 %, the pilot at 36–38 %.
+- **The wait is the pool queue in front of it.** All 10 pool connections busy for the whole step, 893–918 requests waiting at peak (770 on average). The server's own request histograms put even the heartbeat's median above 1 s (bucket 2.5 s), so time is lost queueing, not in one slow route.
+- **No slow statement.** No statement averages above 0.5 ms; the hottest plans are index scans on cached pages. `EXPLAIN (ANALYZE, BUFFERS)` of the device authentication statement (inside a rolled-back transaction): five index scans, 52 shared buffers hit, none read, execution 0.45 ms, planning 2.46 ms on a fresh backend.
+- **Planning costs three times execution, and every call is planned.** At t64x2 (`pg_stat_statements`, `track_planning` on), per 90 s: 7.8–9.1 s of execution and 24.1–25.4 s of planning, against about 61 CPU-seconds of PostgreSQL; `plans` equals `calls` for every non-transaction statement, because node-postgres sends each parameterised query as an unnamed statement that is parsed and planned again. Execution plus planning is 52–56 % of PostgreSQL's CPU; the rest is parsing, protocol and commit work that `pg_stat_statements` does not attribute.
+- **The request mix is statement-heavy.** 12.1 statements per request at t64x2 (13.5 at t64x3) and 2.3 commits per request. Idle-server diagnostic of the same image, per request: `GET /collab/context` 35 statements, the room view 21, `GET /context/current` 14, a snapshot 13, `snapshots/latest` 6, an event page 5, a heartbeat or a receipt 3, a reused blob 2.
+- **Every authenticated request writes.** `requireDevice` is an `UPDATE pilot_devices SET last_seen_at = now()` joined across four tables, once per device request, reads included: the largest statement by time (18.6–22.4 % of statement time), with 11.0–12.0 s of planning against 1.4–1.5 s of execution per 90 s at t64x2, and one commit and WAL flush per read (600 WAL syncs per second at t64x2; 5–7 backends waiting on `LWLock:WALWrite` at t64x3).
+
+What this rules out, from the same data: more pool connections (the database behind them has no CPU left), an index (the plans are already index scans on cached pages), and a faster pilot process (it has half its CPU idle at the knee). What it points to, for CC-035 to measure before and after: fewer statements per request on the hook-delivery path, named (prepared) statements so the hottest ones stop being planned per call, and not writing `last_seen_at` on every read. This document changes none of them.
+
+## Findings outside capacity
+**F1: `snapshots/latest` reports the wrong snapshot once a session passes sequence 9 (correctness, not fixed here).** Three queries select `sequence::text` and `ORDER BY sequence DESC LIMIT 1`; PostgreSQL resolves `ORDER BY sequence` to the TEXT output column of that name, so the order is lexicographic and "9" outranks "10" to "99". Reproduced on the rehearsal database: for one session the query returns 9 while the table's maximum is 10, and five concurrent saves built on that answer were each refused `SEQUENCE_CONFLICT`. Affected: `GET /rooms/:roomId/snapshots/latest` (`collab/transport.ts`, the companion's pins and floor), `endParticipation` (`collab/lifecycle.ts`: the contribution retained when a participant leaves or is released can be an older snapshot than its latest), and the checkpoint snapshot of a handoff when no sequence is named (`collab/handoff.ts`). `collab/verification.ts` selects the BIGINT column and is not affected. The running companion masks the first case with its own high-water mark (`apps/companion/src/store.mjs`); a companion that starts with empty local state does not, and spends one refused save per sequence it has to climb: in the first, discarded rehearsal attempt, where a new driver process met a database that already held run 1's snapshots, run 2 recorded 6,379 refused saves. The driver now mirrors the companion's reservation, and every run gets its own database. Fix (for its owner, not CC-023): alias the text column (`sequence::text AS seq`) or order by `session_snapshots.sequence`, with a regression that admits ten snapshots and reads latest, leaves and hands off.
+
+**F2: mandatory context is full after about ten short project notes.** PM and admin notes are mandatory and never truncated; past `PILOT_RENDER_LIMIT_CHARS` (8,000) every delivery for that member is refused `CONTEXT_TOO_LARGE`, which the hook turns into a blocked prompt. With the account specification approved, an engineer's rendered context was 6,421 characters with 8 project-wide notes of 638 characters and 7,198 with 9 (about 777 per note), and was refused at 8,750 with 11; 10 was not measured. This is the specified behaviour, but it means a PM who publishes a short note a day blocks every session in the project within two weeks. The load shape therefore seeds four project-wide notes and sends its periodic notes to the PM's own role. Not a capacity limit of the host; a product decision for whoever owns the context budget.
+
+## Planning hypotheses against this data
+The engineering plan's performance model (kept outside this repository) states its rows as unmeasured hypotheses. What this run says about each:
+
+| Hypothesis | This run |
+|---|---|
+| Event visibility is dominated by the companion's 5 s poll: mean wait about 2.5 s | **Supported.** Measured mean 2.42–2.55 s at the shipped cadence and p50 1.24–1.27 s at twice the cadence; the server's share is milliseconds. |
+| Save to verdict is about 7 s, 4.5 s of it outside delivery | Not measurable: verification is off in the staging shape. |
+| A regional path costs three round trips plus about 100 ms of non-network work | Not measurable (loopback). The non-network part measured far below 100 ms at the stable load (context read p50 16.7 ms), so on a real path round trips dominate, as assumed. |
+| One query of about 200 ms dominates a 350 ms endpoint | **Contradicted for this workload.** No statement averages above 0.5 ms; database cost is statement count and per-call planning, not one slow query. |
+| Changed-only upload cuts wire bytes | **Supported in direction.** The companion re-sends every overlay blob on every save; with three files and one changed, each save sends three times the changed bytes. At these sizes the latency effect is small (blob PUT p50 5.3 ms). |
+| More runner lanes raise independent-job throughput | Not measurable: no runner. |
+| Speeding up a small share of the work gains little (Amdahl) | **Supported.** At the knee the pilot process used 52 % of its CPU while PostgreSQL was at its limit; a faster Node service would not move the first ceiling. |
+| Smaller dashboard assets | Not measured: no browser workload in this shape. |
+
+The source facts the plan builds on hold as stated: the pool is 10 connections per process and is where the queue forms (not what is short of capacity), and the companion's 15 s and 5 s cadence is what sets event visibility.
+
+## Not exercised, and what a target-host run still needs
+Prepared and not exercised: the same command against a real host, TLS and Caddy in front (CC-013), real client geography (India/US) and network loss, room verification and the runner queue (verification off in the staging shape; the queue-delay and execution targets stay unmeasured), the dashboard as a browser workload, a 24-hour soak, and failover during load. The ladder compresses cadence above 64 tenants, which concentrates load per room (more saves per room lock, more events per page) compared with the same request rate spread over more companies.
+
+A target-host run needs: the promoted image on the staging host with its real limits and disk, a database reachable for the seed (an SSH tunnel to staging's private PostgreSQL; the seed adds synthetic tenants and nothing removes them), optionally `pg_stat_statements` preloaded with `track_planning` and the tunnel URL as `COCURRENT_LOAD_DATABASE_URL`, host CPU and memory from the host's own exporter in place of `docker stats`, a load machine outside the host in the client's region, and an owner's decision on whether the proposed targets or reduced limits are accepted.
+
+## Raw output
+Never committed. In the primary checkout's git-ignored `.cocurrent-local/cc023-capacity-raw/`: `20261126-attempt1-contaminated/` (run A is its `run-1`; its `run-2` and `run-3` are the F1-contaminated runs) and `20261126/` (runs B and C are `run-1` and `run-2`; `run-3` is the non-authoritative run under outside load), each with `manifest.txt` (image digest, commit, host, limits), `containers.jsonl` (`docker stats`), and per run `result.json`, `samples.jsonl`, `scrapes.jsonl`, `db.jsonl`, `journal.jsonl`, the seed and load test logs and the pilot's non-request log lines; `20261126/host-load.jsonl` records the host load average and every running container name every 30 s from 09:11 UTC. Run A's container samples start 30 s into its stable phase (the first sampler died, fixed in `66b856a`). The per-route statement counts come from a separate idle-server diagnostic against the same server code, not from the runs. Harness commits: `058d84c` (driver and fixture), `66b856a` (rehearsal as run for B and C); runs A, B and C ran the same server code (`d89c1f3`).
