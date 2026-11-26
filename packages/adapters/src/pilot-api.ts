@@ -248,6 +248,9 @@ export async function fetchCurrentContext(
 
 /* --------------------------------------------------------- session activity */
 
+/** The native clients the connector installs hooks into, as their events name them. */
+export type PilotClientLabel = "claude-code" | "codex";
+
 /**
  * Report one bounded lifecycle event. Best effort by contract: the caller must treat a failure
  * here as non-fatal, because activity reporting must never break a working context fetch.
@@ -256,19 +259,21 @@ export async function fetchCurrentContext(
  * not a claim that the model read or followed it.
  *
  * Only allowlisted fields are ever sent. No prompt text, transcript, response, environment or
- * path is included, and there is no free-text field through which one could travel.
+ * path is included, and there is no free-text field through which one could travel. `client` is
+ * the label of the native client whose hook reports the event, never free text.
  */
 export async function reportSessionEvent(
   options: PilotHttpOptions,
   event: PilotSessionEvent,
   sessionKey: string,
+  client: PilotClientLabel,
   bundleHash?: string,
 ): Promise<PilotSessionEventAccepted> {
   const payload: Record<string, unknown> = {
     sessionKey,
     event,
     observedAt: new Date().toISOString(),
-    client: "claude-code",
+    client,
   };
   if (event === "context.prepared") {
     if (bundleHash === undefined || bundleHash === "") {

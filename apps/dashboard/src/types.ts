@@ -260,6 +260,19 @@ export interface ProjectMember {
   readonly createdAt: string;
 }
 
+/** GET /devices (`PilotDevice`, packages/contracts/src/pilot.ts). */
+export interface Device {
+  readonly id: string;
+  readonly name: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string | null;
+  readonly revokedAt: string | null;
+}
+
 export interface ApproverView {
   readonly approver: Person | null;
   readonly history: readonly {

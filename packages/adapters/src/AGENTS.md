@@ -64,6 +64,11 @@ prefetch, the lease wait and a refetch, so a client never kills a hook inside it
 `install --client codex` writes only `<workspace>/.codex/hooks.json` and the
 `[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`, and only READS
 `$CODEX_HOME/config.toml` (default `~/.codex`) to report trust.
+Its hook commands end with `--client codex` (`CODEX_HOOK_ARGS`): that argument is the only way a
+hook knows its client, and a hook without it reports `client: "claude-code"`. `doctor` requires
+exactly those arguments for Codex; an install written before them reads `hooks outdated (rerun
+install --client codex)`, and any change to a hook command makes Codex ask the user to review the
+hooks again (the install output says so).
 Delivery facts stay separate: the companion's transport receipt, this store's session output, and an
 agent's acknowledgement never stand in for one another.
 `renderDelivery`'s labels are budget-neutral (M6 review 17): a repeat, a reset and a "more pending"

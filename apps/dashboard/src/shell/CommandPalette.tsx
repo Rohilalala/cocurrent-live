@@ -1,5 +1,6 @@
 import {
   Comment01Icon,
+  ComputerIcon,
   DashboardSpeed02Icon,
   FileEditIcon,
   Folder01Icon,
@@ -37,7 +38,11 @@ interface Option {
 
 const matches = (text: string, q: string) => text.toLowerCase().includes(q.toLowerCase());
 
-/** ⌘K: pages of this project, other projects, and approved records matching the query. */
+/**
+ * ⌘K: pages of this project, other projects, and approved records matching the query. App passes
+ * `projectId` only when the caller is a member of the project (`project.role !== null`, the
+ * sidebar's condition for its project pages), so every page listed here is one they can open.
+ */
 export function CommandPalette({ projectId }: { projectId: string | null }) {
   const me = useMe();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -133,6 +138,12 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
           label: "Members",
           icon: UserGroupIcon,
           to: { name: "members", projectId },
+        },
+        {
+          group: "Pages",
+          label: "Devices",
+          icon: ComputerIcon,
+          to: { name: "devices", projectId },
         },
         {
           group: "Pages",
