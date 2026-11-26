@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -7,6 +8,7 @@ import { Exposition, REQUEST_ID_HEADER, createOperability } from "../src/operabi
 import { PilotError } from "../src/pilot/errors.js";
 import { CONNECTION_LOST } from "../src/pool.js";
 import { checkReadiness, type ReadinessCheck } from "../src/readiness.js";
+import { ROOT } from "./support/m4-fixture.js";
 
 /**
  * CC-016 offline: the two listeners, the request hooks, the logger gate, the readiness deadline
@@ -341,5 +343,19 @@ describe("CC-016 operability (offline)", () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     await b.app.inject({ url: "/readyz" });
     expect(reads).toBe(2);
+  });
+
+  it("alerts on a missing scrape, and on 5xx only from routes users call", () => {
+    const rules = readFileSync(`${ROOT}/infra/alert-rules.yaml`, "utf8");
+    const exprOf = (alert: string) =>
+      new RegExp(`- alert: ${alert}\\n(?:\\s+#.*\\n)*\\s+expr: (.+)`).exec(rules)?.[1] ?? "";
+    expect(exprOf("CocurrentMetricsMissing")).toMatch(/absent\(cocurrent_build_info\)/);
+    const selectors = exprOf("CocurrentServerErrors").match(
+      /cocurrent_http_requests_total\{[^}]*\}/g,
+    );
+    expect(selectors?.length).toBe(3);
+    for (const selector of selectors ?? []) {
+      expect(selector).toContain('route!~"/healthz|/readyz|/metrics"');
+    }
   });
 });

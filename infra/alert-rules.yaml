@@ -5,9 +5,10 @@
 # is checked against what the server and the probe emit by
 # apps/server/test/operability.integration.ts.
 #
-# Inputs: the pilot server's GET /metrics (scraped over the private network, never routed
-# publicly) and the synthetic probe's output (apps/server/dist/probe-cli.js, run every minute
-# from outside the server's host). See docs/OPERATIONS.md, "Failure detection".
+# Inputs: the pilot server's GET /metrics on its OPERATOR listener (COCURRENT_OPERATOR_PORT,
+# scraped from the host or a private network, never routed publicly; scrape job name
+# "cocurrent-pilot") and the synthetic probe's output (apps/server/dist/probe-cli.js, run every
+# minute from outside the server's host). See docs/OPERATIONS.md, "Failure detection".
 #
 # Not here, because nothing emits the signal yet: authority/privacy breach (no automated
 # detector; any confirmed case is SEV1), storage pressure (host exporter, needs the volume CC-013
@@ -56,6 +57,18 @@ groups:
 
   - name: cocurrent-service
     rules:
+      - alert: CocurrentMetricsMissing
+        # The scrape fails or stopped: process down, operator listener unreachable, or a scrape
+        # that timed out. /metrics answers within 2 s even when the database does not, so a
+        # hang is a process problem. `up` is the scraper's own series.
+        expr: up{job="cocurrent-pilot"} == 0 or absent(cocurrent_build_info)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: No successful metrics scrape of the pilot server for 5 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
       - alert: CocurrentNotReady
         # Migration history mismatch, unreachable database or verification runtime down. Hold
         # traffic; restore the intended artifact or config; never edit applied SQL.
@@ -68,8 +81,11 @@ groups:
           runbook: docs/OPERATIONS.md#failure-detection
 
       - alert: CocurrentServerErrors
-        # Five-minute 5xx ratio above 5% with a traffic floor of 6 requests per minute.
-        expr: (sum(rate(cocurrent_http_requests_total{status=~"5.."}[5m])) / sum(rate(cocurrent_http_requests_total[5m]))) > 0.05 and sum(rate(cocurrent_http_requests_total[5m])) > 0.1
+        # Five-minute 5xx ratio above 5% with a traffic floor of 6 requests per minute. Health
+        # and scrape routes are excluded from both sums: a server that is not ready answers
+        # /readyz 503 with no user traffic at all (verification off), and that is the not-ready
+        # alert's job.
+        expr: (sum(rate(cocurrent_http_requests_total{status=~"5..",route!~"/healthz|/readyz|/metrics"}[5m])) / sum(rate(cocurrent_http_requests_total{route!~"/healthz|/readyz|/metrics"}[5m]))) > 0.05 and sum(rate(cocurrent_http_requests_total{route!~"/healthz|/readyz|/metrics"}[5m])) > 0.1
         for: 5m
         labels:
           severity: page
