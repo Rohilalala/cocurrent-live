@@ -7,7 +7,7 @@ import {
   PencilEdit02Icon,
   SentIcon,
 } from "@hugeicons/core-free-icons";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api, ApiError } from "../api.js";
 import { collectionMeta } from "../collections.js";
 import { day, plural } from "../format.js";
@@ -72,6 +72,9 @@ export function newest(held: DraftView | null, next: DraftView): DraftView {
 const changedElsewhere = (e: unknown): e is ApiError =>
   e instanceof ApiError && e.reason === "DRAFT_CHANGED";
 
+/** Any refusal of a draft write as out of date: changed, submitted or gone elsewhere. */
+const conflicted = (e: unknown): e is ApiError => e instanceof ApiError && e.code === "CONFLICT";
+
 export function Draft({ projectId, draftId }: { projectId: string; draftId: string }) {
   const project = useProject(projectId);
   const canRequirements = project?.role === "pm" || project?.isApprover === true;
@@ -92,7 +95,7 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
   // Submit and retire act on the version on screen. Refused as stale, the page reads what is there.
   const onStale = useCallback(
     (e: unknown): never => {
-      if (changedElsewhere(e)) reload();
+      if (conflicted(e)) reload();
       throw e;
     },
     [reload],
@@ -422,6 +425,11 @@ function useBase(version: number, reread: () => Promise<DraftView>, error: ApiEr
   const [base, setBase] = useState(version);
   const [loadedFor, setLoadedFor] = useState<ApiError | null>(null);
   const load = useAction(reread);
+  // Refused for another reason (submitted elsewhere): the page shows the draft as it is now, and
+  // the form keeps its text under the server's reason.
+  useEffect(() => {
+    if (conflicted(error) && !changedElsewhere(error)) void reread().catch(() => undefined);
+  }, [error, reread]);
   if (!changedElsewhere(error)) return [base, <FormError error={error} />] as const;
   if (loadedFor === error) {
     return [

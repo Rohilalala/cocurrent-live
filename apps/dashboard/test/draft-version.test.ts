@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DocumentEditor, Draft, RecordEditor, newest } from "../src/pages/Draft.js";
 import type { DraftView } from "../src/types.js";
 import { useApi } from "../src/useApi.js";
-import { find, mount } from "./mount.js";
+import { elements, find, mount } from "./mount.js";
 
 /**
  * A draft save carries the version its editor started from (server DRAFT_CHANGED). A refused save
@@ -67,6 +67,11 @@ const draftAt = (version: number): DraftView => ({
   stale: false,
   canEdit: true,
 });
+/** A refusal that is not about the version: the draft was submitted elsewhere. */
+const SUBMITTED = {
+  ok: false,
+  error: { code: "CONFLICT", message: "this draft was already submitted" },
+};
 const CHANGED = {
   ok: false,
   error: {
@@ -97,16 +102,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-/** Every element in a tree, through every prop (a page head's actions too), not only children. */
-function elements(node: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
-  if (Array.isArray(node)) for (const n of node) elements(n, out);
-  else if (typeof node === "object" && node !== null && "props" in node) {
-    const { props } = node as { props: Record<string, unknown> };
-    out.push(props);
-    for (const value of Object.values(props)) elements(value, out);
-  }
-  return out;
-}
 const words = (node: unknown): string =>
   elements(node)
     .flatMap((p) => [p.children].flat())
@@ -176,6 +171,25 @@ describe("a record editor saves from the version it opened on", () => {
     await view.unmount();
   });
 
+  test("refused for another reason (submitted elsewhere), it keeps the text, shows the reason and re-reads the page", async () => {
+    const first = props(4);
+    const view = await mount(createElement(RecordEditor, first));
+    await act(async () => field("rec-title").onChange({ target: { value: "Typed by me" } }));
+    replies.push([409, SUBMITTED]);
+    await submit();
+    expect(field("rec-title").value).toBe("Typed by me");
+    expect(words(seen.form)).not.toContain("Your edits are still here.");
+    expect(button(seen.form, "Load the current version")).toBeUndefined();
+    const shown = elements(seen.form).find((p) => p.error !== undefined && p.error !== null);
+    expect(shown?.error).toMatchObject({
+      code: "CONFLICT",
+      message: "this draft was already submitted",
+    });
+    expect(first.reread).toHaveBeenCalledOnce();
+    expect(first.onSaved).not.toHaveBeenCalled();
+    await view.unmount();
+  });
+
   test("a document editor sends its version and keeps the pasted text when refused", async () => {
     const onSaved = vi.fn();
     const view = await mount(
@@ -215,19 +229,24 @@ describe("the draft page holds the newest version it was given", () => {
   const editor = () =>
     elements(tree).find((p) => "editing" in p && "reread" in p) as
       { version: number; onSaved: (v: DraftView) => void } | undefined;
+  const docEditor = () =>
+    elements(tree).find((p) => "doc" in p && "reread" in p) as
+      { version: number; onSaved: (v: DraftView) => void; onClose: () => void } | undefined;
+  const ready = (version: number) =>
+    vi.mocked(useApi).mockReturnValue({
+      state: "ready",
+      data: draftAt(version),
+      at: 0,
+      current: true,
+      reload,
+    } as never);
   const press = (label: string) => act(async () => button(tree, label)?.onClick());
   const retire = (title: string) =>
     elements(tree).find((p) => p["aria-label"] === `Retire ${title}`) as { onClick: () => void };
 
   beforeEach(() => {
     reload.mockClear();
-    vi.mocked(useApi).mockReturnValue({
-      state: "ready",
-      data: draftAt(3),
-      at: 0,
-      current: true,
-      reload,
-    } as never);
+    ready(3);
   });
 
   test("an editor opens on the page's version, and a save moves the page to the version it returned", async () => {
@@ -245,6 +264,56 @@ describe("the draft page holds the newest version it was given", () => {
     await act(async () => firstSaved?.(draftAt(3)));
     expect(editor()?.version).toBe(4);
     expect(words(tree)).toContain("Task t.a at version 4");
+    await view.unmount();
+  });
+
+  test("a read newer than the last save's reply is what the page shows", async () => {
+    const view = await mount(createElement(Page));
+    await press("Add record");
+    await act(async () => editor()?.onSaved(draftAt(4)));
+    expect(words(tree)).toContain("Task t.a at version 4");
+    ready(6);
+    await view.render(createElement(Page));
+    expect(words(tree)).toContain("Task t.a at version 6");
+    await view.unmount();
+  });
+
+  test("loading the current version from an editor puts it on the page", async () => {
+    const view = await mount(createElement(Page));
+    await press("Add record");
+    replies.push([200, { ok: true, data: draftAt(7) }]);
+    const reread = (
+      elements(tree).find((p) => "reread" in p) as { reread: () => Promise<DraftView> }
+    ).reread;
+    await act(async () => {
+      await reread();
+    });
+    expect(sent[0]).toMatchObject({ method: "GET", url: `/pilot/v1${PATH}` });
+    expect(words(tree)).toContain("Task t.a at version 7");
+    expect(editor()?.version).toBe(7);
+    await view.unmount();
+  });
+
+  test("a late save from a document editor does not close the one opened after it", async () => {
+    const view = await mount(createElement(Page));
+    await press("Add document");
+    const firstSaved = docEditor()?.onSaved;
+    await act(async () => docEditor()?.onClose());
+    expect(docEditor()).toBeUndefined();
+    await press("Add document");
+    await act(async () => firstSaved?.(draftAt(4)));
+    expect(docEditor()).toBeDefined();
+    expect(words(tree)).toContain("Task t.a at version 4");
+    await view.unmount();
+  });
+
+  test("a retire refused for another reason (submitted elsewhere) also re-reads the page", async () => {
+    const view = await mount(createElement(Page));
+    window.confirm = () => true;
+    replies.push([409, SUBMITTED]);
+    await act(async () => retire("Task t.a at version 3").onClick());
+    expect(reload).toHaveBeenCalledOnce();
+    expect(words(tree)).toContain("this draft was already submitted");
     await view.unmount();
   });
 
