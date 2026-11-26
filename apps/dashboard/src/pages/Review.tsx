@@ -7,7 +7,7 @@ import {
   UserGroupIcon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useState, type FormEvent } from "react";
-import { api } from "../api.js";
+import { api, ApiError } from "../api.js";
 import { collectionMeta } from "../collections.js";
 import { day, plural } from "../format.js";
 import { useProject } from "../session.js";
@@ -43,10 +43,37 @@ const show = (value: unknown): string => {
   return String(value ?? "");
 };
 
+/**
+ * A decision refused because the proposal or the approved revision moved on: what this page shows
+ * is out of date, so it is read again and the decision has to start over from what's there now.
+ */
+export function staleDecision(error: ApiError): boolean {
+  return (
+    error.reason === "REVISION_CONFLICT" ||
+    error.reason === "DIGEST_MISMATCH" ||
+    error.reason === "PROPOSAL_NOT_PENDING"
+  );
+}
+
 export function Review({ projectId, proposalId }: { projectId: string; proposalId: string }) {
   const project = useProject(projectId);
   const load = useApi<ReviewView>(`/projects/${projectId}/spec/proposals/${proposalId}`);
   const [deciding, setDeciding] = useState<"approve" | "reject" | null>(null);
+  const [outdated, setOutdated] = useState<ApiError | null>(null);
+  const { reload } = load;
+  // The dialog closes: approving whatever the re-read brings is not approving what was reviewed.
+  const onStale = useCallback(
+    (error: ApiError) => {
+      setDeciding(null);
+      setOutdated(error);
+      reload();
+    },
+    [reload],
+  );
+  const decideNow = (verb: "approve" | "reject") => {
+    setOutdated(null);
+    setDeciding(verb);
+  };
   const [requested, setRequested] = useState<string | null>(null);
   const request = useAction(
     useCallback(
@@ -93,13 +120,13 @@ export function Review({ projectId, proposalId }: { projectId: string; proposalI
             {pending && canDecide ? (
               // An out-of-date proposal can only be rejected, which closes it.
               <>
-                <button className="btn-line caps" onClick={() => setDeciding("reject")}>
+                <button className="btn-line caps" onClick={() => decideNow("reject")}>
                   Reject
                 </button>
                 {!p.stale && (
                   <button
                     className="btn-dark caps"
-                    onClick={() => setDeciding("approve")}
+                    onClick={() => decideNow("approve")}
                     disabled={!p.approvable}
                   >
                     Approve <Icon icon={Tick02Icon} size={15} />
@@ -132,6 +159,11 @@ export function Review({ projectId, proposalId }: { projectId: string; proposalI
       {request.error !== null && (
         <p className="error-text banner" role="alert">
           {problem(request.error)}
+        </p>
+      )}
+      {outdated !== null && (
+        <p className="error-text banner" role="alert">
+          {problem(outdated)}
         </p>
       )}
 
@@ -261,6 +293,7 @@ export function Review({ projectId, proposalId }: { projectId: string; proposalI
             setDeciding(null);
             load.reload();
           }}
+          onStale={onStale}
         />
       )}
     </>
@@ -343,12 +376,14 @@ function Decide({
   review,
   onClose,
   onDone,
+  onStale,
 }: {
   verb: "approve" | "reject";
   projectId: string;
   review: ReviewView;
   onClose: () => void;
   onDone: () => void;
+  onStale: (error: ApiError) => void;
 }) {
   const [password, setPassword] = useState("");
   const [reason, setReason] = useState("");
@@ -358,8 +393,11 @@ function Decide({
         api(`/projects/${projectId}/spec/proposals/${review.proposal.id}/${verb}`, {
           method: "POST",
           body,
+        }).catch((e: unknown) => {
+          if (e instanceof ApiError && staleDecision(e)) onStale(e);
+          throw e;
         }),
-      [projectId, review.proposal.id, verb],
+      [projectId, review.proposal.id, verb, onStale],
     ),
   );
   const submit = async (e: FormEvent) => {

@@ -82,7 +82,7 @@ export function problem(error: ApiError): string {
     case "REVISION_CONFLICT":
       return "A newer revision was approved. Review again.";
     case "DIGEST_MISMATCH":
-      return "This isn't the proposal you reviewed. Reload and review again.";
+      return "This isn't the proposal you reviewed. Review it again.";
     case "NO_DESIGNATED_LEAD":
       return "This project has no approver, so nothing can be approved.";
     case "PROPOSAL_NOT_PENDING":
