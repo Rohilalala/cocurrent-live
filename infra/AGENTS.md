@@ -77,6 +77,8 @@ startup detail.
   and loaded with COPY; the SQL that applies them is fixed text in backup.sh.
 - Sets and records are trusted only through their HMAC under COCURRENT_BACKUP_KEY_FILE. Keep the
   key out of argv and the environment (backup.sh reads it with `read` and uses builtins only).
+- restore checks and reads only its private copy of the set and records (mktemp -d), never the
+  original directory after authenticating; it needs TMPDIR space for one more copy of the set.
 
 # Last updated
 2026-11-26
