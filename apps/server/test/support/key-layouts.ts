@@ -97,6 +97,19 @@ export const NOT_KEYS: [string, string][] = [
   ["63 base64 characters before the END line", `${H}\n${chars("short", 63)}\n${F}\n`],
   ["64 characters only past the window", `${H}${" ".repeat(2048 - 63)}${chars("late", 64)}\n`],
   ["runs of 15 characters", `${H}\n${lines("r15", 15, 8).join("\n")}\n${F}\n`],
+  ["63 characters, JSON-escaped", `{"k": "${H}\\n${chars("short", 63)}\\n${F}\\n"}\n`],
+  [
+    "63 characters, END, then other base64",
+    `${H}\n${chars("short", 63)}\n${F}\n${chars("other", 80)}\n`,
+  ],
+  [
+    "long identifiers after a header check",
+    `if (pem.startsWith("${H}")) return parsePrivateKeyFromPemText(pem) ?? decodePrivateKeyMaterialFromText(pem) ?? readPrivateKeyMaterialFromString(pem);\n`,
+  ],
+  [
+    "a header right before a certificate",
+    `${H}\n${armor("CERTIFICATE")}\n${L.join("\n")}\n${armor("CERTIFICATE", true)}\n`,
+  ],
   ["a public key", `${armor("PUBLIC KEY")}\n${L.join("\n")}\n${armor("PUBLIC KEY", true)}\n`],
   ["a certificate", `${armor("CERTIFICATE")}\n${L.join("\n")}\n${armor("CERTIFICATE", true)}\n`],
 ];
