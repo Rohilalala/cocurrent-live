@@ -95,6 +95,9 @@ export interface RoomPins {
 interface ParticipantFacts {
   readonly participantId: string;
   readonly sessionId: string;
+  /** The membership: the same person in this project across participations (rejoins). */
+  readonly memberId: string;
+  readonly joinedAt: Date;
   readonly state: string;
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
@@ -187,6 +190,8 @@ async function pinnedProfile(
 async function participantFacts(db: Queryable, room: RoomRow): Promise<ParticipantFacts[]> {
   const res = await db.query<{
     id: string;
+    member_id: string;
+    joined_at: Date;
     state: string;
     last_heartbeat_at: Date | null;
     age_ms: string | null;
@@ -207,7 +212,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     spec_revision: number | null;
     s_intent: number | null;
   }>(
-    `SELECT p.id, p.state, p.last_heartbeat_at, p.capture_blocked,
+    `SELECT p.id, p.member_id, p.joined_at, p.state, p.last_heartbeat_at, p.capture_blocked,
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
@@ -233,6 +238,8 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
   const facts = res.rows.map((r) => ({
     participantId: r.id,
     sessionId: wireId.participant(r.id),
+    memberId: r.member_id,
+    joinedAt: r.joined_at,
     state: r.state,
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
@@ -311,6 +318,9 @@ function transferLedger(facts: readonly ParticipantFacts[]) {
 
 type TransferLedger = ReturnType<typeof transferLedger>;
 
+/** Every participant is required except one that left with no admitted snapshot. */
+const isRequired = (p: ParticipantFacts) => p.retained !== null || p.state !== "left";
+
 /**
  * Required, available and excluded contributions, computed now (PLAN §7.10).
  *
@@ -343,11 +353,20 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   }
   const facts = await participantFacts(db, room);
   const ledger = transferLedger(facts);
+  // Owner decision 2026-11-26: a contribution retained while capture-blocked is superseded once the
+  // SAME member has a later participation that is itself required. It then stops counting (history
+  // stays recorded); completeness rests on that later participation's own fresh capture, through
+  // the ordinary checks below. Nothing else, and no other member, clears it.
+  const superseded = (p: ParticipantFacts) =>
+    p.retained !== null &&
+    p.captureBlocked !== null &&
+    facts.some((q) => q.memberId === p.memberId && q.joinedAt > p.joinedAt && isRequired(q));
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
   const exclude = (sessionId: string, reason: ExclusionReason) =>
     void excluded.push({ sessionId, reason });
   for (const p of facts) {
+    if (superseded(p)) continue;
     if (p.retained !== null) {
       // Left or released while blocked: the retained snapshot is one the laptop had moved past, and
       // no heartbeat can clear it any more, so it stays excluded (and required).
@@ -402,9 +421,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
       );
     }
   }
-  const required = facts
-    .filter((p) => p.retained !== null || p.state !== "left")
-    .map((p) => p.sessionId);
+  const required = facts.filter((p) => isRequired(p) && !superseded(p)).map((p) => p.sessionId);
   const digest = canonicalHash({
     pins,
     required,
@@ -1543,7 +1560,9 @@ export async function roomVerificationView(
           : (excludedNow.get(p.sessionId) ??
             (p.state === "left" && p.retained === null
               ? "left with no admitted snapshot; not required"
-              : "not in the current candidate")),
+              : p.retained !== null && !fresh.required.includes(p.sessionId)
+                ? "retained while capture-blocked, superseded by this member's later participation; not required"
+                : "not in the current candidate")),
       snapshotSequence: latest,
     };
   });

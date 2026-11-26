@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { candidateDigest, type CheckProfile } from "@cocurrent/contracts";
+import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
+import { credentialDigest } from "../src/pilot/crypto.js";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import {
   DEMO_PROFILE,
@@ -149,6 +151,42 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     const left = await operation(server.origin, p.device, "project.leave", {});
     expect(left.status, JSON.stringify(left.json)).toBe(200);
     expect(left.json.data.retained).not.toBeNull();
+  }
+  /** A two-person room whose first member left while blocked: it is excluded and the room incomplete. */
+  async function blockedLeaver() {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (s) => state(s) === "complete_passed",
+    );
+    const blocked = await heartbeat(r.ws, a.device, a.pt, { captureBlocked: "credential_content" });
+    expect(blocked.status).toBe(200);
+    await leave(a, "task.api");
+    expect(state(await r.settledIn(b.device))).toBe("incomplete");
+    return { r, a, b };
+  }
+  /** Join `r` as `device` again; a new participation, with no intent or snapshot yet. */
+  async function rejoin(r: { ws: string }, device: Device): Promise<string> {
+    const joined = await operation(server.origin, device, "project.join", { projectId: r.ws });
+    expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    return joined.json.data.binding.sessionId as string;
+  }
+  /** Declare and save `path` for the participation `pt` of `device`, then heartbeat. */
+  async function deliver(
+    r: { ws: string },
+    device: Device,
+    pt: string,
+    path: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    const defined = await operation(server.origin, device, "define", {
+      intent: intentFor("task.api", [path]),
+    });
+    expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    const saved = await saveSnapshot(server.origin, device, r.ws, pins, [[path, "fixed();\n"]]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    expect((await heartbeat(r.ws, device, pt, extra)).status).toBe(200);
   }
 
   beforeAll(async () => {
@@ -394,5 +432,166 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(await availability()).toBe("ready");
     const accepted = await decide();
     expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+  });
+
+  test("the same member rejoining supersedes its blocked contribution, but only a fresh clean capture completes the room", async () => {
+    const { r, a, b } = await blockedLeaver();
+    const pt2 = await rejoin(r, a.device);
+    expect(pt2).not.toBe(a.pt);
+    // Rejoining alone completes nothing: the new participation has no snapshot yet.
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200); // b's companion keeps beating
+    const joined = await r.settledIn(b.device);
+    expect(state(joined)).toBe("incomplete");
+    expect(joined.verification.required).toContain(pt2);
+    expect(joined.verification.required).not.toContain(a.pt);
+    expect(joined.verification.candidate.excluded).toEqual([
+      { sessionId: pt2, reason: "no_snapshot" },
+    ]);
+
+    await deliver(r, a.device, pt2, a.path);
+    const done = await until(
+      () => r.settledIn(b.device),
+      (s) => state(s) === "complete_passed",
+    );
+    expect(state(done)).toBe("complete_passed");
+    expect(
+      done.verification.candidate.included
+        .map((c: { sessionId: string }) => c.sessionId)
+        .toSorted(),
+    ).toEqual([b.pt, pt2].toSorted());
+    const old = done.participants.find((p: { sessionId: string }) => p.sessionId === a.pt);
+    expect(old).toMatchObject({ included: false, reason: expect.stringMatching(/superseded/) });
+    // History stays: the superseded contribution and its block are still recorded.
+    const kept = await pool.query<{ final_sequence: string; capture_blocked: string }>(
+      `SELECT c.final_sequence::text, p.capture_blocked FROM collab_contributions c
+         JOIN collab_participants p ON p.id = c.participant_id WHERE c.participant_id = $1`,
+      [a.pt.slice(3)],
+    );
+    expect(kept.rows).toEqual([{ final_sequence: "1", capture_blocked: "credential_content" }]);
+
+    // The old participation can neither un-block nor re-block anything.
+    for (const extra of [{}, { captureBlocked: "binary" }]) {
+      expect((await heartbeat(r.ws, a.device, a.pt, extra)).status).toBe(404);
+    }
+    const stale = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      signManifest({
+        protocolVersion: "0.2.0",
+        projectId: r.ws,
+        sessionId: a.pt,
+        epochId: EPOCH,
+        baseCommit: pins.baseCommit,
+        sequence: 2,
+        specRevision: 1,
+        intentRevision: 1,
+        files: [],
+      } as never),
+    );
+    expect(stale.status).toBeGreaterThanOrEqual(400);
+    expect(state(await r.settledIn(b.device))).toBe("complete_passed");
+  });
+
+  test("the same member rejoining while still blocked keeps the room incomplete", async () => {
+    const { r, a, b } = await blockedLeaver();
+    const pt2 = await rejoin(r, a.device);
+    await deliver(r, a.device, pt2, a.path, { captureBlocked: "credential_content" });
+    const s = await r.settledIn(b.device);
+    expect(state(s)).toBe("incomplete");
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: pt2, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("a different member joining never supersedes someone else's blocked contribution", async () => {
+    const { r, a, b } = await blockedLeaver();
+    made += 1;
+    const other = await member(pool, fx.project, "task.api", `blocked-${String(made)}`);
+    const pt = await rejoin(r, other);
+    await deliver(r, other, pt, a.path);
+    const s = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(state(s)).toBe("incomplete");
+    expect(s.verification.required).toContain(a.pt);
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("a rejoin that leaves again without a snapshot supersedes nothing", async () => {
+    const { r, a, b } = await blockedLeaver();
+    await rejoin(r, a.device);
+    const left = await operation(server.origin, a.device, "project.leave", {});
+    expect([left.status, left.json.data?.retained]).toEqual([200, null]);
+    const s = await r.settledIn(b.device);
+    expect(state(s)).toBe("incomplete");
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("a rejoin racing heartbeats of the old participation changes neither block", async () => {
+    const { r, a } = await blockedLeaver();
+    const [joined, ...beats] = await Promise.all([
+      operation(server.origin, a.device, "project.join", { projectId: r.ws }),
+      heartbeat(r.ws, a.device, a.pt),
+      heartbeat(r.ws, a.device, a.pt, { captureBlocked: "binary" }),
+      heartbeat(r.ws, a.device, a.pt),
+    ]);
+    expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    for (const res of beats) expect([404, 409]).toContain(res.status);
+    const rows = await pool.query<{ id: string; capture_blocked: string | null }>(
+      `SELECT 'pt.' || id AS id, capture_blocked FROM collab_participants
+        WHERE room_id = $1 AND member_id = (SELECT member_id FROM collab_participants WHERE id = $2)`,
+      [r.id, a.pt.slice(3)],
+    );
+    const byId = new Map(rows.rows.map((x) => [x.id, x.capture_blocked]));
+    expect(byId.get(a.pt)).toBe("credential_content");
+    expect(byId.get(joined.json.data.binding.sessionId as string)).toBeNull();
+  });
+
+  test("the same member rejoining from another device supersedes too: identity is the member", async () => {
+    const { r, a, b } = await blockedLeaver();
+    const secret = randomBytes(32).toString("hex");
+    const second: Device = { id: randomUUID(), userId: a.device.userId, secret };
+    await pool.query(
+      `INSERT INTO pilot_devices (id, project_id, user_id, name, credential_sha256)
+       VALUES ($1, $2, $3, 'second-laptop', $4)`,
+      [second.id, fx.project, second.userId, credentialDigest(secret)],
+    );
+    const pt2 = await rejoin(r, second);
+    await deliver(r, second, pt2, a.path);
+    const s = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(state(s)).toBe("complete_passed");
+    expect(s.verification.required).not.toContain(a.pt);
+  });
+
+  test("an unblocked retained contribution still counts after the member rejoins (unchanged rule)", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    await leave(a, "task.api");
+    const pt2 = await rejoin(r, a.device);
+    made += 1;
+    await deliver(r, a.device, pt2, `src/again${String(made)}.ts`);
+    const s = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(state(s)).toBe("complete_passed");
+    expect(s.verification.required).toEqual(expect.arrayContaining([a.pt, pt2, b.pt]));
+    expect(
+      s.verification.candidate.included.map((c: { sessionId: string }) => c.sessionId),
+    ).toContain(a.pt);
   });
 });
