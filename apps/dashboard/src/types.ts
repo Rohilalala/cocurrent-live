@@ -446,6 +446,8 @@ export interface ShareList {
   readonly shares: readonly Share[];
   readonly canShare: boolean;
   readonly deliverToSessions: boolean;
+  /** PMs only: a PM retires notes (they stop reaching sessions). */
+  readonly canRetire?: boolean;
   /** PMs only: null while every PM note reaches every member's sessions. */
   readonly sessionNotes?: { readonly delivered: number; readonly total: number } | null;
 }

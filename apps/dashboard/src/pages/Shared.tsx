@@ -8,6 +8,7 @@ import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
 import { Icon } from "../ui/Icon.js";
 import { initials } from "../ui/Marks.js";
+import { finishRevoke } from "./Devices.js";
 import { Empty, ErrorState, FormError, Loading } from "../ui/States.js";
 
 function audienceText(a: Share["audience"]): string {
@@ -28,6 +29,7 @@ function audienceText(a: Share["audience"]): string {
 export function Shared({ projectId }: { projectId: string }) {
   const load = useApi<ShareList>(`/projects/${projectId}/shares`);
   const [open, setOpen] = useState(false);
+  const [retiring, setRetiring] = useState<Share | null>(null);
   return (
     <>
       <PageHead
@@ -55,7 +57,8 @@ export function Shared({ projectId }: { projectId: string }) {
             Sessions receive only {load.data.sessionNotes.delivered} of{" "}
             {load.data.sessionNotes.total} PM notes: the other{" "}
             {load.data.sessionNotes.total - load.data.sessionNotes.delivered}, older ones first, are
-            left out for space. Everyone can still read them here.
+            left out for space. Everyone can still read them here; retire notes that are no longer
+            needed to make room.
           </p>
         )}
         {load.state === "ready" && load.data.shares.length === 0 && (
@@ -81,11 +84,28 @@ export function Shared({ projectId }: { projectId: string }) {
                     {audienceText(s.audience).toLowerCase()}.
                   </span>
                 </span>
+                {load.data.canRetire === true && (
+                  <button
+                    className="btn-line caps"
+                    aria-label={`Retire ${s.title}`}
+                    onClick={() => setRetiring(s)}
+                  >
+                    Retire
+                  </button>
+                )}
               </header>
               <p className="message-body share-body">{s.body}</p>
             </article>
           ))}
       </div>
+      {retiring !== null && (
+        <RetireNote
+          projectId={projectId}
+          share={retiring}
+          onClose={() => setRetiring(null)}
+          onDone={load.reload}
+        />
+      )}
       {open && (
         <NewShare
           projectId={projectId}
@@ -97,6 +117,63 @@ export function Shared({ projectId }: { projectId: string }) {
         />
       )}
     </>
+  );
+}
+
+/** Confirm, then retire: sessions stop receiving the note; the server keeps it for audit. */
+function RetireNote({
+  projectId,
+  share,
+  onClose,
+  onDone,
+}: {
+  projectId: string;
+  share: Share;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [done, setDone] = useState(false);
+  const retire = useAction(
+    useCallback(
+      () => api(`/projects/${projectId}/notes/${share.id}/retire`, { method: "POST", body: {} }),
+      [projectId, share.id],
+    ),
+  );
+  return (
+    <Dialog open title={`Retire ${share.title}`} onClose={onClose}>
+      {done ? (
+        <div className="stack">
+          <p className="notice" role="status">
+            {share.title} is retired.
+          </p>
+          <div className="modal-actions">
+            <button className="btn-dark caps" type="button" autoFocus onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="stack">
+          <p className="hint">
+            Sessions stop receiving this note and it leaves this page. It is kept in the project's
+            record, and it can't be brought back.
+          </p>
+          <FormError error={retire.error} />
+          <div className="modal-actions">
+            <button className="btn-line caps" type="button" onClick={onClose}>
+              Keep
+            </button>
+            <button
+              className="btn-dark caps danger"
+              disabled={retire.busy}
+              onClick={() => void finishRevoke(retire.run(), setDone, onDone)}
+            >
+              Retire note
+            </button>
+          </div>
+        </div>
+      )}
+    </Dialog>
   );
 }
 

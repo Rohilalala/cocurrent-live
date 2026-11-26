@@ -9,7 +9,6 @@ import {
   validateDef,
   type DeliveryFacts,
   type DeliveryVector,
-  type PilotContextBundle,
   type SessionDelivery,
   type SessionOutputReport,
 } from "@cocurrent/contracts";
@@ -346,6 +345,113 @@ async function recordedVerification(db: Queryable, projectId: string) {
       };
 }
 
+/**
+ * The stable context of one delivery, inside the caller's snapshot. `readDelivery` and
+ * `GET /context/current` both read it here, so the pilot bundle a session is shown and the one the
+ * connector confirms before reporting `context.prepared` are the same selection.
+ *
+ * In a room the budget runs in priority order (owner decision 2026-11-26): the mandatory pilot
+ * part (approved records or knowledge), the approved task context and the room state; then open
+ * offers, teammate messages and plan steps, fitted as before; PM notes, then teammates' shares and
+ * file excerpts, take only what is left inside `DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE`.
+ */
+export async function stableContext(
+  db: Queryable,
+  config: PilotConfig,
+  actor: Pick<DeviceActor, "deviceId" | "memberId" | "projectId">,
+) {
+  const member = await db.query<{ task_role: string; generation: number }>(
+    "SELECT task_role, generation FROM pilot_memberships WHERE id = $1",
+    [actor.memberId],
+  );
+  const memberRow = member.rows[0];
+  if (memberRow === undefined) throw unauthenticated("the device no longer identifies a member");
+  const sources = await loadContextSources(db, config, actor.projectId);
+  const contextReader = { memberId: actor.memberId, taskRole: memberRow.task_role };
+  const found = await activeParticipant(db, actor);
+  // Outside a room the project bundle carries the approved records; inside one it points to the
+  // room's approved task context, so they never arrive twice (company dashboard D8).
+  if (found === null) {
+    return {
+      memberRow,
+      sources,
+      found,
+      pilot: buildContextBundle(sources, contextReader),
+      task: null,
+      room: null,
+    };
+  }
+  const { participant, room } = found;
+  const generation = await db.query<{ generation: number }>(
+    "SELECT generation FROM collab_participants WHERE id = $1",
+    [participant.id],
+  );
+  const built = await deliveryTaskAndRoom(db, participant, room);
+  const task = built.task;
+  const reader = { ...contextReader, inRoom: true };
+  // The pilot part that always goes: approved records or knowledge, and the notes count line.
+  const required = buildContextBundle(sources, reader, 0).renderedContext;
+  const binding = await bindingOf(db, participant, room);
+  const retained = await db.query<{ session_id: string; final_sequence: string }>(
+    `SELECT session_id, final_sequence::text FROM collab_contributions
+      WHERE room_id = $1 ORDER BY session_id`,
+    [room.id],
+  );
+  const core = {
+    roomId: room.project_id,
+    title: room.title,
+    specRevision: room.spec_revision ?? 0,
+    me: {
+      sessionId: wireId.participant(participant.id),
+      state: participant.state,
+      binding: binding.state,
+      intentRevision: binding.intentRevision,
+    },
+    participants: built.participants,
+    verification: await recordedVerification(db, room.project_id),
+    retained: retained.rows.map((r) => ({
+      sessionId: r.session_id,
+      sequence: toSeq(r.final_sequence),
+    })),
+  };
+  // Open messages and plan steps change only through writes that bump the room revision (M6).
+  // They get what the mandatory context leaves inside the connector's budget (M6 correction).
+  const coreText = renderRoomCore(core);
+  const mandatory = [required, taskText(task), coreText]
+    .filter((text) => text !== "")
+    .join("\n\n").length;
+  // M7: open offers to or by the reader change only through handoff writes, which bump it too.
+  const offers = await openOffersFor(db, room.id, participant.id);
+  const fitted = fitCollaboration(
+    [...offers.incoming, ...offers.outgoing],
+    wireId.participant(participant.id),
+    await openMessagesAddressedTo(db, room.id, participant.id),
+    await planSteps(db, room.id),
+    DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - mandatory - 2,
+  );
+  const state = {
+    ...core,
+    ...(fitted.offers.listed.length + fitted.offers.unlisted > 0 ? { offers: fitted.offers } : {}),
+    messages: { listed: fitted.messages.listed, unlisted: fitted.messages.unlisted.length },
+    plan: fitted.plan,
+  };
+  const roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
+  const rest = [taskText(task), roomText].filter((text) => text !== "").join("\n\n").length;
+  return {
+    memberRow,
+    sources,
+    found,
+    pilot: buildContextBundle(sources, reader, DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - rest - 2),
+    task,
+    room: {
+      participantGeneration: generation.rows[0]?.generation ?? 1,
+      section: { roomRevision: toSeq(room.revision), stateHash: canonicalHash(state as never) },
+      text: roomText,
+      unlistedMessageIds: fitted.messages.unlisted,
+    },
+  };
+}
+
 /** Read one delivery inside the caller's snapshot. */
 export async function readDelivery(
   db: Queryable,
@@ -355,26 +461,16 @@ export async function readDelivery(
   limit: number,
   fullState = false,
 ): Promise<SessionDelivery> {
-  const member = await db.query<{ task_role: string; generation: number }>(
-    "SELECT task_role, generation FROM pilot_memberships WHERE id = $1",
-    [actor.memberId],
-  );
-  const memberRow = member.rows[0];
-  if (memberRow === undefined) throw unauthenticated("the device no longer identifies a member");
-  const sources = await loadContextSources(db, config, actor.projectId);
-  const contextReader = { memberId: actor.memberId, taskRole: memberRow.task_role };
-  // Outside a room the project bundle carries the approved records; inside one it points to the
-  // room's approved task context, so they never arrive twice (company dashboard D8).
-  let pilot: PilotContextBundle;
-
-  const found = await activeParticipant(db, actor);
-  let task: Awaited<ReturnType<typeof deliveryTaskAndRoom>>["task"] = null;
-  let roomSection: { roomRevision: number; stateHash: string } | null = null;
-  let roomText = "";
-  let participantGeneration: number | null = null;
+  const {
+    memberRow,
+    sources,
+    found,
+    pilot,
+    task,
+    room: stable,
+  } = await stableContext(db, config, actor);
   let page: SessionDelivery["page"];
-  if (found === null) {
-    pilot = buildContextBundle(sources, contextReader);
+  if (found === null || stable === null) {
     page = {
       afterSeq: after,
       nextCursor: 0,
@@ -386,64 +482,6 @@ export async function readDelivery(
     };
   } else {
     const { participant, room } = found;
-    const generation = await db.query<{ generation: number }>(
-      "SELECT generation FROM collab_participants WHERE id = $1",
-      [participant.id],
-    );
-    participantGeneration = generation.rows[0]?.generation ?? 1;
-    const built = await deliveryTaskAndRoom(db, participant, room);
-    task = built.task;
-    pilot = buildContextBundle(sources, { ...contextReader, inRoom: true });
-    const binding = await bindingOf(db, participant, room);
-    const retained = await db.query<{ session_id: string; final_sequence: string }>(
-      `SELECT session_id, final_sequence::text FROM collab_contributions
-        WHERE room_id = $1 ORDER BY session_id`,
-      [room.id],
-    );
-    const core = {
-      roomId: room.project_id,
-      title: room.title,
-      specRevision: room.spec_revision ?? 0,
-      me: {
-        sessionId: wireId.participant(participant.id),
-        state: participant.state,
-        binding: binding.state,
-        intentRevision: binding.intentRevision,
-      },
-      participants: built.participants,
-      verification: await recordedVerification(db, room.project_id),
-      retained: retained.rows.map((r) => ({
-        sessionId: r.session_id,
-        sequence: toSeq(r.final_sequence),
-      })),
-    };
-    // Open messages and plan steps change only through writes that bump the room revision (M6).
-    // They get what the mandatory context leaves inside the connector's budget (M6 correction).
-    const coreText = renderRoomCore(core);
-    const mandatory = [pilot.renderedContext, taskText(task), coreText]
-      .filter((text) => text !== "")
-      .join("\n\n").length;
-    // M7: open offers to or by the reader change only through handoff writes, which bump it too.
-    const offers = await openOffersFor(db, room.id, participant.id);
-    const fitted = fitCollaboration(
-      [...offers.incoming, ...offers.outgoing],
-      wireId.participant(participant.id),
-      await openMessagesAddressedTo(db, room.id, participant.id),
-      await planSteps(db, room.id),
-      DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - mandatory - 2,
-    );
-    const messageList = fitted.messages;
-    const state = {
-      ...core,
-      ...(fitted.offers.listed.length + fitted.offers.unlisted > 0
-        ? { offers: fitted.offers }
-        : {}),
-      messages: { listed: messageList.listed, unlisted: messageList.unlisted.length },
-      plan: fitted.plan,
-    };
-    roomSection = { roomRevision: toSeq(room.revision), stateHash: canonicalHash(state as never) };
-    roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
-
     const lead = await db.query<{ lead: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM collab_project_leads
                        WHERE pilot_project_id = $1 AND lead_user_id = $2) AS lead`,
@@ -456,7 +494,7 @@ export async function readDelivery(
       after,
       limit,
       allTypes: fullState ? FULL_STATE_ALL_TYPES : RELEVANT_ALL_TYPES,
-      unlistedMessageIds: fullState ? messageList.unlisted : null,
+      unlistedMessageIds: fullState ? stable.unlistedMessageIds : null,
     });
     const resync = read.resetRequired;
     if (resync) {
@@ -470,7 +508,7 @@ export async function readDelivery(
         after: toSeq(floor.rows[0]?.floor) - 1,
         limit,
         allTypes: FULL_STATE_ALL_TYPES,
-        unlistedMessageIds: messageList.unlisted,
+        unlistedMessageIds: stable.unlistedMessageIds,
       });
     }
     page = {
@@ -493,6 +531,7 @@ export async function readDelivery(
   const { pageDigest: _unset, ...pageFields } = page;
   page = { ...page, pageDigest: canonicalHash(pageFields as never) };
 
+  const roomSection = stable?.section ?? null;
   const vector: DeliveryVector = {
     memberGeneration: memberRow.generation,
     contextRevision: pilot.contextRevision,
@@ -501,14 +540,16 @@ export async function readDelivery(
     specRevision: found?.room.spec_revision ?? sources.approved?.revision ?? 0,
     roomRevision: found === null ? 0 : toSeq(found.room.revision),
   };
-  const sections = [pilot.renderedContext, taskText(task), roomText].filter((text) => text !== "");
+  const sections = [pilot.renderedContext, taskText(task), stable?.text ?? ""].filter(
+    (text) => text !== "",
+  );
   return {
     binding: {
       pilotProjectId: actor.projectId,
       deviceId: wireId.device(actor.deviceId),
       memberId: wireId.member(actor.memberId),
       participantId: found === null ? null : wireId.participant(found.participant.id),
-      participantGeneration,
+      participantGeneration: stable?.participantGeneration ?? null,
       roomId: found?.room.project_id ?? null,
     },
     vector,

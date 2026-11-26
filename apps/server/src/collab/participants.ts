@@ -95,7 +95,7 @@ const notAParticipant = (): CollabRefusal =>
 /** The device's active (not finished or left) participant, with its room. */
 export async function activeParticipant(
   db: Queryable,
-  actor: DeviceActor,
+  actor: Pick<DeviceActor, "deviceId" | "projectId">,
 ): Promise<{ participant: ParticipantRow; room: RoomRow } | null> {
   const res = await db.query<
     { participant_id: string; participant_state: string; participant_member_id: string } & RoomRow

@@ -24,6 +24,7 @@ const VALID: Record<string, Record<string, unknown>> = {
   cocurrent_pilot_files: {},
   cocurrent_pilot_file: { fileId: "f" },
   cocurrent_pilot_publish_note: { title: "t", body: "b" },
+  cocurrent_pilot_retire_note: { noteId: "n" },
   cocurrent_collections: {},
   cocurrent_search: { query: "x" },
   cocurrent_record: { id: "req.a" },

@@ -82,7 +82,7 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
       `SELECT n.id, n.title, n.body, n.audience_kind, n.audience_role_keys, n.audience_team_id,
               t.name AS team_name, n.author_id, n.author_authority, n.created_at
          FROM pilot_notes n LEFT JOIN pilot_teams t ON t.id = n.audience_team_id
-        WHERE n.project_id = $1
+        WHERE n.project_id = $1 AND n.retired_at IS NULL
           AND (n.audience_kind = 'project'
                OR (n.audience_kind = 'roles' AND $2 = ANY (n.audience_role_keys))
                OR ${teamShareVisible("$3::uuid")})
@@ -112,7 +112,10 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
       deliverToSessions: access.settings.sharing.deliverToSessions,
       // Only a PM is told how many notes reach sessions: the count spans other roles' notes.
       ...(access.projectRole === "pm"
-        ? { sessionNotes: await sessionNotes(pool, deps.config, access.projectId) }
+        ? {
+            canRetire: true,
+            sessionNotes: await sessionNotes(pool, deps.config, access.projectId),
+          }
         : {}),
     });
   });

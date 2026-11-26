@@ -20,7 +20,10 @@ import { must, parse } from "./support/hook-output.js";
 import {
   ROOT,
   call,
+  fixtureRoom,
+  intentFor,
   member,
+  operation,
   seedM4,
   startServer,
   type Device,
@@ -54,6 +57,14 @@ const stable = (t: string) => t.slice(t.indexOf("\n---\n"));
 const countLine = (left: number, of: number) =>
   `Left out for space: ${String(left)} of ${String(of)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
 
+/** A room delivery's collaboration section, and the notes count line's numbers. */
+const CORE_END = "Contests against your claims arrive as update notices.";
+const collabOf = (text: string) => text.slice(text.indexOf(CORE_END));
+const counted = (text: string) => {
+  const m = /Left out for space: (\d+) of (\d+) notes/.exec(text);
+  return m === null ? null : { left: Number(m[1]), of: Number(m[2]) };
+};
+
 describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the built hooks", () => {
   let pool: Pool;
   let fx: M4Fixture;
@@ -70,6 +81,21 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     deviceId: d.id,
     workspaceRoot: workspaces.get(d) as string,
   });
+  const bindings: Record<string, unknown>[] = [];
+  /** Pair `d`'s own workspace in this suite's pilot home. */
+  const bind = (d: Device, name: string) => {
+    const workspace = realpathSync(mkdtempSync(join(tmpdir(), `notes-overflow-${name}-`)));
+    workspaces.set(d, workspace);
+    const credentialFile = join(home, "credentials", `${d.id}.credential`);
+    writeFileSync(credentialFile, d.secret, { mode: 0o600 });
+    bindings.push({
+      ...binding(d),
+      deviceName: `${name}-device`,
+      credentialFile,
+      pairedAt: new Date().toISOString(),
+    });
+    writeFileSync(join(home, "bindings.json"), JSON.stringify(bindings, null, 2), { mode: 0o600 });
+  };
   const local = (d: Device, session: string) =>
     readSessionOutput(sessionStateDir(home, binding(d), sessionKeyFor(session)));
 
@@ -112,6 +138,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
         stdio: ["pipe", "pipe", "pipe"],
       });
       const out: Buffer[] = [];
+      let answered = false;
       const timer = setTimeout(() => {
         proc.kill("SIGKILL");
         reject(new Error("the bridge did not answer"));
@@ -122,13 +149,18 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
           .toString("utf8")
           .split("\n")
           .find((l) => l.includes('"id":1,'));
-        if (line === undefined) return;
+        if (line === undefined || answered) return;
+        answered = true;
         clearTimeout(timer);
-        proc.kill("SIGTERM");
         const result = (
           JSON.parse(line) as { result: { isError?: boolean; content: { text: string }[] } }
         ).result;
-        resolve({ isError: result.isError === true, text: result.content[0]?.text ?? "" });
+        // Stop as an MCP client does: end stdin and wait for the exit, so a keyed answer's
+        // completion is recorded before the caller reads any state (PR #35).
+        proc.on("close", () =>
+          resolve({ isError: result.isError === true, text: result.content[0]?.text ?? "" }),
+        );
+        proc.stdin.end();
       });
       proc.stdin.write(
         `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })}\n`,
@@ -173,23 +205,8 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       pm.userId,
     ]);
     eng = await member(pool, fx.project, "backend", "notes-eng");
-    const bindings = [];
-    for (const [d, name] of [
-      [pm, "pm"],
-      [eng, "eng"],
-    ] as const) {
-      const workspace = realpathSync(mkdtempSync(join(tmpdir(), `notes-overflow-${name}-`)));
-      workspaces.set(d, workspace);
-      const credentialFile = join(home, "credentials", `${d.id}.credential`);
-      writeFileSync(credentialFile, d.secret, { mode: 0o600 });
-      bindings.push({
-        ...binding(d),
-        deviceName: `${name}-device`,
-        credentialFile,
-        pairedAt: new Date().toISOString(),
-      });
-    }
-    writeFileSync(join(home, "bindings.json"), JSON.stringify(bindings, null, 2), { mode: 0o600 });
+    bind(pm, "pm");
+    bind(eng, "eng");
   }, 120_000);
 
   afterAll(async () => {
@@ -370,4 +387,245 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
     expect(list.json.data.sessionNotes).toEqual(frontend);
   });
+
+  /* -------------------- in a room, before a join, and retiring (follow-up of #34) ------------ */
+
+  let reader: Device;
+  let writer: Device;
+
+  test("(pre-join) before project.join, more notes than fit beside the approved context deliver on every hook, and both reads agree", async () => {
+    // The load test's case: refused at the fifth note, 8,139 characters, before any join.
+    writer = fx.devices.p1;
+    reader = fx.devices.p3;
+    bind(writer, "writer");
+    bind(reader, "reader");
+    const d = await delivery(reader);
+    expect(d.binding.participantId).toBeNull();
+    const line = counted(d.stable.renderedContext);
+    expect(line?.left).toBeGreaterThan(0);
+    expect((await current(reader)).receipt.bundleHash).toBe(d.stable.sections.pilot.bundleHash);
+    const session = `pj-${randomUUID()}`;
+    for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse"]) {
+      const run = await hook(reader, event, session);
+      expect([event, run.code, run.stderr]).toEqual([event, 0, ""]);
+    }
+  }, 60_000);
+
+  test("(room) more notes than the room leaves: every hook delivers, messages and plan steps keep their room, and both reads agree", async () => {
+    const room = await fixtureRoom(pool, fx.project);
+    for (const [d, task, path] of [
+      [writer, "task.api", "src/room-writer.ts"],
+      [reader, "task.ui", "src/room-reader.ts"],
+    ] as const) {
+      expect(
+        (await operation(server.origin, d, "project.join", { projectId: room.ws })).status,
+      ).toBe(200);
+      const defined = await operation(server.origin, d, "define", {
+        intent: intentFor(task, [path]),
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    }
+    // Enough teammate text that, in this room, fewer notes reach the reader than outside any room.
+    const steps = [1, 2, 3, 4, 5].map((n) => `RB-step-${String(n)} ${"s".repeat(100)}`);
+    for (const title of steps) {
+      const r = await operation(server.origin, writer, "plan", { action: "upsert", title });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+    }
+    const bodies = [1, 2, 3, 4, 5].map((n) => `RB-question-${String(n)} ${"q".repeat(300)}`);
+    for (const body of bodies) {
+      const r = await operation(server.origin, writer, "message", {
+        action: "send",
+        to: { kind: "participant", participantId: (await delivery(reader)).binding.participantId },
+        kind: "question",
+        body,
+      });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+    }
+
+    const before = await delivery(reader);
+    expect(before.binding.participantId).not.toBeNull();
+    const first = counted(before.stable.renderedContext);
+    expect(first?.left).toBeGreaterThan(0);
+    // Messages and steps are listed in full, ahead of every note.
+    for (const text of [...bodies, ...steps])
+      expect(collabOf(before.stable.renderedContext)).toContain(text);
+    // Three more notes: the notes yield again, the collaboration section does not move.
+    for (let n = 13; n <= 15; n += 1) await publish(n);
+    const after = await delivery(reader);
+    expect(collabOf(after.stable.renderedContext)).toBe(collabOf(before.stable.renderedContext));
+    expect(counted(after.stable.renderedContext)).toEqual({
+      left: (first?.left ?? 0) + 3,
+      of: (first?.of ?? 0) + 3,
+    });
+    expect(after.stable.renderedContext).toContain(loadBody(15));
+
+    // The connector confirms the same pilot hash the delivery carries.
+    const mine = await current(reader);
+    expect(mine.receipt.bundleHash).toBe(after.stable.sections.pilot.bundleHash);
+    expect(mine.bundle.omittedOptionalItems.filter((o) => o.kind === "note")).toHaveLength(
+      (first?.left ?? 0) + 3,
+    );
+
+    // Every hook path delivers within the connector's budget; none blocks.
+    const session = `rb-${randomUUID()}`;
+    const start = await hook(reader, "SessionStart", session);
+    expect([start.code, start.stderr]).toEqual([0, ""]);
+    const out = must(parse(start.stdout));
+    expect(out.text.length).toBeLessThanOrEqual(10_000);
+    expect(counted(out.text)).toEqual(counted(after.stable.renderedContext));
+    for (const event of ["UserPromptSubmit", "PreToolUse"]) {
+      const run = await hook(reader, event, session);
+      expect([event, run.code, run.stderr]).toEqual([event, 0, ""]);
+    }
+    const fresh = await hook(reader, "UserPromptSubmit", `rb-new-${randomUUID()}`);
+    expect([fresh.code, fresh.stderr]).toEqual([0, ""]);
+    expect(must(parse(fresh.stdout)).text.length).toBeLessThanOrEqual(10_000);
+    const keyed = await bridgeTool(reader, "cocurrent_context", {
+      knownBundleHash: null,
+      sessionKey: sessionKeyFor(`rb-mcp-${randomUUID()}`),
+    });
+    expect(keyed.isError, keyed.text.slice(0, 300)).toBe(false);
+    expect(keyed.text).toContain("Left out for space:");
+    // The session was recorded as prepared with the delivered pilot bundle.
+    const row = await pool.query<{ prepared_bundle_hash: string | null }>(
+      "SELECT prepared_bundle_hash FROM pilot_session_activity WHERE device_id = $1 AND session_key = $2",
+      [reader.id, sessionKeyFor(session)],
+    );
+    expect(row.rows[0]?.prepared_bundle_hash).toBe(after.stable.sections.pilot.bundleHash);
+    // The PM is told about this room session, which receives fewer notes than anyone outside one.
+    const inRoom = mine.bundle.items.filter((i) => i.kind === "note").length;
+    const outside = (await current(eng)).bundle.items.filter((i) => i.kind === "note").length;
+    expect(inRoom).toBeGreaterThan(0);
+    expect(inRoom).toBeLessThan(outside);
+    const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    expect(list.json.data.sessionNotes).toEqual({ delivered: inRoom, total: (first?.of ?? 0) + 3 });
+  }, 90_000);
+
+  test("(retire) a PM retires a note: it leaves delivery, the omitted count and the lists; once; PMs only; this project only", async () => {
+    const notes = (await call(server.origin, pm, "GET", `/projects/${fx.project}/notes`)).json
+      .data as { id: string; title: string }[];
+    const idOf = (n: number) =>
+      notes.find((x) => x.title === `Load note ${String(n)}`)?.id as string;
+    const revision = async () =>
+      (
+        await pool.query<{ context_revision: number }>(
+          "SELECT context_revision FROM pilot_projects WHERE id = $1",
+          [fx.project],
+        )
+      ).rows[0]?.context_revision;
+    const before = counted((await delivery(reader)).stable.renderedContext);
+    const rev0 = await revision();
+
+    // An old note that was left out: the count drops on both sides, through the CLI.
+    const cli = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve) => {
+        const proc = spawn(process.execPath, [CLI, "retire-note", idOf(1)], {
+          cwd: workspaces.get(pm) as string,
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            HOME: process.env["HOME"] ?? "",
+            COCURRENT_PILOT_HOME: home,
+          },
+        });
+        let out = "";
+        let err = "";
+        proc.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
+        proc.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
+        proc.on("close", (code) => resolve({ code, stdout: out, stderr: err }));
+      },
+    );
+    expect([cli.code, cli.stderr]).toEqual([0, ""]);
+    expect(cli.stdout).toContain(`Retired note ${idOf(1)}`);
+    expect(await revision()).toBe((rev0 ?? 0) + 1);
+    const once = await delivery(reader);
+    expect(counted(once.stable.renderedContext)).toEqual({
+      left: (before?.left ?? 0) - 1,
+      of: (before?.of ?? 0) - 1,
+    });
+    expect(
+      (await current(reader)).bundle.omittedOptionalItems.map((o) => (o as { id?: string }).id),
+    ).not.toContain(idOf(1));
+
+    // Again, through the MCP tool: the same answer, nothing moves.
+    const again = await bridgeTool(pm, "cocurrent_pilot_retire_note", { noteId: idOf(1) });
+    expect(again.isError, again.text).toBe(false);
+    expect(again.text).toContain(`contextRevision ${String((rev0 ?? 0) + 1)}`);
+    expect(await revision()).toBe((rev0 ?? 0) + 1);
+
+    // A delivered note, as the dashboard retires it: it leaves the delivered text.
+    expect(once.stable.renderedContext).toContain(loadBody(15));
+    const direct = await call(
+      server.origin,
+      pm,
+      "POST",
+      `/projects/${fx.project}/notes/${idOf(15)}/retire`,
+      {},
+    );
+    expect(direct.status, JSON.stringify(direct.json)).toBe(200);
+    expect(direct.json.data).toMatchObject({ noteId: idOf(15), contextRevision: (rev0 ?? 0) + 2 });
+    const twice = await delivery(reader);
+    expect(twice.stable.renderedContext).not.toContain("note-15-start");
+    expect(counted(twice.stable.renderedContext)?.of).toBe((before?.of ?? 0) - 2);
+    // Kept for audit, out of both lists.
+    const row = await pool.query<{ retired_by: string | null }>(
+      "SELECT retired_by FROM pilot_notes WHERE id = $1",
+      [idOf(15)],
+    );
+    expect(row.rows[0]?.retired_by).toBe(pm.userId);
+    const listed = JSON.stringify(
+      (await call(server.origin, eng, "GET", `/projects/${fx.project}/notes`)).json,
+    );
+    expect(listed).not.toContain(idOf(15));
+    const shares = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    expect(JSON.stringify(shares.json)).not.toContain(idOf(15));
+    expect(shares.json.data.canRetire).toBe(true);
+    expect(
+      (await call(server.origin, eng, "GET", `/projects/${fx.project}/shares`)).json.data.canRetire,
+    ).toBeUndefined();
+
+    // PMs only: an engineer is refused and nothing moves.
+    const refused = await call(
+      server.origin,
+      eng,
+      "POST",
+      `/projects/${fx.project}/notes/${idOf(14)}/retire`,
+      {},
+    );
+    expect([refused.status, refused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
+    expect(await revision()).toBe((rev0 ?? 0) + 2);
+
+    // This project only: another project's note is not found here, and this PM cannot reach it there.
+    const pmB = await member(pool, fx.otherProject, "backend", "notes-pm-b");
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      pmB.userId,
+    ]);
+    const theirs = await call(server.origin, pmB, "POST", `/projects/${fx.otherProject}/notes`, {
+      title: "Project B note",
+      body: "only for project B",
+      audience: { kind: "project" },
+    });
+    expect(theirs.status).toBe(201);
+    const theirId = theirs.json.data.note.id as string;
+    const here = await call(
+      server.origin,
+      pm,
+      "POST",
+      `/projects/${fx.project}/notes/${theirId}/retire`,
+      {},
+    );
+    expect([here.status, here.json.error?.code]).toEqual([404, "NOT_FOUND"]);
+    const there = await call(
+      server.origin,
+      pm,
+      "POST",
+      `/projects/${fx.otherProject}/notes/${theirId}/retire`,
+      {},
+    );
+    expect(there.status).toBeGreaterThanOrEqual(403);
+    const live = await pool.query<{ retired_at: Date | null }>(
+      "SELECT retired_at FROM pilot_notes WHERE id = $1",
+      [theirId],
+    );
+    expect(live.rows[0]?.retired_at).toBeNull();
+  }, 90_000);
 });

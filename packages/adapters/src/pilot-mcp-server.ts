@@ -44,7 +44,13 @@ import {
   reportSessionOutput,
   type PilotHttpOptions,
 } from "./pilot-api.js";
-import { deviceIdentity, listFiles, publishNote, sessionNotesLines } from "./pilot-commands.js";
+import {
+  deviceIdentity,
+  listFiles,
+  publishNote,
+  retireNote,
+  sessionNotesLines,
+} from "./pilot-commands.js";
 import { PILOT_MAX_INJECTED_CHARACTERS, renderDelivery } from "./pilot-hooks.js";
 import { LEASE_WAIT_MS, deliverToSession, sessionStateDir, writeAll } from "./session-store.js";
 
@@ -250,6 +256,17 @@ const TOOLS: { name: string; description: string; inputSchema: unknown }[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "cocurrent_pilot_retire_note",
+    description:
+      "Retire a project note so sessions stop receiving it; the server keeps it for audit. The server requires PM or Admin authority and will refuse otherwise.",
+    inputSchema: {
+      type: "object",
+      properties: { noteId: { type: "string", description: "The note's server-issued id" } },
+      required: ["noteId"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** Inline `#/$defs/...` references so a client sees one self-contained input schema. */
@@ -438,6 +455,19 @@ async function callTool(name: unknown, raw: unknown, id: unknown = null): Promis
             "",
             "--- stored body ---",
             result.note.body,
+          ].join("\n"),
+        );
+      }
+      case "cocurrent_pilot_retire_note": {
+        const noteId = args.noteId;
+        if (typeof noteId !== "string") return textResult("noteId must be a string.", true);
+        const result = await retireNote(context.http, context.projectId, noteId);
+        return textResult(
+          [
+            `Retired note ${result.noteId}`,
+            `retiredAt       ${result.retiredAt}`,
+            `contextRevision ${String(result.contextRevision)}`,
+            ...sessionNotesLines(result),
           ].join("\n"),
         );
       }

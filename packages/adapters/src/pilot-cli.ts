@@ -47,6 +47,7 @@ import {
   listNotes,
   listProposals,
   publishNote,
+  retireNote,
   sessionNotesLines,
   shareFile,
   submitProposal,
@@ -110,13 +111,17 @@ function flag(argv: readonly string[], name: string): string | undefined {
 /** Fingerprint a delivered bundle for later comparison. Identity and digests only. */
 function snapshotOf(context: {
   receipt: { bundleHash: string; contextRevision: number; taskRole: string };
-  bundle: { items: readonly { id: string; kind: string; body: string }[] } | null;
+  bundle: {
+    items: readonly { id: string; kind: string; body: string }[];
+    omittedOptionalItems: readonly { id: string; kind: string }[];
+  } | null;
 }): PilotSnapshot {
   return {
     bundleHash: context.receipt.bundleHash,
     contextRevision: context.receipt.contextRevision,
     taskRole: context.receipt.taskRole,
     items: fingerprintItems(context.bundle?.items ?? []),
+    omitted: (context.bundle?.omittedOptionalItems ?? []).map((o) => `${o.kind}:${o.id}`),
     capturedAt: new Date().toISOString(),
   };
 }
@@ -2026,6 +2031,8 @@ async function main(): Promise<number> {
       return commandShare(argv);
     case "publish":
       return commandPublish(argv);
+    case "retire-note":
+      return commandRetireNote(argv);
     case "publish-knowledge":
       return commandPublishKnowledge(argv);
     case "propose":
@@ -2331,6 +2338,22 @@ async function commandPublish(argv: readonly string[]): Promise<number> {
   return EXIT_OK;
 }
 
+/** `retire-note <noteId>` — retire a note (PM/Admin): sessions stop receiving it. */
+async function commandRetireNote(argv: readonly string[]): Promise<number> {
+  const noteId = argv[1];
+  if (noteId === undefined || noteId.startsWith("--")) {
+    err("usage: cocurrent-pilot retire-note <noteId>   (ids: cocurrent-pilot notes)");
+    return EXIT_ERROR;
+  }
+  const { binding, http } = loadBound(flag(argv, "workspace") ?? process.cwd());
+  const result = await retireNote(http, binding.projectId, noteId);
+  out(`Retired note ${result.noteId}`);
+  out(`  retiredAt       ${result.retiredAt}`);
+  out(`  contextRevision ${String(result.contextRevision)}`);
+  for (const line of sessionNotesLines(result)) out(line);
+  return EXIT_OK;
+}
+
 /** `propose` — submit a member-authorized change proposal. Never marks anything approved. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -2466,6 +2489,14 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
     out(`removed ${String(delta.removed.length)}`);
     for (const item of delta.removed)
       out(`  - ${item.kind} item no longer in this member's authorized context`);
+    if (delta.leftOut.length > 0) {
+      out(`left out for space ${String(delta.leftOut.length)}`);
+      for (const item of delta.leftOut) {
+        out(
+          `  - ${item.kind} item left out for space; read it on the Shared page of the dashboard`,
+        );
+      }
+    }
   }
 
   /*
@@ -2763,6 +2794,7 @@ Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
   publish-knowledge <draft.json> --replace                    REPLACES the whole graph
   publish --body-file <path> --title "<t>"     exact bytes, never retyped
+  retire-note <noteId>                         a note stops reaching sessions (PMs)
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
   share note "<body>" --title "<t>" [--with project|team]   a note for teammates, not approved context

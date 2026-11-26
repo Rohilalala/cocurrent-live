@@ -235,3 +235,68 @@ describe("PM notes beyond the context budget", () => {
     expect(bundle.renderedContext.match(/## Shared by teammates/g)).toHaveLength(1);
   });
 });
+
+describe("a caller's cap for the optional part (a room session's budget)", () => {
+  const notes = Array.from({ length: 3 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+  const capped = (cap: number, s = sources(notes, null)) =>
+    buildContextBundle(s, { ...member, inRoom: true }, cap);
+
+  test("notes fill only the cap; the count line still shows when the cap leaves no room for a note", () => {
+    const required = capped(0);
+    expect(noteIds(required)).toEqual([]);
+    expect(omittedIds(required)).toEqual(notes.map((n) => n.id));
+    expect(required.renderedContext).toContain(LINE(3, 3));
+
+    const all = capped(PILOT_RENDER_LIMIT_CHARS);
+    const block = all.renderedCharacters - required.renderedCharacters + `${LINE(3, 3)}\n\n`.length;
+    const oneRoom = required.renderedCharacters + Math.ceil(block / 3);
+    const one = capped(oneRoom);
+    expect(noteIds(one)).toEqual([notes[2]?.id]);
+    expect(one.renderedCharacters).toBeLessThanOrEqual(oneRoom);
+    expect(one.renderedContext).toContain(LINE(2, 3));
+    expect(one.bundleHash).not.toBe(required.bundleHash);
+  });
+
+  test("teammates' shares and file excerpts take only what the cap leaves, as notes do", () => {
+    const withExtras: ContextSources = {
+      ...sources([pmNote(1, "a short PM note"), pmNote(2, "an engineer tip", "engineer")], null),
+      files: [
+        {
+          id: "f1",
+          filename: "setup.md",
+          audienceKind: "project",
+          audienceRoleKeys: [],
+          sharedByAuthority: "pm",
+          excerpt: "x".repeat(600),
+        },
+      ],
+    };
+    const open = capped(PILOT_RENDER_LIMIT_CHARS, withExtras);
+    expect(open.items.map((i) => i.kind).toSorted()).toEqual(["file-excerpt", "note", "note"]);
+    // Exactly the required part and the count line: no room left for anything optional.
+    const tight = capped(capped(0, withExtras).renderedCharacters, withExtras);
+    expect(tight.items).toEqual([]);
+    expect(tight.omittedOptionalItems.map((o) => o.kind).toSorted()).toEqual([
+      "file-excerpt",
+      "note",
+      "note",
+    ]);
+  });
+
+  test("a cap is never a reason to refuse, and never raises the 8,000-character ceiling", () => {
+    expect(() => capped(-5_000)).not.toThrow();
+    const big = structuredClone(DEMO);
+    for (const n of big.nodes) n.description = `${n.description} ${"detail ".repeat(200)}`;
+    expect(() =>
+      buildContextBundle(sources(notes, { revision: 9, graph: big }), member, 50_000),
+    ).toThrow(PilotError);
+    const wide = capped(
+      50_000,
+      sources(
+        Array.from({ length: 20 }, (_, i) => pmNote(i + 1, loadBody(i + 1))),
+        null,
+      ),
+    );
+    expect(wide.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+  });
+});

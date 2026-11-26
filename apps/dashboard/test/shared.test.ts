@@ -35,4 +35,20 @@ describe("the Shared page tells a PM when not every note reaches sessions (owner
     expect(render({ ...list, sessionNotes: null })).not.toContain("Sessions receive");
     expect(render(list)).not.toContain("Sessions receive");
   });
+
+  test("a PM can retire a note from the list; nobody else is offered it", () => {
+    const share = {
+      id: "n1",
+      title: "Old setup step",
+      body: "b",
+      author: { id: "u", name: "Pat" },
+      authority: "pm",
+      audience: { kind: "project" },
+      createdAt: "2026-11-20T10:00:00Z",
+    } as unknown as ShareList["shares"][number];
+    expect(render({ ...list, shares: [share], canRetire: true })).toContain(
+      'aria-label="Retire Old setup step"',
+    );
+    expect(render({ ...list, shares: [share] })).not.toContain("Retire");
+  });
 });
