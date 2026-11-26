@@ -137,7 +137,7 @@ export function Members({ projectId, company }: { projectId: string; company: Co
   );
 }
 
-function Requests({ projectId, onDecided }: { projectId: string; onDecided: () => void }) {
+export function Requests({ projectId, onDecided }: { projectId: string; onDecided: () => void }) {
   const load = useApi<{ requests: AccessRequest[] }>(`/projects/${projectId}/access-requests`);
   const [approving, setApproving] = useState<AccessRequest | null>(null);
   const decline = useAction(
@@ -147,6 +147,17 @@ function Requests({ projectId, onDecided }: { projectId: string; onDecided: () =
       [projectId],
     ),
   );
+  // A failed read is said, never shown as "no requests".
+  if (load.state === "error") {
+    return (
+      <>
+        <SectionHead icon={Mail01Icon}>Asking to join</SectionHead>
+        <section className="card">
+          <ErrorState error={load.error} onRetry={load.reload} />
+        </section>
+      </>
+    );
+  }
   if (load.state !== "ready" || load.data.requests.length === 0) return null;
   return (
     <>
