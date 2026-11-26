@@ -12,6 +12,7 @@ import {
   call,
   fixtureRoom,
   intentFor,
+  member,
   operation,
   saveSnapshot,
   seedM4,
@@ -81,25 +82,74 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
   let pins: { epochId: string; baseCommit: string };
   const session: Record<string, string> = {};
 
-  const beat = (who: Device, extra: Record<string, unknown> = {}) =>
+  const heartbeat = (ws: string, who: Device, pt: string, extra: Record<string, unknown> = {}) =>
     call(server.origin, who, "POST", "/participants/heartbeat", {
-      projectId: room.ws,
-      sessionId: session[who.id],
+      projectId: ws,
+      sessionId: pt,
       epochId: EPOCH,
       specRevision: 1,
       intentRevision: 1,
       lastSnapshotSequence: 1,
       ...extra,
     });
-  const status = async () => {
-    const res = await operation(server.origin, fx.devices.p1, "status", {});
+  const beat = (who: Device, extra: Record<string, unknown> = {}) =>
+    heartbeat(room.ws, who, session[who.id] as string, extra);
+  const statusAs = async (who: Device) => {
+    const res = await operation(server.origin, who, "status", {});
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     return res.json.data as Record<string, any>;
   };
+  const status = () => statusAs(fx.devices.p1);
   const settled = async () => {
     await verification.settle(room.id);
     return status();
   };
+
+  interface Person {
+    readonly device: Device;
+    readonly pt: string;
+    readonly path: string;
+    readonly content: string;
+  }
+  let made = 0;
+  /** A pinned room of new members, each with an admitted snapshot of its own path and a heartbeat. */
+  async function populatedRoom(count: number) {
+    const r = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
+    const people: Person[] = [];
+    for (let i = 0; i < count; i += 1) {
+      made += 1;
+      const path = `src/part${String(made)}.ts`;
+      const task = i % 2 === 0 ? "task.api" : "task.ui";
+      const device = await member(pool, fx.project, task, `blocked-${String(made)}`);
+      const joined = await operation(server.origin, device, "project.join", { projectId: r.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      const pt = joined.json.data.binding.sessionId as string;
+      const defined = await operation(server.origin, device, "define", {
+        intent: intentFor(task, [path]),
+      });
+      expect(defined.json.data.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+      const content = `export const part = ${String(made)};\n`;
+      const saved = await saveSnapshot(server.origin, device, r.ws, pins, [[path, content]]);
+      expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+      expect((await heartbeat(r.ws, device, pt)).status).toBe(200);
+      people.push({ device, pt, path, content });
+    }
+    const settledIn = async (who: Device) => {
+      await verification.settle(r.id);
+      return statusAs(who);
+    };
+    return { ...r, people, settledIn };
+  }
+  /** Release every claim, then leave. */
+  async function leave(p: Person, task: string) {
+    const released = await operation(server.origin, p.device, "change", {
+      intent: intentFor(task, [], 1),
+    });
+    expect(released.status, JSON.stringify(released.json)).toBe(200);
+    const left = await operation(server.origin, p.device, "project.leave", {});
+    expect(left.status, JSON.stringify(left.json)).toBe(200);
+    expect(left.json.data.retained).not.toBeNull();
+  }
 
   beforeAll(async () => {
     const created = createPool(DATABASE_URL);
@@ -177,6 +227,11 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       presence: "observed",
       captureBlocked: "credential_content",
     });
+    // The old pass cannot be used to finish on, and neither can the new, coverage-limited one.
+    for (const candidateId of [passedId, after.verification.candidate.attemptId]) {
+      const fin = await operation(server.origin, fx.devices.p1, "finish", { candidateId });
+      expect([candidateId, fin.status]).toEqual([candidateId, 409]);
+    }
     // Still blocked on the next heartbeat: the state follows the companion, not a timer.
     expect((await beat(fx.devices.p1, { captureBlocked: "blob_refused" })).status).toBe(200);
     expect(state(await settled())).toBe("incomplete");
@@ -204,5 +259,140 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
         "INVALID_INPUT",
       ]);
     }
+  });
+
+  test("a participant that leaves unblocked keeps its retained snapshot in a current pass", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    expect(
+      state(
+        await until(
+          () => r.settledIn(b.device),
+          (s) => state(s) === "complete_passed",
+        ),
+      ),
+    ).toBe("complete_passed");
+    await leave(a, "task.api");
+    const after = await until(
+      () => r.settledIn(b.device),
+      (s) => state(s) === "complete_passed",
+    );
+    expect(state(after)).toBe("complete_passed");
+    expect(
+      after.verification.candidate.included.map((c: { sessionId: string }) => c.sessionId),
+    ).toContain(a.pt);
+  });
+
+  test("a participant that leaves while blocked stays excluded: the room is incomplete, never passed", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (s) => state(s) === "complete_passed",
+    );
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureBlocked: "credential_content" })).status,
+    ).toBe(200);
+    expect(
+      state(
+        await until(
+          () => r.settledIn(b.device),
+          (s) => state(s) === "incomplete",
+        ),
+      ),
+    ).toBe("incomplete");
+    await leave(a, "task.api");
+    // Heartbeats from a left participant are refused, so nothing can clear the block for it.
+    expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(409);
+    const after = await r.settledIn(b.device);
+    expect(state(after)).toBe("incomplete");
+    expect(after.verification.required).toContain(a.pt);
+    expect(after.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("a heartbeat that waited on the room lock never stamps a participant that ended meanwhile", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id); // no verification cycle may hold or wait on the room row
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      const pending = heartbeat(r.ws, x.device, x.pt, { captureBlocked: "credential_content" });
+      // Deterministic: end the participant only once the heartbeat is queued on this room lock.
+      const waiting = await until(
+        async () =>
+          (
+            await pool.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+            )
+          ).rows[0]?.n ?? 0,
+        (n) => n > 0,
+      );
+      expect(waiting, "the heartbeat must wait on the room lock").toBe(1);
+      await holder.query(
+        "UPDATE collab_participants SET state = 'finished', ended_at = now() WHERE id = $1",
+        [x.pt.slice(3)],
+      );
+      await holder.query("COMMIT");
+      const res = await pending;
+      expect([res.status, res.json.error?.details?.[0]]).toEqual([409, "PARTICIPANT_FINISHED"]);
+    } finally {
+      holder.release();
+    }
+    const row = await pool.query<{ capture_blocked: string | null }>(
+      "SELECT capture_blocked FROM collab_participants WHERE id = $1",
+      [x.pt.slice(3)],
+    );
+    expect(row.rows[0]?.capture_blocked).toBeNull();
+  });
+
+  test("a handoff from a blocked offerer is not ready and cannot be accepted until it clears", async () => {
+    const r = await populatedRoom(2);
+    const [from, to] = r.people as [Person, Person];
+    const claim = await pool.query<{ id: string }>(
+      "SELECT id FROM collab_claims WHERE owner_participant_id = $1 AND state = 'live'",
+      [from.pt.slice(3)],
+    );
+    const offered = await operation(server.origin, from.device, "handoff", {
+      summary: "Over to you.",
+      nextTaskIds: [],
+      to: { kind: "participant", participantId: to.pt },
+      claimIds: claim.rows.map((c) => `cl.${c.id}`),
+    });
+    expect(offered.status, JSON.stringify(offered.json)).toBe(200);
+    const h = offered.json.data.handoff as { handoffId: string; revision: number };
+    // The receiver saves the checkpoint's content: ready.
+    const saved = await saveSnapshot(server.origin, to.device, r.ws, pins, [
+      [to.path, "export const mine = 1;\n"],
+      [from.path, from.content],
+    ]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    const availability = async () =>
+      ((await statusAs(to.device)).handoffs as Record<string, any>[]).find(
+        (o) => o.handoffId === h.handoffId,
+      )?.availability;
+    expect(await availability()).toBe("ready");
+
+    expect(
+      (await heartbeat(r.ws, from.device, from.pt, { captureBlocked: "file_too_large" })).status,
+    ).toBe(200);
+    expect(await availability()).toBe("available_not_ready");
+    const decide = () =>
+      operation(server.origin, to.device, "handoff.accept", {
+        handoffId: h.handoffId,
+        expectedRevision: h.revision,
+        decision: "accept",
+      });
+    const refused = await decide();
+    expect([refused.status, refused.json.error?.code]).toEqual([409, "CHECKPOINT_NOT_READY"]);
+
+    expect((await heartbeat(r.ws, from.device, from.pt)).status).toBe(200);
+    expect(await availability()).toBe("ready");
+    const accepted = await decide();
+    expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
   });
 });

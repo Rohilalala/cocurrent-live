@@ -349,7 +349,10 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     void excluded.push({ sessionId, reason });
   for (const p of facts) {
     if (p.retained !== null) {
-      if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
+      // Left or released while blocked: the retained snapshot is one the laptop had moved past, and
+      // no heartbeat can clear it any more, so it stays excluded (and required).
+      if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
+      else if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
         included.push(
           await viewOf(
             db,
@@ -373,8 +376,6 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     if (p.state === "paused") exclude(p.sessionId, "paused");
     else if (p.state !== "active" || s === null) exclude(p.sessionId, "no_snapshot");
     else if (presenceOf(p.heartbeatAgeMs) === "absent") exclude(p.sessionId, "companion_absent");
-    // The laptop moved on and its capture never reached us: the admitted snapshot is not its source.
-    else if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
     else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
       exclude(p.sessionId, "epoch_mismatch");
     } else if (s.specRevision !== room.spec_revision) exclude(p.sessionId, "stale_spec_revision");
@@ -382,6 +383,8 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     // revision is stale context until the participant re-resolves it.
     else if (p.intentSpecRevision !== room.spec_revision) exclude(p.sessionId, "stale_context");
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
+    // The laptop moved on and its capture never reached us: the admitted snapshot is not its source.
+    else if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
     else {
       included.push(
         await viewOf(

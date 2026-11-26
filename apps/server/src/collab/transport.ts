@@ -459,6 +459,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       // Every heartbeat restates whether the latest capture was refused; one without the field (an
       // older companion, or a capture that reached the server) clears it. Under the room lock, as
       // it changes which snapshot selection may use.
+      // The state is re-checked in the update: it may have ended while this waited on the lock.
       const res = await withRoomLock(pool, room.id, (db) =>
         db.query<{ observed_at: Date }>(
           `UPDATE collab_participants SET last_heartbeat_at = now(), capture_blocked = $2
