@@ -163,13 +163,18 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
 
   it("is what pilot-serve-cli gives Fastify: never dropped, never true", async () => {
     let options: { trustProxy?: unknown } | undefined;
-    vi.doMock("fastify", () => ({
+    // The real module but its default export: operability.ts (CC-016) uses its LogController.
+    vi.doMock("fastify", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("fastify")>()),
       default: (given: { trustProxy?: unknown }) => {
         options = given;
         throw new Error("stop before serving");
       },
     }));
-    vi.doMock("../src/migrate.js", () => ({ migrate: () => Promise.resolve() }));
+    vi.doMock("../src/migrate.js", () => ({
+      migrate: () => Promise.resolve(),
+      readMigrations: () => [],
+    }));
     vi.stubEnv("COCURRENT_DATABASE_URL", "postgresql://nobody:nothing@127.0.0.1:1/none");
     vi.stubEnv("COCURRENT_PILOT_ENABLED", "1");
     vi.stubEnv("COCURRENT_PILOT_DATA_DIR", "/var/lib/cocurrent/pilot");
