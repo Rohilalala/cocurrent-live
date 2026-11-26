@@ -36,7 +36,7 @@ edge=10.250.244
 tag=cocurrent-backup-rehearsal:local
 
 failures=0
-completed=0
+completed=0 # 1 once setup is done, 2 once the last check ran
 pass() { echo "PASS $1"; }
 fail() {
   echo "FAIL $1"
@@ -114,7 +114,7 @@ compose() { docker compose --progress quiet "$@"; }
 
 finish() {
   local p
-  if [ "$failures" -gt 0 ] || [ "$completed" -ne 1 ]; then
+  if [ "$failures" -gt 0 ] || [ "$completed" -ne 2 ]; then
     compose logs --no-color --tail 30 pilot 2>/dev/null || true
   fi
   for p in $projects; do
@@ -130,10 +130,11 @@ finish() {
   else
     fail "teardown left resources of the rehearsal projects"
   fi
-  if [ "$completed" -ne 1 ]; then
+  if [ "$completed" = 0 ]; then
     echo "FAIL setup did not complete (see the output above)"
     exit 2
   fi
+  [ "$completed" = 2 ] || fail "the rehearsal stopped before its last check (see the output above)"
   exit "$failures"
 }
 trap finish EXIT
@@ -318,7 +319,8 @@ compose down -v >/dev/null 2>&1
 # --- the way forward from a held target: removed, then restored again with records. As soon as the
 # target exists (everything was authenticated), the set's files AND the records file are overwritten
 # in place: the restore must use what it authenticated. The export is made stale on purpose
-# (limit 1 s) so the override's audit trail is rehearsed on a real restore.
+# (limit 1 s) so the override's audit trail is rehearsed on a real restore, under a umask that would
+# leave its log readable by others.
 race="$tmp/race/$set_name"
 cp -R "$recovered" "$race"
 race_records="$tmp/race-records/$(basename "$records")"
@@ -336,8 +338,8 @@ cp "$records" "$records.hmac" "$tmp/race-records/"
 swapper=$!
 restore_started=$(date +%s)
 reason="rehearsal: export made stale on purpose"
-if COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$race" "$race_records" --confirm \
-  "--accept-stale-records=$reason" 2>&1 | tee "$tmp/restore.out"; then
+if (umask 022 && COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$race" "$race_records" --confirm \
+  "--accept-stale-records=$reason") 2>&1 | tee "$tmp/restore.out"; then
   restore_took=$(($(date +%s) - restore_started))
   pass "the held target removed with down -v and restored again with records: revocations re-applied, serving in $restore_took s"
 else
@@ -544,4 +546,5 @@ else
   fail "private copies: $(ls "$TMPDIR")"
 fi
 
+completed=2
 echo "TIMINGS backup ${backup_took} s (pilot stopped ${backup_paused} s); restore ${restore_took} s from command to serving (proposed RTO 4 h, RPO 24 h)"

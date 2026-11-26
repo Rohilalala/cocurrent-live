@@ -358,7 +358,7 @@ restore() {
   need_key "$set_dir" "$(dirname "$set_dir")"
   [ -z "$records" ] || need_key "$(dirname "$records")"
   work=$(mktemp -d "${TMPDIR:-/tmp}/cocurrent-restore.XXXXXX")
-  trap 'rm -rf "$work"; [ -z "$lock" ] || rmdir "$lock"; [ -z "$failed" ] || echo "$failed" >&2' EXIT
+  trap 'rm -rf "$work"; [ -z "$lock" ] || rmdir "$lock" || true; [ -z "$failed" ] || echo "$failed" >&2' EXIT
   local name
   for name in $SET_FILES SHA256SUMS SHA256SUMS.hmac; do
     [ -f "$set_dir/$name" ] && [ ! -L "$set_dir/$name" ] ||
