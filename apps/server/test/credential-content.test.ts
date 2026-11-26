@@ -156,6 +156,7 @@ function* adversarial(): Generator<[string, Buffer]> {
   // Armor headers that almost lead to key material, as text and as 1 MiB of UTF-16.
   const armorLines = `${armor("PRIVATE KEY")}\n${`Ab: ${"x".repeat(200)}\n`.repeat(9)}${"A".repeat(63)}\n`;
   yield ["private_key", fill(armorLines)];
+  yield ["private_key", Buffer.concat([fill(armorLines).subarray(1), Buffer.from([0])])];
   yield [
     "private_key",
     Buffer.from(
