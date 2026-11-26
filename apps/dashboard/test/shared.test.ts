@@ -1,0 +1,38 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { Shared } from "../src/pages/Shared.js";
+import type { ShareList } from "../src/types.js";
+import { useApi } from "../src/useApi.js";
+
+vi.mock("../src/useApi.js", async (original) => ({
+  ...(await original<typeof import("../src/useApi.js")>()),
+  useApi: vi.fn(),
+}));
+
+const render = (data: ShareList) => {
+  vi.mocked(useApi).mockReturnValue({
+    state: "ready",
+    data,
+    at: 0,
+    current: false,
+    reload: () => undefined,
+  } as never);
+  return renderToStaticMarkup(createElement(Shared, { projectId: "p" }));
+};
+const list: ShareList = { shares: [], canShare: true, deliverToSessions: true };
+
+afterEach(() => vi.mocked(useApi).mockReset());
+
+describe("the Shared page tells a PM when not every note reaches sessions (owner decision 2026-11-26)", () => {
+  test("it names how many reach sessions and how many are left out", () => {
+    const html = render({ ...list, sessionNotes: { delivered: 4, total: 11 } });
+    expect(html).toContain("Sessions receive only 4 of 11 PM notes: the other 7, older ones first");
+    expect(html).toContain("left out for space");
+  });
+
+  test("nothing is said while every note reaches sessions, or to someone who is not a PM", () => {
+    expect(render({ ...list, sessionNotes: null })).not.toContain("Sessions receive");
+    expect(render(list)).not.toContain("Sessions receive");
+  });
+});
