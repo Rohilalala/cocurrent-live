@@ -453,7 +453,7 @@ describe.skipIf(DATABASE_URL === "")(
           };
         }>(
           `SELECT sequence::text, manifest_hash, manifest FROM session_snapshots
-            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+            WHERE project_id = $1 AND session_id = $2 ORDER BY session_snapshots.sequence DESC LIMIT 1`,
           [room.ws, p.sessionId],
         )
       ).rows[0];
@@ -1221,7 +1221,7 @@ describe.skipIf(DATABASE_URL === "")(
         (
           await pool.query<{ sequence: string; manifest_hash: string }>(
             `SELECT sequence::text, manifest_hash FROM session_snapshots
-              WHERE project_id = $1 AND session_id = $2 ORDER BY sequence`,
+              WHERE project_id = $1 AND session_id = $2 ORDER BY session_snapshots.sequence`,
             [room.ws, p2.sessionId],
           )
         ).rows;
