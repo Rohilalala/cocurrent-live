@@ -32,7 +32,6 @@ export function MySettings() {
           method: "PUT",
           body: { expectedRevision: revision, settings: { theme } },
         });
-        applyTheme(theme);
         return true;
       },
       [url],
@@ -65,7 +64,12 @@ export function MySettings() {
                   value={t.value}
                   checked={load.data.effective.theme === t.value}
                   onChange={() =>
-                    void save.run(t.value, load.data.revision).then(() => load.reload())
+                    // Applied here, behind useAction's guard: a save answered after a sign-out
+                    // or a sign-in as someone else paints nothing.
+                    void save.run(t.value, load.data.revision).then((saved) => {
+                      if (saved === true) applyTheme(t.value);
+                      load.reload();
+                    })
                   }
                 />
                 <span>

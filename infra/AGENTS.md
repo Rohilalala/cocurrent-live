@@ -66,6 +66,12 @@ startup detail.
 - compose.staging.yaml pins the edge subnet and Caddy's address because the pilot's
   COCURRENT_PILOT_TRUST_PROXY names that address. Change the subnet, its ip_range and
   `x-caddy-address` together, and never publish the staging pilot's port.
+- A Compose file secret outside swarm is a bind mount with the host file's owner and mode; the
+  pilot reads it as uid 1000. Docker Desktop remaps ownership and hides a 0600 file that fails on
+  Linux, so staging uses 0644 in a 0700 directory (docs/STAGING.md) and the rehearsal emulates it.
+- Caddy's default log redaction covers only Authorization, Proxy-Authorization, Cookie and
+  Set-Cookie; any new secret-bearing header needs a `format filter` delete in BOTH staging.Caddyfile
+  log blocks (the global one catches the error log).
 - `git archive | docker build -` (a tar context on stdin) ignores .dockerignore. Build from a
   directory; staging-rehearsal.sh extracts the archive first.
 - backup.sh stops the pilot while it copies, and restores only into a project with no container

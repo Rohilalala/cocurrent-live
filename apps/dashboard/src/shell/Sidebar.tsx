@@ -1,6 +1,7 @@
 import {
   Cancel01Icon,
   Comment01Icon,
+  ComputerIcon,
   DashboardSpeed02Icon,
   FileEditIcon,
   GitPullRequestIcon,
@@ -165,6 +166,13 @@ export function Sidebar({
                 icon={UserGroupIcon}
                 label="Members"
               />
+              {project.role !== null && (
+                <NavLink
+                  to={{ name: "devices", projectId: project.id }}
+                  icon={ComputerIcon}
+                  label="Devices"
+                />
+              )}
               <NavLink
                 to={{ name: "projectSettings", projectId: project.id }}
                 icon={Settings02Icon}

@@ -18,6 +18,7 @@ const KEYS = [
   "COCURRENT_COLLAB_RUNNER_CONFIG",
   "COCURRENT_COLLAB_VERIFICATION",
   "COCURRENT_REQUEST_TIMEOUT_MS",
+  "COCURRENT_PILOT_TRUST_PROXY",
 ] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 
@@ -125,5 +126,14 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       expect(code, value).toBe(2);
       expect(stderr, value).toMatch(/COCURRENT_REQUEST_TIMEOUT_MS/);
     }
+  });
+
+  it("refuses an over-broad proxy trust before migrating", async () => {
+    const { code, stderr } = await start({
+      COCURRENT_COLLAB_VERIFICATION: "off",
+      COCURRENT_PILOT_TRUST_PROXY: "0.0.0.0/0",
+    });
+    expect(code).toBe(2);
+    expect(stderr).toMatch(/COCURRENT_PILOT_TRUST_PROXY/);
   });
 });

@@ -69,8 +69,11 @@ function linked(): [string, string] {
   return [main, fs.realpathSync(wt)];
 }
 
-/** Exactly what `install` writes, pointing at this build (the installer needs a pairing). */
-function installCodexFiles(workspace: string): void {
+/**
+ * Exactly what `install --client codex` writes, pointing at this build (the installer needs a
+ * pairing). `hookArgs: ""` writes an install from before every Codex hook ended with `--client codex`.
+ */
+function installCodexFiles(workspace: string, hookArgs = " --client codex"): void {
   const runner = `${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)}`;
   const hooks: Record<string, unknown> = {};
   for (const [event, sub, timeout] of [
@@ -78,7 +81,9 @@ function installCodexFiles(workspace: string): void {
     ["UserPromptSubmit", "user-prompt-submit", 20],
     ["PreToolUse", "pre-tool-use", 10],
   ] as const)
-    hooks[event] = [{ hooks: [{ type: "command", command: `${runner} hook ${sub}`, timeout }] }];
+    hooks[event] = [
+      { hooks: [{ type: "command", command: `${runner} hook ${sub}${hookArgs}`, timeout }] },
+    ];
   fs.mkdirSync(path.join(workspace, ".codex"), { recursive: true });
   fs.writeFileSync(path.join(workspace, ".codex", "hooks.json"), JSON.stringify({ hooks }));
   fs.writeFileSync(
@@ -160,6 +165,17 @@ describe("CR-07: doctor separates installed, discovered, active and delivered", 
     expect(detail).toContain("standalone clone");
     expect(row("codex hooks active", stdout)[0], stdout).toBe("MISSING");
     expect(code).not.toBe(0);
+  });
+
+  it("a Codex install from before --client codex reads as outdated, never OK", () => {
+    fake("codex", "codex-cli 0.155.1");
+    const ws = standalone();
+    installCodexFiles(ws, "");
+    trust(ws);
+    const { stdout } = doctor(ws, "codex");
+    const [install, detail] = row("codex install", stdout);
+    expect(install, stdout).toBe("MISSING");
+    expect(detail).toContain("hooks outdated (rerun install --client codex)");
   });
 
   it("untrusted folder: trust MISSING and the hooks cannot be active", () => {

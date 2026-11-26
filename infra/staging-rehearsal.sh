@@ -10,8 +10,8 @@
 # temporary secret it created. One PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed.
 #
-# Needs docker (Compose v2), git, curl, openssl, expect and node on PATH. Creates nothing
-# outside this machine; the only network use is pulling public base images.
+# Needs docker (Compose v2, Engine 26+ for volume-subpath), git, curl, openssl, expect and node
+# on PATH. Creates nothing outside this machine; the only network use is pulling public base images.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -20,9 +20,12 @@ project=cocurrent-staging-rehearsal
 host=staging.cocurrent.test
 https_port=18443
 http_port=18480
-caddy_address=10.250.240.2 # infra/compose.staging.yaml, x-caddy-address
+# Read from the compose file, which feeds them to Caddy and to the pilot's trust setting.
+caddy_address=$(sed -n 's/^x-caddy-address: &caddy_address //p' infra/compose.staging.yaml)
+edge_subnet=$(sed -n 's/^ *- subnet: //p' infra/compose.staging.yaml)
 spoofed=203.0.113.9
 tag="$project:local"
+probe_volume="${project}_secret-probe"
 compose=(docker compose -p "$project" -f infra/compose.staging.yaml)
 
 failures=0
@@ -40,6 +43,10 @@ leftovers() {
   docker network ls -q --filter "$label"
 }
 
+if [ -z "$caddy_address" ] || [ -z "$edge_subnet" ]; then
+  echo "no x-caddy-address or edge subnet in infra/compose.staging.yaml" >&2
+  exit 2
+fi
 for port in "$https_port" "$http_port"; do
   if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "port $port is already in use; refusing to start" >&2
@@ -50,13 +57,41 @@ if [ -n "$(leftovers)" ]; then
   echo "Compose project $project already has resources; refusing to touch them" >&2
   exit 2
 fi
+# Docker refuses an overlapping network only at `up`, after the build, and never sees a host
+# route; an edge subnet that collides with a host network sends its traffic elsewhere.
+# shellcheck disable=SC2016,SC2046 # JavaScript source; one argument per subnet
+if ! node -e '
+  const { BlockList, isIP } = require("node:net");
+  const [edge, ...others] = process.argv.slice(1);
+  const family = (address) => (isIP(address) === 6 ? "ipv6" : "ipv4");
+  const holds = (cidr, address) => {
+    const [network, bits] = cidr.split("/");
+    const list = new BlockList();
+    list.addSubnet(network, Number(bits), family(network));
+    return list.check(address, family(address));
+  };
+  const host = Object.values(require("node:os").networkInterfaces()).flat().map((i) => i.cidr);
+  const clash = [...others, ...host.filter(Boolean)].find(
+    (cidr) => holds(cidr, edge.split("/")[0]) || holds(edge, cidr.split("/")[0]),
+  );
+  if (clash !== undefined) {
+    console.error(`edge subnet ${edge} overlaps ${clash}; refusing to start`);
+    process.exit(1);
+  }
+' "$edge_subnet" $(docker network inspect $(docker network ls -q) --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'); then
+  exit 2
+fi
 
 umask 077
 tmp=$(mktemp -d)
-openssl rand -hex 24 >"$tmp/postgres_password"
+secrets="$tmp/secrets"
+# The docs/STAGING.md steps.
+install -d -m 700 "$secrets"
+openssl rand -hex 24 >"$secrets/postgres_password"
+chmod 644 "$secrets/postgres_password"
 openssl rand -hex 16 >"$tmp/admin_password"
 
-export COCURRENT_STAGING_SECRETS_DIR="$tmp"
+export COCURRENT_STAGING_SECRETS_DIR="$secrets"
 export COCURRENT_STAGING_HOSTNAME="$host"
 export COCURRENT_ACME_EMAIL=ops@cocurrent.test
 export COCURRENT_STAGING_TLS_DIRECTIVE="tls internal"
@@ -69,6 +104,7 @@ finish() {
     "${compose[@]}" logs --no-color --tail 30 pilot caddy 2>/dev/null || true
   fi
   "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+  docker volume rm "$probe_volume" >/dev/null 2>&1 || true
   docker image rm "$tag" >/dev/null 2>&1 || true
   rm -rf "$tmp"
   if [ -z "$(leftovers)" ]; then
@@ -95,10 +131,35 @@ docker build --quiet -f infra/Dockerfile -t "$tag" "$tmp/context" >/dev/null
 COCURRENT_IMAGE=$(docker image inspect --format '{{.Id}}' "$tag")
 echo "image $COCURRENT_IMAGE from $sha"
 
-if "${compose[@]}" config | grep -qF -f "$tmp/postgres_password"; then
+if ! rendered=$("${compose[@]}" config 2>&1); then
+  fail "the Compose configuration does not render: $rendered"
+elif grep -qF -f "$secrets/postgres_password" <<<"$rendered"; then
   fail "the database password appears in the rendered Compose configuration"
 else
   pass "config renders; the database password is only a file reference"
+fi
+
+# Linux keeps a bind-mounted file's host owner and mode (a Compose file secret outside swarm is
+# one); Docker Desktop remaps them and hides an unreadable secret. Emulate Linux with a volume:
+# the file in a 0700 directory owned by another uid, mounted alone as the secret is, read by the
+# image's entrypoint as node (uid 1000), which exits 2 on an unreadable file.
+docker volume create --label "com.docker.compose.project=$project" "$probe_volume" >/dev/null
+readable_as_node() { # <owner uid> <file mode>
+  docker run --rm --user 0 --entrypoint sh -v "$probe_volume:/v" "$COCURRENT_IMAGE" -c \
+    "rm -rf /v/s && install -d -m 700 -o $1 /v/s && echo probe >/v/s/f && chown $1 /v/s/f && chmod $2 /v/s/f" &&
+    docker run --rm -e COCURRENT_DATABASE_PASSWORD_FILE=/run/secrets/postgres_password \
+      -e COCURRENT_DATABASE_USER=u -e COCURRENT_DATABASE_HOST=h -e COCURRENT_DATABASE_PORT=1 \
+      -e COCURRENT_DATABASE_NAME=n \
+      --mount "type=volume,src=$probe_volume,dst=/run/secrets/postgres_password,volume-subpath=s/f,readonly" \
+      "$COCURRENT_IMAGE" true >/dev/null 2>&1
+}
+# The mode the documented steps above produced; 0600 is the control the emulation must refuse.
+# GNU form first: GNU's -f means file-system status, not BSD's format, and would print a dump.
+mode=$(stat -c %a "$secrets/postgres_password" 2>/dev/null) || mode=$(stat -f %Lp "$secrets/postgres_password")
+if readable_as_node 4242 "$mode" && readable_as_node 0 "$mode" && ! readable_as_node 4242 600; then
+  pass "secret file: the documented mode ($mode, in a 0700 directory) is readable by the pilot when another uid or root owns it, 0600 is not (Linux ownership emulated)"
+else
+  fail "secret file readability under Linux bind-mount ownership"
 fi
 
 # --- migrate, as its own step, before anything serves
@@ -142,11 +203,22 @@ base="https://$host:$https_port"
 web=(curl --silent --show-error --max-time 10 --cacert "$tmp/ca.crt" --resolve "$host:$https_port:127.0.0.1")
 status() { "${web[@]}" -o "$tmp/body" -w '%{http_code}' "$@" || true; }
 
-if [ "$(status --retry 5 --retry-connrefused --retry-delay 1 "$base/healthz")" = 200 ] &&
+if [ "$(status -D "$tmp/tls-headers" --retry 5 --retry-connrefused --retry-delay 1 "$base/healthz")" = 200 ] &&
   grep -q '"alive"' "$tmp/body"; then
   pass "GET /healthz 200 over TLS verified against the rehearsal CA, through Caddy"
 else
   fail "GET /healthz over TLS"
+fi
+
+headers=$(tr -d '\r' <"$tmp/tls-headers" | tr '[:upper:]' '[:lower:]')
+if grep -qx 'strict-transport-security: max-age=31536000' <<<"$headers" &&
+  grep -qx 'x-content-type-options: nosniff' <<<"$headers" &&
+  grep -qx 'x-frame-options: deny' <<<"$headers" &&
+  grep -qx 'referrer-policy: same-origin' <<<"$headers" &&
+  ! grep -q '^alt-svc:' <<<"$headers"; then
+  pass "Caddy sets HSTS, nosniff, X-Frame-Options and Referrer-Policy, and advertises no HTTP/3"
+else
+  fail "security headers: $(tr '\n' ' ' <<<"$headers")"
 fi
 
 redirect=$(curl --silent --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' \
@@ -190,30 +262,121 @@ if [ "$code" = 200 ] && grep -q 'HttpOnly' <<<"$cookie" && grep -q 'Secure' <<<"
   grep -q '"rehearsal-admin"' "$tmp/body"; then
   pass "sign-in over TLS issues a Secure HttpOnly session that reads /pilot/v1/auth/me"
 else
-  fail "sign-in: HTTP $code, cookie [$cookie]"
+  fail "sign-in: HTTP $code, cookie attributes [${cookie#*;}]"
 fi
+
+psql=("${compose[@]}" exec -T postgres psql -U cocurrent -d cocurrent -tAc)
 
 status -H "origin: https://$host" -H "x-forwarded-for: $spoofed" -H 'content-type: application/json' \
   --data-binary '{"username":"spoof-probe","password":"not-the-password"}' \
   "$base/pilot/v1/auth/login" >/dev/null
-bucket=$("${compose[@]}" exec -T postgres psql -U cocurrent -d cocurrent -tAc \
-  "SELECT bucket_key FROM pilot_rate_limits WHERE bucket_key LIKE 'login:spoof-probe:%'")
+bucket=$("${psql[@]}" "SELECT bucket_key FROM pilot_rate_limits WHERE bucket_key LIKE 'login:spoof-probe:%'")
 case "$bucket" in
   "" | *"$caddy_address"* | *"$spoofed"*) fail "login throttle key behind Caddy: [$bucket]" ;;
   *) pass "login throttle keys on the client Caddy saw (${bucket#login:spoof-probe:}), not Caddy or a spoofed header" ;;
 esac
 
-if [ -z "$(docker port "$("${compose[@]}" ps -q postgres)")" ] &&
-  [ -z "$(docker port "$("${compose[@]}" ps -q pilot)")" ] &&
-  [ "$(docker network inspect "${project}_data" --format '{{.Internal}}')" = true ]; then
-  pass "database and pilot publish no port; the database network is internal"
+# A peer on the edge network that is not Caddy, straight to the pilot with a spoofed
+# X-Forwarded-For: it must be keyed as itself (trust that is too broad keys it on the spoofed
+# value), and a sign-in over that plain http must still be Secure (COCURRENT_PILOT_SECURE_COOKIES).
+# shellcheck disable=SC2016 # JavaScript source
+direct=$(docker run --rm -i --network "${project}_edge" --label "com.docker.compose.project=$project" \
+  "$COCURRENT_IMAGE" node -e '
+  const [origin, spoofed] = process.argv.slice(1);
+  const login = (body) =>
+    fetch("http://pilot:4325/pilot/v1/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin, "x-forwarded-for": spoofed },
+      body,
+    });
+  (async () => {
+    await login(JSON.stringify({ username: "direct-probe", password: "not-the-password" }));
+    const signedIn = await login(require("node:fs").readFileSync(0, "utf8"));
+    const own = require("node:os").networkInterfaces().eth0.find((a) => a.family === "IPv4");
+    console.log(own.address, signedIn.status, signedIn.headers.get("set-cookie"));
+  })();
+' "https://$host" "$spoofed" <"$tmp/login.json" || true)
+read -r direct_address direct_status direct_cookie <<<"$direct"
+direct_bucket=$("${psql[@]}" "SELECT bucket_key FROM pilot_rate_limits WHERE bucket_key LIKE 'login:direct-probe:%'")
+if [ -n "$direct_address" ] && [ "$direct_bucket" = "login:direct-probe:$direct_address" ]; then
+  pass "a peer reaching the pilot directly is keyed as itself ($direct_address), not by its spoofed X-Forwarded-For"
 else
-  fail "a port is published or the database network has a route out"
+  fail "direct peer at [$direct_address] keyed as [$direct_bucket]"
+fi
+if [ "$direct_status" = 200 ] && grep -q '; Secure' <<<"$direct_cookie"; then
+  pass "a sign-in over plain http straight to the pilot still gets a Secure cookie"
+else
+  fail "direct sign-in: HTTP [$direct_status], cookie attributes [${direct_cookie#*;}]"
 fi
 
-if docker inspect --format '{{json .Config.Env}}' "$("${compose[@]}" ps -q pilot)" |
-  grep -qF -f "$tmp/postgres_password"; then
-  fail "the database password is in the pilot container's environment"
+# The pilot's own 1 MiB limit answers before Caddy's 2 MB cap can trip, so from outside the cap
+# shows only as a race. Read it from the configuration Caddy runs (same file, same environment):
+# on the site's unconditional route, ahead of reverse_proxy.
+adapted=$("${compose[@]}" exec -T caddy caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null || true)
+# shellcheck disable=SC2016 # JavaScript source
+if node -e '
+  const site = JSON.parse(process.argv[1]).apps.http.servers.srv0.routes[0].handle[0].routes;
+  const order = site.filter((r) => r.match === undefined).flatMap((r) => r.handle);
+  const cap = order.findIndex((h) => h.handler === "request_body" && h.max_size === 2000000);
+  process.exit(cap !== -1 && cap < order.findIndex((h) => h.handler === "reverse_proxy") ? 0 : 1);
+' "$adapted" 2>/dev/null; then
+  pass "Caddy caps every request body at 2 MB before proxying it"
 else
-  pass "the database password is not in the pilot container's environment"
+  fail "Caddy's request body cap is missing, conditional or after reverse_proxy"
+fi
+
+postgres_id=$("${compose[@]}" ps -q postgres)
+pilot_id=$("${compose[@]}" ps -q pilot)
+if [ -n "$postgres_id" ] && [ -n "$pilot_id" ] &&
+  [ -z "$(docker port "$postgres_id")" ] && [ -z "$(docker port "$pilot_id")" ] &&
+  [ "$(docker network inspect "${project}_data" --format '{{.Internal}}')" = true ] &&
+  [ "$(docker inspect --format '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$postgres_id")" = "${project}_data " ]; then
+  pass "database and pilot publish no port; the database is only on the internal data network"
+else
+  fail "a port is published, the database network has a route out, or a container is missing"
+fi
+
+env_json=$(docker inspect --format '{{json .Config.Env}}' "$pilot_id" 2>/dev/null || true)
+if grep -qF COCURRENT_DATABASE_PASSWORD_FILE <<<"$env_json" &&
+  ! grep -qF -f "$secrets/postgres_password" <<<"$env_json"; then
+  pass "the database password is not in the pilot container's configured environment (docker inspect)"
+else
+  fail "the pilot container's configured environment has the password or could not be read"
+fi
+
+if grep -qF "\"COCURRENT_PILOT_ALLOWED_ORIGINS=https://$host\"" <<<"$env_json"; then
+  pass "the pilot allows exactly one extra origin, https://$host"
+else
+  fail "the pilot's allowed origins are not exactly https://$host"
+fi
+
+# CapBnd bounds what any process in the container can hold: PostgreSQL's five (CHOWN,
+# DAC_OVERRIDE, FOWNER, SETGID, SETUID = cb), Caddy's NET_BIND_SERVICE (400), none for the pilot.
+hardened() { # <container id> <CapBnd>
+  [ "$(docker exec "$1" grep -E '^(CapBnd|NoNewPrivs):' /proc/1/status | tr -s '\t\n' '  ')" = "CapBnd: $2 NoNewPrivs: 1 " ] &&
+    [ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$1")" = true ]
+}
+if hardened "$postgres_id" 00000000000000cb && hardened "$pilot_id" 0000000000000000 &&
+  hardened "$("${compose[@]}" ps -q caddy)" 0000000000000400 &&
+  [ "$(docker exec "$pilot_id" id -u)" = 1000 ]; then
+  pass "each service holds only its intended capabilities, with no-new-privileges and a read-only root; the pilot runs as uid 1000"
+else
+  fail "a service has extra capabilities, can gain privileges, has a writable root, or the pilot runs as root"
+fi
+
+# Last, because it stops the pilot: an unreachable upstream makes Caddy write an error log entry,
+# which carries the request headers like the access log does. The Authorization copy of the marker
+# shows up if log_credentials is ever turned on.
+marker=$(openssl rand -hex 16)
+pairing=/pilot/v1/device-pairings/00000000-0000-4000-8000-000000000000
+probe=(-H "x-cocurrent-pairing-secret: $marker" -H "authorization: Bearer $marker" "$base$pairing")
+status "${probe[@]}" >/dev/null
+"${compose[@]}" stop pilot >/dev/null 2>&1
+status "${probe[@]}" >/dev/null
+caddy_logs=$("${compose[@]}" logs --no-color caddy 2>&1)
+if [ "$(grep -cF "\"uri\":\"$pairing\"" <<<"$caddy_logs")" -ge 3 ] &&
+  ! grep -qF "$marker" <<<"$caddy_logs"; then
+  pass "neither the pairing poll secret nor an Authorization value is in Caddy's access or error log"
+else
+  fail "Caddy logged the pairing poll secret, or did not log the probe requests"
 fi

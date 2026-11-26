@@ -1,4 +1,4 @@
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { isAbsolute } from "node:path";
 import type { PilotConfig } from "./auth.js";
 
@@ -26,18 +26,47 @@ function intFromEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): num
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** A literal address or CIDR block. Never a name: a name is not an identity here. */
+/**
+ * Where a proxy in front of the pilot can be: a sibling container or this host. Private,
+ * loopback and link-local IPv4; unique-local, link-local and loopback IPv6.
+ */
+const PROXY_RANGES: readonly (readonly [string, number])[] = [
+  ["10.0.0.0", 8],
+  ["172.16.0.0", 12],
+  ["192.168.0.0", 16],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["::1", 128],
+];
+
+/**
+ * A literal address or CIDR block, never a name (a name is not an identity here), at least /8
+ * (IPv4) or /32 (IPv6) long and wholly inside PROXY_RANGES. Anything broader lets strangers
+ * choose their own rate-limit bucket.
+ */
 function trustEntryProblem(entry: string): string | null {
+  // isIP accepts zone ids that Fastify's proxy-addr refuses (`%eth0.100`); a proxy needs none.
+  if (entry.includes("%")) return `${entry} has an IPv6 zone id`;
   const slash = entry.indexOf("/");
-  if (slash === -1) return isIP(entry) === 0 ? `${entry} is not an IP address` : null;
-  const address = entry.slice(0, slash);
-  const prefix = entry.slice(slash + 1);
+  const address = slash === -1 ? entry : entry.slice(0, slash);
   const version = isIP(address);
   if (version === 0) return `${entry} does not start with an IP address`;
-  if (!/^\d{1,3}$/.test(prefix)) return `${entry} has no numeric prefix length`;
   const max = version === 4 ? 32 : 128;
-  if (Number(prefix) > max) return `${entry} has a prefix length above /${String(max)}`;
-  return null;
+  const prefix = slash === -1 ? String(max) : entry.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefix)) return `${entry} has no numeric prefix length`;
+  const bits = Number(prefix);
+  if (bits > max) return `${entry} has a prefix length above /${String(max)}`;
+  if (bits < (version === 4 ? 8 : 32)) return `${entry} is broader than /8 (IPv4) or /32 (IPv6)`;
+  const family = version === 4 ? "ipv4" : "ipv6";
+  const inside = PROXY_RANGES.some(([network, length]) => {
+    if (isIP(network) !== version || bits < length) return false;
+    const range = new BlockList();
+    range.addSubnet(network, length, family);
+    return range.check(address, family);
+  });
+  return inside ? null : `${entry} is not in a private, loopback or link-local range`;
 }
 
 /**

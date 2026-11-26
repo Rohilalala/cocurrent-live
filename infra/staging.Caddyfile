@@ -8,6 +8,18 @@
 	email {$COCURRENT_ACME_EMAIL}
 	# The admin API can reload configuration and read certificates. Nothing uses it.
 	admin off
+	# No HTTP/3: only TCP 443 is published, so an h3 advertisement would point at nothing.
+	servers {
+		protocols h1 h2
+	}
+	# Caddy's own error log (a failed upstream, for one) carries the request headers too, and
+	# goes to this default logger rather than the site's access log below.
+	log {
+		format filter {
+			wrap json
+			request>headers>X-Cocurrent-Pairing-Secret delete
+		}
+	}
 }
 
 {$COCURRENT_STAGING_HOSTNAME} {
@@ -33,11 +45,10 @@
 	}
 
 	reverse_proxy pilot:4325 {
-		# Replace rather than append, so a client cannot contribute to the header. The pilot
-		# believes it only from Caddy's pinned address (COCURRENT_PILOT_TRUST_PROXY) and keys its
-		# login and pairing throttles on it.
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Forwarded-Proto {scheme}
+		# Caddy's default, with no trusted_proxies configured: X-Forwarded-For is REPLACED by the
+		# peer's address, so a client cannot contribute to it, and X-Forwarded-Proto is set. The pilot
+		# believes them only from Caddy's pinned address (COCURRENT_PILOT_TRUST_PROXY) and keys its
+		# login and pairing throttles on it. Adding trusted_proxies changes this (docs/STAGING.md).
 
 		transport http {
 			dial_timeout 5s
@@ -53,8 +64,13 @@
 
 	log {
 		output stdout
-		format json
-		# Caddy redacts Authorization and Cookie by default. The device credential travels in
-		# Authorization and the browser session in Cookie: keep that default.
+		# Caddy redacts only Authorization, Proxy-Authorization, Cookie and Set-Cookie. The pilot's
+		# one other secret-bearing header is the pairing poll secret: whoever reads it from a log
+		# can poll the pairing after approval and take the one-time device credential. The
+		# request URI is logged as is, so a secret must never travel in a query string (none does).
+		format filter {
+			wrap json
+			request>headers>X-Cocurrent-Pairing-Secret delete
+		}
 	}
 }

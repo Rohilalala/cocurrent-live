@@ -7,7 +7,7 @@ import {
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
-import { useProject } from "../session.js";
+import { useProject, useSession } from "../session.js";
 import { PageHead } from "../shell/Header.js";
 import type {
   AccessRequest,
@@ -40,9 +40,12 @@ export function Members({ projectId, company }: { projectId: string; company: Co
   const approver = useApi<ApproverView>(`/projects/${projectId}/approver`);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ProjectMember | null>(null);
+  const { refresh } = useSession();
+  // Any change here may be to the caller's own role or approver flag, which /me carries.
   const reload = () => {
     members.reload();
     approver.reload();
+    void refresh();
   };
 
   return (
@@ -134,7 +137,7 @@ export function Members({ projectId, company }: { projectId: string; company: Co
   );
 }
 
-function Requests({ projectId, onDecided }: { projectId: string; onDecided: () => void }) {
+export function Requests({ projectId, onDecided }: { projectId: string; onDecided: () => void }) {
   const load = useApi<{ requests: AccessRequest[] }>(`/projects/${projectId}/access-requests`);
   const [approving, setApproving] = useState<AccessRequest | null>(null);
   const decline = useAction(
@@ -144,6 +147,17 @@ function Requests({ projectId, onDecided }: { projectId: string; onDecided: () =
       [projectId],
     ),
   );
+  // A failed read is said, never shown as "no requests".
+  if (load.state === "error") {
+    return (
+      <>
+        <SectionHead icon={Mail01Icon}>Asking to join</SectionHead>
+        <section className="card">
+          <ErrorState error={load.error} onRetry={load.reload} />
+        </section>
+      </>
+    );
+  }
   if (load.state !== "ready" || load.data.requests.length === 0) return null;
   return (
     <>

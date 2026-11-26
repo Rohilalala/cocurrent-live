@@ -405,7 +405,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           const sessionId = wireId.participant(participant.id);
           const latest = await db.query<{ sequence: string; manifest_hash: string }>(
             `SELECT sequence::text, manifest_hash FROM session_snapshots
-            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+            WHERE project_id = $1 AND session_id = $2 ORDER BY session_snapshots.sequence DESC LIMIT 1`,
             [room.project_id, sessionId],
           );
           const intent = await db.query<{ revision: number; spec_revision: number }>(
