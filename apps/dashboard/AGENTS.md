@@ -26,8 +26,9 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - `Dialog` gives focus back to its opener when it closes or unmounts; most dialogs here are unmounted, not closed, so keep that in the component.
 - Muted and label greys are the lightest that pass 4.5:1 on the hover surface. Measure before lightening any text token.
 - `useApi(null)` reads nothing. Use it when a page must not ask the server, for example a join list that an admin does not need.
-- A page that shows a verdict or presence reads with `useApi(path, { live: true })` and shows it as current only while `current` is true (`verdict()` in `pages/Room.tsx`, `Freshness` in `ui/States.tsx`). A read-once page keeps an old green on screen forever (CR-03).
-- A late reply must not change who is signed in: identity changes go through `sessionControl` (session.tsx), which drops any `/me` answer that is not the latest turn.
+- A page that shows a verdict or presence reads with `useApi(path, { live: true })` and shows it as current only while the ready load's `current` is true (`verdict()` in `pages/Room.tsx`, `staleness`/`Freshness` in `ui/States.tsx`). A read-once page keeps an old green on screen forever (CR-03). The timing lives in `startRead` (useApi.ts): currency ends 30 s after the read was SENT on its own timer, by both clocks; a tick never aborts or doubles a read. Keep one polite status region per page.
+- A late reply must not change who is signed in: identity changes go through `sessionControl` (session.tsx), which drops any `/me` answer that is not the latest turn; `startSession` re-reads `/me` every `ME_MS`. Actions go through `actionControl`: only the newest run's result is returned, and none after unmount, so callers act only on a defined result.
+- There is no DOM test library (adding one is a dependency change). Test the plain controllers (`startRead`, `actionControl`, `sessionControl`) with a held `fetch` and fake timers, and pages with `renderToStaticMarkup` and a `vi.mock`ed `useApi`.
 
 ## Last updated
 2026-11-26
