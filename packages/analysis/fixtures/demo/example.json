@@ -1,8 +1,8 @@
 {
   "note": "LITERAL input/output example for projectDemoStatus, regenerated and asserted by test/projection-example.test.ts. Identity values are synthetic demo fixtures standing in for server-persisted facts; the check outcomes are the real trusted-check vocabulary. Not a public wire schema.",
   "exportPath": "import { projectDemoStatus } from '@cocurrent/analysis'",
-  "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
-  "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+  "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
+  "checkProfileDigest": "0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387",
   "cases": {
     "failed": {
       "input": {
@@ -23,7 +23,7 @@
               "sequence": 7
             }
           ],
-          "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+          "checkProfileDigest": "0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387",
           "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
           "imageIdentityKind": "registry-manifest",
           "policyVersion": "0.2.0"
@@ -38,7 +38,7 @@
           }
         },
         "result": {
-          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
           "attemptId": "attempt.1",
           "status": "failed",
           "checks": [
@@ -51,7 +51,7 @@
           "logs": "runner://demo/attempt.1/check.email"
         },
         "currentIdentity": {
-          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
           "attemptId": "attempt.1",
           "ordinal": 1,
           "sourcePosition": {
@@ -258,7 +258,7 @@
           "schemaVersion": "0.2.0",
           "profileId": "profile.demo.email",
           "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
-          "fixtureDigest": "d97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43",
+          "fixtureDigest": "ef166997aaa2da5d4f44b1a2f5cdf850263c567552b0cabf5b5f6c0c9af6d38e",
           "commands": [
             {
               "checkId": "check.email",
@@ -357,7 +357,7 @@
       "output": {
         "current": true,
         "state": "current_failed",
-        "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+        "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
         "attemptId": "attempt.1",
         "ordinal": 1,
         "sourcePosition": {
@@ -373,7 +373,7 @@
             "id": "test.failed.7bcd297744686ab7ccbed2bdc27ce503",
             "category": "test",
             "severity": "blocking",
-            "summary": "Check check.email failed with exit 1 for candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8 (approved revision 1, profile b46b196a0ef9, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
+            "summary": "Check check.email failed with exit 1 for candidate 23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b (approved revision 1, profile 0ad2f4fe4d1a, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
             "affectedIds": [
               "ac.email",
               "check.email",
@@ -385,7 +385,7 @@
               "task.ui"
             ],
             "paths": [],
-            "candidateId": "candidate.b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+            "candidateId": "candidate.23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
             "revision": 1,
             "evidenceRefs": [
               "runner://demo/attempt.1/check.email"
@@ -453,13 +453,13 @@
               "id": "test.failed.7bcd297744686ab7ccbed2bdc27ce503",
               "category": "test",
               "severity": "blocking",
-              "summary": "Check check.email failed with exit 1 for candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8 (approved revision 1, profile b46b196a0ef9, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
+              "summary": "Check check.email failed with exit 1 for candidate 23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b (approved revision 1, profile 0ad2f4fe4d1a, image sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb). Executed evidence covering ac.email.",
               "affectedIds": [
                 "ac.email",
                 "check.email"
               ],
               "paths": [],
-              "candidateId": "candidate.b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+              "candidateId": "candidate.23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
               "revision": 1,
               "evidenceRefs": [
                 "runner://demo/attempt.1/check.email"
@@ -526,7 +526,7 @@
               "sequence": 7
             }
           ],
-          "checkProfileDigest": "b46b196a0ef9d922727b9ae1c7979e0d48b395a7f7af009a529e34f61395ce89",
+          "checkProfileDigest": "0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387",
           "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
           "imageIdentityKind": "registry-manifest",
           "policyVersion": "0.2.0"
@@ -541,7 +541,7 @@
           }
         },
         "result": {
-          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
           "attemptId": "attempt.2",
           "status": "passed",
           "checks": [
@@ -554,7 +554,7 @@
           "logs": "runner://demo/attempt.2/check.email"
         },
         "currentIdentity": {
-          "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+          "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
           "attemptId": "attempt.2",
           "ordinal": 2,
           "sourcePosition": {
@@ -761,7 +761,7 @@
           "schemaVersion": "0.2.0",
           "profileId": "profile.demo.email",
           "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
-          "fixtureDigest": "d97dc1f5124c7461715eec62548f4b3331820b9804bfc2091db5303e02fedb43",
+          "fixtureDigest": "ef166997aaa2da5d4f44b1a2f5cdf850263c567552b0cabf5b5f6c0c9af6d38e",
           "commands": [
             {
               "checkId": "check.email",
@@ -860,7 +860,7 @@
       "output": {
         "current": true,
         "state": "current_passed",
-        "candidateDigest": "b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8",
+        "candidateDigest": "23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b",
         "attemptId": "attempt.2",
         "ordinal": 2,
         "sourcePosition": {

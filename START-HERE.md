@@ -4,6 +4,8 @@ Repository: https://github.com/Rohilalala/cocurrent-live
 
 This is a serious implementation foundation for two required outcomes: correct approved context before an agent edits code, and live checks of combined saved source before PR submission. Read [docs/PRD.md](docs/PRD.md), [docs/PRODUCT-RULES.md](docs/PRODUCT-RULES.md), [docs/SYSTEM-DESIGN.md](docs/SYSTEM-DESIGN.md) and [docs/COMMANDS.md](docs/COMMANDS.md). No runtime implementation is claimed by this handoff.
 
+*Historical (corrected 2026-10-06):* the sentence above described this launch handoff. A runtime now exists — the server (`apps/server`), the companion (`apps/companion`), the client adapters (`packages/adapters`) and the company dashboard (`apps/dashboard`). For what runs today and how to set it up, read [README.md](README.md) and [onboarding/README.md](onboarding/README.md). A customer guide is pending review on PR #22 and is not on this branch.
+
 ## Choose the right complete prompt
 
 Use [prompts/INDEX.md](prompts/INDEX.md) for the six current W0 prompts. Each includes the role, source setup, reading, first milestone, tests, memory and return format. Paste only the correct complete first prompt; do not combine obsolete budget updates or start W1/W2 without review.

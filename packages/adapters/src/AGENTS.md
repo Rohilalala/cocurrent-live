@@ -29,6 +29,10 @@ The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.
 sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
 when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
 refused, never cut. There is no approval tool.
+Every `tools/call` is checked in `callTool` against the inputSchema the tool advertises
+(`validateSchema`, CC-008) before any request: an undeclared, mistyped, missing or oversized argument is
+one `INVALID_INPUT` refusal for local, company and registry tools alike. Never read, drop or ignore an
+argument the schema does not declare; `cocurrent_draft`'s record and edges ARE the requirements schema's.
 `send()` bounds the COMPLETE encoded frame (UTF-8 bytes after escaping, envelope included) and refuses
 an oversized reply under the caller's own request id; never write a refusal with `id: null` for a
 request that parsed.
@@ -84,7 +88,8 @@ target, a missing parent, a target inside the bound worktree, under or named as 
 (any letter case, or a name Windows resolves to it), an unavailable offer and unsafe entry paths. Review 32: unsafe includes every path
 source transport never carries (`isTransportExcludedPath` from `@cocurrent/contracts`: a `.git`
 segment, a `.env*` basename other than `.env.example`, or a file named `HEAD`, in any letter case,
-and the `node_modules`, `.cocurrent-local`, `dist` and `coverage` segments). HEAD joined the one
+the `node_modules`, `.cocurrent-local`, `dist` and `coverage` segments, and the credential
+locations in `specs/sensitive-paths.json`, CC-004). HEAD joined the one
 rule on 2026-09-24 (with `.env*`): Git recognizes a directory as a repository (bare, or through a
 commondir) only when it holds HEAD, so a planted config without one never runs. Review 33: names
 are compared through `transportName` (trailing dots and spaces dropped, `name:stream` read as
@@ -102,6 +107,13 @@ for the server's typed refusal: it writes the diagnostic to stderr, writes no co
 completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
 PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
 behaviour in a fresh clone under an isolated HOME.
+CC-007 (CR-07): per client, `doctor` keeps installed files, the exact client version
+(`QUALIFIED_VERSIONS`, from retained native evidence only), Codex hook discovery (Git layout:
+a linked worktree's hooks are not read by Codex 0.155.1), folder trust and hook activation as
+separate rows. Activation is never `ok` (per-hook review is invisible here) and `session
+delivery` is always `unknown`: never derive delivery from file presence or trust. Never auto-trust
+a hook or write a client's global configuration. Adding a version to `QUALIFIED_VERSIONS` needs
+a retained operator run of that exact version.
 
 # Last updated
-2026-09-23
+2026-10-06

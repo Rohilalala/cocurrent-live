@@ -29,15 +29,23 @@ device is revoked, the next prompt reflects that too.
   identity and membership server-side from the credential alone.
 * A laptop becomes an **authenticated device** through pairing: the connector
   asks for a pairing, a signed-in member of that project approves the shown code
-  and device name in the browser, and the connector — not the browser — receives
-  a device credential exactly once. Revoking a device takes effect on its next
+  and device name through the API with their browser session
+  (`POST /pilot/v1/device-pairings/approve`; the dashboard has no pairing page),
+  the device acts as whoever approved it, and the connector — not the browser —
+  receives a device credential exactly once. Revoking a device takes effect on its next
   request.
 
 Full matrix: [docs/demo-platform/API-CONTRACT.md §2](docs/demo-platform/API-CONTRACT.md).
 
 ### Knowledge graph, hierarchy, Context Inspector, documents
 
-The browser dashboard is served from the same loopback origin as the API:
+The browser dashboard is served from the same loopback origin as the API.
+*Historical (2026-10-06):* the list below describes `apps/web`, which was
+removed; `apps/dashboard` replaced it — see
+[docs/company-dashboard/SPEC.md](docs/company-dashboard/SPEC.md) §8 for its
+design and `apps/dashboard/src/router.ts` for the routes built today. It has no
+Devices or Activity page: pairing approval is the API call above, and
+per-device revocation is `POST /pilot/v1/devices/<id>/revoke`.
 
 * **Hierarchy** — organizations, projects, members and their two axes.
 * **Knowledge** — the project's typed graph of requirements and relationships.
@@ -98,11 +106,11 @@ deliberate.
 |---|---|---|
 | what it holds | a project's published requirements, notes and documents | a lead-approved graph, check profile and spec revision, with recorded digests |
 | who advances it | a PM or Product Admin, from the dashboard or `/co-current` | only an explicit human lead approval record naming the exact digests |
-| what it starts | `pilot-serve-cli.js` — no verification runtime at all | `demo-cli.js` plus a trusted bootstrap, a private Git assembly and a constrained container runner |
+| what it starts | `pilot-serve-cli.js` — room verification with the constrained runner when `COCURRENT_COLLAB_RUNNER_CONFIG` is set, or explicitly none with `COCURRENT_COLLAB_VERIFICATION=off` ([docs/CONFIGURATION.md](docs/CONFIGURATION.md)) | `demo-cli.js` plus a trusted bootstrap, a private Git assembly and a constrained container runner |
 
 Publishing pilot knowledge never approves, replaces or advances a verification
-specification, profile or spec revision. The standalone pilot server is not able
-to fabricate approval state, because it carries no verification runtime.
+specification, profile or spec revision. The pilot server verifies only rooms
+pinned to a lead-approved profile, and never writes an approval itself.
 
 The pilot quickstart below starts the **pilot** only. The approved-verification
 demo needs additional setup — preparation, an explicit lead approval record, its

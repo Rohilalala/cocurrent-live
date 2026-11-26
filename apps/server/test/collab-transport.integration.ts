@@ -494,6 +494,14 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
       ["dist/a.js", body],
       ["coverage/lcov.info", body],
       ["src/.git/config", null],
+      // CC-004 (CR-01): credential locations, refused the same way before any row is written.
+      [".npmrc", body],
+      [".aws/credentials", body],
+      [".ssh/id_rsa", body],
+      [".codex/auth.json", body],
+      ["deploy/.AWS/Credentials", body],
+      ["certs/server.pem", body],
+      [".claude/.credentials.json", null],
     ] as [string, string | null][]) {
       const res = await post(
         fx.devices.p3,
@@ -532,6 +540,7 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
         p3,
         901,
         [
+          [".claude/settings.json", body],
           [".env.example", body],
           [".github/workflows/ci.yml", body],
           [".gitignore", body],

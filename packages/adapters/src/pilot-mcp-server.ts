@@ -27,13 +27,7 @@
 
 import process from "node:process";
 
-import {
-  PROTOCOL_VERSION,
-  commandFor,
-  describeIssues,
-  protocolSchema,
-  validateOperationInput,
-} from "@cocurrent/contracts";
+import { commandFor, describeIssues, protocolSchema, validateSchema } from "@cocurrent/contracts";
 import { COLLAB_OPERATIONS, callOperation, type OperationEnvelope } from "./collab-client.js";
 import { COMPANY_TOOLS, callCompanyTool } from "./company-tools.js";
 import {
@@ -156,40 +150,14 @@ function pinnedSessionRefusal(sessionKey: string): unknown {
   );
 }
 
-/** A keyed ack: validated, then fenced by the pinned session, then sent. */
+/** A keyed ack (already validated by `callTool`): fenced by the pinned session, then sent. */
 async function sessionAck(args: Record<string, unknown>): Promise<unknown> {
-  const input = validateOperationInput("ack", {
-    protocolVersion: PROTOCOL_VERSION,
-    requestId: "rq.session-ack",
-    projectId: null,
-    sessionId: null,
-    args,
-  });
-  if (!input.ok) {
-    return textResult(
-      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(input.issues).join("; ")}`,
-      true,
-    );
-  }
   const refusal = pinnedSessionRefusal(args.sessionKey as string);
   if (refusal !== null) return refusal;
   return registryResult(await callOperation(bound().http, "ack", args));
 }
 
 async function sessionContext(id: unknown, args: Record<string, unknown>): Promise<unknown> {
-  const input = validateOperationInput("context", {
-    protocolVersion: PROTOCOL_VERSION,
-    requestId: "rq.session-context",
-    projectId: null,
-    sessionId: null,
-    args,
-  });
-  if (!input.ok) {
-    return textResult(
-      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(input.issues).join("; ")}`,
-      true,
-    );
-  }
   const sessionKey = args.sessionKey as string;
   const refusal = pinnedSessionRefusal(sessionKey);
   if (refusal !== null) return refusal;
@@ -355,11 +323,22 @@ function registryResult(envelope: OperationEnvelope): unknown {
   return { content: [{ type: "text", text }], isError: false };
 }
 
-async function callTool(
-  name: unknown,
-  args: Record<string, unknown>,
-  id: unknown = null,
-): Promise<unknown> {
+/**
+ * Every tool's arguments are checked against the inputSchema it advertises, before anything is
+ * sent: an undeclared field (`approved`, `role`...), a wrong type, a missing required field or an
+ * oversized value is one refusal, INVALID_INPUT, for local, company and registry tools alike.
+ */
+async function callTool(name: unknown, raw: unknown, id: unknown = null): Promise<unknown> {
+  const listed = TOOLS.find((t) => t.name === name);
+  if (listed === undefined) return textResult(`Unknown tool.`, true);
+  const shape = validateSchema(listed.inputSchema as object, raw);
+  if (!shape.ok) {
+    return textResult(
+      `COCURRENT REFUSED (INVALID_INPUT): ${describeIssues(shape.issues).join("; ")}`,
+      true,
+    );
+  }
+  const args = raw as Record<string, unknown>;
   try {
     const registry = REGISTRY_TOOLS.find((tool) => tool.name === name);
     if (registry?.operation === "context" && args.sessionKey !== undefined) {
@@ -440,9 +419,7 @@ async function callTool(
           return textResult("body must be a non-empty string.", true);
         if (typeof title !== "string" || title === "")
           return textResult("title must be a non-empty string.", true);
-        const roleKeys = Array.isArray(args.roleKeys)
-          ? args.roleKeys.filter((entry): entry is string => typeof entry === "string")
-          : [];
+        const roleKeys = (args.roleKeys ?? []) as string[];
         const result = await publishNote(
           context.http,
           context.projectId,
@@ -509,10 +486,8 @@ async function handle(msg: { id?: unknown; method?: unknown; params?: unknown })
       return;
     case "tools/call": {
       const params = msg.params as { name?: unknown; arguments?: unknown } | undefined;
-      const args =
-        typeof params?.arguments === "object" && params.arguments !== null
-          ? (params.arguments as Record<string, unknown>)
-          : {};
+      // Omitted arguments are an empty object; anything else is validated as sent, never coerced.
+      const args = params?.arguments ?? {};
       const result = await callTool(params?.name, args, id);
       if (result !== SENT) send({ jsonrpc: "2.0", id, result });
       return;

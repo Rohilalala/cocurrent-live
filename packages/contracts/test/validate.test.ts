@@ -7,7 +7,13 @@ import {
   isOperation,
   missingOperationDefinitions,
 } from "../src/operations.js";
-import { commandCatalog, protocolResponses, protocolSchema } from "../src/schemas.js";
+import {
+  commandCatalog,
+  protocolResponses,
+  protocolSchema,
+  requirementEdgeSchema,
+  requirementNodeSchema,
+} from "../src/schemas.js";
 import {
   validateAgentReport,
   validateDef,
@@ -15,6 +21,7 @@ import {
   validateHeartbeat,
   validateOperationInput,
   validateOperationResult,
+  validateSchema,
   validateSnapshot,
 } from "../src/validate.js";
 
@@ -390,5 +397,60 @@ describe("agent report schema", () => {
 describe("validateDef", () => {
   it("throws for a definition that does not exist rather than passing silently", () => {
     expect(() => validateDef("Result_not_an_operation", {})).toThrow(/no definition named/);
+  });
+});
+
+describe("model-facing input shapes (CC-008)", () => {
+  const node = {
+    id: "ctr.email",
+    kind: "contract",
+    title: "Email",
+    description: "Update email",
+    sourceRefs: [],
+    paths: [],
+    tags: [],
+    priority: "must",
+    verification: "automated",
+    details: { contractText: "", checkProfileId: "", acceptanceText: "" },
+  };
+
+  it("declares a draft record as the requirements schema's own node and edge", () => {
+    expect(validateSchema(requirementNodeSchema, node)).toEqual({ ok: true });
+    for (const bad of [
+      { ...node, approved: true },
+      { ...node, title: 5 },
+      { ...node, description: undefined },
+    ]) {
+      expect(validateSchema(requirementNodeSchema, bad).ok).toBe(false);
+    }
+    const edge = {
+      from: "ctr.email",
+      type: "affects",
+      to: "cmp.api",
+      rationale: "r",
+      sourceRefs: [],
+    };
+    expect(validateSchema(requirementEdgeSchema, edge)).toEqual({ ok: true });
+    expect(validateSchema(requirementEdgeSchema, { ...edge, approved: true }).ok).toBe(false);
+  });
+
+  it("validates a tool schema strictly: unknown fields are refused, nothing is coerced", () => {
+    const schema = {
+      type: "object",
+      properties: { query: { type: "string", maxLength: 3 } },
+      required: ["query"],
+      additionalProperties: false,
+    };
+    expect(validateSchema(schema, { query: "abc" })).toEqual({ ok: true });
+    const outcomes = [
+      { query: "abc", approved: true },
+      { query: 5 },
+      {},
+      { query: "abcd" },
+      "query",
+    ].map((v) => validateSchema(schema, v));
+    expect(outcomes.map((o) => o.ok)).toEqual([false, false, false, false, false]);
+    const unknown = outcomes[0] as { issues: { keyword: string }[] };
+    expect(unknown.issues.map((i) => i.keyword)).toContain("additionalProperties");
   });
 });

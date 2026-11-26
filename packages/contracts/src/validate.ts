@@ -66,6 +66,15 @@ export function validateDef(def: string, value: unknown): ValidationOutcome {
   return fn(value) ? { ok: true } : { ok: false, issues: toIssues(fn.errors) };
 }
 
+/**
+ * Validate against a caller-held JSON Schema (an MCP tool's inputSchema) with the same strict
+ * instance: unknown properties are refused, nothing is coerced. Ajv caches by schema object.
+ */
+export function validateSchema(schema: object, value: unknown): ValidationOutcome {
+  const fn = ajv.compile(schema);
+  return fn(value) ? { ok: true } : { ok: false, issues: toIssues(fn.errors) };
+}
+
 export function validateOperationInput(operation: string, value: unknown): ValidationOutcome {
   if (!isOperation(operation)) {
     return {
