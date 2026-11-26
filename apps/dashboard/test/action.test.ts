@@ -79,4 +79,14 @@ describe("an action's outcome lands only for its newest run, and never after the
       expect([settle, states.length]).toEqual([settle, seen]);
     }
   });
+
+  test("search: the reply for an older query never replaces the newer query's results", async () => {
+    const { c, runs } = control();
+    const ab = c.run("ab");
+    const abc = c.run("abc");
+    runs[1]?.resolve("hits for abc");
+    runs[0]?.resolve("hits for ab");
+    await expect(abc).resolves.toBe("hits for abc");
+    await expect(ab).resolves.toBeUndefined();
+  });
 });

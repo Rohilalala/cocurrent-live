@@ -12,13 +12,14 @@ import {
   UserGroupIcon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.js";
 import { COLLECTIONS, collectionMeta } from "../collections.js";
 import { navigate, type Route } from "../router.js";
 import { useMe } from "../session.js";
 import type { SearchHit } from "../types.js";
 import { Icon, type IconSvgElement } from "../ui/Icon.js";
+import { useAction } from "../useApi.js";
 
 const OPEN = "cocurrent:palette";
 
@@ -71,21 +72,24 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
     };
   }, []);
 
-  // Record search runs against this project only; a stale answer for another query or project is dropped.
+  // Record search runs against this project only; a stale answer for another query or project is
+  // dropped, and only the newest search's reply lands (useAction), so an older one can't overwrite it.
   const key = `${projectId ?? ""}\n${q.trim()}`;
+  const search = useAction(
+    useCallback(
+      (pid: string, query: string) =>
+        api<{ hits: SearchHit[] }>(`/projects/${pid}/search?q=${encodeURIComponent(query)}`),
+      [],
+    ),
+  ).run;
   useEffect(() => {
     const query = q.trim();
     if (projectId === null || query.length < 2) return;
     const timer = setTimeout(() => {
-      api<{ hits: SearchHit[] }>(
-        `/projects/${projectId}/search?q=${encodeURIComponent(query)}`,
-      ).then(
-        (r) => setHits({ key, hits: r.hits }),
-        () => setHits({ key, hits: [] }),
-      );
+      void search(projectId, query).then((r) => r !== undefined && setHits({ key, hits: r.hits }));
     }, 200);
     return () => clearTimeout(timer);
-  }, [projectId, q, key]);
+  }, [projectId, q, key, search]);
 
   const options = useMemo<Option[]>(() => {
     const out: Option[] = [];
