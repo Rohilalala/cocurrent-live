@@ -4,7 +4,14 @@ import { SpecRefusal, readApprovedSpec } from "../collab/spec.js";
 import { assertBrowserOrigin, requireBrowserUser, requireDevice } from "../pilot/auth.js";
 import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { hasBearer, hasSessionCookie } from "../pilot/project-routes.js";
-import { companyActor, ok, publicUser, requireUuid, type PilotDeps } from "../pilot/routes.js";
+import {
+  companyActor,
+  ok,
+  publicUser,
+  rejectUnknown,
+  requireUuid,
+  type PilotDeps,
+} from "../pilot/routes.js";
 import { can, resolveAccess, roleOf, type Access, type Action, type Actor } from "./access.js";
 import { overviewPulse } from "./overview.js";
 import { searchThreads } from "./threads.js";
@@ -385,6 +392,7 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
     "/projects/:projectId/search",
     async (req, reply) => {
       const access = await projectAccess(deps, req, req.params.projectId, "project.search");
+      rejectUnknown(req.query, ["q"]);
       const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
       if (q === "" || q.length > MAX_QUERY)
         throw invalid(`q must be 1 to ${String(MAX_QUERY)} characters`);
