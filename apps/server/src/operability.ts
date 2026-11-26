@@ -1,15 +1,28 @@
 import { randomUUID } from "node:crypto";
+import type { EventEmitter } from "node:events";
 import { LogController } from "fastify";
-import type { FastifyInstance, FastifyRequest, FastifyServerOptions } from "fastify";
-import type { Pool } from "pg";
+import type {
+  FastifyError,
+  FastifyInstance,
+  FastifyReply,
+  FastifyRequest,
+  FastifyServerOptions,
+} from "fastify";
+import type { Pool, QueryConfig } from "pg";
 import { PRESENCE_WINDOWS, type ExclusionReason } from "./collab/verification.js";
-import type { ReadinessCheck } from "./readiness.js";
+import { CONNECTION_LOST } from "./pool.js";
+import { READINESS_DEADLINE_MS, type ReadinessCheck } from "./readiness.js";
 import { describeError } from "./service.js";
 
 /**
  * CC-016 failure detection for the pilot entry point: liveness, readiness, one structured log line
  * per request and a Prometheus text-format `/metrics`. Provider-neutral and local: nothing here
  * sends anything anywhere, a scraper pulls.
+ *
+ * Two listeners. The PUBLIC one (the product port, what a proxy routes) answers `/healthz` and a
+ * bare `/readyz` (`{ ready }`, nothing else) for an orchestrator, and 404 for `/metrics`. The
+ * OPERATOR one (COCURRENT_OPERATOR_PORT, loopback by default) answers the detailed `/readyz` and
+ * `/metrics`, which carry the release id, cross-tenant totals and readiness detail.
  *
  * Privacy rule (docs/SECURITY.md, docs/OPERATIONS.md "Failure detection"): a log line or metric
  * carries route TEMPLATES, methods, statuses, error codes, durations, counts and the release id.
@@ -20,8 +33,15 @@ import { describeError } from "./service.js";
 /** COCURRENT_RELEASE_ID: one bounded token, so it is safe as a log field and a label value. */
 export const RELEASE_ID = /^[A-Za-z0-9][A-Za-z0-9._:+@-]{0,127}$/;
 
+/** Every response carries the request id its log line has (`reqId`). */
+export const REQUEST_ID_HEADER = "x-request-id";
+
 const TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/** A log message is kept only in this shape: no URL, path, host:port, quote or placeholder. */
+const SAFE_MESSAGE = /^[A-Za-z][A-Za-z0-9 ,._-]{0,120}$/;
 const BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+/** One readiness and metrics read is shared by every caller for this long. */
+const CACHE_MS = 5_000;
 export const METRICS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8";
 
 type Labels = Readonly<Record<string, string>>;
@@ -53,22 +73,11 @@ export class Exposition {
   }
 }
 
-/**
- * The pilot's Fastify logging options: JSON lines with a UTC time and the release id (no host or
- * pid), Fastify's own request log off (it carries the raw URL and the client address; the hook
- * below logs a route template instead), and a request id that is unique across restarts, so the
- * `requestId` of an error envelope finds its log line.
- */
-export function pilotLogging(
-  release: string,
-  stream?: { write(line: string): void },
-): Pick<FastifyServerOptions, "logger" | "logController" | "genReqId"> {
-  return {
-    logController: new LogController({ disableRequestLogging: true }),
-    genReqId: () => randomUUID(),
-    logger: pinoOptions(release, stream),
-  };
-}
+const routeOf = (req: FastifyRequest): string => req.routeOptions?.url ?? "unmatched";
+
+/** `work`, or `fallback` once `ms` passed without an answer. */
+const within = <T>(work: Promise<T>, ms: number, fallback: T): Promise<T> =>
+  Promise.race([work, new Promise<T>((resolve) => setTimeout(resolve, ms, fallback).unref())]);
 
 function pinoOptions(
   release: string,
@@ -82,16 +91,35 @@ function pinoOptions(
     serializers: {
       // Fastify's defaults log the raw URL and the client address. A route template only.
       req: (req: FastifyRequest) => ({ method: req.method, route: routeOf(req) }),
-      // Existing call sites pass an error NAME; an Error object yields its code or name, never
-      // its message or stack (which can carry a connection string or an install path).
+      // An error is its code (a SQLSTATE for PostgreSQL) or name: never its message, stack or
+      // other fields (a pg error's `detail` quotes row values; a stack names install paths).
       // (Fastify's type wants pino's {type, message, stack}; pino itself takes any function.)
       err: ((err: unknown) => (typeof err === "string" ? err : describeError(err))) as never,
     },
+    hooks: {
+      // The one gate every log call passes, ours and Fastify's: an Error argument becomes
+      // `{ err }` (serialized above) and a message that is not a short plain phrase (a URL, a
+      // path, host:port, a quoted value, a format placeholder) is withheld. pino would otherwise
+      // copy an error's message into `msg`, and Fastify puts raw URLs in some messages.
+      logMethod(args: unknown[], method: (...args: unknown[]) => void) {
+        const [first, second] = args;
+        const fields =
+          first instanceof Error
+            ? { err: first }
+            : typeof first === "object" && first !== null
+              ? first
+              : {};
+        const message = typeof first === "string" ? first : second;
+        method.call(
+          this,
+          fields,
+          typeof message === "string" && SAFE_MESSAGE.test(message) ? message : "message withheld",
+        );
+      },
+    } as never,
     ...(stream === undefined ? {} : { stream }),
   };
 }
-
-const routeOf = (req: FastifyRequest): string => req.routeOptions.url ?? "unmatched";
 
 interface Histogram {
   readonly labels: Labels;
@@ -102,24 +130,47 @@ interface Histogram {
 
 export interface OperabilityOptions {
   readonly pool: Pool;
-  readonly release: string;
-  /** Every readiness check; `/readyz` and `/metrics` answer from the same list. */
+  /** Every readiness check; both `/readyz` answers and `/metrics` come from the same list. */
   readonly readiness: () => Promise<readonly ReadinessCheck[]>;
+  /** How long one read is reused (default 5 s); tests shorten it. */
+  readonly cacheMs?: number;
 }
 
 export interface Operability {
+  /** Fastify options for every listener: logging, request ids, router-level refusals. */
+  readonly serverOptions: Pick<
+    FastifyServerOptions,
+    "logger" | "logController" | "genReqId" | "frameworkErrors"
+  >;
+  /** Hooks and the public routes on `app`; the detailed routes on `operator`, when there is one. */
+  register(app: FastifyInstance, operator: FastifyInstance | null, o: OperabilityOptions): void;
   /** Count a verification scheduler event (CollabVerification `onEvent`). */
   schedulerEvent(event: string, payload: Record<string, unknown>): void;
 }
 
-/**
- * `/healthz`, `/readyz`, `/metrics` and the per-request log and metrics hooks. Register it before
- * any plugin so its hooks cover every route.
- */
-export function registerOperability(app: FastifyInstance, o: OperabilityOptions): Operability {
+interface Snapshot {
+  readonly ready: boolean;
+  readonly checks: readonly ReadinessCheck[];
+  readonly signals: RoomSignals | null;
+}
+
+const NO_ANSWER: readonly ReadinessCheck[] = [
+  {
+    name: "readiness",
+    ok: false,
+    detail: `no answer within ${String(READINESS_DEADLINE_MS / 1000)} s`,
+  },
+];
+
+/** JSON log lines with a UTC time and the release id (no host or pid), plus `/metrics` state. */
+export function createOperability(
+  release: string,
+  stream?: { write(line: string): void },
+): Operability {
   const counters = new Map<string, { name: string; labels: Labels; value: number }>();
   const durations = new Map<string, Histogram>();
   const codes = new WeakMap<FastifyRequest, string>();
+  const recorded = new WeakSet<FastifyRequest>();
 
   const count = (name: string, labels: Labels) => {
     const key = `${name}${labelText(labels)}`;
@@ -128,91 +179,194 @@ export function registerOperability(app: FastifyInstance, o: OperabilityOptions)
     counters.set(key, entry);
   };
 
-  // An idle client's lost connection is emitted on the pool (createPool keeps it from exiting the
-  // process; readiness reports the outage). This counts it.
-  o.pool.on("error", () => count("cocurrent_db_pool_errors_total", {}));
-
-  // Error envelopes carry a bounded code (`{ error: { code } }`); nothing else is read.
-  app.addHook("onSend", async (req, reply, payload) => {
-    if (reply.statusCode >= 400 && typeof payload === "string" && payload.length < 65_536) {
-      try {
-        const code: unknown = (JSON.parse(payload) as { error?: { code?: unknown } }).error?.code;
-        if (typeof code === "string" && TOKEN.test(code)) codes.set(req, code);
-      } catch {
-        // Not JSON: no code.
-      }
-    }
-    return payload;
-  });
-
-  app.addHook("onResponse", async (req, reply) => {
+  /** One sample and one log line per request, however it ended. */
+  const record = (req: FastifyRequest, status: string, ms: number | null, code?: string) => {
+    if (recorded.has(req)) return;
+    recorded.add(req);
     const route = routeOf(req);
-    const status = String(reply.statusCode);
-    const code = codes.get(req);
-    const seconds = reply.elapsedTime / 1000;
+    const known = code !== undefined && TOKEN.test(code) ? code : undefined;
     count("cocurrent_http_requests_total", {
       route,
       method: req.method,
       status,
-      ...(code === undefined ? {} : { code }),
+      ...(known === undefined ? {} : { code: known }),
     });
-    const labels = { route, method: req.method };
-    const key = labelText(labels);
-    const h = durations.get(key) ?? { labels, counts: BUCKETS.map(() => 0), sum: 0, count: 0 };
-    const bucket = BUCKETS.findIndex((le) => seconds <= le);
-    if (bucket >= 0) h.counts[bucket] = (h.counts[bucket] ?? 0) + 1;
-    h.sum += seconds;
-    h.count += 1;
-    durations.set(key, h);
+    if (ms !== null) {
+      const labels = { route, method: req.method };
+      const key = labelText(labels);
+      const h = durations.get(key) ?? { labels, counts: BUCKETS.map(() => 0), sum: 0, count: 0 };
+      const bucket = BUCKETS.findIndex((le) => ms / 1000 <= le);
+      if (bucket >= 0) h.counts[bucket] = (h.counts[bucket] ?? 0) + 1;
+      h.sum += ms / 1000;
+      h.count += 1;
+      durations.set(key, h);
+    }
     req.log.info(
       {
         route,
         method: req.method,
-        status: reply.statusCode,
-        durationMs: Math.round(reply.elapsedTime * 10) / 10,
-        ...(code === undefined ? {} : { code }),
+        status: /^\d+$/.test(status) ? Number(status) : status,
+        ...(ms === null ? {} : { durationMs: Math.round(ms * 10) / 10 }),
+        ...(known === undefined ? {} : { code: known }),
       },
       "request",
     );
-  });
+  };
 
-  // Liveness only. Touches no dependency, so a database outage cannot restart-loop a healthy
-  // process.
-  app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
+  const serverOptions: Operability["serverOptions"] = {
+    // Fastify's own request log carries the raw URL and the client address; `record` logs a
+    // route template instead.
+    logController: new LogController({ disableRequestLogging: true }),
+    // Unique across restarts and replicas: the id in an error envelope finds its log line.
+    genReqId: () => randomUUID(),
+    logger: pinoOptions(release, stream),
+    // Router-level refusals (414 parameter too long, 400 bad URL) bypass every hook, and
+    // Fastify's default body echoes the path: answer with a bounded body and record them here.
+    frameworkErrors: (err: FastifyError, req: FastifyRequest, reply: FastifyReply) => {
+      const status = typeof err.statusCode === "number" ? err.statusCode : 400;
+      record(req, String(status), reply.elapsedTime, err.code);
+      return reply
+        .code(status)
+        .header(REQUEST_ID_HEADER, req.id)
+        .send({
+          ok: false,
+          error: { code: "INVALID_INPUT", message: "malformed request", requestId: req.id },
+        });
+    },
+  };
 
-  app.get("/readyz", async (_req, reply) => {
-    const checks = await o.readiness();
-    const ready = checks.every((c) => c.ok);
-    return reply.code(ready ? 200 : 503).send({ ready, checks });
-  });
+  function register(
+    app: FastifyInstance,
+    operator: FastifyInstance | null,
+    o: OperabilityOptions,
+  ): void {
+    // createPool reports each lost connection once, idle or checked out.
+    (o.pool as unknown as EventEmitter).on(CONNECTION_LOST, (err: unknown) => {
+      count("cocurrent_db_connections_lost_total", {});
+      app.log.warn({ err }, "database connection lost");
+    });
 
-  app.get("/metrics", async (_req, reply) => {
-    const [checks, signals] = await Promise.all([
-      o.readiness(),
-      roomSignals(o.pool).catch(() => null),
-    ]);
+    app.addHook("onRequest", async (req, reply) => {
+      reply.header(REQUEST_ID_HEADER, req.id);
+    });
+    // Error envelopes carry a bounded code (`{ error: { code } }`); nothing else is read.
+    app.addHook("onSend", async (req, reply, payload) => {
+      if (reply.statusCode >= 400 && typeof payload === "string" && payload.length < 65_536) {
+        try {
+          const code: unknown = (JSON.parse(payload) as { error?: { code?: unknown } }).error?.code;
+          if (typeof code === "string") codes.set(req, code);
+        } catch {
+          // Not JSON: no code.
+        }
+      }
+      return payload;
+    });
+    app.addHook("onResponse", async (req, reply) =>
+      record(req, String(reply.statusCode), reply.elapsedTime, codes.get(req)),
+    );
+    // A request whose socket idled past connectionTimeout gets no response at all.
+    app.addHook("onTimeout", async (req, reply) => record(req, "timeout", reply.elapsedTime));
+    app.addHook("onRequestAbort", async (req) => record(req, "aborted", null));
+    // Refused by Node before Fastify routes it (header timeout, oversized headers, malformed
+    // HTTP). Fastify's own handler still answers; this only counts and logs it.
+    app.server.on("clientError", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ECONNRESET") return;
+      const status =
+        err.code === "ERR_HTTP_REQUEST_TIMEOUT"
+          ? "408"
+          : err.code === "HPE_HEADER_OVERFLOW"
+            ? "431"
+            : "400";
+      const code = typeof err.code === "string" && TOKEN.test(err.code) ? err.code : undefined;
+      count("cocurrent_http_requests_total", {
+        route: "unmatched",
+        method: "unknown",
+        status,
+        ...(code === undefined ? {} : { code }),
+      });
+      app.log.info(
+        { route: "unmatched", status: Number(status), ...(code === undefined ? {} : { code }) },
+        "request",
+      );
+    });
+
+    // One read shared by every caller for CACHE_MS, and never longer than the deadline: a
+    // partitioned database answers not ready instead of hanging the probe or the scrape.
+    let last: { at: number; value: Promise<Snapshot> } | undefined;
+    const read = (): Promise<Snapshot> => {
+      const now = Date.now();
+      if (last === undefined || now - last.at >= (o.cacheMs ?? CACHE_MS)) {
+        last = { at: now, value: snapshot() };
+      }
+      return last.value;
+    };
+    const snapshot = async (): Promise<Snapshot> => {
+      const [checks, signals] = await Promise.all([
+        within(
+          o.readiness().catch(() => NO_ANSWER),
+          READINESS_DEADLINE_MS,
+          NO_ANSWER,
+        ),
+        within(
+          roomSignals(o.pool).catch(() => null),
+          READINESS_DEADLINE_MS,
+          null,
+        ),
+      ]);
+      return { ready: checks.every((c) => c.ok), checks, signals };
+    };
+
+    // Liveness only. Touches no dependency, so a database outage cannot restart-loop a healthy
+    // process.
+    app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
+    // What an orchestrator or a proxy health check needs, and nothing else.
+    app.get("/readyz", async (_req, reply) => {
+      const { ready } = await read();
+      return reply.code(ready ? 200 : 503).send({ ready });
+    });
+    // Never public, even where the dashboard's catch-all route would answer.
+    app.get("/metrics", async (req, reply) =>
+      reply.code(404).send({
+        ok: false,
+        error: { code: "NOT_FOUND", message: "no such route", requestId: req.id },
+      }),
+    );
+
+    if (operator === null) return;
+    operator.get("/readyz", async (_req, reply) => {
+      const { ready, checks } = await read();
+      return reply.code(ready ? 200 : 503).send({ ready, checks });
+    });
+    operator.get("/metrics", async (_req, reply) =>
+      reply.header("content-type", METRICS_CONTENT_TYPE).send(render(await read(), o.pool)),
+    );
+  }
+
+  function render({ ready, checks, signals }: Snapshot, pool: Pool): string {
     const out = new Exposition();
     out
       .family("cocurrent_build_info", "gauge", "Release id of this process (always 1).")
-      .sample("cocurrent_build_info", { release: o.release }, 1);
+      .sample("cocurrent_build_info", { release }, 1);
     out
       .family("cocurrent_ready", "gauge", "1 when every readiness check passes (same as /readyz).")
-      .sample("cocurrent_ready", {}, checks.every((c) => c.ok) ? 1 : 0);
+      .sample("cocurrent_ready", {}, ready ? 1 : 0);
     out.family("cocurrent_readiness_check", "gauge", "1 when this readiness check passes.");
-    for (const c of checks)
+    for (const c of checks) {
       out.sample("cocurrent_readiness_check", { check: c.name }, c.ok ? 1 : 0);
+    }
 
     const families: Record<string, string> = {
       cocurrent_http_requests_total:
-        "HTTP responses by route template, method, status, error code.",
+        "Public listener responses by route template, method, status, error code.",
       cocurrent_scheduler_events_total: "Verification scheduler events by event and run status.",
-      cocurrent_db_pool_errors_total: "Errors the database pool reported for idle connections.",
+      cocurrent_db_connections_lost_total: "Database connections lost, idle or checked out.",
     };
     for (const [name, help] of Object.entries(families)) {
       out.family(name, "counter", help);
       const samples = [...counters.values()].filter((c) => c.name === name);
-      if (samples.length === 0 && name === "cocurrent_db_pool_errors_total")
+      if (samples.length === 0 && name === "cocurrent_db_connections_lost_total") {
         out.sample(name, {}, 0);
+      }
       for (const c of samples) out.sample(name, c.labels, c.value);
     }
 
@@ -243,10 +397,10 @@ export function registerOperability(app: FastifyInstance, o: OperabilityOptions)
 
     out
       .family("cocurrent_db_pool_connections", "gauge", "Database pool connections by state.")
-      .sample("cocurrent_db_pool_connections", { state: "total" }, o.pool.totalCount)
-      .sample("cocurrent_db_pool_connections", { state: "idle" }, o.pool.idleCount)
+      .sample("cocurrent_db_pool_connections", { state: "total" }, pool.totalCount)
+      .sample("cocurrent_db_pool_connections", { state: "idle" }, pool.idleCount)
       .family("cocurrent_db_pool_waiting_requests", "gauge", "Queries waiting for a connection.")
-      .sample("cocurrent_db_pool_waiting_requests", {}, o.pool.waitingCount);
+      .sample("cocurrent_db_pool_waiting_requests", {}, pool.waitingCount);
 
     // Database-derived signals; absent while the database is unreachable (readiness says so).
     if (signals !== null) {
@@ -254,7 +408,7 @@ export function registerOperability(app: FastifyInstance, o: OperabilityOptions)
         .family(
           "cocurrent_verification_queue_depth",
           "gauge",
-          "Current prepared verification dispatches with no stored result.",
+          "Open rooms' current prepared verification dispatches with no stored result.",
         )
         .sample("cocurrent_verification_queue_depth", {}, signals.queueDepth)
         .family(
@@ -293,10 +447,12 @@ export function registerOperability(app: FastifyInstance, o: OperabilityOptions)
         out.sample("cocurrent_room_exclusions", { reason }, n);
       }
     }
-    return reply.header("content-type", METRICS_CONTENT_TYPE).send(out.text());
-  });
+    return out.text();
+  }
 
   return {
+    serverOptions,
+    register,
     schedulerEvent(event, payload) {
       const status = payload["status"];
       if (!TOKEN.test(event)) return;
@@ -318,8 +474,9 @@ interface RoomSignals {
 }
 
 /**
- * Queue, freshness and exclusions in ONE statement (one snapshot). Aggregates only: no id leaves
- * the database. Presence uses the same windows as `presenceOf` (collab/verification.ts).
+ * Queue, freshness and exclusions of OPEN rooms in ONE statement (one snapshot), bounded by the
+ * readiness deadline. Aggregates only: no id leaves the database. Presence uses the same windows
+ * as `presenceOf` (collab/verification.ts).
  */
 async function roomSignals(pool: Pool): Promise<RoomSignals> {
   const res = await pool.query<{
@@ -331,11 +488,15 @@ async function roomSignals(pool: Pool): Promise<RoomSignals> {
     heartbeat_age_max_s: number;
     transport_lag_max: number;
     exclusions: Record<string, number>;
-  }>(
-    `WITH queue AS (
+  }>({
+    // pg rejects the query and pool.query discards the connection once this passes.
+    query_timeout: READINESS_DEADLINE_MS,
+    values: [PRESENCE_WINDOWS.staleAfterMs, PRESENCE_WINDOWS.absentAfterMs],
+    text: `WITH queue AS (
        SELECT d.created_at
          FROM pending_dispatches d
          JOIN project_attempt_cursor c ON c.current_attempt_id = d.attempt_id
+         JOIN collab_rooms r ON r.project_id = d.project_id AND r.state = 'open'
         WHERE NOT EXISTS (SELECT 1 FROM attempt_results a WHERE a.attempt_id = d.attempt_id)
      ), active AS (
        SELECT p.id, r.last_event_seq,
@@ -364,8 +525,7 @@ async function roomSignals(pool: Pool): Promise<RoomSignals> {
                         LEFT JOIN collab_transport_receipts t ON t.participant_id = a.id), 0)::float8
               AS transport_lag_max,
             COALESCE((SELECT jsonb_object_agg(reason, n) FROM excluded), '{}') AS exclusions`,
-    [PRESENCE_WINDOWS.staleAfterMs, PRESENCE_WINDOWS.absentAfterMs],
-  );
+  } as QueryConfig);
   const row = res.rows[0];
   if (row === undefined) throw new Error("no signal row");
   const exclusions: Record<ExclusionReason, number> = {

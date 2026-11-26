@@ -8,7 +8,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { candidateDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
 import { CollabVerification } from "../src/collab/verification.js";
-import { pilotLogging, registerOperability, type Operability } from "../src/operability.js";
+import { createOperability } from "../src/operability.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { createPool } from "../src/pool.js";
 import { runProbe } from "../src/probe-cli.js";
@@ -31,8 +31,9 @@ import {
 /**
  * CC-016 failure detection, against a real PostgreSQL behind a TCP proxy this test can cut.
  *
- * The composition is the pilot entry point's own pieces: `pilotLogging` (the Fastify logger and
- * request-id options), `registerOperability` and `registerPilot`. One LABELLED STAND-IN: the
+ * The composition is the pilot entry point's own pieces: `createOperability` (its Fastify options
+ * on both listeners, `register` for the public and the operator listener) and `registerPilot`.
+ * Signals are read from the operator listener, as a scraper would. One LABELLED STAND-IN: the
  * `verification` readiness check is always ok here, because the real one needs `docker info` and
  * a started runner (covered by pilot-serve-verification.e2e.ts); the database and migration
  * checks are the real `checkReadiness` on a pool that goes through the proxy.
@@ -52,6 +53,8 @@ const GIT_ENV = { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", HOM
 class DatabaseProxy {
   private server: NetServer | null = null;
   private readonly sockets = new Set<Socket>();
+  private readonly pairs = new Set<readonly [Socket, Socket]>();
+  private frozen = false;
   port = 0;
 
   constructor(
@@ -67,7 +70,10 @@ class DatabaseProxy {
         s.on("close", () => this.sockets.delete(s));
         s.on("error", () => s.destroy());
       }
-      client.pipe(upstream).pipe(client);
+      const pair = [client, upstream] as const;
+      this.pairs.add(pair);
+      if (!this.frozen) DatabaseProxy.join(pair);
+      client.on("close", () => this.pairs.delete(pair));
       client.on("close", () => upstream.destroy());
       upstream.on("close", () => client.destroy());
     });
@@ -75,6 +81,29 @@ class DatabaseProxy {
     const address = server.address();
     if (address !== null && typeof address === "object") this.port = address.port;
     this.server = server;
+  }
+
+  /**
+   * A partition (as `docker pause`): connections stay open and new ones are accepted, but no byte
+   * moves in either direction until `thaw`.
+   */
+  freeze(): void {
+    this.frozen = true;
+    for (const [client, upstream] of this.pairs) {
+      client.unpipe(upstream);
+      upstream.unpipe(client);
+      client.pause();
+      upstream.pause();
+    }
+  }
+
+  thaw(): void {
+    this.frozen = false;
+    for (const pair of this.pairs) DatabaseProxy.join(pair);
+  }
+
+  private static join([client, upstream]: readonly [Socket, Socket]): void {
+    client.pipe(upstream).pipe(client);
   }
 
   /** The outage: refuse new connections and cut every open one. */
@@ -99,8 +128,10 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
   let proxy: DatabaseProxy;
   let fx: M4Fixture;
   let app: FastifyInstance;
-  let ops: Operability;
+  let operator: FastifyInstance;
+  let ops: ReturnType<typeof createOperability>;
   let origin = "";
+  let operatorOrigin = "";
   let dataDir = "";
   let base = "";
   let baselineRepository = "";
@@ -111,7 +142,11 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     const res = await fetch(`${origin}${path}`);
     return { status: res.status, text: await res.text() };
   };
-  const scrape = async () => (await get("/metrics")).text;
+  const operatorGet = async (path: string) => {
+    const res = await fetch(`${operatorOrigin}${path}`);
+    return { status: res.status, text: await res.text() };
+  };
+  const scrape = async () => (await operatorGet("/metrics")).text;
 
   beforeAll(async () => {
     const created = createPool(DATABASE_URL);
@@ -128,13 +163,13 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     appPool = createPool(viaProxy.href) as Pool;
 
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc016-data-")));
-    app = Fastify({
-      ...pilotLogging(RELEASE, { write: (line) => void logs.push(line) }),
-      bodyLimit: 1_048_576,
-    });
-    ops = registerOperability(app, {
+    ops = createOperability(RELEASE, { write: (line) => void logs.push(line) });
+    app = Fastify({ ...ops.serverOptions, bodyLimit: 1_048_576 });
+    operator = Fastify(ops.serverOptions);
+    ops.register(app, operator, {
       pool: appPool,
-      release: RELEASE,
+      // Every read fresh, so a flip is visible on the next request.
+      cacheMs: 0,
       readiness: async () => [
         ...(await checkReadiness({ problems: [], pool: appPool })).checks,
         { name: "verification", ok: true, detail: "LABELLED STAND-IN (see file note)" },
@@ -156,6 +191,10 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     const address = app.server.address();
     if (address === null || typeof address === "string") throw new Error("no port");
     origin = `http://127.0.0.1:${String(address.port)}`;
+    await operator.listen({ host: "127.0.0.1", port: 0 });
+    const operatorAddress = operator.server.address();
+    if (operatorAddress === null || typeof operatorAddress === "string") throw new Error("no port");
+    operatorOrigin = `http://127.0.0.1:${String(operatorAddress.port)}`;
 
     baselineRepository = realpathSync(mkdtempSync(join(tmpdir(), "cc016-baseline-")));
     const git = (args: string[]) =>
@@ -178,22 +217,25 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
   afterAll(async () => {
     for (const v of verifications) await v.close().catch(() => undefined);
     await app?.close();
+    await operator?.close();
     await appPool?.end();
     await proxy?.down();
     await pool?.end();
   });
 
   test("a database outage flips readiness to 503 and back, and the process keeps serving", async () => {
-    let ready = await get("/readyz");
+    let ready = await operatorGet("/readyz");
     expect(ready.status, ready.text).toBe(200);
+    expect(await get("/readyz")).toEqual({ status: 200, text: '{"ready":true}' });
     let text = await scrape();
     expect(metric(text, "cocurrent_ready")).toBe(1);
     expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(1);
     expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
-    const poolErrorsBefore = metric(text, "cocurrent_db_pool_errors_total") ?? 0;
+    const lostBefore = metric(text, "cocurrent_db_connections_lost_total") ?? 0;
 
     await proxy.down();
-    ready = await get("/readyz");
+    expect(await get("/readyz")).toEqual({ status: 503, text: '{"ready":false}' });
+    ready = await operatorGet("/readyz");
     expect(ready.status).toBe(503);
     const body = JSON.parse(ready.text) as {
       ready: boolean;
@@ -206,8 +248,8 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(metric(text, 'cocurrent_readiness_check{check="database"}')).toBe(0);
     // Database-derived signals are absent, never a stale or invented value.
     expect(metric(text, "cocurrent_verification_queue_depth")).toBeUndefined();
-    // The idle connection the outage cut was reported to the pool, counted, and did not crash it.
-    expect(metric(text, "cocurrent_db_pool_errors_total")).toBeGreaterThan(poolErrorsBefore);
+    // The idle connection the outage cut was reported, counted, and did not crash the process.
+    expect(metric(text, "cocurrent_db_connections_lost_total")).toBeGreaterThan(lostBefore);
     expect((await get("/healthz")).status).toBe(200);
     // A product route answers a bounded 500, not a hang or a crash.
     expect(
@@ -219,9 +261,47 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     ).toBe(500);
 
     await proxy.up();
-    ready = await get("/readyz");
+    ready = await operatorGet("/readyz");
     expect(ready.status, ready.text).toBe(200);
     expect(metric(await scrape(), "cocurrent_ready")).toBe(1);
+  });
+
+  test("a partitioned database answers not ready within the deadline instead of hanging", async () => {
+    expect((await operatorGet("/readyz")).status).toBe(200);
+    // Two idle connections, so readiness and the metrics query each hold one when it stalls.
+    await Promise.all([
+      appPool.query("SELECT pg_sleep(0.05)"),
+      appPool.query("SELECT pg_sleep(0.05)"),
+    ]);
+    expect(appPool.idleCount).toBeGreaterThanOrEqual(2);
+    proxy.freeze();
+    try {
+      const started = Date.now();
+      const [publicReady, ready, text] = await Promise.all([
+        get("/readyz"),
+        operatorGet("/readyz"),
+        scrape(),
+      ]);
+      expect(Date.now() - started).toBeLessThan(4_000);
+      expect(publicReady).toEqual({ status: 503, text: '{"ready":false}' });
+      expect(ready.status).toBe(503);
+      expect(metric(text, "cocurrent_ready")).toBe(0);
+      expect(metric(text, "cocurrent_verification_queue_depth")).toBeUndefined();
+      // Their queries timed out on the client and the connections were discarded, not left
+      // checked out until the partition ends (which would exhaust the pool scrape by scrape).
+      // New connection attempts give up at the pool's 5 s connect timeout.
+      await new Promise((resolve) => setTimeout(resolve, 3_600));
+      expect(appPool.totalCount - appPool.idleCount).toBe(0);
+    } finally {
+      proxy.thaw();
+    }
+    // The bounded readiness query discarded its connection; the pool recovers on its own.
+    let ready = await operatorGet("/readyz");
+    for (let i = 0; i < 20 && ready.status !== 200; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      ready = await operatorGet("/readyz");
+    }
+    expect(ready.status, ready.text).toBe(200);
   });
 
   test("queue, freshness and exclusion signals follow the database", async () => {
@@ -313,15 +393,43 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(metric(text, 'cocurrent_room_participants{presence="absent"}')).toBe(2);
     expect(metric(text, "cocurrent_room_heartbeat_age_max_seconds")).toBeGreaterThanOrEqual(100);
 
+    // A newer save supersedes the queued candidate: its pending row stays, but only the CURRENT
+    // dispatch is queued work. (p1 beats again first, so it is not excluded as absent.)
+    await pool.query("UPDATE collab_participants SET last_heartbeat_at = now() WHERE id = $1", [
+      pt1.slice(3),
+    ]);
+    const newer = await saveSnapshot(origin, p1, room.ws, { epochId: EPOCH, baseCommit: base }, [
+      ["src/producer.ts", "export const v = 2;\n"],
+    ]);
+    expect(newer.posted.status, JSON.stringify(newer.posted.json)).toBe(200);
+    const current = await runtime.prepareCurrent();
+    if (!current.ok) throw new Error(JSON.stringify(current.problems));
+    expect(current.attemptId).not.toBe(prepared.attemptId);
+    text = await scrape();
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(1);
+    expect(metric(text, "cocurrent_verification_queue_oldest_age_seconds")).toBeLessThan(200);
+
+    // LABELLED FIXTURE: the room closes with that candidate still queued. Closed rooms are no
+    // one's queue, presence or exclusions, so nothing alerts on them forever.
+    await pool.query("UPDATE collab_rooms SET state = 'closed' WHERE id = $1", [room.id]);
+    text = await scrape();
+    expect(metric(text, "cocurrent_verification_queue_depth")).toBe(0);
+    expect(metric(text, 'cocurrent_room_exclusions{reason="no_snapshot"}')).toBe(0);
+    for (const presence of ["observed", "stale", "absent"]) {
+      expect(metric(text, `cocurrent_room_participants{presence="${presence}"}`), presence).toBe(0);
+    }
+    await pool.query("UPDATE collab_rooms SET state = 'open' WHERE id = $1", [room.id]);
+    expect(metric(await scrape(), "cocurrent_verification_queue_depth")).toBe(1);
+
     // A stored result (LABELLED FAKE RUNNER RESULT) empties the queue.
     const job = (
       await pool.query<{ job: RunnerJob }>("SELECT job FROM runner_jobs WHERE attempt_id = $1", [
-        prepared.attemptId,
+        current.attemptId,
       ])
     ).rows[0]!.job;
     const recorded = await runtime.recordResult({
       candidateDigest: candidateDigest(job),
-      attemptId: prepared.attemptId,
+      attemptId: current.attemptId,
       status: "passed",
       checks: [{ checkId: "check.email", result: "passed", exitCode: 0 }],
       logs: "labelled fake runner result",

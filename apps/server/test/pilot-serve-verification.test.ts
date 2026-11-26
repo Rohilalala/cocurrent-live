@@ -19,6 +19,8 @@ const KEYS = [
   "COCURRENT_COLLAB_VERIFICATION",
   "COCURRENT_REQUEST_TIMEOUT_MS",
   "COCURRENT_RELEASE_ID",
+  "COCURRENT_OPERATOR_PORT",
+  "COCURRENT_OPERATOR_HOST",
 ] as const;
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 
@@ -39,6 +41,8 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   delete process.env.COCURRENT_COLLAB_VERIFICATION;
   delete process.env.COCURRENT_REQUEST_TIMEOUT_MS;
   delete process.env.COCURRENT_RELEASE_ID;
+  delete process.env.COCURRENT_OPERATOR_PORT;
+  delete process.env.COCURRENT_OPERATOR_HOST;
   Object.assign(process.env, env);
   let stderr = "";
   vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
@@ -137,6 +141,26 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       });
       expect(code, value).toBe(2);
       expect(stderr, value).toMatch(/COCURRENT_RELEASE_ID/);
+    }
+  });
+
+  it("refuses an operator port that is not a port or is the public one, and an open operator host", async () => {
+    for (const value of ["0", "65536", "1.5", "abc", "4319"]) {
+      const { code, stderr } = await start({
+        COCURRENT_COLLAB_VERIFICATION: "off",
+        COCURRENT_OPERATOR_PORT: value,
+      });
+      expect(code, value).toBe(2);
+      expect(stderr, value).toMatch(/COCURRENT_OPERATOR_PORT/);
+    }
+    for (const value of ["localhost", "10.0.0.5", "::", " 0.0.0.0"]) {
+      const { code, stderr } = await start({
+        COCURRENT_COLLAB_VERIFICATION: "off",
+        COCURRENT_OPERATOR_PORT: "4329",
+        COCURRENT_OPERATOR_HOST: value,
+      });
+      expect(code, value).toBe(2);
+      expect(stderr, value).toMatch(/COCURRENT_OPERATOR_HOST/);
     }
   });
 });

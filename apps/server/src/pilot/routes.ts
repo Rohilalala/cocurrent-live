@@ -158,8 +158,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
             error: { code: "INVALID_INPUT", message: "malformed request", requestId: req.id },
           });
         }
-        // Only the error NAME is logged. No message, body, header or path.
-        req.log.error({ err: err.name }, "pilot request failed");
+        // Only the error's code (a SQLSTATE for PostgreSQL) or name is logged: the `err`
+        // serializer (operability.ts) drops the message. No body, header or path.
+        req.log.error({ err }, "pilot request failed");
         return reply.code(500).send({
           ok: false,
           error: { code: "INTERNAL", message: "internal error", requestId: req.id },

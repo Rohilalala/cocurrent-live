@@ -54,6 +54,7 @@ interface Served {
   readonly origin: string;
   readonly events: Record<string, any>[];
   stderr(): string;
+  stdout(): string;
   exited(): Promise<number | null>;
 }
 
@@ -85,23 +86,23 @@ function serve(port: number, env: Record<string, string>): Promise<Served> {
   let err = "";
   const events: Record<string, any>[] = [];
   const exit = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    err += chunk;
-    for (const line of chunk.split("\n")) {
-      if (line.startsWith("{")) events.push(JSON.parse(line) as Record<string, any>);
-    }
-  });
   child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => (out += chunk));
+  child.stderr.setEncoding("utf8");
   return new Promise((resolve, reject) => {
-    child.stdout.on("data", (chunk: string) => {
-      out += chunk;
-      if (out.includes("pilot API on")) {
+    // Start-up text is on stderr (CC-016: stdout carries only JSON log lines).
+    child.stderr.on("data", (chunk: string) => {
+      err += chunk;
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("{")) events.push(JSON.parse(line) as Record<string, any>);
+      }
+      if (err.includes("pilot API on")) {
         resolve({
           child,
           origin: `http://127.0.0.1:${String(port)}`,
           events,
           stderr: () => err,
+          stdout: () => out,
           exited: () => exit,
         });
       }
@@ -115,12 +116,14 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
   let fx: M4Fixture;
   let operator: Operator;
   let port = 0;
+  let operatorPort = 0;
   let dataDir = "";
   let server: Served | null = null;
   const evidence: Record<string, unknown>[] = [];
 
   const env = () => ({
     COCURRENT_PILOT_DATA_DIR: dataDir,
+    COCURRENT_OPERATOR_PORT: String(operatorPort),
     COCURRENT_COLLAB_RUNNER_CONFIG: join(dirname(operator.baseline), "runner-config.json"),
   });
 
@@ -132,6 +135,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     operator = buildOperator();
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
     port = await freePort();
+    operatorPort = await freePort();
   });
 
   afterAll(async () => {
@@ -160,7 +164,9 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       COCURRENT_PILOT_DATA_DIR: dataDir,
       COCURRENT_COLLAB_VERIFICATION: "off",
       COCURRENT_REQUEST_TIMEOUT_MS: "1000",
+      COCURRENT_OPERATOR_PORT: String(operatorPort),
     });
+    const operatorOrigin = `http://127.0.0.1:${String(operatorPort)}`;
     // CC-024: a stalled request body is closed within the bound, not held open forever.
     const stalled = await new Promise<string>((resolve) => {
       const socket = connect(port, "127.0.0.1", () =>
@@ -179,20 +185,42 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       }, 10_000);
     });
     expect(stalled).not.toBe("still open after 10 s");
-    const ready = await fetch(`${off.origin}/readyz`);
+    // CC-016: the public listener answers a bare readiness and no metrics; the detail and the
+    // metrics are on the operator listener.
+    const publicReady = await fetch(`${off.origin}/readyz`);
+    expect(publicReady.status).toBe(503);
+    expect(await publicReady.json()).toEqual({ ready: false });
+    expect((await fetch(`${off.origin}/metrics`)).status).toBe(404);
+    const ready = await fetch(`${operatorOrigin}/readyz`);
     const body = (await ready.json()) as { checks: { name: string; ok: boolean }[] };
     expect(ready.status).toBe(503);
     expect(body.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(["verification"]);
+    const metrics = await (await fetch(`${operatorOrigin}/metrics`)).text();
+    expect(metrics).toContain("cocurrent_ready 0");
+    // The stalled request got no response, and is still counted and logged.
+    expect(metrics).toContain(
+      'cocurrent_http_requests_total{route="/pilot/v1/auth/login",method="POST",status="timeout"} 1',
+    );
     off.child.kill("SIGTERM");
     expect(await off.exited()).toBe(0);
+    // stdout is JSON lines only, none naming an interface address.
+    const lines = off.stdout().trim().split("\n");
+    expect(lines.length).toBeGreaterThan(3);
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(parsed["release"], line).toBe("unset");
+    }
+    expect(off.stdout()).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+    expect(lines.map((l) => JSON.parse(l).status)).toContain("timeout");
   });
 
   test("week-2 exit: fail, exact pass, previous pass non-current, missing participant incomplete", async () => {
     server = await serve(port, env());
     const origin = server.origin;
 
-    // Readiness reflects the database, the schema AND the verification runtime.
-    const ready = await fetch(`${origin}/readyz`);
+    // Readiness reflects the database, the schema AND the verification runtime (operator listener).
+    expect(await (await fetch(`${origin}/readyz`)).json()).toEqual({ ready: true });
+    const ready = await fetch(`http://127.0.0.1:${String(operatorPort)}/readyz`);
     const readiness = (await ready.json()) as { ready: boolean; checks: { name: string }[] };
     expect(ready.status, JSON.stringify(readiness)).toBe(200);
     expect(readiness.checks.map((c) => c.name)).toEqual([
