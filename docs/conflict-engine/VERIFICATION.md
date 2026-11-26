@@ -53,6 +53,23 @@ Status: Proposed 2026-10-06. Every case below must pass on the exact candidate c
 | CE-VV-34 | CE-N10 | Same inputs twice | Byte-identical findings and IDs |
 | CE-VV-35 | CE-N11 | Database unavailable during analysis | Nothing recorded or delivered as current |
 
+### 2.1 Multi-language and cross-language cases
+
+| ID | Requirement | Case | Expected |
+|---|---|---|---|
+| CE-VV-36 | CE-R17 | All CE-VV-01–35 through the TypeScript adapter | Unchanged results |
+| CE-VV-37 | CE-R18 | Overlapping edits in Python, Go, YAML and Markdown | One `text_conflict` each |
+| CE-VV-38 | CE-R19 | Python: both sessions edit one function on separate lines | `same_symbol_edit` |
+| CE-VV-39 | CE-R19 | Go: A changes an exported function's parameters; B's new file calls it | `api_break` |
+| CE-VV-40 | CE-R20 | Python with pyright: A renames a function B calls | `combined_type_error` at B's line; B's own errors subtracted |
+| CE-VV-41 | CE-R20 | Go with gopls: A deletes a package B imports | `combined_type_error` at B's import |
+| CE-VV-42 | CE-R21 | A removes a response property from `openapi.yaml`; B's TypeScript client reads it | `schema_break` naming the operation and B's file:line |
+| CE-VV-43 | CE-R22 | A (FastAPI) removes `email` from a response model; B (TypeScript) reads `user.email` from that endpoint | `contract_break`, cause A's model file, effect B's file:line |
+| CE-VV-44 | CE-R22 | A drops a column in a migration; B's new query selects it | `contract_break` (SQL) |
+| CE-VV-45 | CE-R22 | Same route path but a different HTTP method | No finding (false-positive guard) |
+| CE-VV-46 | CE-R23 | Finding on a file mapped to approved contract `ctr.email` | Finding names `ctr.email` |
+| CE-VV-47 | CE-N14 | A Rust `build.rs` that writes outside the view or opens a socket | Blocked by the sandbox; analysis reports `partial`, host untouched |
+
 ## 3. Benchmarks
 
 | ID | Measure | Setup | Pass |
@@ -62,11 +79,13 @@ Status: Proposed 2026-10-06. Every case below must pass on the exact candidate c
 | B-CE-3 | Fast-lane impact on approved-profile queue time | Five sessions, 15 minutes, A46 workload with engine on vs off | ≤ 10% increase |
 | B-CE-4 | Memory of a long-lived language service | Five sessions, 1 hour | ≤ 1 GiB per room, no growth trend |
 
+| B-CE-5 | Boundary layer per pair | Polyglot fixture (TypeScript frontend, Python and Go services, 300 routes) | p95 ≤ 1 s warm |
+
 Report cold and warm, hardware, repository size and file counts with every number.
 
 ## 4. Seeded conflict corpus (recall)
 
-Build at least 40 seeded pairs from real open-source TypeScript repositories' history: take two commits that touched related code in the same week, replay them as concurrent overlays on their merge base, and label by running the full build and tests on the merge. Measure recall of build-level conflicts (target ≥ 0.90) and the false-finding rate on pairs whose merge builds and tests clean.
+Build at least 40 seeded pairs from real open-source TypeScript repositories' history: take two commits that touched related code in the same week, replay them as concurrent overlays on their merge base, and label by running the full build and tests on the merge. Include polyglot repositories (frontend and backend in different languages) so cross-language breaks are in the corpus. Measure recall of build-level and contract-level conflicts (target ≥ 0.90) and the false-finding rate on pairs whose merge builds and tests clean.
 
 ## 5. Native acceptance
 

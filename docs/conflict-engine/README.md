@@ -6,11 +6,13 @@ While several native coding sessions build the same TypeScript product at once, 
 
 | Document | Contents |
 |---|---|
-| [REQUIREMENTS.md](REQUIREMENTS.md) | Purpose, users, scope, 16 functional and 11 non-functional requirements, constraints, success measures |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | Purpose, users, scope, 24 functional and 14 non-functional requirements, constraints, success measures |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Reuse map, pipeline L0–L3, algorithms, scheduling, data model, finding lifecycle, events/hooks/MCP/HTTP interfaces, security, failure modes |
-| [DECISIONS.md](DECISIONS.md) | Nine decision records (deterministic first, pairwise, subtraction rule, fast lane, compiler choice, advisory-only, classifier gated, delivery, language scope) |
-| [VERIFICATION.md](VERIFICATION.md) | Test layers, 35 cases, benchmarks, seeded corpus, native acceptance, user validation |
-| [DELIVERY.md](DELIVERY.md) | Prerequisites, phases E0–E3, 14 tickets (148–220 h), risks, traceability |
+| [DECISIONS.md](DECISIONS.md) | Twelve decision records (deterministic first, pairwise, subtraction rule, fast lane, compiler choice, advisory-only, classifier gated, delivery, language scope) |
+| [VERIFICATION.md](VERIFICATION.md) | Test layers, 47 cases, benchmarks, seeded corpus, native acceptance, user validation |
+| [DELIVERY.md](DELIVERY.md) | Prerequisites, phases E0–E3, 26 tickets (348–544 h), risks, traceability |
 | [OPERATIONS.md](OPERATIONS.md) | Configuration, metrics, alerts, runbook, retention, rollout |
+
+Beyond TypeScript (proposed 2026-10-06): language adapters with published coverage tiers (ADR-CE-10, ARCHITECTURE §13) and a cross-language boundary layer that checks frontend↔backend, database and event contracts (ADR-CE-11, §14); tickets CE-015–CE-026 in DELIVERY.md.
 
 Owner decisions needed before work starts: approve the capability and what it displaces in the 52-ticket plan; advisory versus blocking (ADR-CE-06); whether a classifier is ever acceptable (ADR-CE-07).

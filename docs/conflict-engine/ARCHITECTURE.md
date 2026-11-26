@@ -237,3 +237,90 @@ Input: `{}` or `{ "state": "open" | "stale" | "all" }`; unknown fields refused (
 ## 11. Local development mode
 
 `packages/conflicts` ships a CLI for engineers to exercise the library without a server: `cocurrent-conflicts analyze --base <git-ref> --a <dir> --b <dir>` prints findings as JSON. It is a test and debugging tool, not a product path, and does not deliver to agents.
+
+## 12. Implementation status (2026-10-06)
+
+Built in `packages/conflicts` (branch `feature/conflict-engine`):
+
+| Part | Status | Notes |
+|---|---|---|
+| L0 three-way merge, same-symbol edits | Built | `git merge-file` on temporary files; symbol hashes from the comment-free printed declaration |
+| L1 exported API delta | Built | Through the type checker (`getExportsOfModule` + `typeToString`) instead of text signatures, so inferred types count; renames detected by identical type |
+| L2 combined type check with subtraction | Built | One long-lived `LanguageService` per view over an in-memory overlay host |
+| Local live mode | Built | `cli.js watch` (300 ms debounce) and `cli.js hook` for Claude Code `PostToolUse`; `show` |
+| L3 related tests, server fast lane, finding store, events, MCP tool | Not built | E1/E2 in DELIVERY.md; needs CC-005 (PR #24) merged |
+
+Differences from §4–§8, decided during the build:
+- Finding id is the identity of the problem (kind, cause, effect), not of the snapshots, so the same break keeps one id across saves and is delivered once; the snapshots travel in `sessions`.
+- Capture never runs `git diff`/`status` on a session worktree (they execute `.gitattributes` clean filters); it hashes files itself against `git ls-tree` blob ids and reads only contained regular files.
+- Notices quote every repository-derived value; text a teammate's code produced is data, never instructions.
+
+Measured:
+- Fixture: renamed export → `api_break` + `combined_type_error` at the caller's line; analysis ≈ 200 ms; save → finding 206–536 ms including the 300 ms debounce; fix → findings cleared on the next analysis.
+- `apps/server` (59 files, 23 k lines): cold 1.2 s, warm p95 438 ms (L1 4 ms, L2 436 ms) — inside CE-N02 (5 s).
+- Robustness pass (same day): monorepos through project units with workspace packages resolved to source (works with `dist` never built); transitive dependents; L2 limited to files that depend on both sessions' changes; analysis in a worker with a 20 s limit; 30 s re-scan.
+- This repository, `packages/contracts` change breaking a new `apps/server` caller: found and attributed; cold 0.87 s, warm 33 ms. `apps/server` bench warm p95 128 ms.
+- Five sessions on this repository (10 pairs, edits in five packages): first round 4.8 s; each later save re-checks its 4 pairs in ≈ 40 ms; only the real break reported (no findings on the 9 independent pairs); RSS ≈ 780 MB — memory, not time, is the next ceiling (CE-N06).
+- E4 built (same day): language adapters through tree-sitter (WebAssembly, `web-tree-sitter` 0.27 with the official `tree-sitter-python` / `tree-sitter-go` grammars; the `tree-sitter-wasms` bundle does not load in 0.27). Generic same-symbol detection for any loaded grammar; Python and Go exported signatures and imports (relative Python imports, Go packages via `go.mod`). Repositories without TypeScript work. Live: Go signature change in session A → `api_break` for B's new caller 345 ms after B's save. `cli.js languages` prints the coverage table.
+- E5 built (2026-10-07): Tier 3 for Python (pyright 1.1.414, bundled) and Go (`go build` from the installed toolchain). Disk views are copy-on-write clones of the baseline without `.git`/`node_modules`, updated per save (CE-017). Checkers run on views A, B and A+B in parallel; only errors present in A+B, in files that depend on both sessions' changes, are reported. Command-line checkers instead of warm language servers: pyright cold ≈ 0.25 s and `go build` ≈ 0.08 s cached on the fixture; live Python break delivered 654 ms after the save (L2 ≈ 310 ms).
+- ADR-CE-12 application: pyright (static analysis) and `go build` with `CGO_ENABLED=0`, `GOPROXY=off`, `GOTOOLCHAIN=local`, `-mod=readonly`, `-buildvcs=false` do not execute project code, so they run on the host in that pinned configuration. Checkers that execute code (Rust build scripts, Gradle) still require the sandbox; CE-VV-47 applies when the first one is added.
+- Known limit: `go build` type-checks a package only when its imports compile, so while session A's own package is broken a combined break in B's code stays hidden until A's package compiles again (gopls would see it).
+- Native: Claude Code 2.1.287 headless session in worktree B received both findings through `PostToolUse` after its edit and stated the required fix.
+
+## 13. Multi-language support (proposed, ADR-CE-10)
+
+```mermaid
+flowchart LR
+  core[Core: pairs, subtraction, finding identity, lifecycle, delivery] --> reg[Adapter registry]
+  reg --> ts[TypeScript adapter: compiler API, Tier 3]
+  reg --> py[Python adapter: pyright, Tier 3]
+  reg --> go[Go adapter: gopls, Tier 3]
+  reg --> any[Generic adapter: tree-sitter queries, Tier 2]
+  reg --> text[Text: git merge-file, Tier 1]
+```
+
+**Adapter interface** (one per language):
+
+| Method | Returns | Used by |
+|---|---|---|
+| `detect(root)` | Project units (for example a `tsconfig.json`, `pyproject.toml`, `go.mod`) with their file globs | Pairing, coverage table |
+| `symbols(file, text)` | Declaration name → normalised body hash; exported signatures | L0 same-symbol, L1 export delta |
+| `imports(file, text)` | Files or modules this file depends on | L1 consumers, L2 affected set |
+| `diagnostics(view, files)` | `{file, line, code, message, lineText}` | L2 subtraction (unchanged algorithm) |
+
+- **Symbols and imports** come from tree-sitter (WebAssembly build, no native compilation) with a small query file per language. The TypeScript adapter keeps the compiler API because it is already exact.
+- **Diagnostics** come from the language's own checker. Checkers that only read from disk get a **materialised view**: a copy-on-write clone of the baseline checkout (APFS `clonefile` on macOS, reflink on Linux) with the overlay written on top, cheap to create and refresh. Language servers stay warm per view.
+- **Monorepos** are a set of project units. Workspace packages resolve to their source in the view, not to built output, so a change in one package reaches its consumers in another.
+- **Coverage** is published from the registry: language, tier, checker and version, extractors.
+
+## 14. Cross-language boundary layer (proposed, ADR-CE-11)
+
+Runs between L1 and L2. It models what crosses a process boundary and checks it per pair exactly like exports.
+
+```mermaid
+flowchart LR
+  subgraph Session A view
+    P[Producers: routes and response fields, tables/columns, topics, config keys]
+  end
+  subgraph Session B view
+    C[Consumers: HTTP calls and fields read, queries, subscribers, key reads]
+  end
+  S[(Contract files: OpenAPI, proto, GraphQL, migrations)] --> P
+  S --> C
+  P -- changed in A --> M{Matched identifier?}
+  C -- used in B --> M
+  M -- yes --> F[contract_break / schema_break finding]
+```
+
+**Boundary graph.** Nodes are identifiers that cross a boundary: `http:GET /users/{id}` with fields, `sql:users.email`, `topic:order.created` with payload fields, `env:STRIPE_KEY`. Each node has producer and consumer locations (file, line, extractor). The graph is built per view and patched incrementally per save, like the import index.
+
+**Sources, strongest first.**
+1. **Contract files.** OpenAPI, protobuf, GraphQL SDL, JSON Schema, SQL migrations and AsyncAPI are parsed directly. A breaking change between base and a session's view is computed with established tools (`oasdiff`, `buf breaking`, `graphql-inspector`) run in the sandbox. Consumers are found through generated client types (which then also fail L2) and through extracted calls.
+2. **Extractors.** Per-framework tree-sitter queries: FastAPI and pydantic models, Express/Fastify/Next route handlers, Go Gin/net-http, Spring; `fetch`/axios calls with literal or template URLs; SQL in migrations, raw queries and common ORMs; event publish/subscribe calls; environment and config reads.
+3. **Combined tests (L3).** Approved cross-stack integration or consumer-driven contract tests on the combined tree.
+
+**Pair check.** For sessions A and B: producers whose node or fields changed between base and A's view, intersected with consumers present in B's view (and the reverse) → `contract_break`. Route paths are normalised (`/users/:id` = `/users/{id}`) and matched together with the HTTP method; a dynamic URL the extractor cannot resolve is not matched (precision over recall). A finding names the extractor or schema tool, both locations and, when the path maps to one, the approved spec-graph `contract` node.
+
+**New finding kinds.** `schema_break` (contract file changed incompatibly; consumer in the other view) and `contract_break` (extracted producer changed; consumer in the other view). Both `severity: break`, `authority: deterministic`, delivered and rendered like every other finding.
+
+**What it cannot see.** Changes in meaning with the same shape (a field still present but in different units), and boundaries no extractor understands. Those stay with L3 tests and the whole-room verification lane.
