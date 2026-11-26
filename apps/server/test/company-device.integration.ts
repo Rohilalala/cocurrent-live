@@ -216,5 +216,26 @@ describe.skipIf(DATABASE_URL === "")(
       ]);
       expect((await fx.getAsDevice(viewerDevice, `${p()}/overview`)).status).toBe(401);
     });
+
+    test("a PM still sees a removed member's unrevoked device in GET /devices, and revokes it", async () => {
+      const before = await fx.get("pm", `${p()}/members`);
+      const memberId = (before.json.data as Node[]).find((m) => m.userId === fx.ids.engineer)
+        ?.memberId as string;
+      expect((await fx.send("pm", "DELETE", `${p()}/members/${memberId}`)).status).toBe(200);
+      expect((await fx.getAsDevice(engineer, `${p()}/overview`)).status).toBe(401);
+      const members = (await fx.get("pm", `${p()}/members`)).json.data as Node[];
+      expect(members.map((m) => m.userId)).not.toContain(fx.ids.engineer);
+
+      const listed = await fx.get("pm", "/devices");
+      expect(listed.status).toBe(200);
+      const stranded = (listed.json.data as Node[]).filter(
+        (d) => d.projectId === fx.billing && d.userId === fx.ids.engineer && d.revokedAt === null,
+      );
+      expect(stranded.length).toBeGreaterThan(0);
+      const id = stranded[0]?.id as string;
+      expect((await fx.send("pm", "POST", `/devices/${id}/revoke`, {})).status).toBe(200);
+      const after = (await fx.get("pm", "/devices")).json.data as Node[];
+      expect(after.find((d) => d.id === id)?.revokedAt).not.toBeNull();
+    });
   },
 );
