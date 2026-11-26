@@ -194,24 +194,53 @@ export function useApi<T>(
   return { ...load, reload };
 }
 
-/** One user action against the server: `busy` while it runs, the ApiError if it failed. */
-export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const run = useCallback(
-    async (...args: A): Promise<R | undefined> => {
-      setBusy(true);
-      setError(null);
+/** What an action shows: `busy` while it runs, the ApiError if it failed. */
+export interface ActionState {
+  readonly busy: boolean;
+  readonly error: ApiError | null;
+}
+
+/**
+ * One user action's runs, apart from React so their order can be tested with held replies. Only
+ * the newest run's outcome lands: an older run, or any run that ends after the page is gone,
+ * resolves undefined and shows nothing, so its caller neither applies an old reply nor navigates.
+ */
+export function actionControl(set: (state: ActionState) => void): {
+  run: <R>(work: () => Promise<R>) => Promise<R | undefined>;
+  dispose: () => void;
+} {
+  let latest = 0;
+  return {
+    run: async (work) => {
+      const mine = ++latest;
+      set({ busy: true, error: null });
       try {
-        return await fn(...args);
+        const result = await work();
+        if (mine !== latest) return undefined;
+        set({ busy: false, error: null });
+        return result;
       } catch (e) {
-        setError(e instanceof ApiError ? e : new ApiError("NETWORK", "", 0));
+        if (mine === latest)
+          set({ busy: false, error: e instanceof ApiError ? e : new ApiError("NETWORK", "", 0) });
         return undefined;
-      } finally {
-        setBusy(false);
       }
     },
-    [fn],
-  );
-  return { run, busy, error, clear: () => setError(null) };
+    dispose: () => {
+      latest += 1;
+    },
+  };
+}
+
+/** One user action against the server, through actionControl; it ends only when the page goes. */
+export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
+  const [state, setState] = useState<ActionState>({ busy: false, error: null });
+  const [control] = useState(() => actionControl(setState));
+  useEffect(() => control.dispose, [control]);
+  const run = useCallback((...args: A) => control.run(() => fn(...args)), [control, fn]);
+  return {
+    run,
+    busy: state.busy,
+    error: state.error,
+    clear: () => setState((s) => ({ ...s, error: null })),
+  };
 }
