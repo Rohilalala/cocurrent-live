@@ -1,6 +1,11 @@
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { isOperation, validateOperationInput, validateOperationResult } from "@cocurrent/contracts";
+import {
+  isOperation,
+  validateOperationInput,
+  validateOperationResult,
+  type DataStatus,
+} from "@cocurrent/contracts";
 import {
   errorEnvelope,
   invalidInput,
@@ -233,6 +238,18 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
             "result failed validation",
           );
           return send(reply, operation, requestId, "INTERNAL", "internal error");
+        }
+        // Older connectors validate against the schema they shipped with (no captureBlocked, no
+        // capture_blocked reason). Until a client sends `cocurrent-features: capture-blocked`, its
+        // status keeps that shape: the field is left out and the exclusion reads no_snapshot. The
+        // selection itself never depends on this.
+        const features = String(req.headers["cocurrent-features"] ?? "").split(",");
+        if (operation === "status" && !features.map((f) => f.trim()).includes("capture-blocked")) {
+          const data = outcome.data as DataStatus;
+          for (const p of data.room?.participants ?? []) delete p.companion?.captureBlocked;
+          for (const x of data.verification?.candidate?.excluded ?? []) {
+            if (x.reason === "capture_blocked") x.reason = "no_snapshot";
+          }
         }
         return reply.code(200).send(envelope);
       },

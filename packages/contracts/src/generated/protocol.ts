@@ -1795,7 +1795,7 @@ export interface RoomState {
       presence: "observed" | "stale" | "absent";
       lastHeartbeatAt: null | string;
       /**
-       * Present while the participant's companion reports its latest capture refused; its last admitted snapshot is then excluded as capture_blocked.
+       * Present while the participant's capture is blocked (reported by its companion, or a refused upload the server recorded) and that block still counts; its snapshot is then excluded as capture_blocked. Sent only to a client whose request carries the header `cocurrent-features: capture-blocked`; others get the status shape without it, with capture_blocked reported as no_snapshot.
        */
       captureBlocked?:
         | "baseline_symlink"

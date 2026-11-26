@@ -97,7 +97,8 @@ interface ParticipantFacts {
   readonly sessionId: string;
   /** The membership: the same person in this project across participations (rejoins). */
   readonly memberId: string;
-  readonly joinedAt: Date;
+  /** Sequence of its participant.joined event: join order without the database clock. */
+  readonly joinedSeq: number;
   readonly state: string;
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
@@ -191,7 +192,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
   const res = await db.query<{
     id: string;
     member_id: string;
-    joined_at: Date;
+    joined_seq: string | null;
     state: string;
     last_heartbeat_at: Date | null;
     age_ms: string | null;
@@ -212,7 +213,10 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     spec_revision: number | null;
     s_intent: number | null;
   }>(
-    `SELECT p.id, p.member_id, p.joined_at, p.state, p.last_heartbeat_at, p.capture_blocked,
+    `SELECT p.id, p.member_id, p.state, p.last_heartbeat_at, p.capture_blocked,
+            (SELECT e.seq FROM collab_events e
+              WHERE e.room_id = p.room_id AND e.type = 'participant.joined'
+                AND e.subject_ref = 'participant:pt.' || p.id::text)::text AS joined_seq,
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
@@ -239,7 +243,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     participantId: r.id,
     sessionId: wireId.participant(r.id),
     memberId: r.member_id,
-    joinedAt: r.joined_at,
+    joinedSeq: r.joined_seq === null ? 0 : toSeq(r.joined_seq),
     state: r.state,
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
@@ -360,7 +364,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   const superseded = (p: ParticipantFacts) =>
     p.retained !== null &&
     p.captureBlocked !== null &&
-    facts.some((q) => q.memberId === p.memberId && q.joinedAt > p.joinedAt && isRequired(q));
+    facts.some((q) => q.memberId === p.memberId && q.joinedSeq > p.joinedSeq && isRequired(q));
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
   const exclude = (sessionId: string, reason: ExclusionReason) =>
@@ -1412,7 +1416,9 @@ export async function roomVerificationView(
       {
         presence: presenceOf(p.heartbeatAgeMs),
         lastHeartbeatAt: p.lastHeartbeatAt === null ? null : p.lastHeartbeatAt.toISOString(),
-        ...(p.captureBlocked !== null && { captureBlocked: p.captureBlocked }),
+        // Only while the block still counts: not for a superseded or unrequired leaver.
+        ...(p.captureBlocked !== null &&
+          fresh.required.includes(p.sessionId) && { captureBlocked: p.captureBlocked }),
       },
     ]),
   );
@@ -1621,7 +1627,7 @@ async function latestParticipant(
     `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state
        FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
       WHERE p.device_id = $1 AND r.pilot_project_id = $2 AND p.state <> 'left'
-      ORDER BY p.joined_at DESC, p.id DESC LIMIT 1`,
+      ORDER BY (p.state <> 'finished') DESC, p.joined_at DESC, p.id DESC LIMIT 1`,
     [actor.deviceId, actor.projectId],
   );
   const row = res.rows[0];

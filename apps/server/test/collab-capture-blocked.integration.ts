@@ -1,11 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
+import {
+  candidateDigest,
+  signManifest,
+  validateOperationResult,
+  type CheckProfile,
+} from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
@@ -74,6 +80,30 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 }
 
 const state = (s: Record<string, any>) => s.verification.state as string;
+/** How many participants a status answer shows as capture-blocked. */
+const shown = (s: Record<string, any>) =>
+  s.room.participants.filter((p: Record<string, any>) => p.companion.captureBlocked !== undefined)
+    .length;
+
+/**
+ * The `status` result schema an older connector ships with: protocol.schema.json at origin/uat
+ * e10c8c6 (the contract before captureBlocked), compiled the way @cocurrent/contracts compiles it.
+ */
+function uatStatusValidator() {
+  const root = new URL("../../../", import.meta.url);
+  const text = execFileSync(
+    "git",
+    ["show", "e10c8c6172a64c8c7392eb94de14aa08dadeb092:specs/protocol.schema.json"],
+    { cwd: root, encoding: "utf8", maxBuffer: 1 << 24 },
+  );
+  const require = createRequire(new URL("packages/contracts/package.json", root));
+  const Ajv2020 = require("ajv/dist/2020.js").default;
+  const addFormats = require("ajv-formats").default;
+  const ajv = new Ajv2020({ strict: true, allErrors: true, allowUnionTypes: true });
+  addFormats(ajv, ["date-time", "uri", "uri-reference", "email", "regex"]);
+  ajv.addSchema(JSON.parse(text), "protocol.schema.json");
+  return ajv.compile({ $ref: "protocol.schema.json#/$defs/Result_status" });
+}
 
 describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is never current", () => {
   let pool: Pool;
@@ -96,8 +126,27 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     });
   const beat = (who: Device, extra: Record<string, unknown> = {}) =>
     heartbeat(room.ws, who, session[who.id] as string, extra);
+  /** `status` from a connector that announces captureBlocked, or (`announce` false) an older one. */
+  const statusRaw = async (who: Device, announce = true) => {
+    const res = await fetch(`${server.origin}/pilot/v1/operations/status`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${who.secret}`,
+        "content-type": "application/json",
+        ...(announce ? { "cocurrent-features": "capture-blocked" } : {}),
+      },
+      body: JSON.stringify({
+        protocolVersion: "0.2.0",
+        requestId: `rq.cb.${randomUUID().slice(0, 8)}`,
+        projectId: null,
+        sessionId: null,
+        args: {},
+      }),
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, any> };
+  };
   const statusAs = async (who: Device) => {
-    const res = await operation(server.origin, who, "status", {});
+    const res = await statusRaw(who);
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     return res.json.data as Record<string, any>;
   };
@@ -430,6 +479,12 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
 
     expect((await heartbeat(r.ws, from.device, from.pt)).status).toBe(200);
     expect(await availability()).toBe("ready");
+    // The receiver's own block counts too: its admitted snapshot is not what it holds.
+    expect((await heartbeat(r.ws, to.device, to.pt, { captureBlocked: "binary" })).status).toBe(
+      200,
+    );
+    expect(await availability()).toBe("available_not_ready");
+    expect((await heartbeat(r.ws, to.device, to.pt)).status).toBe(200);
     const accepted = await decide();
     expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
   });
@@ -593,5 +648,165 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(
       s.verification.candidate.included.map((c: { sessionId: string }) => c.sessionId),
     ).toContain(a.pt);
+  });
+
+  test("an older connector's status validates against the uat schema in every blocked state", async () => {
+    const legacy = uatStatusValidator();
+    const plain = await populatedRoom(2);
+    const blocked = await populatedRoom(2);
+    const [x] = blocked.people as [Person, Person];
+    expect((await heartbeat(blocked.ws, x.device, x.pt, { captureBlocked: "binary" })).status).toBe(
+      200,
+    );
+    const leaver = await blockedLeaver();
+    const superseded = await blockedLeaver();
+    const pt2 = await rejoin(superseded.r, superseded.a.device);
+    await deliver(superseded.r, superseded.a.device, pt2, superseded.a.path);
+    for (const [label, r, observer, blockedPt] of [
+      ["plain", plain, (plain.people[1] as Person).device, null],
+      ["blocked participant", blocked, (blocked.people[1] as Person).device, x.pt],
+      ["blocked leaver", leaver.r, leaver.b.device, leaver.a.pt],
+      ["superseded leaver", superseded.r, superseded.b.device, null],
+    ] as const) {
+      await verification.settle(r.id);
+      const old = await statusRaw(observer, false);
+      expect([label, old.status, legacy(old.json), legacy.errors ?? null]).toEqual([
+        label,
+        200,
+        true,
+        null,
+      ]);
+      const now = await statusRaw(observer, true);
+      expect([label, validateOperationResult("status", now.json).ok]).toEqual([label, true]);
+      const reasonOf = (s: Record<string, any>) =>
+        (s.verification.candidate?.excluded ?? []).find(
+          (e: { sessionId: string }) => e.sessionId === blockedPt,
+        )?.reason;
+      if (blockedPt !== null) {
+        // The room still reads incomplete and the participant excluded, with a reason it knows.
+        expect([label, reasonOf(old.json.data), reasonOf(now.json.data)]).toEqual([
+          label,
+          "no_snapshot",
+          "capture_blocked",
+        ]);
+        expect([label, state(old.json.data)]).toEqual([label, state(now.json.data)]);
+      }
+
+      expect([label, shown(old.json.data)]).toEqual([label, 0]);
+      expect([label, shown(now.json.data)]).toEqual([label, blockedPt === null ? 0 : 1]);
+    }
+  });
+
+  test("supersede follows join order, not the database clock", async () => {
+    // The member's first participation leaves clean; its rejoin is blocked and leaves too.
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    await leave(a, "task.api");
+    const pt2 = await rejoin(r, a.device);
+    await deliver(r, a.device, pt2, a.path, { captureBlocked: "credential_content" });
+    const later = { ...a, pt: pt2 };
+    await leave(later, "task.api");
+    // The clock stepped back: the later participation now has the earlier joined_at.
+    await pool.query(
+      "UPDATE collab_participants SET joined_at = joined_at - interval '1 day' WHERE id = $1",
+      [pt2.slice(3)],
+    );
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+    const s = await r.settledIn(b.device);
+    expect(state(s)).toBe("incomplete");
+    expect(s.verification.required).toEqual(expect.arrayContaining([a.pt, pt2, b.pt]));
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: pt2, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("the same device's heartbeat reaches its active participation whatever joined_at says", async () => {
+    const { r, a } = await blockedLeaver();
+    const pt2 = await rejoin(r, a.device);
+    await pool.query(
+      "UPDATE collab_participants SET joined_at = joined_at - interval '1 day' WHERE id = $1",
+      [pt2.slice(3)],
+    );
+    expect((await heartbeat(r.ws, a.device, pt2)).status).toBe(200);
+  });
+
+  test("a later participation that is paused, or left with a clean snapshot, supersedes; the room reads that", async () => {
+    const paused = await blockedLeaver();
+    const p2 = await rejoin(paused.r, paused.a.device);
+    await deliver(paused.r, paused.a.device, p2, paused.a.path);
+    expect(
+      (await operation(server.origin, paused.a.device, "pause", { reason: "lunch" })).status,
+    ).toBe(200);
+    const s1 = await paused.r.settledIn(paused.b.device);
+    expect(s1.verification.required).not.toContain(paused.a.pt);
+    expect(s1.verification.candidate.excluded).toEqual([{ sessionId: p2, reason: "paused" }]);
+
+    const left = await blockedLeaver();
+    const q2 = await rejoin(left.r, left.a.device);
+    await deliver(left.r, left.a.device, q2, left.a.path);
+    await leave({ ...left.a, pt: q2 }, "task.api");
+    const s2 = await until(
+      () => left.r.settledIn(left.b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(state(s2)).toBe("complete_passed");
+    expect(s2.verification.required).not.toContain(left.a.pt);
+  });
+
+  test("the server records a refused upload as a block that only a later admitted capture clears", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    const blockOf = async (pt: string) =>
+      (
+        await pool.query<{ capture_blocked: string | null }>(
+          "SELECT capture_blocked FROM collab_participants WHERE id = $1",
+          [pt.slice(3)],
+        )
+      ).rows[0]?.capture_blocked;
+    // A client without the capture gate uploads a credential: refused, and recorded.
+    const leaked = Buffer.from(`token=ghp_${randomBytes(18).toString("hex")}\n`);
+    const refused = await call(
+      server.origin,
+      a.device,
+      "PUT",
+      `/rooms/${r.ws}/blobs/${createHash("sha256").update(leaked).digest("hex")}`,
+      leaked,
+    );
+    expect(refused.json.error?.details?.[0]).toBe("BLOB_CREDENTIAL_REFUSED");
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    // An older companion's heartbeat (no field) cannot clear the server's record.
+    expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    const incomplete = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "incomplete",
+    );
+    expect(incomplete.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+    // A refused snapshot is recorded the same way; a later admitted capture clears it.
+    const bad = await saveSnapshot(server.origin, a.device, r.ws, pins, [[".npmrc", "x\n"]]);
+    expect(bad.posted.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    const good = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, "fixed();\n"]]);
+    expect(good.posted.status, JSON.stringify(good.posted.json)).toBe(200);
+    expect(await blockOf(a.pt)).toBeNull();
+    expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
+    expect(
+      state(
+        await until(
+          () => r.settledIn(b.device),
+          (x) => state(x) === "complete_passed",
+        ),
+      ),
+    ).toBe("complete_passed");
   });
 });
