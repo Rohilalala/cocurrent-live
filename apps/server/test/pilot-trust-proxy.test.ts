@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { clientKey } from "../src/pilot/auth.js";
 import { loadPilotConfig } from "../src/pilot/config.js";
 
@@ -49,10 +49,33 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
     expect(await seenAs(PROXY, STRANGER)).toEqual({ key: STRANGER, protocol: "http" });
   });
 
-  it("accepts addresses and CIDR blocks, IPv4 and IPv6", () => {
-    const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: `${PROXY}, fd00::/8` });
+  it("accepts private, loopback and link-local addresses and blocks that Fastify can parse", () => {
+    const accepted = [
+      PROXY,
+      `${PROXY}/32`,
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.1.0/24",
+      "127.0.0.1",
+      "169.254.1.1",
+      "fd00:cafe::/48",
+      "fd00::2/128",
+      "fe80::/64",
+      "::1",
+    ];
+    const raw = ` ${accepted.join(" , ")} ,`;
+    const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: raw });
     expect(loaded.problems).toEqual([]);
-    expect(loaded.trustProxy).toEqual([PROXY, "fd00::/8"]);
+    expect(loaded.trustProxy).toEqual(accepted);
+    expect(() => Fastify({ trustProxy: loaded.trustProxy })).not.toThrow();
+  });
+
+  it("treats an empty or blank value as off", () => {
+    for (const raw of ["", "   "]) {
+      const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: raw });
+      expect(loaded.problems, raw).toEqual([]);
+      expect(loaded.trustProxy, raw).toBe(false);
+    }
   });
 
   it("refuses true, hop counts, names and malformed blocks, so the server will not start", () => {
@@ -61,5 +84,46 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
       expect(loaded.trustProxy, raw).toBe(false);
       expect(loaded.problems.join(" "), raw).toContain("COCURRENT_PILOT_TRUST_PROXY");
     }
+  });
+
+  it("refuses trust broader than /8 or /32, or outside private ranges", () => {
+    for (const [raw, problem] of [
+      ["0.0.0.0/1,128.0.0.0/1", "broader than /8"],
+      ["::/1,8000::/1", "broader than /8"],
+      ["0.0.0.0/0", "broader than /8"],
+      ["::/0", "broader than /8"],
+      ["1.2.3.4/0", "broader than /8"],
+      ["10.0.0.0/7", "broader than /8"],
+      ["fd00::/31", "broader than /8"],
+      ["203.0.113.5", "not in a private"],
+      ["172.16.0.0/8", "not in a private"],
+      ["::ffff:10.250.240.2", "not in a private"],
+      ["caddy/8", "does not start with an IP address"],
+      ["fd00::/129", "above /128"],
+    ]) {
+      const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: raw });
+      expect(loaded.trustProxy, raw).toBe(false);
+      expect(loaded.problems.join(" "), raw).toContain(problem);
+    }
+  });
+
+  it("is what pilot-serve-cli gives Fastify: never dropped, never true", async () => {
+    let options: { trustProxy?: unknown } | undefined;
+    vi.doMock("fastify", () => ({
+      default: (given: { trustProxy?: unknown }) => {
+        options = given;
+        throw new Error("stop before serving");
+      },
+    }));
+    vi.doMock("../src/migrate.js", () => ({ migrate: () => Promise.resolve() }));
+    vi.stubEnv("COCURRENT_DATABASE_URL", "postgresql://nobody:nothing@127.0.0.1:1/none");
+    vi.stubEnv("COCURRENT_PILOT_ENABLED", "1");
+    vi.stubEnv("COCURRENT_PILOT_DATA_DIR", "/var/lib/cocurrent/pilot");
+    vi.stubEnv("COCURRENT_COLLAB_VERIFICATION", "off");
+    vi.stubEnv("COCURRENT_PILOT_TRUST_PROXY", PROXY);
+    const { main } = await import("../src/pilot-serve-cli.js");
+    await expect(main()).rejects.toThrow("stop before serving");
+    expect(options?.trustProxy).toEqual([PROXY]);
+    vi.unstubAllEnvs();
   });
 });
