@@ -23,13 +23,16 @@ const signedOut = new Set<() => void>();
 let session = 0;
 
 /**
- * A sign-in changes whose cookie rides on requests. Call it once one succeeds: an UNAUTHENTICATED
- * answer to a request sent before then is about the previous session, not this one. (After a
- * sign-out such an answer is true anyway, so sign-out needs no call.)
+ * A sign-in or sign-out changes whose cookie rides on requests. Call it once one succeeds: an
+ * UNAUTHENTICATED answer to a request sent before then is about the previous session, not this
+ * one, and an action started before then belongs to the previous person (actionControl).
  */
 export function newSession(): void {
   session += 1;
 }
+
+/** Which sign-in requests are sent under now. */
+export const currentSession = (): number => session;
 
 /** Called whenever the server says the session is gone. Returns the unsubscribe. */
 export function onSignedOut(fn: () => void): () => void {

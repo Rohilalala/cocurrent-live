@@ -1,25 +1,34 @@
-import { createElement, useState, type ReactElement } from "react";
+import { act, createElement, useState, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { newSession } from "../src/api.js";
 import { Members } from "../src/pages/Members.js";
-import { CommandPalette } from "../src/shell/CommandPalette.js";
-import { useAction, useApi } from "../src/useApi.js";
+import { MySettings } from "../src/pages/MySettings.js";
+import { useRecordSearch } from "../src/shell/CommandPalette.js";
+import { applyTheme } from "../src/theme.js";
+import type { SearchHit } from "../src/types.js";
+import { useApi } from "../src/useApi.js";
+import { find, mount } from "./mount.js";
 
 // A page's own state is set per test through useState; the rest of React is real.
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
   return { ...react, useState: vi.fn(react.useState) };
 });
-vi.mock("../src/useApi.js", async (original) => {
-  const real = await original<typeof import("../src/useApi.js")>();
-  return { ...real, useApi: vi.fn(), useAction: vi.fn(real.useAction) };
-});
+vi.mock("../src/useApi.js", async (original) => ({
+  ...(await original<typeof import("../src/useApi.js")>()),
+  useApi: vi.fn(),
+}));
 const refresh = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../src/session.js", async (original) => ({
   ...(await original<typeof import("../src/session.js")>()),
   useProject: () => ({ id: "p", name: "Pilot", role: "engineer", isApprover: false }),
   useSession: () => ({ refresh }),
-  useMe: () => ({ companies: [] }),
+  useMe: () => ({ user: { id: "u1", username: "ana", displayName: "Ana" }, companies: [] }),
+}));
+vi.mock("../src/theme.js", async (original) => ({
+  ...(await original<typeof import("../src/theme.js")>()),
+  applyTheme: vi.fn(),
 }));
 const seen = vi.hoisted(() => ({
   form: null as ReactElement<{ onSubmit: (e: unknown) => Promise<void> }> | null,
@@ -60,25 +69,85 @@ describe("Members", () => {
   });
 });
 
-describe("the command palette's record search", () => {
-  const hit = { type: "record", id: "t.a", title: "Email change", collection: "tasks" };
-  const render = (hitsFor: string) => {
-    vi.mocked(useState)
-      .mockReturnValueOnce(["em", () => undefined])
-      .mockReturnValueOnce([0, () => undefined])
-      .mockReturnValueOnce([{ key: hitsFor, hits: [hit] }, () => undefined]);
-    return renderToStaticMarkup(createElement(CommandPalette, { projectId: "p" }));
-  };
+describe("MySettings", () => {
+  test("a theme saved under a sign-in that has since changed paints nothing", async () => {
+    const view = { effective: { theme: "light" }, revision: 3 };
+    vi.mocked(useApi).mockReturnValue({
+      state: "ready",
+      data: view,
+      reload: () => undefined,
+    } as never);
+    vi.stubGlobal("window", { location: { pathname: "/settings" } });
+    for (const signedInAgain of [false, true]) {
+      vi.mocked(applyTheme).mockClear();
+      let answer: (() => void) | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          () =>
+            new Promise((resolve) => {
+              answer = () => resolve({ status: 200, json: async () => ({ ok: true, data: {} }) });
+            }),
+        ),
+      );
+      let page: unknown;
+      renderToStaticMarkup(
+        createElement(() => {
+          page = MySettings();
+          return null;
+        }),
+      );
+      const dark = find(page, (p) => p.value === "dark") as { onChange: () => void };
+      dark.onChange();
+      if (signedInAgain) newSession();
+      answer?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([signedInAgain, vi.mocked(applyTheme).mock.calls]).toEqual([
+        signedInAgain,
+        signedInAgain ? [] : [["dark"]],
+      ]);
+    }
+  });
+});
 
-  test("shows hits only for the query and project they were found for", () => {
-    expect(render("p\nem")).toContain("Email change");
-    expect(render("p\ne")).not.toContain("Email change");
-    expect(render("q\nem")).not.toContain("Email change");
+/** A search reply with one hit titled `title`. */
+const found = (title: string) => ({
+  status: 200,
+  json: async () => ({ ok: true, data: { hits: [{ type: "record", id: title, title }] } }),
+});
+/** Runs `run`, then lets the 200 ms search delay and any replies play out. */
+const settle = (run: () => void) =>
+  act(async () => {
+    run();
+    await vi.advanceTimersByTimeAsync(200);
   });
 
-  test("runs through useAction, so only the newest search's reply lands", () => {
-    vi.mocked(useAction).mockClear();
-    render("p\nem");
-    expect(useAction).toHaveBeenCalled();
+describe("the command palette's record search", () => {
+  let hits: readonly SearchHit[] = [];
+  function Searcher({ projectId, q }: { projectId: string; q: string }) {
+    hits = useRecordSearch(projectId, q);
+    return null;
+  }
+  const titles = () => hits.map((h) => h.title);
+
+  test("an older search's reply arriving after a newer one's never replaces its hits", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const replies: ((title: string) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise((resolve) => replies.push((title) => resolve(found(title))))),
+    );
+    const view = await mount(createElement(Searcher, { projectId: "p", q: "em" }));
+    await settle(() => undefined);
+    await view.render(createElement(Searcher, { projectId: "p", q: "ema" }));
+    await settle(() => undefined);
+    await settle(() => replies[1]?.("Email change"));
+    expect(titles()).toEqual(["Email change"]);
+    await settle(() => replies[0]?.("Emergency contact"));
+    expect(titles()).toEqual(["Email change"]);
+    await view.render(createElement(Searcher, { projectId: "q", q: "ema" }));
+    expect(titles()).toEqual([]);
+    await view.unmount();
+    vi.useRealTimers();
   });
 });

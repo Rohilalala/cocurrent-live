@@ -104,10 +104,10 @@ describe("a live answer stops being current on its own, 30 s after its request s
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // The interval is real here and never fires within the test: only the expiry can do it.
     const reader = start();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_500);
     await answerLatest(200, OK({ n: 1 }));
     const before = shown.length;
-    await vi.advanceTimersByTimeAsync(2 * LIVE_MS - 10_000 - 1);
+    await vi.advanceTimersByTimeAsync(2 * LIVE_MS - 10_500 - 1);
     expect([shown.length, isCurrent()]).toEqual([before, true]);
     await vi.advanceTimersByTimeAsync(1);
     expect(isCurrent()).toBe(false);

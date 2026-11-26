@@ -7,6 +7,17 @@ import { vi } from "vitest";
  * is null (a mocked Dialog), react-dom needs no more than this container. `window.location` is
  * the page the person is on.
  */
+/** The props of the first element in a rendered tree that `match` accepts. */
+export function find(
+  node: unknown,
+  match: (props: Record<string, unknown>) => boolean,
+): Record<string, unknown> | undefined {
+  if (Array.isArray(node)) return node.map((n) => find(n, match)).find(Boolean);
+  if (typeof node !== "object" || node === null || !("props" in node)) return undefined;
+  const { props } = node as { props: Record<string, unknown> };
+  return match(props) ? props : find(props.children, match);
+}
+
 export async function mount(element: ReactElement) {
   const events = { addEventListener: () => undefined, removeEventListener: () => undefined };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

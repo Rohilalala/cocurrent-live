@@ -40,6 +40,35 @@ interface Option {
 const matches = (text: string, q: string) => text.toLowerCase().includes(q.toLowerCase());
 
 /**
+ * Records and threads of this project matching `q`. A stale answer for another query or project is
+ * never shown, and only the newest search's reply lands (useAction), so an older one can't
+ * overwrite a newer one's.
+ */
+export function useRecordSearch(projectId: string | null, q: string): readonly SearchHit[] {
+  const [hits, setHits] = useState<{ key: string; hits: readonly SearchHit[] }>({
+    key: "",
+    hits: [],
+  });
+  const key = `${projectId ?? ""}\n${q.trim()}`;
+  const search = useAction(
+    useCallback(
+      (pid: string, query: string) =>
+        api<{ hits: SearchHit[] }>(`/projects/${pid}/search?q=${encodeURIComponent(query)}`),
+      [],
+    ),
+  ).run;
+  useEffect(() => {
+    const query = q.trim();
+    if (projectId === null || query.length < 2) return;
+    const timer = setTimeout(() => {
+      void search(projectId, query).then((r) => r !== undefined && setHits({ key, hits: r.hits }));
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [projectId, q, key, search]);
+  return hits.key === key ? hits.hits : [];
+}
+
+/**
  * ⌘K: pages of this project, other projects, and approved records matching the query. App passes
  * `projectId` only when the caller is a member of the project (`project.role !== null`, the
  * sidebar's condition for its project pages), so every page listed here is one they can open.
@@ -49,10 +78,7 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
-  const [hits, setHits] = useState<{ key: string; hits: readonly SearchHit[] }>({
-    key: "",
-    hits: [],
-  });
+  const hits = useRecordSearch(projectId, q);
 
   useEffect(() => {
     const open = () => {
@@ -76,25 +102,6 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
       window.removeEventListener("keydown", onKey);
     };
   }, []);
-
-  // Record search runs against this project only; a stale answer for another query or project is
-  // dropped, and only the newest search's reply lands (useAction), so an older one can't overwrite it.
-  const key = `${projectId ?? ""}\n${q.trim()}`;
-  const search = useAction(
-    useCallback(
-      (pid: string, query: string) =>
-        api<{ hits: SearchHit[] }>(`/projects/${pid}/search?q=${encodeURIComponent(query)}`),
-      [],
-    ),
-  ).run;
-  useEffect(() => {
-    const query = q.trim();
-    if (projectId === null || query.length < 2) return;
-    const timer = setTimeout(() => {
-      void search(projectId, query).then((r) => r !== undefined && setHits({ key, hits: r.hits }));
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [projectId, q, key, search]);
 
   const options = useMemo<Option[]>(() => {
     const out: Option[] = [];
@@ -199,8 +206,8 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
         }
       }
     }
-    if (projectId !== null && hits.key === key) {
-      for (const h of hits.hits) {
+    if (projectId !== null) {
+      for (const h of hits) {
         if (h.type === "thread") {
           out.push({
             group: "Threads",
@@ -221,7 +228,7 @@ export function CommandPalette({ projectId }: { projectId: string | null }) {
       }
     }
     return out;
-  }, [projectId, q, me.companies, hits, key]);
+  }, [projectId, q, me.companies, hits]);
 
   const go = (o: Option | undefined) => {
     if (o === undefined) return;

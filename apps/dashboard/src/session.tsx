@@ -57,6 +57,7 @@ export function sessionControl(show: (session: Session) => void) {
   };
   const end = () => {
     turn += 1;
+    newSession();
     set({ status: "signedOut" });
     applyTheme("system");
   };

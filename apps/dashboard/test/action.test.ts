@@ -1,10 +1,11 @@
 import { act, createElement, type ReactElement } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { ApiError } from "../src/api.js";
+import { ApiError, newSession } from "../src/api.js";
 import { RecordEditor } from "../src/pages/Draft.js";
 import { Decide } from "../src/pages/Review.js";
 import { NewRoom } from "../src/pages/Rooms.js";
 import { navigate } from "../src/router.js";
+import { sessionControl } from "../src/session.js";
 import { actionControl, useAction, type ActionState } from "../src/useApi.js";
 import { mount } from "./mount.js";
 
@@ -51,7 +52,6 @@ function control() {
         runs.push(h);
         return h.promise;
       }),
-    clear: actions.clear,
   };
   return { c, states, runs, page, last: () => states.at(-1) };
 }
@@ -100,17 +100,36 @@ describe("an action's result lands only for its newest run, and never after the 
     expect(last()).toEqual({ busy: false, error: REFUSED });
   });
 
-  test("clear takes the error away, and a later result doesn't bring it back", async () => {
+  test("an older run's success reaches its caller when the newer run failed or is still out", async () => {
     const { c, runs, last } = control();
-    const older = c.run("a");
-    const newer = c.run("b");
-    runs[0]?.reject(REFUSED);
-    await older;
-    c.clear();
+    const a = c.run("drag team a");
+    const b = c.run("drag person c");
+    runs[1]?.reject(REFUSED);
+    await b;
+    runs[0]?.resolve("moved a");
+    await expect(a).resolves.toBe("moved a");
+    expect(last()).toEqual({ busy: false, error: REFUSED });
+    const d = c.run("drag team d");
+    const e = c.run("drag team e");
+    runs[2]?.resolve("moved d");
+    await expect(d).resolves.toBe("moved d");
     expect(last()).toEqual({ busy: true, error: null });
-    runs[1]?.resolve("done");
-    await newer;
-    expect(last()).toEqual({ busy: false, error: null });
+    runs[3]?.resolve("moved e");
+    await expect(e).resolves.toBe("moved e");
+  });
+
+  test("a run started before the sign-in changed resolves undefined and shows nothing", async () => {
+    vi.stubGlobal("document", { documentElement: { dataset: {} } });
+    vi.stubGlobal("window", { location: { pathname: "/p/p/rooms" } });
+    for (const change of [newSession, sessionControl(() => undefined).signedOut]) {
+      const states: ActionState[] = [];
+      const reply = held<string>();
+      const pending = actionControl((s) => states.push(s)).run(() => reply.promise);
+      change();
+      reply.resolve("user A's new room");
+      await expect(pending).resolves.toBeUndefined();
+      expect(states).toHaveLength(1);
+    }
   });
 
   test("a run that finishes after the person left the page resolves undefined and shows nothing", async () => {

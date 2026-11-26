@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "../src/api.js";
 import { Review, staleDecision } from "../src/pages/Review.js";
 import { useApi } from "../src/useApi.js";
+import { find } from "./mount.js";
 
 // The page's own state is set per test through useState; the rest of React is real.
 vi.mock("react", async (original) => {
@@ -37,16 +38,6 @@ vi.mock("../src/ui/Dialog.js", () => ({
 }));
 
 const refused = (reason: string) => new ApiError("CONFLICT", "", 409, [reason]);
-
-/** The element in a rendered tree whose text is `label`. */
-const find = (node: unknown, label: string): { props: { onClick: () => void } } | undefined => {
-  if (Array.isArray(node)) return node.map((n) => find(n, label)).find(Boolean);
-  if (typeof node !== "object" || node === null || !("props" in node)) return undefined;
-  const { children } = (node as { props: { children?: unknown } }).props;
-  return [children].flat().some((c) => typeof c === "string" && c.trim() === label)
-    ? (node as never)
-    : find(children, label);
-};
 
 describe("a decision refused because the review moved on re-reads the page", () => {
   test("revision conflict, digest mismatch and already decided are stale", () => {
@@ -121,7 +112,10 @@ describe("the Review page around a stale decision", () => {
   test("the out-of-date banner shows why, and starting a decision again takes it away", () => {
     const html = render(null, refused("REVISION_CONFLICT"));
     expect(html).toContain("A newer revision was approved. Review again.");
-    find(seen.actions, "Approve")?.props.onClick();
+    const approve = find(seen.actions, (p) =>
+      [p.children].flat().some((c) => typeof c === "string" && c.trim() === "Approve"),
+    );
+    (approve as { onClick: () => void }).onClick();
     expect(setOutdated).toHaveBeenCalledWith(null);
     expect(setDeciding).toHaveBeenCalledWith("approve");
   });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "./api.js";
+import { api, ApiError, currentSession } from "./api.js";
 
 export type Load<T> =
   | { readonly state: "loading" }
@@ -223,19 +223,21 @@ export interface ActionState {
 
 /**
  * One user action's runs, apart from React so their order can be tested with held replies. A run
- * belongs to the page (the path) it started on, not to the dialog that started it: closing the
- * dialog keeps its result for the page, while leaving the page makes it resolve undefined and show
- * nothing, so its caller neither applies the reply nor navigates. Only the newest run's result is
- * returned; every run's failure is shown, since a trigger with no busy guard (a drag) can start a
- * newer run before an older one is refused.
+ * belongs to the page it started on (its path, under the same sign-in), not to the dialog that
+ * started it: closing the dialog keeps its result for the page, while leaving the page or a change
+ * of sign-in makes it resolve undefined and show nothing, so its caller neither applies the reply
+ * nor navigates. On that page every success reaches its caller except one older than a success
+ * already returned (an older reply never replaces newer data), and every failure is shown, since a
+ * trigger with no busy guard (a drag) can start a newer run before an older one is answered.
  */
 export function actionControl(
   set: (state: ActionState) => void,
-  // ponytail: the page is its path (routes are paths only), so leaving and coming back before the
-  // reply, or signing out in place, counts as the same page; key by a navigation count if it matters.
-  here: () => string = () => window.location.pathname,
+  // ponytail: the page is its path, so leaving and coming back before the reply counts as the
+  // same page; key by a navigation count if that matters.
+  here: () => string = () => `${String(currentSession())} ${window.location.pathname}`,
 ) {
   let latest = 0;
+  let landed = 0;
   let state: ActionState = { busy: false, error: null };
   const show = (next: Partial<ActionState>) => set((state = { ...state, ...next }));
   return {
@@ -245,8 +247,9 @@ export function actionControl(
       show({ busy: true, error: null });
       try {
         const result = await work();
-        if (here() !== page || mine !== latest) return undefined;
-        show({ busy: false });
+        if (here() !== page || mine < landed) return undefined;
+        landed = mine;
+        if (mine === latest) show({ busy: false });
         return result;
       } catch (e) {
         if (here() === page) {
@@ -256,7 +259,6 @@ export function actionControl(
         return undefined;
       }
     },
-    clear: () => show({ error: null }),
   };
 }
 
@@ -265,5 +267,5 @@ export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>
   const [state, setState] = useState<ActionState>({ busy: false, error: null });
   const [control] = useState(() => actionControl(setState));
   const run = useCallback((...args: A) => control.run(() => fn(...args)), [control, fn]);
-  return { run, busy: state.busy, error: state.error, clear: control.clear };
+  return { run, busy: state.busy, error: state.error };
 }
