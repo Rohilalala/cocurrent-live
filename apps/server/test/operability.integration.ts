@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, connect, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +11,11 @@ import { CollabVerification, type RoomRunner } from "../src/collab/verification.
 import { createOperability } from "../src/operability.js";
 import { OWNERSHIP_LOCK_NAMESPACE, ownerBackendQuery, projectLockKey } from "../src/ownership.js";
 import { registerPilot } from "../src/pilot/routes.js";
+import { withRoomLock } from "../src/collab/rooms.js";
 import { createPool } from "../src/pool.js";
 import { runProbe } from "../src/probe-cli.js";
+import { runDemoCandidate } from "../../runner/src/demo-runner.ts";
+import { buildOperator, PRODUCER_OK } from "./support/e2e-harness.js";
 import { checkReadiness } from "../src/readiness.js";
 import {
   DEMO_PROFILE,
@@ -118,6 +121,35 @@ class DatabaseProxy {
   }
 }
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A LABELLED FAKE RUNNER result shaped like the real runner's. */
+const outcome = (input: Parameters<RoomRunner>[0], status: "passed" | "cancelled") => ({
+  candidateDigest: candidateDigest(input.job),
+  attemptId: input.attemptId,
+  status,
+  checks: status === "passed" ? [{ checkId: "check.email", result: "passed", exitCode: 0 }] : [],
+});
+
+/**
+ * The real runDemoCandidate with only its container stage injected; records each run's attempt
+ * and private directory.
+ */
+const realRunner =
+  (
+    container: (signal: AbortSignal | undefined) => Promise<Record<string, unknown>>,
+    runs: string[],
+    dirs: string[],
+  ): RoomRunner =>
+  (input) => {
+    runs.push(input.attemptId);
+    dirs.push(input.privateRoot);
+    return runDemoCandidate({
+      ...input,
+      containerRunner: (_plan: unknown, signal?: AbortSignal) => container(signal),
+    } as never);
+  };
+
 const metric = (text: string, line: string): number | undefined => {
   const found = text.split("\n").find((l) => l.startsWith(`${line} `));
   return found === undefined ? undefined : Number(found.slice(line.length + 1));
@@ -136,6 +168,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
   let dataDir = "";
   let base = "";
   let baselineRepository = "";
+  let viaProxyUrl = "";
   const logs: string[] = [];
   const verifications: CollabVerification[] = [];
 
@@ -161,6 +194,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     const viaProxy = new URL(DATABASE_URL);
     viaProxy.hostname = "127.0.0.1";
     viaProxy.port = String(proxy.port);
+    viaProxyUrl = viaProxy.href;
     appPool = createPool(viaProxy.href) as Pool;
 
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc016-data-")));
@@ -305,34 +339,47 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(ready.status, ready.text).toBe(200);
   });
 
-  test("every pool statement is bounded, so a stalled database cannot hold the pool", async () => {
+  test("a stalled database delays a transaction but never hands it, open, to the next borrower", async () => {
+    // Keepalive notices a vanished peer; no client-side query timeout (pool.ts); the server ends a
+    // session left idle in a transaction.
     expect(appPool.options).toMatchObject({ keepAlive: true });
-    // A statement the server keeps running is cancelled by the server (statement_timeout).
+    expect(appPool.options.query_timeout).toBeUndefined();
+    expect((await pool.query("SHOW idle_in_transaction_session_timeout")).rows).toEqual([
+      { idle_in_transaction_session_timeout: "1min" },
+    ]);
+    // The server cancels a statement that outlives the bound; the session stays consistent.
     const slow = pool.query("SELECT pg_sleep(20)").then(
       () => "finished",
       (err: { code?: string }) => err.code,
     );
-    // A database that stopped answering: every query gives up on the client and its connection
-    // leaves the pool; nobody waits for it.
-    await Promise.all(Array.from({ length: 10 }, () => appPool.query("SELECT pg_sleep(0.05)")));
-    proxy.freeze();
-    try {
-      const stalled = Array.from({ length: 12 }, () => appPool.query("SELECT 1"));
-      const settled = await Promise.race([
-        Promise.allSettled(stalled),
-        new Promise((resolve) => setTimeout(resolve, 20_000, "still waiting after 20 s")),
-      ]);
-      expect(settled).toHaveLength(12);
-      expect((settled as PromiseSettledResult<unknown>[]).map((r) => r.status)).not.toContain(
-        "fulfilled",
-      );
-      expect(appPool.waitingCount).toBe(0);
-      expect(appPool.totalCount - appPool.idleCount).toBe(0);
-    } finally {
-      proxy.thaw();
-    }
+    const room = await fixtureRoom(pool, fx.project);
+    await pool.query("CREATE TABLE IF NOT EXISTS cc016_stall (n int)");
+    await pool.query("TRUNCATE cc016_stall");
+    // The network stalls, longer than any statement bound, while a room-locked write is in
+    // flight: it commits once the database answers, and is never failed while applied.
+    const write = withRoomLock(appPool, room.id, async (db) => {
+      proxy.freeze();
+      setTimeout(() => proxy.thaw(), 17_000);
+      await db.query("INSERT INTO cc016_stall VALUES (1)");
+      return "committed";
+    }).catch((err: Error) => err.message);
+    expect(await write).toBe("committed");
+    // A later autocommit write is acknowledged and durable: no session went back to the pool
+    // inside a transaction.
+    expect((await appPool.query("INSERT INTO cc016_stall VALUES (2)")).rowCount).toBe(1);
+    expect((await pool.query("SELECT n FROM cc016_stall ORDER BY n")).rows).toEqual([
+      { n: 1 },
+      { n: 2 },
+    ]);
+    expect(
+      (
+        await pool.query(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'",
+        )
+      ).rows,
+    ).toEqual([{ n: 0 }]);
     expect(await slow).toBe("57014");
-  }, 40_000);
+  }, 45_000);
 
   test("queue, freshness and exclusion signals follow the database", async () => {
     const room = await fixtureRoom(pool, fx.project, {
@@ -622,6 +669,279 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     ).toEqual([{ status: "passed" }]);
     expect(v.states()).toEqual(["idle"]);
   });
+
+  // Shared by the ownership-recovery cases below.
+  const until = async (label: string, done: () => boolean | Promise<boolean>, ms = 15_000) => {
+    const deadline = Date.now() + ms;
+    // A poll that a blip's terminate cut short is just "not yet".
+    while (
+      !(await Promise.resolve()
+        .then(done)
+        .catch(() => false))
+    ) {
+      if (Date.now() > deadline) throw new Error(`${label}: timed out`);
+      await sleep(25);
+    }
+  };
+  const holdersOf = async (ws: string) =>
+    (await pool.query(ownerBackendQuery(), [OWNERSHIP_LOCK_NAMESPACE, projectLockKey(ws) >>> 0]))
+      .rows;
+  const terminateAll = () =>
+    pool.query(
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    );
+  const resultOf = async (attemptId: string | undefined) =>
+    (await pool.query("SELECT status FROM attempt_results WHERE attempt_id = $1", [attemptId]))
+      .rows[0]?.status as string | undefined;
+  const verifierOf = (
+    runner: RoomRunner,
+    extra: Partial<ConstructorParameters<typeof CollabVerification>[0]> = {},
+  ) => {
+    const v = new CollabVerification({
+      pool,
+      databaseUrl: DATABASE_URL,
+      runner,
+      runnerConfig: {
+        baselineRepository,
+        trustedRoot: baselineRepository,
+        trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+        privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
+        imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+        profile: DEMO_PROFILE as unknown as CheckProfile,
+      },
+      ...extra,
+    });
+    verifications.push(v);
+    return v;
+  };
+  /** A pinned room with one participant who saved and is present. */
+  const roomWithSource = async (tag: string, baseCommit = base) => {
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit,
+      profileId: fx.profileId,
+    });
+    const who = await member(pool, fx.project, "backend", `cc016-${tag}`);
+    const joined = await operation(origin, who, "project.join", { projectId: room.ws });
+    const sessionId = joined.json.data.binding.sessionId as string;
+    await operation(origin, who, "define", { intent: intentFor("task.api", ["src/producer.ts"]) });
+    const save = async (content: string) => {
+      const saved = await saveSnapshot(origin, who, room.ws, { epochId: EPOCH, baseCommit }, [
+        ["src/producer.ts", content],
+      ]);
+      expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+      await call(origin, who, "POST", "/participants/heartbeat", {
+        projectId: room.ws,
+        sessionId,
+        epochId: EPOCH,
+        specRevision: 1,
+        intentRevision: 1,
+        lastSnapshotSequence: 0,
+      });
+      return Number(saved.manifest.sequence);
+    };
+    await save("export const v = 0;\n");
+    return { room, sessionId, save };
+  };
+
+  test("a quiet room owns itself again after the database drops it; a lost room that closed is forgotten", async () => {
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    const v = verifierOf(async (input) => outcome(input, "passed"));
+    v.poke(room.id, "startup");
+    await v.settle(room.id);
+    expect(v.states()).toEqual(["idle"]);
+    await terminateAll();
+    await until("lost", () => v.states().includes("ownership_lost"));
+    // Nothing touches the room: the backoff timer owns it again.
+    await until(
+      "owned again",
+      async () => v.states()[0] === "idle" && (await holdersOf(room.ws)).length === 1,
+    );
+    await terminateAll();
+    await until("lost again", () => v.states().includes("ownership_lost"));
+    await pool.query("UPDATE collab_rooms SET state = 'closed' WHERE id = $1", [room.id]);
+    await until("forgotten", () => v.states().length === 0);
+    expect(await holdersOf(room.ws)).toEqual([]);
+    await v.close();
+  });
+
+  test("a re-acquire that fails while the database is down is retried once it is back", async () => {
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    const events: string[] = [];
+    const v = verifierOf(async (input) => outcome(input, "passed"), {
+      pool: appPool,
+      databaseUrl: viaProxyUrl,
+      onEvent: (event) => void events.push(event),
+    });
+    v.poke(room.id, "startup");
+    await v.settle(room.id);
+    await proxy.down();
+    try {
+      await until("lost", () => v.states().includes("ownership_lost"));
+      await until("a re-acquire failed", () => events.includes("room_unavailable"));
+    } finally {
+      await proxy.up();
+    }
+    // No touch: the backoff timer keeps trying until the database is back.
+    await until(
+      "owned again",
+      async () => v.states()[0] === "idle" && (await holdersOf(room.ws)).length === 1,
+    );
+    await v.close();
+  });
+
+  test("close() waits for a lost room's run to unwind, and takes no ownership once it began", async () => {
+    for (const touched of [false, true]) {
+      const { room, save } = await roomWithSource(touched ? "close-touched" : "close-quiet");
+      const release = Promise.withResolvers<void>();
+      let held = false;
+      let inFlight = 0;
+      const v = verifierOf(async (input) => {
+        inFlight += 1;
+        try {
+          if (held) await release.promise;
+          return outcome(input, held ? "cancelled" : "passed");
+        } finally {
+          inFlight -= 1;
+        }
+      });
+      v.poke(room.id, "startup");
+      await v.settle(room.id);
+      held = true;
+      await save("export const v = 1;\n");
+      v.poke(room.id, "go");
+      await until("running", () => inFlight === 1);
+      await terminateAll();
+      await until("lost", () => v.states().includes("ownership_lost"));
+      // A touch while the dead scheduler unwinds starts a re-create that waits for it.
+      if (touched) v.poke(room.id, "while unwinding");
+      let closed = false;
+      const closing = v.close().then(() => {
+        closed = true;
+      });
+      await sleep(300);
+      expect(closed, String(touched)).toBe(false);
+      release.resolve();
+      await closing;
+      expect(inFlight).toBe(0);
+      expect(v.states(), String(touched)).toEqual(["ownership_lost"]);
+      expect(await holdersOf(room.ws)).toEqual([]);
+    }
+  });
+
+  test("a run a newer save cancels is stored as cancelled; only a loss or shutdown is not a result", async () => {
+    const { room, sessionId, save } = await roomWithSource("supersede");
+    const runs: string[] = [];
+    let holdNext = false;
+    const v = verifierOf(async (input) => {
+      runs.push(input.attemptId);
+      if (!holdNext) return outcome(input, "passed");
+      holdNext = false;
+      await new Promise((resolve) => input.signal?.addEventListener("abort", resolve));
+      return outcome(input, "cancelled");
+    });
+    v.poke(room.id, "startup");
+    await v.settle(room.id);
+    holdNext = true;
+    await save("export const v = 1;\n");
+    v.poke(room.id, "go");
+    await until("running", () => runs.length === 2);
+    v.admitted(room.id, sessionId, await save("export const v = 2;\n"));
+    await v.settle(room.id);
+    expect(runs).toHaveLength(3);
+    expect([await resultOf(runs[1]), await resultOf(runs[2])]).toEqual(["cancelled", "passed"]);
+    await v.close();
+  });
+
+  test("a run cancelled by an ownership loss or a shutdown runs again in a fresh directory (real runner)", async () => {
+    // The real runDemoCandidate (baseline import, assembly, exclusive materialization) with only
+    // its container stage injected; buildOperator's trusted root and profile as the e2e uses.
+    const op = buildOperator();
+    const exited = {
+      started: true,
+      stdout: "",
+      stderr: "",
+      truncated: false,
+      cleanupFailed: false,
+    };
+    const passes = async () => ({ ...exited, exitCode: 0, termination: null, containerId: "ok" });
+    const cancelled = { ...exited, exitCode: null, termination: "cancelled", containerId: "x" };
+    const leftovers = () => readdirSync(op.config.privateRoot);
+    const dirs: string[] = [];
+
+    // Ownership lost in the container stage, after materialization.
+    const lossRoom = await roomWithSource("real-loss", op.base);
+    await lossRoom.save(PRODUCER_OK);
+    const lossRuns: string[] = [];
+    let lose = true;
+    const v = verifierOf(
+      realRunner(
+        async (signal) => {
+          if (!lose) return passes();
+          lose = false;
+          await terminateAll();
+          await until("aborted by the loss", () => signal?.aborted === true);
+          return cancelled;
+        },
+        lossRuns,
+        dirs,
+      ),
+      { runnerConfig: op.config },
+    );
+    v.poke(lossRoom.room.id, "startup");
+    await until("passed again", async () => (await resultOf(lossRuns.at(-1))) === "passed");
+    expect(lossRuns.slice(-2)).toEqual([lossRuns.at(-1), lossRuns.at(-1)]);
+    await v.close();
+    expect(leftovers()).toEqual([]);
+
+    // Shut down as soon as the candidate directory exists (during materialization, or at the
+    // latest in the container stage), then a restarted owner runs the same attempt.
+    const shutRoom = await roomWithSource("real-shutdown", op.base);
+    await shutRoom.save(PRODUCER_OK);
+    const shutRuns: string[] = [];
+    const first = verifierOf(
+      realRunner(
+        async (signal) => {
+          await until("aborted by shutdown", () => signal?.aborted === true);
+          return cancelled;
+        },
+        shutRuns,
+        dirs,
+      ),
+      { runnerConfig: op.config },
+    );
+    let closing: Promise<void> | null = null;
+    const watch = () => {
+      const candidate = leftovers().some((d) =>
+        readdirSync(join(op.config.privateRoot, d)).some((e) => e.startsWith("candidate-")),
+      );
+      if (candidate) closing = first.close();
+      else setImmediate(watch);
+    };
+    first.poke(shutRoom.room.id, "startup");
+    setImmediate(watch);
+    await until("shut down", () => closing !== null);
+    await closing;
+    expect(await resultOf(shutRuns[0])).toBeUndefined();
+    const restarted = verifierOf(realRunner(passes, shutRuns, dirs), { runnerConfig: op.config });
+    restarted.poke(shutRoom.room.id, "startup");
+    await restarted.settle(shutRoom.room.id);
+    expect(shutRuns).toEqual([shutRuns[0], shutRuns[0]]);
+    expect(await resultOf(shutRuns[0])).toBe("passed");
+    await restarted.close();
+    expect(leftovers()).toEqual([]);
+    // Every run had its own directory, the re-runs of one attempt included.
+    expect(dirs).toHaveLength(4);
+    expect(new Set(dirs).size).toBe(4);
+  }, 60_000);
 
   test("the synthetic probe passes, and fails on a bad credential or an outage", async () => {
     const pm = await member(pool, fx.project, "backend", "cc016-probe");

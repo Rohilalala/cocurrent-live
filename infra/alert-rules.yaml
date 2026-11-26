@@ -9,8 +9,9 @@
 #
 # COCURRENT_COLLAB_VERIFICATION=off (the product Compose stack) is never ready by design, and its
 # probe's readiness step always fails. cocurrent_build_info{verification="off"} says so, and the
-# readiness and journey rules then ignore the verification check and the readiness step instead of
-# paging forever. `on()` assumes one pilot server per rule evaluator, as the pilot runs.
+# readiness rule then ignores the verification check, and the journey and budget rules the
+# readiness step (cocurrent:probe_journey_success), instead of paging forever. `on()` assumes one
+# pilot server per rule evaluator, as the pilot runs.
 #
 # Inputs: the pilot server's GET /metrics on its OPERATOR listener (COCURRENT_OPERATOR_PORT,
 # scraped from the host or a private network, never routed publicly; scrape job name
@@ -23,11 +24,15 @@
 groups:
   - name: cocurrent-availability
     rules:
+      - record: cocurrent:probe_journey_success
+        # 1 when the journey passed: every probe step, or with verification off every step but
+        # readiness.
+        expr: cocurrent_probe_success unless on() cocurrent_build_info{verification="off"} or min by (job, instance) (cocurrent_probe_step_success{step!="readiness"}) and on() cocurrent_build_info{verification="off"}
+
       - alert: CocurrentCoreJourneyFailing
         # Probes every minute: five consecutive failures. Corroborate with real request errors
         # (5xx ratio below) before acting; verify ingress vs app vs database, do not restart all.
-        # Verification off: every step but readiness.
-        expr: cocurrent_probe_success == 0 unless on() cocurrent_build_info{verification="off"} or min by (job, instance) (cocurrent_probe_step_success{step!="readiness"}) == 0
+        expr: cocurrent:probe_journey_success == 0
         for: 5m
         labels:
           severity: page
@@ -47,8 +52,7 @@ groups:
 
       - alert: CocurrentFastBudgetBurn
         # 99.5% objective, error budget 0.005; 14.4x burn in both the 1 h and 5 min windows.
-        # Not evaluated with verification off, where the probe never fully passes.
-        expr: (1 - avg_over_time(cocurrent_probe_success[1h])) > (14.4 * 0.005) and (1 - avg_over_time(cocurrent_probe_success[5m])) > (14.4 * 0.005) unless on() cocurrent_build_info{verification="off"}
+        expr: (1 - avg_over_time(cocurrent:probe_journey_success[1h])) > (14.4 * 0.005) and (1 - avg_over_time(cocurrent:probe_journey_success[5m])) > (14.4 * 0.005)
         labels:
           severity: page
         annotations:
@@ -57,7 +61,7 @@ groups:
 
       - alert: CocurrentSlowBudgetBurn
         # 6x burn in both the 6 h and 30 min windows.
-        expr: (1 - avg_over_time(cocurrent_probe_success[6h])) > (6 * 0.005) and (1 - avg_over_time(cocurrent_probe_success[30m])) > (6 * 0.005) unless on() cocurrent_build_info{verification="off"}
+        expr: (1 - avg_over_time(cocurrent:probe_journey_success[6h])) > (6 * 0.005) and (1 - avg_over_time(cocurrent:probe_journey_success[30m])) > (6 * 0.005)
         labels:
           severity: ticket
         annotations:
@@ -79,9 +83,9 @@ groups:
           runbook: docs/OPERATIONS.md#failure-detection
 
       - alert: CocurrentNotReady
-        # Migration history mismatch, unreachable database, verification runtime down or a room
-        # whose ownership was lost. Restore the intended artifact or config; never edit applied
-        # SQL. Verification off: every check but verification.
+        # Migration history mismatch, unreachable database or verification runtime down. Restore
+        # the intended artifact or config; never edit applied SQL. Verification off: every check
+        # but verification.
         expr: cocurrent_ready == 0 unless on() cocurrent_build_info{verification="off"} or min by (job, instance) (cocurrent_readiness_check{check!="verification"}) == 0
         for: 5m
         labels:
@@ -146,12 +150,14 @@ groups:
           runbook: docs/OPERATIONS.md#failure-detection
 
       - alert: CocurrentVerificationOwnershipLost
-        # The room's ownership session died (a database restart or network cut). Its next save or
-        # heartbeat owns it again; until then nothing verifies it, and readiness is 503.
+        # The room's ownership session died (a database restart or network cut). It owns itself
+        # again on a backoff timer (1 s doubling to 60 s) or its next touch, so a short loss heals.
+        # Still lost after 15 minutes: another session holds the lock (perhaps one the database
+        # has not noticed is dead) or the database is unreachable. Nothing verifies the room.
         expr: cocurrent_verification_rooms{state="ownership_lost"} > 0
-        for: 5m
+        for: 15m
         labels:
-          severity: page
+          severity: ticket
         annotations:
           summary: A room has not been verified since its ownership session was lost.
           runbook: docs/OPERATIONS.md#failure-detection

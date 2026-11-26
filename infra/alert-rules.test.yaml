@@ -74,6 +74,9 @@ tests:
       - eval_time: 9m
         alertname: CocurrentFastBudgetBurn
         exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentSlowBudgetBurn
+        exp_alerts: []
       - eval_time: 16m
         alertname: CocurrentNotReady
         exp_alerts:
@@ -133,14 +136,14 @@ tests:
       - series: 'cocurrent_db_connections_lost_total{job="cocurrent-pilot",instance="burst"}'
         values: "0 0 10x30"
     alert_rule_test:
-      - eval_time: 6m
+      - eval_time: 16m
         alertname: CocurrentVerificationOwnershipLost
         exp_alerts: []
-      - eval_time: 8m
+      - eval_time: 18m
         alertname: CocurrentVerificationOwnershipLost
         exp_alerts:
           - exp_labels:
-              { severity: page, job: cocurrent-pilot, instance: pilot, state: ownership_lost }
+              { severity: ticket, job: cocurrent-pilot, instance: pilot, state: ownership_lost }
             exp_annotations:
               summary: A room has not been verified since its ownership session was lost.
               runbook: docs/OPERATIONS.md#failure-detection
@@ -160,4 +163,84 @@ tests:
           - exp_labels: { severity: ticket, job: cocurrent-pilot, instance: steady }
             exp_annotations:
               summary: Database connections have kept being lost for 10 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Budget burn, verification on: 20% of runs failing is past 14.4x (an error ratio of 0.072) and
+  # pages; 5% is not.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="on"}'
+        values: "1x70"
+      - series: 'cocurrent_probe_success{job="probe",instance="fast"}'
+        values: "1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="calm"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CocurrentFastBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: fast }
+            exp_annotations:
+              summary: Availability error budget burning at 14.4x; investigate the latest release.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Budget burn, verification off: the readiness step always fails and is left out; both windows
+  # of each rule must burn. slow: 5% of context reads fail for hours (6x, not 14.4x). burst: its
+  # last 6 minutes fail (14.4x; 6x only in its short window). recovered: an hour failed long ago
+  # (6x only in the long window). blip: 21 minutes failed until 19 minutes ago (6x in both, 14.4x
+  # only in the long window).
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="off"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_success{job="probe",instance="slow"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="burst"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0"
+      - series: 'cocurrent_probe_success{job="probe",instance="recovered"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="blip"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 419m
+        alertname: CocurrentSlowBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: probe, instance: slow }
+            exp_annotations:
+              summary: Availability error budget burning at 6x; defer risky releases.
+              runbook: docs/OPERATIONS.md#failure-detection
+          - exp_labels: { severity: ticket, job: probe, instance: blip }
+            exp_annotations:
+              summary: Availability error budget burning at 6x; defer risky releases.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 419m
+        alertname: CocurrentFastBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: burst }
+            exp_annotations:
+              summary: Availability error budget burning at 14.4x; investigate the latest release.
               runbook: docs/OPERATIONS.md#failure-detection

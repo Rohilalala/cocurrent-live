@@ -1,11 +1,25 @@
 import pg from "pg";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 /**
  * Emitted on the pool once per lost connection, idle or checked out, with the error
  * (operability.ts counts and logs it).
  */
 export const CONNECTION_LOST = "cocurrent:connection-lost";
+
+/**
+ * ROLLBACK, answering its error when it failed. Pass that to `release()`: a session whose
+ * transaction did not end cleanly is then discarded rather than handed to the next borrower
+ * still inside it.
+ */
+export async function rollback(client: PoolClient): Promise<Error | undefined> {
+  try {
+    await client.query("ROLLBACK");
+    return undefined;
+  } catch (err) {
+    return err instanceof Error ? err : new Error("ROLLBACK failed");
+  }
+}
 
 /** Null when no database URL is configured, so readiness can say why. */
 export function createPool(databaseUrl: string | null): Pool | null {
@@ -18,12 +32,12 @@ export function createPool(databaseUrl: string | null): Pool | null {
     // TCP keepalive on idle connections, so a peer that vanished is noticed.
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
-    // No statement outlives the 15 s request timeout (CC-016): the server cancels one that runs
-    // too long, and the client gives up a second later on a database that stopped answering, so a
-    // stall cannot hold every connection. Readiness and the metrics query set 2 s of their own.
-    // ponytail: migrations share the bound; exempt migrate() when one needs longer.
+    // The server cancels a statement that outlives the 15 s request timeout and ends a session
+    // left idle inside a transaction (CC-016); the session stays consistent either way. No
+    // client-side query timeout: pg keeps a timed-out session open, mid-transaction, and the
+    // pool would hand it to the next borrower. migrate() lifts the statement bound for itself.
     statement_timeout: 15_000,
-    query_timeout: 16_000,
+    idle_in_transaction_session_timeout: 60_000,
     application_name: "cocurrent-server",
   });
   // A lost connection (database restart, network cut, terminated backend) is an 'error' EVENT:

@@ -3,8 +3,9 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { OWNERSHIP_LOCK_NAMESPACE, projectLockKey } from "../src/ownership.js";
 import { createPool } from "../src/pool.js";
 import {
   call,
@@ -411,22 +412,23 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     evidence.push({ step: "non-current", immediately: right.state, candidate: again.candidate });
 
     // 4. The database drops every connection (a restart or failover), the room's ownership
-    // session with it. Until the room's next save owns it again, operator readiness reports
-    // verification degraded and the gauge counts the room; then the new candidate is verified.
+    // session with it. That is the room's condition, not the instance's: readiness stays ready
+    // while the gauge counts the room, and the room owns itself again with no save or heartbeat.
+    // A test session holds the room's lock for a while, so the loss outlasts the readiness cache.
     const operatorOrigin = `http://127.0.0.1:${String(operatorPort)}`;
     const signals = async () => {
-      const detail = (await (await fetch(`${operatorOrigin}/readyz`)).json()) as {
-        checks: { name: string; ok: boolean; detail: string }[];
-      };
+      const answer = await fetch(`${operatorOrigin}/readyz`);
+      const detail = (await answer.json()) as { checks: { name: string; ok: boolean }[] };
       const metrics = await (await fetch(`${operatorOrigin}/metrics`)).text();
       return {
-        verification: detail.checks.find((c) => c.name === "verification"),
+        status: answer.status,
+        verification: detail.checks.find((c) => c.name === "verification")?.ok,
         lost: /^cocurrent_verification_rooms\{state="ownership_lost"\} (\d+)$/m.exec(metrics)?.[1],
       };
     };
     const awaitSignals = async (accept: (s: Awaited<ReturnType<typeof signals>>) => boolean) => {
       let seen = await signals();
-      for (let i = 0; i < 60 && !accept(seen); i += 1) {
+      for (let i = 0; i < 160 && !accept(seen); i += 1) {
         await sleep(250);
         seen = await signals();
       }
@@ -435,16 +437,23 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     await pool.query(
       "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
     );
-    const lost = await awaitSignals((s) => s.lost === "1" && s.verification?.ok === false);
-    expect(lost.lost).toBe("1");
-    expect(lost.verification?.detail).toMatch(/^degraded: 1 room\(s\) lost ownership/);
+    const holder = new pg.Client({ connectionString: DATABASE_URL });
+    await holder.connect();
+    const locked = await holder.query<{ ok: boolean }>(
+      "SELECT pg_try_advisory_lock($1, $2) AS ok",
+      [OWNERSHIP_LOCK_NAMESPACE, projectLockKey(room.ws)],
+    );
+    expect(locked.rows[0]?.ok).toBe(true);
+    expect((await awaitSignals((s) => s.lost === "1")).lost).toBe("1");
+    await sleep(5_500);
+    expect(await signals()).toEqual({ status: 200, verification: true, lost: "1" });
+    await holder.end();
+    expect((await awaitSignals((s) => s.lost === "0")).lost).toBe("0");
     await save(producer, "src/producer.ts", `${PRODUCER_OK}// after the database blip\n`);
     const recovered = await until(
       "verified after the database blip",
       (v) => v.state === "complete_passed" && v.candidate?.attemptId !== again.candidate.attemptId,
     );
-    const healed = await awaitSignals((s) => s.lost === "0" && s.verification?.ok === true);
-    expect(healed).toMatchObject({ lost: "0", verification: { ok: true } });
     evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
 
     // 5. A third participant joins and has saved nothing: the room is incomplete, not passed.

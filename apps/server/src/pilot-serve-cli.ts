@@ -239,19 +239,14 @@ export async function main(): Promise<number> {
     verification,
     readiness: async () => {
       const base = await checkReadiness({ problems: [], pool, available });
-      const lost = verification?.states().filter((s) => s === "ownership_lost").length ?? 0;
+      // A room that lost ownership is a per-room condition (cocurrent_verification_rooms), not
+      // instance readiness: it owns itself again on a backoff timer.
       const check: ReadinessCheck =
         verification === undefined
           ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
           : !serving
             ? { name: "verification", ok: false, detail: "not started or shutting down" }
-            : lost > 0
-              ? {
-                  name: "verification",
-                  ok: false,
-                  detail: `degraded: ${String(lost)} room(s) lost ownership; each is owned again on its next save or heartbeat`,
-                }
-              : await runnerDaemonCheck();
+            : await runnerDaemonCheck();
       return [...base.checks, check];
     },
   });

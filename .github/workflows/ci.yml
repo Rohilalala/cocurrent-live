@@ -28,6 +28,12 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm lint
+      # Alert rules and their unit cases, with promtool from the pinned Prometheus v3.5.0 image.
+      - run: |
+          for args in "check rules alert-rules.yaml" "test rules alert-rules.test.yaml"; do
+            docker run --rm -v "$PWD/infra:/rules:ro" -w /rules --entrypoint promtool \
+              prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 $args
+          done
       # Database and real-container cases are reported as skipped here; they run in the jobs below.
       - run: pnpm test
       # PR: the merge commit against its base. Push: the new tip against its first parent.

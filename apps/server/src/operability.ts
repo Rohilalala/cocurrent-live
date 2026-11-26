@@ -323,7 +323,9 @@ export function createOperability(
     // Liveness only. Touches no dependency, so a database outage cannot restart-loop a healthy
     // process.
     app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
-    // What an orchestrator or a proxy health check needs, and nothing else.
+    // Readiness for a deploy gate or an operator, nothing else. Route traffic and restart on
+    // /healthz: a proxy that holds traffic on /readyz can withhold the requests a recovery waits
+    // for.
     app.get("/readyz", async (_req, reply) => {
       const { ready } = await read();
       return reply.code(ready ? 200 : 503).send({ ready });

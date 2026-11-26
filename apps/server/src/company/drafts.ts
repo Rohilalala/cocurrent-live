@@ -30,6 +30,7 @@ import {
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
 import { knowledgeStatus } from "./knowledge.js";
+import { rollback } from "../pool.js";
 
 /**
  * Drafts (docs/company-dashboard/SPEC.md §4): an editable copy of the active approved revision
@@ -221,6 +222,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
     ) => Promise<readonly string[]> | readonly string[],
   ) {
     const client = await pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query("BEGIN");
       const row = await readDraft(client, access.projectId, draftId, true);
@@ -241,10 +243,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         updated_at: saved.rows[0]?.updated_at ?? row.updated_at,
       });
     } catch (cause) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      broken = await rollback(client);
       throw specError(cause);
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 
@@ -444,6 +446,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
       const access = await projectAccess(deps, req, req.params.projectId, "draft.submit", true);
       rejectUnknown(req.body === undefined || req.body === null ? {} : bodyObject(req), []);
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         const row = await readDraft(client, access.projectId, req.params.draftId, true);
@@ -465,10 +468,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         await client.query("COMMIT");
         return ok(reply, proposal);
       } catch (cause) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw specError(cause);
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );
