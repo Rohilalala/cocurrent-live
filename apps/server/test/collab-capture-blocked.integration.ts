@@ -80,6 +80,14 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 }
 
 const state = (s: Record<string, any>) => s.verification.state as string;
+/** One manifest upsert entry. */
+const file = (path: string, size = 1) => ({
+  path,
+  operation: "upsert",
+  sha256: "1".repeat(64),
+  size,
+  mode: "100644",
+});
 /** How many participants a status answer shows as capture-blocked. */
 const shown = (s: Record<string, any>) =>
   s.room.participants.filter((p: Record<string, any>) => p.companion.captureBlocked !== undefined)
@@ -797,6 +805,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       pool.query("UPDATE collab_participants SET capture_blocked = NULL WHERE id = $1", [
         a.pt.slice(3),
       ]);
+    await clear();
     const digestLie = await call(
       server.origin,
       a.device,
@@ -828,6 +837,41 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     );
     expect(missing.json.error?.details?.[0]).toBe("BLOB_MISSING");
     expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    // Every other content refusal of a snapshot is recorded too.
+    const signed = signManifest({
+      protocolVersion: "0.2.0",
+      projectId: r.ws,
+      sessionId: a.pt,
+      epochId: EPOCH,
+      baseCommit: pins.baseCommit,
+      sequence: 2,
+      specRevision: 1,
+      intentRevision: 1,
+      files: [
+        { path: a.path, operation: "upsert", sha256: "1".repeat(64), size: 1, mode: "100644" },
+      ],
+    } as never) as unknown as Record<string, any>;
+    for (const [manifest, reason] of [
+      [{}, "SNAPSHOT_SCHEMA_INVALID"],
+      [{ ...signed, files: [file("src/b.ts"), file("src/a.ts")] }, "SNAPSHOT_NOT_CANONICAL"],
+      [{ ...signed, sequence: 3 }, "MANIFEST_HASH_MISMATCH"],
+      [
+        signManifest({
+          ...signed,
+          manifestHash: undefined,
+          files: [file(a.path, 21 * 1_048_576)],
+        } as never),
+        "OVERLAY_TOO_LARGE",
+      ],
+    ] as const) {
+      await clear();
+      const res = await call(server.origin, a.device, "POST", `/rooms/${r.ws}/snapshots`, manifest);
+      expect([reason, res.json.error?.details?.[0], await blockOf(a.pt)]).toEqual([
+        reason,
+        reason,
+        "snapshot_refused",
+      ]);
+    }
     await clear();
     const bad = await saveSnapshot(server.origin, a.device, r.ws, pins, [[".npmrc", "x\n"]]);
     expect(bad.posted.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
@@ -844,5 +888,48 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
         ),
       ),
     ).toBe("complete_passed");
+  });
+
+  test("a refusal recorded while the participant ended meanwhile does not stamp it", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const leaked = Buffer.from(`token=ghp_${randomBytes(18).toString("hex")}\n`);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      const pending = call(
+        server.origin,
+        x.device,
+        "PUT",
+        `/rooms/${r.ws}/blobs/${createHash("sha256").update(leaked).digest("hex")}`,
+        leaked,
+      );
+      const waiting = await until(
+        async () =>
+          (
+            await pool.query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM pg_stat_activity
+                WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+            )
+          ).rows[0]?.n ?? 0,
+        (n) => n > 0,
+      );
+      expect(waiting, "the refusal must wait on the room lock").toBe(1);
+      await holder.query(
+        "UPDATE collab_participants SET state = 'finished', ended_at = now() WHERE id = $1",
+        [x.pt.slice(3)],
+      );
+      await holder.query("COMMIT");
+      expect((await pending).json.error?.details?.[0]).toBe("BLOB_CREDENTIAL_REFUSED");
+    } finally {
+      holder.release();
+    }
+    const row = await pool.query<{ capture_blocked: string | null }>(
+      "SELECT capture_blocked FROM collab_participants WHERE id = $1",
+      [x.pt.slice(3)],
+    );
+    expect(row.rows[0]?.capture_blocked).toBeNull();
   });
 });

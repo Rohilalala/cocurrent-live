@@ -140,7 +140,7 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null } = {}) {
   const beats = [];
   let sequence = 0;
   const fetchImpl = async (url, init) => {
@@ -154,6 +154,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     if (route === '/participants/heartbeat') {
       beats.push(init.body);
+      await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
       return reply({ observedAt: new Date().toISOString() });
@@ -162,7 +163,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     if (uploads === 'network' && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
       throw new TypeError('fetch failed');
     }
-    if (uploads === 503 && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
+    if ((uploads === 503 && route.includes('/blobs/')) || ((uploads === 503 || uploads === 'snapshot503') && route.endsWith('/snapshots'))) {
       return new Response(JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'down' } }), { status: 503 });
     }
     if (route.includes('/blobs/')) {
@@ -322,7 +323,7 @@ test('a restarted companion carries the block from its first heartbeat', async (
 });
 
 test('a server that is down or unreachable never sets the block (no flapping)', async () => {
-  for (const uploads of [503, 'network']) {
+  for (const uploads of [503, 'snapshot503', 'network']) {
     const c = await started({ uploads });
     try {
       await waitFor(() => c.logs.some((l) => l.event === 'snapshot_prepared') && c.server.beats.length > 5, `${uploads}: retries`);
@@ -341,4 +342,18 @@ test('a block and its clearing reach the server at once, not on the next periodi
     // Back to the last accepted source: an unchanged capture, which clears the block at once.
     await waitFor(() => c.blockedAs() === undefined, 'an immediate cleared heartbeat');
   } finally { await c.companion.stop(); }
+});
+
+test('a change while a heartbeat is in flight is sent right after it, not on the next period', async () => {
+  let release = null;
+  let held = false;
+  const hold = () => (held ? Promise.resolve() : new Promise((r) => { held = true; release = r; }));
+  const c = await started({ heartbeatMs: 60_000, hold });
+  try {
+    await waitFor(() => held && c.server.beats.length === 1, 'the first heartbeat is in flight');
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.logs.some((l) => l.event === 'capture_error'), 'the block is set');
+    release();
+    await waitFor(() => c.blockedAs() === 'binary', 'a heartbeat right after the one in flight');
+  } finally { release?.(); await c.companion.stop(); }
 });
