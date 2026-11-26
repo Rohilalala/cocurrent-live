@@ -69,7 +69,7 @@ export interface Step {
 export interface Phase {
   readonly name: string;
   readonly steps: readonly Step[];
-  /** Stop the remaining steps once a step is clearly overloaded (B07). */
+  /** Stop the remaining steps once a step is clearly overloaded. */
   readonly stopWhenOverloaded?: boolean;
 }
 
@@ -85,7 +85,7 @@ export interface LoadOptions {
   readonly containerStats?: string;
 }
 
-/** The charter's proposed pilot targets (PRODUCT-CHARTER R18); proposals, not service promises. */
+/** R18's proposed pilot targets (docs/CAPACITY.md); proposals, not service promises. */
 export const TARGETS = Object.freeze({ contextP95Ms: 1_000, saveP95Ms: 3_000 });
 const CONTEXT_ROUTES = ["GET /collab/context", "GET /context/current"];
 /** A step this far past the targets is overload; the ladder stops after it. */
@@ -629,7 +629,7 @@ function startLoops(
       every(BASE.hookMs / speed, () => void s.guarded("hook", () => s.hook()));
       every(BASE.saveMs / speed, () => void s.guarded("save", () => s.save()), true);
     }
-    // A room-wide burst: every session saves at once (B03 simultaneous saves).
+    // A room-wide burst: every session saves at once.
     every(BASE.burstMs / speed, () => {
       for (const s of t.sessions) void s.guarded("save", () => s.save());
     });

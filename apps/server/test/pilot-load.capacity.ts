@@ -228,7 +228,7 @@ describe.skipIf(SEED_DATABASE_URL === "" || CREDENTIAL_FILE === "")("CC-023 load
   }, 900_000);
 });
 
-/** The CC-023 protocol (engineering library, PERFORMANCE-BENCHMARK-PLAN): stable, ladder, recovery. */
+/** The CC-023 protocol (docs/CAPACITY.md "Load shape"): stable, ladder, recovery. */
 function plan(fixtureTenants: number): Phase[] {
   const stableMinutes = Number(env["COCURRENT_LOAD_STABLE_MINUTES"] ?? "15");
   const measureMs = Number(env["COCURRENT_LOAD_STEP_SECONDS"] ?? "90") * 1000;
