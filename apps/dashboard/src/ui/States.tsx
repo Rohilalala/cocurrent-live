@@ -134,6 +134,17 @@ export function FormError({ error }: { error: ApiError | null }) {
   );
 }
 
+/** Why a live page isn't current, in words that are true about whether it is still asking. */
+export function staleness(at: number, unconfirmed: ApiError | undefined): string {
+  const why =
+    unconfirmed?.code === "OFFLINE"
+      ? "You're offline, so this page can't ask the server until you're back online."
+      : unconfirmed === undefined || unconfirmed.code === "UNANSWERED"
+        ? "Waiting for the server to answer."
+        : "The server can't be reached right now; this page asks again shortly.";
+  return `Not up to date: last updated ${time(at)}. ${why}`;
+}
+
 /**
  * Whether a live page is up to date (CR-03). The region is always mounted, so a change is
  * announced once, politely; it says nothing while the page is current.
@@ -144,20 +155,12 @@ export function Freshness({
   unconfirmed,
 }: {
   current: boolean;
-  at: number | undefined;
+  at: number;
   unconfirmed: ApiError | undefined;
 }) {
   return (
     <div role="status">
-      {!current && at !== undefined && (
-        <p className="notice quiet">
-          Not up to date: last updated {time(at)}.{" "}
-          {unconfirmed === undefined
-            ? "Waiting for the server to answer."
-            : "The server can't be reached right now."}{" "}
-          This page keeps asking.
-        </p>
-      )}
+      {!current && <p className="notice quiet">{staleness(at, unconfirmed)}</p>}
     </div>
   );
 }

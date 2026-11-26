@@ -14,7 +14,7 @@ import { Dialog } from "../ui/Dialog.js";
 import { Link } from "../ui/Link.js";
 import { Dot, initials, type DotColor } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
-import { Empty, ErrorState, FormError, Freshness, Loading } from "../ui/States.js";
+import { Empty, ErrorState, FormError, Loading, staleness } from "../ui/States.js";
 import { Discuss } from "./Threads.js";
 
 /** Verification in words. Only a current, complete pass is ever green (D8, slice 5.4). */
@@ -66,13 +66,19 @@ export function verdict(
   if (current) return VERIFICATION[state];
   return {
     word: "Not current",
-    text: `Last known: ${VERIFICATION[state].word}. It may have changed since; this page is asking the server again.`,
+    text: `Last known: ${VERIFICATION[state].word}. It may have changed since.`,
     dot: "grey",
   };
 }
 
 const STATE = { active: "Working", paused: "Paused", finished: "Finished", left: "Left" } as const;
 const PRESENCE = { observed: "seen now", stale: "seen a while ago", absent: "not seen" } as const;
+/** Presence as of the last answer, for a page that can't confirm it is current. */
+const PRESENCE_THEN = {
+  observed: "seen at the last update",
+  stale: "seen a while before the last update",
+  absent: "not seen at the last update",
+} as const;
 const STEP = { todo: "To do", doing: "Doing", blocked: "Blocked", done: "Done" } as const;
 
 export function Room({ projectId, roomId }: { projectId: string; roomId: string }) {
@@ -93,7 +99,8 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
     );
   }
   const { room, participants, plan, handoffs, verification, canClose, canRelease } = load.data;
-  const v = verdict(verification.state, load.current);
+  const { current } = load;
+  const v = verdict(verification.state, current);
   // Setup reasons name server configuration; the headline already says checks aren't set up.
   const reasons = verification.reasons.filter((r) => r.code !== "SETUP_REQUIRED");
   const nameOf = (participantId: string) =>
@@ -123,11 +130,12 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
         <section className="tray">
           <div className="lift">
             <div className="item">
-              <div>
-                <div className="status" role="status">
+              {/* One status region: a changed verdict, or why it isn't current, is announced once. */}
+              <div role="status">
+                <div className="status">
                   <Dot color={v.dot} />
                   <span className="word">{v.word}</span>
-                  {verification.candidate !== null && (
+                  {current && verification.candidate !== null && (
                     <span className="meta">
                       latest run {verification.candidate.status}
                       {verification.candidate.excluded > 0 &&
@@ -135,7 +143,10 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                     </span>
                   )}
                 </div>
-                <div className="item-sub">{v.text}</div>
+                <div className="item-sub">
+                  {v.text}
+                  {!current && ` ${staleness(load.at, load.unconfirmed)}`}
+                </div>
               </div>
             </div>
           </div>
@@ -149,7 +160,6 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
             </ul>
           )}
         </section>
-        <Freshness current={load.current} at={load.at} unconfirmed={load.unconfirmed} />
 
         <SectionHead icon={UserMultiple02Icon} aside={plural(participants.length, "session")}>
           Sessions
@@ -173,7 +183,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                     </span>
                     <span className="row-sub wrap">
                       {x.removed ? "No longer in the project" : STATE[x.state]},{" "}
-                      {PRESENCE[x.presence]}
+                      {(current ? PRESENCE : PRESENCE_THEN)[x.presence]}
                       {x.claims.length === 0 ? ", claims nothing" : ""}
                     </span>
                     {x.claims.length > 0 && (
@@ -195,6 +205,7 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                   </span>
                   <span className="kind">{x.contribution}</span>
                   {canRelease &&
+                    current &&
                     (x.state === "active" || x.state === "paused") &&
                     x.presence === "absent" && (
                       <button
