@@ -60,6 +60,21 @@ test('an older re-sent manifest accepted after a newer capture does not clear th
   assert.equal(block.reason, null);
 });
 
+test('a new block forgets a pending clear; a good unchanged capture restarts the undetermined count', () => {
+  const block = createCaptureBlock();
+  block.refused(ineligible({ path: 'x', reason: 'binary' }));
+  block.captured(7);
+  block.refused(ineligible({ path: 'x', reason: 'symlink' }));
+  block.accepted(7); // the upload of the capture made between the two blocks
+  assert.equal(block.reason, 'symlink');
+
+  const again = createCaptureBlock();
+  again.refused(undetermined());
+  again.unchanged();
+  again.refused(undetermined());
+  assert.equal(again.reason, null, 'not two undetermined captures in a row');
+});
+
 test('definitive failures block at once; an undetermined capture blocks only on the second in a row', () => {
   for (const code of ['baseline_mismatch', 'overlay_cap_exceeded']) {
     const block = createCaptureBlock();
@@ -125,7 +140,7 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null } = {}) {
   const beats = [];
   let sequence = 0;
   const fetchImpl = async (url, init) => {
@@ -142,6 +157,13 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
       return reply({ observedAt: new Date().toISOString() });
+    }
+    // A server that is down (5xx) or unreachable for uploads: nothing is refused.
+    if (uploads === 'network' && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
+      throw new TypeError('fetch failed');
+    }
+    if (uploads === 503 && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
+      return new Response(JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'down' } }), { status: 503 });
     }
     if (route.includes('/blobs/')) {
       if (!refuseBlobs) return reply({ stored: 'written' });
@@ -232,7 +254,7 @@ async function started(options = {}, prepare = () => {}) {
   const logs = [];
   const companion = await runCompanion({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
-    worktree: root, stateDir, heartbeatMs: 40, pollMs: 40, fetchImpl: server.fetchImpl,
+    worktree: root, stateDir, heartbeatMs: options.heartbeatMs ?? 40, pollMs: 40, fetchImpl: server.fetchImpl,
     log: (event, fields) => logs.push({ event, ...fields }),
   });
   const blockedAs = () => JSON.parse(server.beats.at(-1) ?? '{}').captureBlocked;
@@ -297,4 +319,26 @@ test('a restarted companion carries the block from its first heartbeat', async (
     await waitFor(() => again.beats.length >= 2, 'heartbeats after restart');
     assert.equal(JSON.parse(again.beats[0]).captureBlocked, 'binary');
   } finally { await restarted.stop(); }
+});
+
+test('a server that is down or unreachable never sets the block (no flapping)', async () => {
+  for (const uploads of [503, 'network']) {
+    const c = await started({ uploads });
+    try {
+      await waitFor(() => c.logs.some((l) => l.event === 'snapshot_prepared') && c.server.beats.length > 5, `${uploads}: retries`);
+      assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === undefined), String(uploads));
+    } finally { await c.companion.stop(); }
+  }
+});
+
+test('a block and its clearing reach the server at once, not on the next periodic heartbeat', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  try {
+    await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.blockedAs() === 'binary', 'an immediate blocked heartbeat');
+    rmSync(path.join(c.root, 'bin.dat'));
+    // Back to the last accepted source: an unchanged capture, which clears the block at once.
+    await waitFor(() => c.blockedAs() === undefined, 'an immediate cleared heartbeat');
+  } finally { await c.companion.stop(); }
 });

@@ -97,7 +97,10 @@ export async function runCompanion({
   };
   let stopping = false;
   let capture = null;
-  const block = createCaptureBlock();
+  // A change of the block is sent at once, not on the next 15 s heartbeat: a finish or leave in
+  // between would otherwise keep a stale snapshot.
+  let heartbeatNow = null;
+  const block = createCaptureBlock(() => heartbeatNow?.());
   const done = Promise.withResolvers();
 
   /** Upload one prepared manifest; only the server's answer settles it. */
@@ -253,18 +256,21 @@ export async function runCompanion({
   const loops = [];
   function every(ms, task, name) {
     let running = null;
+    let again = false;
     const tick = () => {
       if (stopping || running !== null) return;
       running = Promise.resolve()
         .then(task)
         .catch((error) => log('loop_error', { loop: name, code: error?.code ?? error?.name }))
-        .finally(() => { running = null; });
+        .finally(() => { running = null; if (again) { again = false; tick(); } });
     };
     tick();
     const timer = setInterval(tick, ms);
     loops.push({ timer, drain: () => running });
+    // Run now, or right after the tick in flight (which may carry the old state).
+    return () => { again = running !== null; tick(); };
   }
-  every(heartbeatMs, beat, 'heartbeat');
+  heartbeatNow = every(heartbeatMs, beat, 'heartbeat');
   every(pollMs, async () => { await reconcile(); await pull(); }, 'poll');
   log('started', { roomId, sessionId: binding.sessionId, epochId: binding.epochId });
 

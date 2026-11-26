@@ -43,6 +43,8 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   acceptance of a capture made after the block, or a capture equal to the last accepted manifest,
   clears it. The state is in memory, but the start-up capture runs (and refuses) before the first
   heartbeat, so a restarted companion's first heartbeat already carries it.
+- A change of the block is sent at once (an extra heartbeat tick, queued behind one in flight), not
+  on the next 15 s heartbeat, so a finish or leave in between cannot keep a stale snapshot.
 - Deploy the server before companions: an older server refuses a heartbeat carrying `captureBlocked`
   (unknown field). The refusal is logged as `heartbeat_refused` with its status and code only, and the
   companion never retries without the field (that would make the stale snapshot current again), so

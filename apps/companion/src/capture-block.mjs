@@ -18,12 +18,14 @@ export const COMPANION_REASONS = Object.freeze([
 const DEFINITIVE = new Set(['baseline_mismatch', 'overlay_cap_exceeded']);
 const UNDETERMINED_IN_A_ROW = 2;
 
-export function createCaptureBlock() {
+/** `onChange` runs whenever the reported reason changes, so it can reach the server at once. */
+export function createCaptureBlock(onChange = () => {}) {
   let reason = null;
   // A capture made after the block: its acceptance by the server clears the block.
   let clearAt = null;
   let undetermined = 0;
-  const block = (code) => { reason = code; clearAt = null; };
+  const set = (next) => { if (next !== reason) { reason = next; onChange(); } };
+  const block = (code) => { set(code); clearAt = null; };
   return {
     get reason() { return reason; },
     /** A capture failed locally (the demo capture's onError). */
@@ -42,9 +44,9 @@ export function createCaptureBlock() {
       if (reason !== null) clearAt = sequence;
     },
     /** The saved source equals the last accepted manifest: the server already holds it. */
-    unchanged() { undetermined = 0; reason = null; clearAt = null; },
+    unchanged() { undetermined = 0; set(null); clearAt = null; },
     accepted(sequence) {
-      if (clearAt !== null && sequence >= clearAt) { reason = null; clearAt = null; }
+      if (clearAt !== null && sequence >= clearAt) { set(null); clearAt = null; }
     },
     /** The server answered an upload with a 4xx: `blob_refused` or `snapshot_refused`. */
     serverRefused(code) { block(code); },
