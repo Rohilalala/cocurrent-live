@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api.js";
 
 export type Load<T> =
@@ -7,123 +7,191 @@ export type Load<T> =
   | {
       readonly state: "ready";
       readonly data: T;
-      /** When this answer arrived (Date.now()). */
-      readonly at?: number;
-      /** Why a live read could not confirm this answer since it arrived; the next answer clears it. */
+      /** When the read that produced this answer was sent (Date.now()). */
+      readonly at: number;
+      /**
+       * Only for a live read: the answer is under CURRENT_MS old by both the wall and the monotonic
+       * clock, and nothing has cast doubt on it since. A page shows a verdict as current only then.
+       */
+      readonly current: boolean;
+      /** Why a live read can't confirm this answer (OFFLINE, UNANSWERED, a failed read's error). */
       readonly unconfirmed?: ApiError;
     };
 
-type Read<T> = { path: string | null; load: Load<T> };
-
-/** How often a live read asks again. Its answer counts as current for less than two of these. */
+/** How often a live read asks again. */
 export const LIVE_MS = 15_000;
+/** How long after its read was sent a live answer may count as current. */
+export const CURRENT_MS = 2 * LIVE_MS;
 
-const OFFLINE = new ApiError("NETWORK", "the browser is offline", 0);
+const OFFLINE = new ApiError("OFFLINE", "the browser is offline", 0);
+const UNANSWERED = new ApiError("UNANSWERED", "the last read was not answered", 0);
+
+interface Stamp {
+  readonly wall: number;
+  readonly mono: number;
+}
+const stamp = (): Stamp => ({ wall: Date.now(), mono: performance.now() });
+
+/** Whether an answer whose read was sent at `sent` may still count as current at `now`. */
+export function fresh(sent: Stamp, now: Stamp): boolean {
+  const wall = now.wall - sent.wall;
+  const mono = now.mono - sent.mono;
+  return wall >= 0 && wall < CURRENT_MS && mono >= 0 && mono < CURRENT_MS;
+}
+
+/** A refusal (no such thing, not allowed): the person may no longer see this, so stop asking. */
+const refusal = (e: ApiError | null) => e?.code === "NOT_FOUND" || e?.code === "FORBIDDEN";
+
+/** What a live read needs to know about the browser; tests pass their own. */
+export interface Browser {
+  readonly visible: () => boolean;
+  readonly online: () => boolean;
+  /** Calls `fn` whenever visibility or connectivity changes; returns the unsubscribe. */
+  readonly watch: (fn: () => void) => () => void;
+}
+
+export const BROWSER: Browser = {
+  visible: () => document.visibilityState === "visible",
+  online: () => navigator.onLine,
+  watch: (fn) => {
+    document.addEventListener("visibilitychange", fn);
+    window.addEventListener("online", fn);
+    window.addEventListener("offline", fn);
+    return () => {
+      document.removeEventListener("visibilitychange", fn);
+      window.removeEventListener("online", fn);
+      window.removeEventListener("offline", fn);
+    };
+  },
+};
 
 /**
- * Read one route. The result is keyed by `path`: a new path starts from "loading", never from the
- * previous path's data, so a project or company switch cannot flash another project's content.
- * A null path reads nothing and stays "loading". A newer read aborts the one it replaces.
+ * One path's reads, apart from React so their timing is tested with held replies and fake timers.
+ * Only the newest read's outcome lands, and only disposal aborts a read. A reload keeps the last
+ * answer on screen until the next one lands; a read that is not live shows "loading" again when it
+ * retries after an error.
  *
- * A `live` read (CR-03: verdicts, presence) also asks again every LIVE_MS while the tab is shown,
- * and at once when the tab is shown again or the browser comes back online. `current` is true only
- * for a live answer that is recent and that nothing has put in doubt since; a page never shows a
- * verdict as current without it.
+ * A live read (CR-03: verdicts, presence) also asks every LIVE_MS while the tab is shown, and at
+ * once when it is shown again or back online. A tick never starts a second read: an unanswered one
+ * casts doubt instead. An answer stops being current CURRENT_MS after its read was sent, on a
+ * timer of its own. A failure keeps the last answer, unconfirmed, so an open dialog survives; an
+ * error with no answer stays on screen while it asks again; a refusal ends the asking.
+ */
+export function startRead<T>(
+  path: string,
+  live: boolean,
+  show: (load: Load<T>) => void,
+  browser: Browser = BROWSER,
+): { reload: () => void; dispose: () => void } {
+  let answer: { data: T; sent: Stamp } | null = null;
+  let error: ApiError | null = null;
+  let doubt: ApiError | undefined;
+  let latest = 0;
+  let pending = false;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+  const reads = new Set<AbortController>();
+
+  const emit = () => {
+    clearTimeout(expiry);
+    if (answer === null) {
+      show(error === null ? { state: "loading" } : { state: "error", error });
+      return;
+    }
+    const now = stamp();
+    const current = live && doubt === undefined && fresh(answer.sent, now);
+    show({
+      state: "ready",
+      data: answer.data,
+      at: answer.sent.wall,
+      current,
+      ...(doubt === undefined ? {} : { unconfirmed: doubt }),
+    });
+    if (current) expiry = setTimeout(emit, CURRENT_MS - (now.mono - answer.sent.mono));
+  };
+
+  const read = () => {
+    const mine = ++latest;
+    const sent = stamp();
+    const stop = new AbortController();
+    pending = true;
+    reads.add(stop);
+    if (!live && error !== null) {
+      error = null;
+      emit();
+    }
+    api<T>(path, { signal: stop.signal })
+      .then(
+        (data) => {
+          if (mine !== latest) return;
+          answer = { data, sent };
+          error = null;
+          doubt = undefined;
+          pending = false;
+          emit();
+        },
+        (e: unknown) => {
+          if (mine !== latest) return;
+          const failure = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
+          pending = false;
+          if (live && answer !== null && !refusal(failure)) doubt ??= failure;
+          else [answer, error] = [null, failure];
+          emit();
+        },
+      )
+      .finally(() => reads.delete(stop));
+  };
+
+  const again = (tick: boolean) => {
+    if (refusal(error)) return;
+    if (!browser.online()) doubt = OFFLINE;
+    else {
+      if (doubt === OFFLINE) doubt = UNANSWERED;
+      if (browser.visible()) {
+        if (!pending) read();
+        else if (tick) doubt ??= UNANSWERED;
+      }
+    }
+    emit();
+  };
+
+  read();
+  const timer = live ? setInterval(() => again(true), LIVE_MS) : undefined;
+  const unwatch = live ? browser.watch(() => again(false)) : () => undefined;
+  return {
+    reload: read,
+    dispose: () => {
+      latest += 1;
+      clearInterval(timer);
+      clearTimeout(expiry);
+      unwatch();
+      for (const stop of reads) stop.abort();
+    },
+  };
+}
+
+/**
+ * Read one route through startRead. The result is keyed by `path`: a new path starts from
+ * "loading", never from the previous path's data, so a project or company switch cannot flash
+ * another project's content. A null path reads nothing and stays "loading".
  */
 export function useApi<T>(
   path: string | null,
   { live = false }: { live?: boolean } = {},
-): Load<T> & { reload: () => void; current: boolean } {
-  const [result, setResult] = useState<Read<T>>({ path, load: { state: "loading" } });
-  const [tick, setTick] = useState(0);
+): Load<T> & { reload: () => void } {
+  const [result, setResult] = useState<{ path: string | null; load: Load<T> }>({
+    path,
+    load: { state: "loading" },
+  });
+  const reader = useRef<{ reload: () => void } | null>(null);
   useEffect(() => {
     if (path === null) return;
-    const stop = new AbortController();
-    setResult((prev) => whileLoading(prev, path));
-    api<T>(path, { signal: stop.signal }).then(
-      (data) =>
-        stop.signal.aborted || setResult({ path, load: { state: "ready", data, at: Date.now() } }),
-      (error: unknown) =>
-        stop.signal.aborted ||
-        setResult((prev) =>
-          afterError(
-            prev,
-            path,
-            error instanceof ApiError ? error : new ApiError("NETWORK", "", 0),
-            live,
-          ),
-        ),
-    );
-    return () => stop.abort();
-  }, [path, tick, live]);
-  useEffect(() => {
-    if (path === null || !live) return;
-    const again = () => {
-      if (!navigator.onLine) setResult((prev) => unconfirmed(prev, OFFLINE));
-      else if (document.visibilityState === "visible") setTick((t) => t + 1);
-    };
-    const timer = setInterval(again, LIVE_MS);
-    document.addEventListener("visibilitychange", again);
-    window.addEventListener("online", again);
-    window.addEventListener("offline", again);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", again);
-      window.removeEventListener("online", again);
-      window.removeEventListener("offline", again);
-    };
+    const read = startRead<T>(path, live, (load) => setResult({ path, load }));
+    reader.current = read;
+    return read.dispose;
   }, [path, live]);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const reload = useCallback(() => reader.current?.reload(), []);
   const load: Load<T> = result.path === path ? result.load : { state: "loading" };
-  return { ...load, reload, current: live && isCurrent(load, Date.now()) };
-}
-
-/** Whether a live answer still speaks for the server at `now`. */
-export function isCurrent(load: Load<unknown>, now: number): boolean {
-  return (
-    load.state === "ready" &&
-    load.unconfirmed === undefined &&
-    load.at !== undefined &&
-    now - load.at < 2 * LIVE_MS
-  );
-}
-
-/** A live answer that can no longer be confirmed keeps showing, marked with the first reason. */
-export function unconfirmed<T>(prev: Read<T>, why: ApiError): Read<T> {
-  return prev.load.state === "ready" && prev.load.unconfirmed === undefined
-    ? { ...prev, load: { ...prev.load, unconfirmed: why } }
-    : prev;
-}
-
-/**
- * What a failed read shows. A refusal (no such thing, not allowed) always replaces the page: the
- * person may no longer see it. Any other failure of a live read that has an answer keeps that
- * answer, unconfirmed, so a network blip neither blanks the page nor closes a dialog opened on it.
- */
-export function afterError<T>(
-  prev: Read<T>,
-  path: string,
-  error: ApiError,
-  live: boolean,
-): Read<T> {
-  const refused = error.code === "NOT_FOUND" || error.code === "FORBIDDEN";
-  return live && !refused && prev.path === path && prev.load.state === "ready"
-    ? unconfirmed(prev, error)
-    : { path, load: { state: "error", error } };
-}
-
-/**
- * What a read shows while it loads. A reload of the same path keeps its last answer, so a dialog
- * opened from that data stays mounted (and keeps its focus) through the refresh; any other path
- * starts from "loading".
- */
-export function whileLoading<T>(
-  prev: { path: string | null; load: Load<T> },
-  path: string,
-): { path: string | null; load: Load<T> } {
-  return prev.path === path && prev.load.state === "ready"
-    ? prev
-    : { path, load: { state: "loading" } };
+  return { ...load, reload };
 }
 
 /** One user action against the server: `busy` while it runs, the ApiError if it failed. */
