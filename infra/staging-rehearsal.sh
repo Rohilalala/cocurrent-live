@@ -153,8 +153,10 @@ readable_as_node() { # <owner uid> <file mode>
       --mount "type=volume,src=$probe_volume,dst=/run/secrets/postgres_password,volume-subpath=s/f,readonly" \
       "$COCURRENT_IMAGE" true >/dev/null 2>&1
 }
-if readable_as_node 4242 644 && readable_as_node 0 644 && ! readable_as_node 4242 600; then
-  pass "secret file: the documented 0644 file in a 0700 directory is readable by the pilot when another uid or root owns it, a 0600 one is not (Linux ownership emulated)"
+# The mode the documented steps above produced; 0600 is the control the emulation must refuse.
+mode=$(stat -f %Lp "$secrets/postgres_password" 2>/dev/null || stat -c %a "$secrets/postgres_password")
+if readable_as_node 4242 "$mode" && readable_as_node 0 "$mode" && ! readable_as_node 4242 600; then
+  pass "secret file: the documented mode ($mode, in a 0700 directory) is readable by the pilot when another uid or root owns it, 0600 is not (Linux ownership emulated)"
 else
   fail "secret file readability under Linux bind-mount ownership"
 fi
