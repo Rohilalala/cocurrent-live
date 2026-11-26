@@ -26,7 +26,7 @@ What keeps staging apart from uat and production:
 | Artifact | The image `uat` produced, pulled as `<repository>@sha256:…`; staging never builds |
 | Database | Its own PostgreSQL in the `cocurrent-staging` project, volume `cocurrent-staging_dbdata` |
 | Blobs | Volume `cocurrent-staging_uploads` |
-| Secrets | `postgres_password` in a host directory outside the repository (directory 0700, file 0644: see below). The entrypoint reads it at start and hands the server `COCURRENT_DATABASE_URL` in PID 1's environment, so the password is in no Compose output, image layer or `docker inspect` output, but anyone who can `exec` into the pilot container can read it from `/proc/1/environ` |
+| Secrets | `postgres_password` in a host directory outside the repository (directory 0700, file 0644: see below). The entrypoint reads it at start and hands the server `COCURRENT_DATABASE_URL` in PID 1's environment, so the password is in no Compose output, image layer or `docker inspect` output, but anyone who can `exec` into the pilot container can read it from `/proc/1/environ`. PostgreSQL's entrypoint likewise leaves it as `POSTGRES_PASSWORD` in that container's PID 1 environment |
 | Origin | Its own hostname. `COCURRENT_PILOT_ALLOWED_ORIGINS` is exactly `https://<hostname>`, session cookies are `Secure` |
 | Client address | `COCURRENT_PILOT_TRUST_PROXY` names Caddy's address only, so login and pairing throttles key on the real client |
 | Limits | PostgreSQL 1 GiB/1 CPU/256 pids, pilot 512 MiB/1 CPU/128 pids, Caddy 256 MiB/0.5 CPU/128 pids; request body 2 MB at Caddy and 1 MiB in the pilot; container logs 3 × 10 MB |
@@ -35,10 +35,12 @@ What keeps staging apart from uat and production:
 | Runner | None. `COCURRENT_COLLAB_VERIFICATION=off`: the separate runner worker (D07) does not exist yet, so rooms report `setup_required` and `/readyz` is 503 |
 
 **Never expose staging publicly without `COCURRENT_PILOT_TRUST_PROXY`.** Without it every request
-carries Caddy's address, so one client's failed sign-ins lock that username out for everyone. If
-anything else sits in front of Caddy (a provider load balancer, a proxied CDN record), Caddy sees
-that hop instead of the client: keep the DNS record unproxied, or configure Caddy's
-`trusted_proxies` for that hop and rehearse it first.
+carries Caddy's address, so one client's failed sign-ins lock that username out for everyone.
+Anything in front of Caddy (a provider load balancer, a proxied CDN record) is unsupported until
+rehearsed: Caddy then sees that hop, and the pilot keys every client on the hop's address. Fixing
+that takes Caddy's `trusted_proxies` naming only the hop's published ranges plus
+`header_up X-Forwarded-For {client_ip}`; the pilot itself can never trust the hop, because its
+validator refuses public ranges. Keep the DNS record unproxied.
 
 ## Inputs
 
@@ -63,9 +65,13 @@ named operators with individual access.
 From the directory holding the two files, with the variables above exported:
 
 ```sh
-install -d -m 700 "$COCURRENT_STAGING_SECRETS_DIR"
-openssl rand -hex 24 > "$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
-chmod 644 "$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
+(
+  set -eu
+  dir="${COCURRENT_STAGING_SECRETS_DIR:?export the inputs first}"
+  install -d -m 700 "$dir"
+  openssl rand -hex 24 > "$dir/postgres_password"
+  chmod 644 "$dir/postgres_password"
+)
 
 c="docker compose -p cocurrent-staging -f compose.staging.yaml"
 $c config -q                                     # fails naming any missing input
@@ -84,8 +90,11 @@ Why 0644 inside a 0700 directory: outside swarm, a Compose file secret is a plai
 keeps the host file's owner and mode. The pilot reads it as `node` (uid 1000) and its entrypoint
 exits 2 on an unreadable file, so a 0600 file works only for an operator whose uid happens to be
 1000. The 0700 directory keeps other host users out; apart from root, only the two containers that
-mount the file can read it. This works for any operator uid and for root (use a root shell,
-`sudo -s`: after a plain `sudo` the `>` still writes as you). Docker Desktop remaps bind-mount
+mount the file can read it. This works for any operator uid and for root. A root shell from
+`sudo -s` starts without your exported `COCURRENT_*` variables (sudo resets the environment), and
+the guard then stops the steps rather than write `/postgres_password`: export them again in the
+root shell, or use `sudo -E -s` where sudoers allows it. After a plain `sudo`, a `>` still writes
+as you. Docker Desktop remaps bind-mount
 ownership and hides the 0600 failure, so the local rehearsal emulates the Linux case on a volume.
 **A rehearsal on a real Linux host is still required before first use.**
 
@@ -104,7 +113,7 @@ context and `.dockerignore` still applies), runs the staging file under the Comp
 `cocurrent-staging-rehearsal` with Caddy on `127.0.0.1:18443` and `127.0.0.1:18480`, a fresh
 random database password in a temporary directory and Caddy's internal CA for
 `staging.cocurrent.test`. It refuses to start if those ports or that project are in use or the
-edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check (18), exits
+edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check (20), exits
 with the number of failures, and removes every container, network, volume, image and temporary
 secret it made.
 
@@ -117,9 +126,10 @@ secret it made.
 | http → https redirect, `/readyz` breakdown, dashboard served; HSTS, `nosniff`, `X-Frame-Options`, `Referrer-Policy` set and no HTTP/3 advertised | Backups and restore (CC-015), alerts (CC-016) |
 | Cross-origin sign-in refused; same-origin sign-in sets a `Secure; HttpOnly` cookie that reads `/auth/me` | Client addresses on a real host. On Docker Desktop every client reaches Caddy from the network gateway (10.250.240.8), so the rehearsal shows "not Caddy, not the spoofed header", not distinct clients |
 | Throttle key is the client Caddy saw, not Caddy and not a spoofed `X-Forwarded-For` (fails with `TRUST_PROXY` removed); a peer on the edge network that reaches the pilot directly is keyed as itself despite a spoofed header (fails when the trust covers that peer), and its plain-http sign-in still gets a `Secure` cookie | Provider firewall, load balancer or CDN in front of Caddy |
-| Caddy's 2 MB body cap, read from the configuration Caddy runs (the pilot's 1 MiB limit always answers first, so from outside the cap shows only as a race) | IPv6 clients (open items) |
-| The pairing poll secret is absent from Caddy's access and error logs | Sustained load and resource limits under load |
-| No published database or pilot port; database network internal; full teardown | |
+| Caddy's 2 MB body cap on the site's unconditional route ahead of `reverse_proxy`, read from the configuration Caddy runs (the pilot's 1 MiB limit always answers first, so from outside the cap shows only as a race) | IPv6 clients (open items) |
+| The pairing poll secret and an `Authorization` value are absent from Caddy's access and error logs (the latter would appear with `log_credentials`) | Sustained load and resource limits under load |
+| No published database or pilot port; PostgreSQL only on the internal data network; allowed origins exactly `https://<hostname>` | |
+| Each container's capability bounding set is exactly the intended one, `no-new-privileges` and a read-only root are in effect, the pilot runs as uid 1000; full teardown | |
 
 ## Landmines
 
@@ -145,6 +155,7 @@ secret it made.
 - Pin `postgres` and `caddy` by digest as well as tag.
 - Require `COCURRENT_IMAGE` to be `<repository>@sha256:<64 hex>`. Compose checks only that it is
   set; nothing refuses a tag.
-- The `header_up X-Forwarded-For`/`-Proto` lines restate Caddy 2.10's default (it replaces a
-  forwarded header from a peer outside `trusted_proxies`), so removing them changes nothing the
-  rehearsal can see; the throttle checks cover the behaviour.
+- A load balancer or CDN in front of Caddy: unsupported until rehearsed with `trusted_proxies` and
+  `{client_ip}` (above). Caddy's default, which replaces `X-Forwarded-For` with the peer's address
+  and sets `X-Forwarded-Proto`, holds only while no `trusted_proxies` is configured; the two
+  `header_up` lines that restated it (Caddy warned they were unnecessary) are gone.

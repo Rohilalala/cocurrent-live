@@ -45,11 +45,10 @@
 	}
 
 	reverse_proxy pilot:4325 {
-		# Replace rather than append, so a client cannot contribute to the header. The pilot
-		# believes it only from Caddy's pinned address (COCURRENT_PILOT_TRUST_PROXY) and keys its
-		# login and pairing throttles on it.
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Forwarded-Proto {scheme}
+		# Caddy's default, with no trusted_proxies configured: X-Forwarded-For is REPLACED by the
+		# peer's address, so a client cannot contribute to it, and X-Forwarded-Proto is set. The pilot
+		# believes them only from Caddy's pinned address (COCURRENT_PILOT_TRUST_PROXY) and keys its
+		# login and pairing throttles on it. Adding trusted_proxies changes this (docs/STAGING.md).
 
 		transport http {
 			dial_timeout 5s

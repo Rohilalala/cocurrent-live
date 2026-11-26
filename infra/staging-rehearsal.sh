@@ -154,7 +154,8 @@ readable_as_node() { # <owner uid> <file mode>
       "$COCURRENT_IMAGE" true >/dev/null 2>&1
 }
 # The mode the documented steps above produced; 0600 is the control the emulation must refuse.
-mode=$(stat -f %Lp "$secrets/postgres_password" 2>/dev/null || stat -c %a "$secrets/postgres_password")
+# GNU form first: GNU's -f means file-system status, not BSD's format, and would print a dump.
+mode=$(stat -c %a "$secrets/postgres_password" 2>/dev/null) || mode=$(stat -f %Lp "$secrets/postgres_password")
 if readable_as_node 4242 "$mode" && readable_as_node 0 "$mode" && ! readable_as_node 4242 600; then
   pass "secret file: the documented mode ($mode, in a 0700 directory) is readable by the pilot when another uid or root owns it, 0600 is not (Linux ownership emulated)"
 else
@@ -309,20 +310,28 @@ else
 fi
 
 # The pilot's own 1 MiB limit answers before Caddy's 2 MB cap can trip, so from outside the cap
-# shows only as a race. Read it from the configuration Caddy runs (same file, same environment).
-if "${compose[@]}" exec -T caddy caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null |
-  grep -qF '"handler":"request_body","max_size":2000000'; then
-  pass "Caddy caps a request body at 2 MB"
+# shows only as a race. Read it from the configuration Caddy runs (same file, same environment):
+# on the site's unconditional route, ahead of reverse_proxy.
+adapted=$("${compose[@]}" exec -T caddy caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null || true)
+# shellcheck disable=SC2016 # JavaScript source
+if node -e '
+  const site = JSON.parse(process.argv[1]).apps.http.servers.srv0.routes[0].handle[0].routes;
+  const order = site.filter((r) => r.match === undefined).flatMap((r) => r.handle);
+  const cap = order.findIndex((h) => h.handler === "request_body" && h.max_size === 2000000);
+  process.exit(cap !== -1 && cap < order.findIndex((h) => h.handler === "reverse_proxy") ? 0 : 1);
+' "$adapted" 2>/dev/null; then
+  pass "Caddy caps every request body at 2 MB before proxying it"
 else
-  fail "Caddy's request body cap is missing"
+  fail "Caddy's request body cap is missing, conditional or after reverse_proxy"
 fi
 
 postgres_id=$("${compose[@]}" ps -q postgres)
 pilot_id=$("${compose[@]}" ps -q pilot)
 if [ -n "$postgres_id" ] && [ -n "$pilot_id" ] &&
   [ -z "$(docker port "$postgres_id")" ] && [ -z "$(docker port "$pilot_id")" ] &&
-  [ "$(docker network inspect "${project}_data" --format '{{.Internal}}')" = true ]; then
-  pass "database and pilot publish no port; the database network is internal"
+  [ "$(docker network inspect "${project}_data" --format '{{.Internal}}')" = true ] &&
+  [ "$(docker inspect --format '{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}' "$postgres_id")" = "${project}_data " ]; then
+  pass "database and pilot publish no port; the database is only on the internal data network"
 else
   fail "a port is published, the database network has a route out, or a container is missing"
 fi
@@ -335,17 +344,39 @@ else
   fail "the pilot container's configured environment has the password or could not be read"
 fi
 
+if grep -qF "\"COCURRENT_PILOT_ALLOWED_ORIGINS=https://$host\"" <<<"$env_json"; then
+  pass "the pilot allows exactly one extra origin, https://$host"
+else
+  fail "the pilot's allowed origins are not exactly https://$host"
+fi
+
+# CapBnd bounds what any process in the container can hold: PostgreSQL's five (CHOWN,
+# DAC_OVERRIDE, FOWNER, SETGID, SETUID = cb), Caddy's NET_BIND_SERVICE (400), none for the pilot.
+hardened() { # <container id> <CapBnd>
+  [ "$(docker exec "$1" grep -E '^(CapBnd|NoNewPrivs):' /proc/1/status | tr -s '\t\n' '  ')" = "CapBnd: $2 NoNewPrivs: 1 " ] &&
+    [ "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$1")" = true ]
+}
+if hardened "$postgres_id" 00000000000000cb && hardened "$pilot_id" 0000000000000000 &&
+  hardened "$("${compose[@]}" ps -q caddy)" 0000000000000400 &&
+  [ "$(docker exec "$pilot_id" id -u)" = 1000 ]; then
+  pass "each service holds only its intended capabilities, with no-new-privileges and a read-only root; the pilot runs as uid 1000"
+else
+  fail "a service has extra capabilities, can gain privileges, has a writable root, or the pilot runs as root"
+fi
+
 # Last, because it stops the pilot: an unreachable upstream makes Caddy write an error log entry,
-# which carries the request headers like the access log does.
+# which carries the request headers like the access log does. The Authorization copy of the marker
+# shows up if log_credentials is ever turned on.
 marker=$(openssl rand -hex 16)
 pairing=/pilot/v1/device-pairings/00000000-0000-4000-8000-000000000000
-status -H "x-cocurrent-pairing-secret: $marker" "$base$pairing" >/dev/null
+probe=(-H "x-cocurrent-pairing-secret: $marker" -H "authorization: Bearer $marker" "$base$pairing")
+status "${probe[@]}" >/dev/null
 "${compose[@]}" stop pilot >/dev/null 2>&1
-status -H "x-cocurrent-pairing-secret: $marker" "$base$pairing" >/dev/null
+status "${probe[@]}" >/dev/null
 caddy_logs=$("${compose[@]}" logs --no-color caddy 2>&1)
 if [ "$(grep -cF "\"uri\":\"$pairing\"" <<<"$caddy_logs")" -ge 3 ] &&
   ! grep -qF "$marker" <<<"$caddy_logs"; then
-  pass "the pairing poll secret is in neither Caddy's access log nor its error log"
+  pass "neither the pairing poll secret nor an Authorization value is in Caddy's access or error log"
 else
   fail "Caddy logged the pairing poll secret, or did not log the probe requests"
 fi
