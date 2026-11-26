@@ -51,7 +51,7 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).
   `pilot-serve-cli.js` adds a `verification` check (started, not draining, `docker info`
-  answers, and no room has lost its ownership session); it is 503 with
+  answers); it is 503 with
   `COCURRENT_COLLAB_VERIFICATION=off`. There the public port answers
   only `{ ready }`; the breakdown and `/metrics` are on the operator listener
   (`COCURRENT_OPERATOR_PORT`, CC-016).
@@ -109,13 +109,18 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   checked out mid-transaction). Unhandled, it exits the process, which turned a database outage
   into a crash instead of a 503. `createPool` absorbs both; never build a `pg.Pool` elsewhere,
   and give any separate `pg.Client` an error listener BEFORE `connect()` (ownership.ts does: a
-  reset during its lock query exited the process). Every pool statement is bounded (15 s
-  `statement_timeout`, 16 s `query_timeout`); a statement that needs longer, a migration
-  included, needs an explicit exemption.
+  reset during its lock query exited the process). The pool bounds statements on the SERVER
+  (15 s `statement_timeout`, 60 s `idle_in_transaction_session_timeout`); migrate() lifts the
+  statement bound. Never add a client-side `query_timeout`: pg keeps the timed-out session open
+  mid-transaction and the pool hands it to the next borrower. A transaction helper ends with
+  `broken = await rollback(client)` in its catch and `client.release(broken)` in its finally
+  (`test/rollback.test.ts` checks every one).
 - A room whose ownership session is lost keeps its dead scheduler (`ownership_lost`, never
-  restarted) only as a visible record (`CollabVerification.states()`, readiness, the
-  `cocurrent_verification_rooms` gauge); its entry is dropped, and the next touch acquires the
-  lock again after the dead one's last cycle has unwound.
+  restarted) as a visible record (`CollabVerification.states()`, the
+  `cocurrent_verification_rooms` gauge; not readiness); its entry is dropped, and a backoff
+  timer or the next touch acquires the lock again once the dead one's last cycle has unwound.
+  A lost room that closed is forgotten. Each run has its own private directory, removed when
+  the run ends.
 - Telemetry (logs, `/metrics`, probe output) carries route TEMPLATES (`req.routeOptions.url`),
   never `req.url`, and no id as a metric label. Fastify's request logging stays off
   (`createOperability`): its "route not found" line prints the raw URL. Log messages pass the
