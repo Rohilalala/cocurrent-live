@@ -1627,7 +1627,7 @@ async function latestParticipant(
     `SELECT p.id, p.room_id, p.device_id, p.member_id, p.state
        FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
       WHERE p.device_id = $1 AND r.pilot_project_id = $2 AND p.state <> 'left'
-      ORDER BY (p.state <> 'finished') DESC, p.joined_at DESC, p.id DESC LIMIT 1`,
+      ORDER BY p.joined_at DESC, p.id DESC LIMIT 1`,
     [actor.deviceId, actor.projectId],
   );
   const row = res.rows[0];

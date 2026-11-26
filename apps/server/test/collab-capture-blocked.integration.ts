@@ -793,6 +793,42 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       { sessionId: a.pt, reason: "capture_blocked" },
     ]);
     // A refused snapshot is recorded the same way; a later admitted capture clears it.
+    const clear = () =>
+      pool.query("UPDATE collab_participants SET capture_blocked = NULL WHERE id = $1", [
+        a.pt.slice(3),
+      ]);
+    const digestLie = await call(
+      server.origin,
+      a.device,
+      "PUT",
+      `/rooms/${r.ws}/blobs/${"0".repeat(64)}`,
+      Buffer.from("x"),
+    );
+    expect(digestLie.json.error?.details?.[0]).toBe("BLOB_DIGEST_MISMATCH");
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    await clear();
+    const missing = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      signManifest({
+        protocolVersion: "0.2.0",
+        projectId: r.ws,
+        sessionId: a.pt,
+        epochId: EPOCH,
+        baseCommit: pins.baseCommit,
+        sequence: 2,
+        specRevision: 1,
+        intentRevision: 1,
+        files: [
+          { path: a.path, operation: "upsert", sha256: "1".repeat(64), size: 1, mode: "100644" },
+        ],
+      } as never),
+    );
+    expect(missing.json.error?.details?.[0]).toBe("BLOB_MISSING");
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    await clear();
     const bad = await saveSnapshot(server.origin, a.device, r.ws, pins, [[".npmrc", "x\n"]]);
     expect(bad.posted.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
     expect(await blockOf(a.pt)).toBe("snapshot_refused");
