@@ -172,6 +172,8 @@ export interface DraftSummary {
   readonly baseRevision: number;
   readonly author: Person;
   readonly proposalId: string | null;
+  /** One more on every write; a save sends the version it started from (DRAFT_CHANGED). */
+  readonly version: number;
   readonly updatedAt: string;
 }
 

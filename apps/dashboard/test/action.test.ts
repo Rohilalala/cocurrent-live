@@ -227,6 +227,8 @@ describe("a dialog closed while its action runs: the page that is still there ge
         nodes: [],
         sources: [],
         canRequirements: true,
+        version: 1,
+        reread: async () => ({}) as never,
         onClose: () => undefined,
         onSaved,
       }),
