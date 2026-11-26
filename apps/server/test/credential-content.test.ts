@@ -54,10 +54,22 @@ const CONTROLS = [
   '{ "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" } }\n',
   `aws_access_key_id = AKIA${chars("aws-doc", 9, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")}EXAMPLE\n`,
   `token = "ghp_${"ab".repeat(18)}"\n`,
+  `token = "ghp_${"abc".repeat(12)}"\n`,
   `x${github}\n`,
   `${github}x\n`,
   `${github.slice(0, -1)}\n`,
   "export const greeting = 'sk-ant- ghp_ AKIA eyJ';\n",
+];
+
+/** Raw-text spellings a token sits in without decoding: JSON escapes and URL-encoded bytes. */
+const ESCAPED = [
+  (t: string) => `{"a":"line\\n${t}"}`,
+  (t: string) => `{"a":"x\\r${t}"}`,
+  (t: string) => `{"a":"x\\t${t}"}`,
+  (t: string) => `{"a":"\\u0022${t}\\u0022"}`,
+  (t: string) => `Authorization:%20Bearer%20${t}`,
+  (t: string) => `%22${t}%22`,
+  (t: string) => `https://h/?q=a%3D${t}`,
 ];
 
 const MIB = 1 << 20;
@@ -75,7 +87,13 @@ const spec = JSON.parse(
 function* adversarial(): Generator<[string, Buffer]> {
   for (const { id, prefixes } of spec.signatures) {
     for (const p of prefixes) {
-      for (const unit of [p, `.${p}${"a".repeat(1100)}`, `.${p}a.${p}${"a".repeat(2100)} `]) {
+      for (const unit of [
+        p,
+        `.${p}${"a".repeat(1100)}`,
+        `.${p}a.${p}${"a".repeat(2100)} `,
+        `\\n${p}`,
+        `%20${p}${"a".repeat(1100)}`,
+      ]) {
         yield [id, fill(unit)];
       }
       yield [id, fill(`.${p}${"a".repeat(23)} `)];
@@ -96,6 +114,24 @@ describe("findCredentials", () => {
     // One token per line, listed in signature order: findings come back in that order.
     const lines = findCredentials(Buffer.from(POSITIVES.map(([, token]) => token).join("\n")));
     expect(lines.map((f) => [f.id, f.line])).toEqual(POSITIVES.map(([id], i) => [id, i + 1]));
+  });
+
+  test("a token right after a JSON escape or a URL-encoded byte is found by both", () => {
+    for (const [id, token] of POSITIVES.filter(([i]) => i !== "jwt")) {
+      for (const wrap of ESCAPED) {
+        const buffer = Buffer.from(wrap(token));
+        for (const find of [findCredentials, companionFind]) {
+          expect([wrap(id), find(buffer).map((f) => f.id)]).toEqual([wrap(id), [id]]);
+        }
+      }
+    }
+  });
+
+  test("four distinct body bytes is a token; three or fewer is a placeholder", () => {
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`ghp_${"abcd".repeat(9)}`)).map((f) => f.id)).toEqual(["github"]);
+      expect(find(Buffer.from(`ghp_${"abc".repeat(12)}`))).toEqual([]);
+    }
   });
 
   test("offsets are bytes: multi-byte text before the token moves the offset by its bytes", () => {

@@ -114,9 +114,9 @@ function isSensitivePath(path: string): boolean {
 
 const CREDENTIAL_SIGNATURES = credentialSignatures.signatures.map((s) => ({
   ...s,
-  regex: new RegExp(`(?<![A-Za-z0-9_-])(?:${s.pattern})`, "g"),
+  regex: new RegExp(`${credentialSignatures.startBoundary}(?:${s.pattern})`, "g"),
 }));
-const TOKEN_BYTE = /[A-Za-z0-9_-]/;
+const TOKEN_BYTE = new RegExp(credentialSignatures.tokenByte);
 
 /** A signature match: which signature, where. Nothing derived from the matched value. */
 export interface CredentialFinding {
@@ -132,7 +132,8 @@ export interface CredentialFinding {
  * Credential signatures in `bytes`, per specs/credential-signatures.json (R12), in signature order
  * then by offset. The same rule as the companion's `findCredentials` (capture.mjs), pinned by
  * apps/server/test/credential-content.test.ts. Scanned as latin1 so offsets are byte-exact; the
- * start boundary is a lookbehind so the engine never rescans inside a token run.
+ * start boundary (spec `startBoundary`) is a lookbehind so the engine never rescans inside a
+ * token run.
  */
 export function findCredentials(bytes: Buffer): CredentialFinding[] {
   const text = bytes.toString("latin1");

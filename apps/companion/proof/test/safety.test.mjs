@@ -4,7 +4,7 @@
 // this file wrote. No real source, credential or user path is involved.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test, { describe } from 'node:test';
 
@@ -455,6 +455,15 @@ describe('R12: credential content makes a capture ineligible, and its bytes neve
       assert.equal(unchanged.eligible, true);
       assert.deepEqual(unchanged.files.map((f) => f.path), ['src/ordinary.ts']);
       assert.deepEqual(handed, ['src/ordinary.ts']);
+
+      // A mode-only change is an upload too (same bytes, new mode): it is scanned and blocks.
+      chmodSync(path.join(root, '.mcp.json'), 0o755);
+      handed.length = 0;
+      const modeOnly = capture();
+      assert.equal(modeOnly.eligible, false);
+      assert.deepEqual(modeOnly.unsupported.map((u) => [u.path, u.reason]), [['.mcp.json', 'credential_content']]);
+      assert.deepEqual(handed, ['src/ordinary.ts']);
+      chmodSync(path.join(root, '.mcp.json'), 0o644);
 
       // Now it would be uploaded: the same token in a changed file blocks emission.
       putFiles(root, { '.mcp.json': `{ "env": { "GITHUB_TOKEN": "${token}" }, "x": 1 }\n` });

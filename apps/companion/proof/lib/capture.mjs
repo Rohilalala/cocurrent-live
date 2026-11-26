@@ -90,15 +90,19 @@ const SENSITIVE_PATHS = SENSITIVE.paths.map((p) => p.split('/'));
 
 // Credential content (R12): the SAME signature file `findCredentials` in @cocurrent/contracts
 // reads, pinned to it by apps/server/test/credential-content.test.ts.
-const CREDENTIAL_SIGNATURES = JSON.parse(
+const CREDENTIAL_SPEC = JSON.parse(
   readFileSync(new URL('../../../../specs/credential-signatures.json', import.meta.url), 'utf8'),
-).signatures.map((s) => ({ ...s, regex: new RegExp(`(?<![A-Za-z0-9_-])(?:${s.pattern})`, 'g') }));
-const TOKEN_BYTE = /[A-Za-z0-9_-]/;
+);
+const CREDENTIAL_SIGNATURES = CREDENTIAL_SPEC.signatures.map((s) => ({
+  ...s, regex: new RegExp(`${CREDENTIAL_SPEC.startBoundary}(?:${s.pattern})`, 'g'),
+}));
+const TOKEN_BYTE = new RegExp(CREDENTIAL_SPEC.tokenByte);
 
 /**
  * Credential signatures in `bytes` (a Buffer), per specs/credential-signatures.json, in signature
  * order then by offset: `{ id, block, offset, line }` only. Nothing derived from the matched value
- * is returned. The start boundary is a lookbehind so the engine never rescans inside a token run.
+ * is returned. The start boundary (spec `startBoundary`) is a lookbehind so the engine never
+ * rescans inside a token run.
  */
 export function findCredentials(bytes) {
   const text = bytes.toString('latin1');
