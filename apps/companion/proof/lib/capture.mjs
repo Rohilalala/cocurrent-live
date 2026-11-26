@@ -611,7 +611,7 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
     // so its digest is discarded and onBytes is never called for it.
     const credential = findCredentials(read.bytes).find((f) => f.block);
     if (credential) {
-      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id });
+      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id, line: credential.line });
       continue;
     }
 

@@ -369,7 +369,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           throw refuse(
             "INVALID_INPUT",
             "BLOB_CREDENTIAL_REFUSED",
-            `the bytes hold a ${credential.id} credential`,
+            `the bytes hold a ${credential.id} credential at line ${String(credential.line)}`,
+            [credential.id, `line ${String(credential.line)}`],
           );
         }
         const stored = await storeBlob(roomBlobDir(blobRoot, room.project_id), sha256, body);

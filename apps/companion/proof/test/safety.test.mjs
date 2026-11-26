@@ -418,9 +418,9 @@ describe('R12: credential content makes a capture ineligible, and its bytes neve
       assert.equal(overlay.complete, true);
       assert.equal(overlay.eligible, false);
       assert.deepEqual(overlay.unsupported, [
-        { path: '.claude/settings.json', reason: 'credential_content', signature: 'anthropic' },
-        { path: '.codex/config.toml', reason: 'credential_content', signature: 'openai' },
-        { path: '.mcp.json', reason: 'credential_content', signature: 'github' },
+        { path: '.claude/settings.json', reason: 'credential_content', signature: 'anthropic', line: 1 },
+        { path: '.codex/config.toml', reason: 'credential_content', signature: 'openai', line: 2 },
+        { path: '.mcp.json', reason: 'credential_content', signature: 'github', line: 2 },
       ]);
       for (const rel of Object.keys(tokens)) {
         assert.ok(opened.includes(path.join(root, rel)), `${rel}: a content rule reads the bytes`);
@@ -471,9 +471,25 @@ describe('R12: credential content makes a capture ineligible, and its bytes neve
       const changed = capture();
       assert.equal(changed.eligible, false);
       assert.deepEqual(changed.unsupported, [
-        { path: '.mcp.json', reason: 'credential_content', signature: 'github' },
+        { path: '.mcp.json', reason: 'credential_content', signature: 'github', line: 1 },
       ]);
       assert.deepEqual(handed, ['src/ordinary.ts']);
+    });
+  });
+
+  test('an ASCII token as UTF-16 after an 8 KB ASCII head (no NUL where the binary sniff looks) blocks', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const token = `ghp_${chars('safety-utf16', 36)}`;
+      writeFileSync(path.join(root, 'notes.txt'), Buffer.concat([
+        Buffer.from('a'.repeat(8100)), Buffer.from(`NAME=${token}\n`, 'utf16le'),
+      ]));
+      const handed = [];
+      const overlay = captureOverlay({ root, baseCommit: fixture.baseCommit, onBytes: (e) => handed.push(e.path) });
+      assert.deepEqual(overlay.unsupported, [
+        { path: 'notes.txt', reason: 'credential_content', signature: 'github', line: 1 },
+      ]);
+      assert.deepEqual(handed, []);
     });
   });
 

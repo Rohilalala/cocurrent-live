@@ -31,6 +31,7 @@ const EPOCH = "epoch.m4";
 const BASE = "a".repeat(40);
 
 const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+const shaOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** A signed manifest for `who` in `room`, with one upsert per [path, content] (null = delete). */
 function manifest(
@@ -177,18 +178,49 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
     expect(existsSync(join(server.dataDir, "collab", R2.ws, "blobs", sha("x")))).toBe(false);
   });
 
-  test("R12: a blob holding a credential is refused and never stored", async () => {
+  test("R12: a blob holding a credential is refused and never stored; warn-only ones are stored", async () => {
     // Token-shaped bytes built at run time; no token literal is committed.
     const token = `ghp_${sha("R12 transport blob").slice(0, 36)}`;
-    const content = `{ "env": { "GITHUB_TOKEN": "${token}" } }\n`;
-    const res = await put(fx.devices.p1, R1.ws, content);
-    expect([res.status, res.json.error.code, res.json.error.details[0]]).toEqual([
-      400,
-      "INVALID_INPUT",
-      "BLOB_CREDENTIAL_REFUSED",
-    ]);
-    expect(JSON.stringify(res.json)).not.toContain(token.slice(4));
-    expect(existsSync(join(server.dataDir, "collab", R1.ws, "blobs", sha(content)))).toBe(false);
+    const refused: [Buffer, number][] = [
+      [Buffer.from(`{\n  "GITHUB_TOKEN": "${token}"\n}\n`), 2],
+      // Deep in the blob, and as UTF-16 after an ASCII head: the route holds on its own.
+      [Buffer.from(`${"x".repeat(100_000)}\ntoken=${token}\n`), 2],
+      [
+        Buffer.concat([Buffer.from("a".repeat(8100)), Buffer.from(`NAME=${token}\n`, "utf16le")]),
+        1,
+      ],
+    ];
+    for (const [bytes, line] of refused) {
+      const res = await call(
+        server.origin,
+        fx.devices.p1,
+        "PUT",
+        `/rooms/${R1.ws}/blobs/${shaOf(bytes)}`,
+        bytes,
+      );
+      expect([res.status, res.json.error?.code, res.json.error?.details]).toEqual([
+        400,
+        "INVALID_INPUT",
+        ["BLOB_CREDENTIAL_REFUSED", "github", `line ${String(line)}`],
+      ]);
+      expect(JSON.stringify(res.json)).not.toContain(token.slice(4));
+      expect(existsSync(join(server.dataDir, "collab", R1.ws, "blobs", shaOf(bytes)))).toBe(false);
+    }
+    const warnOnly = Buffer.from(
+      [
+        `eyJ${sha("h").slice(0, 20)}.eyJ${sha("p").slice(0, 40)}.${sha("s").slice(0, 43)}`,
+        `AIza${sha("google").slice(0, 35)}`,
+        `sk_test_${sha("stripe test").slice(0, 40)}`,
+      ].join("\n"),
+    );
+    const stored = await call(
+      server.origin,
+      fx.devices.p3,
+      "PUT",
+      `/rooms/${R2.ws}/blobs/${shaOf(warnOnly)}`,
+      warnOnly,
+    );
+    expect(stored.status, JSON.stringify(stored.json)).toBe(200);
   });
 
   test("A19 at the route: exact retry replays, changed manifest conflicts, gaps admitted, lower unseen stale", async () => {
