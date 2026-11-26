@@ -1,7 +1,7 @@
 {
   "note": "Runner-owned TEST fixture. It records where these expectations came from so the test is reproducible. It is NOT a production approval, NOT an aggregate fixtureDigest, and NOT authorization to execute anything.",
   "sourceRepository": "cocurrent-live",
-  "sourceCommit": "ad4ecff7c02fe607c2f9574c3086a3ed1e5756a4",
+  "sourceCommit": "f417ea52b3c45f604c01fe0f5aec028e3e86223e",
   "sourceOwner": "priyanshu (packages/analysis)",
   "sourceIndex": "packages/analysis/fixtures/trusted-check/index.json",
   "obtainedBy": "sha256 recomputed from the raw file bytes at that commit with `git show <commit>:<path>`, then cross-checked against the digests recorded in the source index. Not copied from a truncated report value.",
