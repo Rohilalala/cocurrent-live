@@ -5,7 +5,7 @@ import { ApiError } from "../src/api.js";
 import { Overview } from "../src/pages/Overview.js";
 import { Room } from "../src/pages/Room.js";
 import type { Overview as OverviewData, RoomView } from "../src/types.js";
-import { Freshness } from "../src/ui/States.js";
+import { Freshness, staleness } from "../src/ui/States.js";
 import { useApi } from "../src/useApi.js";
 
 // The pages render on the server renderer with a stubbed read: what they show for a given answer.
@@ -202,6 +202,21 @@ describe("the freshness line", () => {
       /Not up to date: last updated .+\. The server can(?:'|&#x27;)t be reached/,
     );
     expect(render(false)).toContain("Waiting for the server to answer");
+    expect(render(false, new ApiError("UNANSWERED", "", 0))).toContain(
+      "Waiting for the server to answer",
+    );
+  });
+
+  test("names the time of the last update, and its date when that wasn't today", () => {
+    const at = (options: Intl.DateTimeFormatOptions) =>
+      new Intl.DateTimeFormat(undefined, options).format(AT);
+    const day = at({ day: "numeric", month: "short", year: "numeric" });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(AT);
+    expect(staleness(AT, DOWN)).toContain(`last updated ${at({ timeStyle: "medium" })}.`);
+    vi.setSystemTime(AT + 2 * 86_400_000);
+    expect(staleness(AT, DOWN)).toContain(`last updated ${day}, ${at({ timeStyle: "medium" })}.`);
+    vi.useRealTimers();
   });
 
   test("offline, it says so and does not claim to be asking", () => {

@@ -11,8 +11,10 @@ export function day(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : DATE.format(d);
 }
 
+/** The time of day, with the date in front when it was not today. */
 export function time(ms: number): string {
-  return TIME.format(ms);
+  const today = new Date(ms).toDateString() === new Date().toDateString();
+  return today ? TIME.format(ms) : `${DATE.format(ms)}, ${TIME.format(ms)}`;
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {
