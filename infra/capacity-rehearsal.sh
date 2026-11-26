@@ -6,9 +6,10 @@
 # Builds the pilot image from the COMMITTED tree (git archive HEAD, extracted: a tar context on
 # stdin skips .dockerignore), runs it beside its own PostgreSQL with the staging shape's limits
 # (infra/compose.product.yaml: PostgreSQL 1 GiB / 1 CPU, pilot 512 MiB / 1 CPU, verification off),
-# seeds the labelled load fixture, samples `docker stats` every ~2 s, and runs
-# apps/server/test/pilot-load.capacity.ts <runs> times, restarting the pilot before each run so
-# every stable phase starts cold. Removes every container, network, image and secret it created.
+# samples `docker stats` every ~2 s, and runs apps/server/test/pilot-load.capacity.ts <runs> times.
+# Every run gets a NEW database (the pilot migrates it, the labelled fixture is seeded into it) and
+# then a freshly started pilot, so every stable phase starts cold and no run inherits another's
+# snapshots, events or notes. Removes every container, network, image and secret it created.
 #
 # Differences from staging, all deliberate: PostgreSQL is published on loopback (the fixture and
 # the read-only sampler reach it) and preloads pg_stat_statements with planning time tracked; no
@@ -85,18 +86,23 @@ image=$(docker image inspect --format '{{.Id}}' "$tag")
 echo "image $image from $sha"
 
 docker network create "$net" >/dev/null
-docker run -d --name "$pg" --network "$net" --cpus 1 --memory 1g \
-  -p "127.0.0.1:$pg_port:5432" \
-  -e POSTGRES_USER=cocurrent -e POSTGRES_DB=cocurrent \
-  -e POSTGRES_PASSWORD_FILE=/run/secrets/pg -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
-  -v "$tmp/pgpass:/run/secrets/pg:ro" \
-  postgres:17.6-alpine -c shared_preload_libraries=pg_stat_statements \
-  -c pg_stat_statements.track_planning=on >/dev/null
-for _ in $(seq 60); do
-  docker exec "$pg" pg_isready -U cocurrent -d cocurrent >/dev/null 2>&1 && break
-  sleep 1
-done
-docker exec "$pg" psql -q -U cocurrent -d cocurrent -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+
+# A new, empty database in the container's own anonymous storage; `docker rm -v` discards it.
+start_pg() {
+  docker run -d --name "$pg" --network "$net" --cpus 1 --memory 1g \
+    -p "127.0.0.1:$pg_port:5432" \
+    -e POSTGRES_USER=cocurrent -e POSTGRES_DB=cocurrent \
+    -e POSTGRES_PASSWORD_FILE=/run/secrets/pg -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
+    -v "$tmp/pgpass:/run/secrets/pg:ro" \
+    postgres:17.6-alpine -c shared_preload_libraries=pg_stat_statements \
+    -c pg_stat_statements.track_planning=on >/dev/null
+  # Over TCP: the image's init-time server listens on the socket only, the final one on TCP too.
+  for _ in $(seq 60); do
+    docker exec "$pg" pg_isready -h 127.0.0.1 -U cocurrent -d cocurrent >/dev/null 2>&1 && break
+    sleep 1
+  done
+  docker exec "$pg" psql -q -U cocurrent -d cocurrent -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+}
 
 start_pilot() {
   local cmd=(node apps/server/dist/pilot-serve-cli.js)
@@ -120,11 +126,11 @@ start_pilot() {
 }
 
 stop_pilot() {
-  local dir=$1
+  local dir=$1 prefix=${2:-pilot}
   docker stop -t 30 "$pilot" >/dev/null
   # Request lines are routes, statuses and durations only; everything else is kept for review.
-  docker logs "$pilot" 2>&1 | grep -v '"msg":"request"' | tail -200 >"$dir/pilot-other.log" || true
-  docker logs "$pilot" 2>/dev/null | grep -c '"msg":"request"' >"$dir/pilot-request-lines.txt" || true
+  docker logs "$pilot" 2>&1 | grep -v '"msg":"request"' | tail -200 >"$dir/$prefix-other.log" || true
+  docker logs "$pilot" 2>/dev/null | grep -c '"msg":"request"' >"$dir/$prefix-request-lines.txt" || true
   if [ "${COCURRENT_CAPACITY_CPU_PROFILE:-}" = 1 ]; then
     docker cp "$pilot:/tmp/cpu-prof" "$dir/cpu-prof" >/dev/null 2>&1 || echo "no CPU profile written" >&2
   fi
@@ -134,17 +140,14 @@ stop_pilot() {
 export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
 capacity=(corepack pnpm --filter @cocurrent/server exec vitest run --project capacity test/pilot-load.capacity.ts)
 
-# The server migrates the empty database; the fixture is seeded after that, through its own test.
-start_pilot
-COCURRENT_LOAD_SEED_DATABASE_URL="$dburl" COCURRENT_LOAD_CREDENTIAL_FILE="$tmp/fixture.json" \
-  COCURRENT_LOAD_TENANTS="$tenants" "${capacity[@]}" >"$out/seed.log" 2>&1
-stop_pilot "$out"
-
-# docker stats takes about two seconds per sample; each line is stamped with the host clock.
+# docker stats takes about two seconds per sample; each line is stamped with the host clock. It
+# fails while a container is being replaced, so errexit and pipefail are off in this subshell.
 (
+  set +e
   while :; do
     docker stats --no-stream --format '{{json .}}' "$pilot" "$pg" 2>/dev/null |
       while IFS= read -r line; do printf '{"t":%s,"s":%s}\n' "$(($(date +%s) * 1000))" "$line"; done
+    sleep 0.2
   done >>"$out/containers.jsonl"
 ) &
 sampler=$!
@@ -162,15 +165,22 @@ failed=0
 for run in $(seq "$runs"); do
   dir="$out/run-$run"
   mkdir -p "$dir"
+  start_pg
+  # The pilot migrates the empty database; the fixture is seeded after that, through its own test.
+  start_pilot
+  COCURRENT_LOAD_SEED_DATABASE_URL="$dburl" COCURRENT_LOAD_CREDENTIAL_FILE="$tmp/fixture-$run.json" \
+    COCURRENT_LOAD_TENANTS="$tenants" "${capacity[@]}" >"$dir/seed.log" 2>&1
+  stop_pilot "$dir" seed-pilot
   start_pilot
   echo "run $run: $(date -u +%FT%TZ)"
-  if ! COCURRENT_LOAD_ORIGIN="http://127.0.0.1:$port" COCURRENT_LOAD_CREDENTIAL_FILE="$tmp/fixture.json" \
+  if ! COCURRENT_LOAD_ORIGIN="http://127.0.0.1:$port" COCURRENT_LOAD_CREDENTIAL_FILE="$tmp/fixture-$run.json" \
     COCURRENT_LOAD_OUT="$dir" COCURRENT_LOAD_DATABASE_URL="$dburl" \
     COCURRENT_LOAD_CONTAINER_STATS="$out/containers.jsonl" "${capacity[@]}" >"$dir/vitest.log" 2>&1; then
     echo "run $run: the load test failed (see $dir/vitest.log)"
     failed=$((failed + 1))
   fi
   stop_pilot "$dir"
+  docker rm -f -v "$pg" >/dev/null
 done
 echo "raw output: $out"
 exit "$failed"
