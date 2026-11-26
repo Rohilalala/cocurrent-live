@@ -32,6 +32,11 @@ export const commandCatalog = loadSpec("commands.json") as {
   surface: string;
   commands: CommandDescriptor[];
 };
+/** Credential locations source transport never carries (CC-004); see isTransportExcludedPath. */
+export const sensitivePaths = loadSpec("sensitive-paths.json") as {
+  paths: string[];
+  extensions: string[];
+};
 export const protocolResponses = loadSpec("protocol-responses.json") as {
   schemaVersion: string;
   status: string;

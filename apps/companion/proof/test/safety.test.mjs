@@ -14,7 +14,7 @@ import test, { describe } from 'node:test';
 import {
   buildSnapshot, captureOverlay, DEFAULT_LIMITS, OverlayCapError, sha256Hex,
 } from '../lib/capture.mjs';
-import { applyWorktreeBCases, createFixture, destroyFixture } from '../lib/fixture.mjs';
+import { applyWorktreeBCases, createFixture, destroyFixture, fixtureGit } from '../lib/fixture.mjs';
 import { failingOn, recordingOpens, withPatchedFs } from '../lib/faults.mjs';
 import { observeParticipantState } from '../lib/preserve.mjs';
 import { resolveWorktree } from '../lib/worktree.mjs';
@@ -312,6 +312,60 @@ describe('R3: the overlay budget counts included changed bytes only', () => {
         .reduce((total, f) => total + f.size, 0);
       assert.equal(overlay.overlayBytes, sum);
       assert.ok(overlay.overlayBytes <= DEFAULT_LIMITS.maxOverlayBytes);
+    });
+  });
+});
+
+// CC-004 (review CR-01): credential locations are policy-excluded BEFORE capture touches them.
+// Inert canary bytes in the fixture's own temp worktree; no real credential or $HOME path is read.
+describe('CC-004: credential files are never opened or captured', () => {
+  const CANARY = 'SYNTHETIC_CC004_CANARY_ONLY\n';
+  const TRACKED = ['.npmrc', '.aws/credentials', 'deploy/.SSH/id_ed25519'];
+  const UNTRACKED = [
+    '.ssh/id_rsa', '.codex/auth.json', '.claude/.credentials.json', '.claude.json',
+    '.config/gcloud/application_default_credentials.json', 'certs/dev.pem', 'tls/server.KEY',
+    '.pypirc', '.netrc', '.yarnrc.yml',
+  ];
+  const CONTROLS = ['.env.example', '.claude/settings.json', 'src/credentials.ts', 'src/ordinary.ts'];
+
+  test('tracked, modified and untracked credentials are excluded with no fs access; controls emit', () => {
+    withFixture((fixture) => {
+      const root = fixture.worktrees.a;
+      const put = (rel, text) => {
+        mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+        writeFileSync(path.join(root, rel), text);
+      };
+      for (const rel of TRACKED) put(rel, CANARY);
+      fixtureGit(root, ['add', ...TRACKED]);
+      fixtureGit(root, ['commit', '-q', '-m', 'synthetic tracked canaries']);
+      put('.aws/credentials', `${CANARY}modified\n`); // tracked AND modified after commit
+      for (const rel of UNTRACKED) put(rel, CANARY);
+      for (const rel of CONTROLS) put(rel, `export const control = ${JSON.stringify(rel)};\n`);
+
+      const touched = [];
+      const record = (original) => function patched(file, ...rest) {
+        touched.push(String(file));
+        return original.call(this, file, ...rest);
+      };
+      const overlay = withPatchedFs(
+        Object.fromEntries(['openSync', 'lstatSync', 'statSync', 'readFileSync'].map((n) => [n, record])),
+        () => captureOverlay({ root, baseCommit: fixture.baseCommit }),
+      );
+
+      const secrets = [...TRACKED, ...UNTRACKED];
+      for (const rel of secrets) {
+        assert.ok(!touched.includes(path.join(root, rel)), `${rel} must never be opened or stat'ed`);
+        assert.ok(!overlay.files.some((f) => f.path === rel), `${rel} must not be captured`);
+        assert.ok(overlay.excluded.some((e) => e.path === rel), `${rel} must be reported excluded`);
+      }
+      // Positive controls: the spy really observed capture, and ordinary source still emits.
+      for (const rel of CONTROLS) {
+        assert.ok(touched.includes(path.join(root, rel)), `${rel} must be read`);
+        assert.ok(overlay.files.some((f) => f.path === rel && f.operation === 'upsert'), rel);
+      }
+      assert.equal(overlay.eligible, true);
+      const snapshot = buildSnapshot({ ...IDS, overlay });
+      assert.ok(!JSON.stringify(snapshot).includes(sha256Hex(Buffer.from(CANARY))));
     });
   });
 });

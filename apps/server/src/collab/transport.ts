@@ -183,7 +183,7 @@ export async function admitSnapshot(
     throw refuse(
       "INVALID_INPUT",
       "SNAPSHOT_PATH_REFUSED",
-      "source transport never carries .git, .env, dependency or build-output paths",
+      "source transport never carries .git, .env, credential, dependency or build-output paths",
       excluded.slice(0, 5),
     );
   }
