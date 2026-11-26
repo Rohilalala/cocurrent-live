@@ -1,6 +1,8 @@
 import type { EventEmitter } from "node:events";
+import { connect, createServer } from "node:net";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { acquireProjectOwnership } from "../src/ownership.js";
 import { CONNECTION_LOST, createPool } from "../src/pool.js";
 
 /**
@@ -57,6 +59,34 @@ describe.skipIf(DATABASE_URL === "")("createPool and lost connections", () => {
       expect((await victim.query<{ one: number }>("SELECT 1 AS one")).rows[0]?.one).toBe(1);
     } finally {
       await victim.end();
+    }
+  });
+
+  test("a connection reset during the ownership lock query is a refusal, not an exit", async () => {
+    // A TCP proxy that resets both sides the moment the lock query reaches it.
+    const target = new URL(DATABASE_URL);
+    const proxy = createServer((client) => {
+      const upstream = connect(Number(target.port || "5432"), target.hostname);
+      for (const s of [client, upstream]) s.on("error", () => s.destroy());
+      client.on("data", (chunk: Buffer) => {
+        if (!chunk.includes("pg_try_advisory_lock")) return void upstream.write(chunk);
+        client.resetAndDestroy();
+        upstream.destroy();
+      });
+      upstream.pipe(client);
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const via = new URL(DATABASE_URL);
+    via.hostname = "127.0.0.1";
+    via.port = String((proxy.address() as { port: number }).port);
+    try {
+      const result = await acquireProjectOwnership(via.href, "cc016-reset-project");
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.problems.map((p) => p.code)).toEqual(["OWNERSHIP_QUERY_FAILED"]);
+      // Any late 'error' event on the abandoned client would fail the run as unhandled.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      await new Promise((resolve) => proxy.close(resolve));
     }
   });
 });

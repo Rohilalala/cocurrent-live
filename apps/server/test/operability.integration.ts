@@ -7,8 +7,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { candidateDigest, type CheckProfile, type RunnerJob } from "@cocurrent/contracts";
-import { CollabVerification } from "../src/collab/verification.js";
+import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import { createOperability } from "../src/operability.js";
+import { OWNERSHIP_LOCK_NAMESPACE, ownerBackendQuery, projectLockKey } from "../src/ownership.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { createPool } from "../src/pool.js";
 import { runProbe } from "../src/probe-cli.js";
@@ -304,6 +305,35 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(ready.status, ready.text).toBe(200);
   });
 
+  test("every pool statement is bounded, so a stalled database cannot hold the pool", async () => {
+    expect(appPool.options).toMatchObject({ keepAlive: true });
+    // A statement the server keeps running is cancelled by the server (statement_timeout).
+    const slow = pool.query("SELECT pg_sleep(20)").then(
+      () => "finished",
+      (err: { code?: string }) => err.code,
+    );
+    // A database that stopped answering: every query gives up on the client and its connection
+    // leaves the pool; nobody waits for it.
+    await Promise.all(Array.from({ length: 10 }, () => appPool.query("SELECT pg_sleep(0.05)")));
+    proxy.freeze();
+    try {
+      const stalled = Array.from({ length: 12 }, () => appPool.query("SELECT 1"));
+      const settled = await Promise.race([
+        Promise.allSettled(stalled),
+        new Promise((resolve) => setTimeout(resolve, 20_000, "still waiting after 20 s")),
+      ]);
+      expect(settled).toHaveLength(12);
+      expect((settled as PromiseSettledResult<unknown>[]).map((r) => r.status)).not.toContain(
+        "fulfilled",
+      );
+      expect(appPool.waitingCount).toBe(0);
+      expect(appPool.totalCount - appPool.idleCount).toBe(0);
+    } finally {
+      proxy.thaw();
+    }
+    expect(await slow).toBe("57014");
+  }, 40_000);
+
   test("queue, freshness and exclusion signals follow the database", async () => {
     const room = await fixtureRoom(pool, fx.project, {
       epochId: EPOCH,
@@ -449,6 +479,150 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(text).not.toContain(room.id);
   });
 
+  test("a room whose ownership session dies is owned again on its next touch, by one scheduler", async () => {
+    const room = await fixtureRoom(pool, fx.project, {
+      epochId: EPOCH,
+      baseCommit: base,
+      profileId: fx.profileId,
+    });
+    const p1 = await member(pool, fx.project, "backend", "cc016-owner");
+    const joined = await operation(origin, p1, "project.join", { projectId: room.ws });
+    const sessionId = joined.json.data.binding.sessionId as string;
+    await operation(origin, p1, "define", { intent: intentFor("task.api", ["src/producer.ts"]) });
+    const heartbeat = () =>
+      call(origin, p1, "POST", "/participants/heartbeat", {
+        projectId: room.ws,
+        sessionId,
+        epochId: EPOCH,
+        specRevision: 1,
+        intentRevision: 1,
+        lastSnapshotSequence: 0,
+      });
+    const save = async (content: string) => {
+      const saved = await saveSnapshot(origin, p1, room.ws, { epochId: EPOCH, baseCommit: base }, [
+        ["src/producer.ts", content],
+      ]);
+      expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+      expect((await heartbeat()).status).toBe(200);
+    };
+    await save("export const v = 1;\n");
+
+    // LABELLED FAKE RUNNER: passes the approved check for whatever job it is given; while `held`
+    // is set it answers only once released, then `cancelled` (a container that stops late).
+    const runs: string[] = [];
+    let held: Promise<void> | null = null;
+    const runner: RoomRunner = async (input) => {
+      runs.push(input.attemptId);
+      const holding = held;
+      if (holding !== null) await holding;
+      return {
+        candidateDigest: candidateDigest(input.job),
+        attemptId: input.attemptId,
+        status: holding === null ? "passed" : "cancelled",
+        checks: holding === null ? [{ checkId: "check.email", result: "passed", exitCode: 0 }] : [],
+      };
+    };
+    const verifier = () => {
+      const v = new CollabVerification({
+        pool,
+        databaseUrl: DATABASE_URL,
+        runner,
+        runnerConfig: {
+          baselineRepository,
+          trustedRoot: baselineRepository,
+          trustedInventory: [{ path: "harness/run-check.mjs", sha256: "0".repeat(64) }],
+          privateRoot: realpathSync(mkdtempSync(join(tmpdir(), "cc016-private-"))),
+          imageRef: `cocurrent/fake@sha256:${"1".repeat(64)}`,
+          profile: DEMO_PROFILE as unknown as CheckProfile,
+        },
+      });
+      verifications.push(v);
+      return v;
+    };
+    const holders = async () =>
+      (
+        await pool.query(ownerBackendQuery(), [
+          OWNERSHIP_LOCK_NAMESPACE,
+          projectLockKey(room.ws) >>> 0,
+        ])
+      ).rows;
+    // The database drops every connection (a restart or failover), the ownership session too.
+    const blip = async (...lost: CollabVerification[]) => {
+      await pool.query(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+      );
+      for (let i = 0; i < 40 && !lost.every((v) => v.states().includes("ownership_lost")); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      for (const v of lost) expect(v.states()).toEqual(["ownership_lost"]);
+      expect(await holders()).toEqual([]);
+    };
+
+    const v = verifier();
+    v.poke(room.id, "test");
+    await v.settle(room.id);
+    expect(runs).toHaveLength(1);
+    expect(v.states()).toEqual(["idle"]);
+
+    // The dead scheduler stays stopped; a newer save and two racing pokes acquire the room again
+    // once, and the new candidate is verified.
+    await blip(v);
+    await save("export const v = 2;\n");
+    v.poke(room.id, "race");
+    v.poke(room.id, "race");
+    await v.settle(room.id);
+    expect(await holders()).toHaveLength(1);
+    expect(runs).toHaveLength(2);
+    expect(
+      (await pool.query("SELECT status FROM attempt_results WHERE attempt_id = $1", [runs[1]]))
+        .rows,
+    ).toEqual([{ status: "passed" }]);
+    expect(v.states()).toEqual(["idle"]);
+
+    // Across processes the advisory lock decides: one owner, and the loser keeps reporting the
+    // loss until it owns the room again.
+    const w = verifier();
+    expect(await w.runtimeFor(room.id)).toBeNull();
+    await blip(v);
+    v.poke(room.id, "race");
+    w.poke(room.id, "race");
+    await Promise.all([v.settle(room.id), w.settle(room.id)]);
+    expect(await holders()).toHaveLength(1);
+    expect([...v.states(), ...w.states()].toSorted()).toEqual(["idle", "ownership_lost"]);
+    await w.close();
+    v.poke(room.id, "after");
+    await v.settle(room.id);
+    expect(await holders()).toHaveLength(1);
+    expect(v.states()).toEqual(["idle"]);
+    expect(runs).toHaveLength(2);
+
+    // Lost mid-run: the fresh scheduler waits for the dead one to unwind (it takes no ownership
+    // meanwhile), and the run the loss cancelled is not its result: the attempt runs again.
+    const release = Promise.withResolvers<void>();
+    held = release.promise;
+    await save("export const v = 3;\n");
+    v.poke(room.id, "held");
+    for (let i = 0; i < 40 && runs.length < 3; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(runs).toHaveLength(3);
+    await blip(v);
+    v.poke(room.id, "while the dead scheduler unwinds");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await holders()).toEqual([]);
+    held = null;
+    release.resolve();
+    await v.settle(room.id);
+    expect(await holders()).toHaveLength(1);
+    expect(runs).toHaveLength(4);
+    expect(runs[3]).toBe(runs[2]);
+    expect(
+      (await pool.query("SELECT status FROM attempt_results WHERE attempt_id = $1", [runs[3]]))
+        .rows,
+    ).toEqual([{ status: "passed" }]);
+    expect(v.states()).toEqual(["idle"]);
+  });
+
   test("the synthetic probe passes, and fails on a bad credential or an outage", async () => {
     const pm = await member(pool, fx.project, "backend", "cc016-probe");
     let result = await runProbe(origin, pm.secret);
@@ -476,11 +650,26 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     }
 
     // Every metric the alert rules reference is one this server or the probe emits.
+    expect((await get("/metrics")).status).toBe(404);
     const emitted = `${await scrape()}${result.text}`;
     const rules = readFileSync(join(ROOT, "infra/alert-rules.yaml"), "utf8");
     const referenced = new Set([...rules.matchAll(/\bcocurrent_[a-z0-9_]+/g)].map((m) => m[0]));
     expect(referenced.size).toBeGreaterThan(5);
     for (const name of referenced) expect(emitted, name).toMatch(new RegExp(`^${name}[{ ]`, "m"));
+    // So is every label value a rule matches on (each literal of a regex matcher; `job` is the
+    // scrape job docs/OPERATIONS.md names): a typo would leave a rule matching nothing.
+    const matchers = [...rules.matchAll(/(\w+)(=~|!~|!=|=)"([^"]*)"/g)];
+    expect(matchers.length).toBeGreaterThan(10);
+    for (const [, label, op, value] of matchers) {
+      if (label === "job") {
+        expect(value).toBe("cocurrent-pilot");
+        continue;
+      }
+      const literals = op?.endsWith("~") ? (value ?? "").split("|") : [value ?? ""];
+      for (const literal of literals.filter((l) => /^[\w/:-]+$/.test(l))) {
+        expect(emitted, `${label}="${literal}"`).toContain(`${label}="${literal}"`);
+      }
+    }
   });
 
   test("privacy: no source, note text, credential, token, password or path reaches telemetry", async () => {

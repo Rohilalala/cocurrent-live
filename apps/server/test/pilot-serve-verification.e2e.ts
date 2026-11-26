@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -214,6 +214,31 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     expect(lines.map((l) => JSON.parse(l).status)).toContain("timeout");
   });
 
+  test("the operator listener stays on loopback when the public one is widened", async () => {
+    const open = await serve(port, {
+      COCURRENT_PILOT_DATA_DIR: dataDir,
+      COCURRENT_COLLAB_VERIFICATION: "off",
+      // As the container image sets it; COCURRENT_OPERATOR_HOST is unset.
+      COCURRENT_PILOT_HOST: "0.0.0.0",
+      COCURRENT_OPERATOR_PORT: String(operatorPort),
+    });
+    try {
+      const listening = execFileSync(
+        "lsof",
+        ["-nP", "-a", "-p", String(open.child.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
+        { encoding: "utf8" },
+      );
+      const bound = listening
+        .split("\n")
+        .filter((l) => l.startsWith("n"))
+        .map((l) => l.slice(1));
+      expect(bound.toSorted()).toEqual([`*:${String(port)}`, `127.0.0.1:${String(operatorPort)}`]);
+    } finally {
+      open.child.kill("SIGTERM");
+      await open.exited();
+    }
+  });
+
   test("week-2 exit: fail, exact pass, previous pass non-current, missing participant incomplete", async () => {
     server = await serve(port, env());
     const origin = server.origin;
@@ -385,7 +410,44 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     );
     evidence.push({ step: "non-current", immediately: right.state, candidate: again.candidate });
 
-    // 4. A third participant joins and has saved nothing: the room is incomplete, not passed.
+    // 4. The database drops every connection (a restart or failover), the room's ownership
+    // session with it. Until the room's next save owns it again, operator readiness reports
+    // verification degraded and the gauge counts the room; then the new candidate is verified.
+    const operatorOrigin = `http://127.0.0.1:${String(operatorPort)}`;
+    const signals = async () => {
+      const detail = (await (await fetch(`${operatorOrigin}/readyz`)).json()) as {
+        checks: { name: string; ok: boolean; detail: string }[];
+      };
+      const metrics = await (await fetch(`${operatorOrigin}/metrics`)).text();
+      return {
+        verification: detail.checks.find((c) => c.name === "verification"),
+        lost: /^cocurrent_verification_rooms\{state="ownership_lost"\} (\d+)$/m.exec(metrics)?.[1],
+      };
+    };
+    const awaitSignals = async (accept: (s: Awaited<ReturnType<typeof signals>>) => boolean) => {
+      let seen = await signals();
+      for (let i = 0; i < 60 && !accept(seen); i += 1) {
+        await sleep(250);
+        seen = await signals();
+      }
+      return seen;
+    };
+    await pool.query(
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    );
+    const lost = await awaitSignals((s) => s.lost === "1" && s.verification?.ok === false);
+    expect(lost.lost).toBe("1");
+    expect(lost.verification?.detail).toMatch(/^degraded: 1 room\(s\) lost ownership/);
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// after the database blip\n`);
+    const recovered = await until(
+      "verified after the database blip",
+      (v) => v.state === "complete_passed" && v.candidate?.attemptId !== again.candidate.attemptId,
+    );
+    const healed = await awaitSignals((s) => s.lost === "0" && s.verification?.ok === true);
+    expect(healed).toMatchObject({ lost: "0", verification: { ok: true } });
+    evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
+
+    // 5. A third participant joins and has saved nothing: the room is incomplete, not passed.
     const third = await member(pool, fx.project, "frontend", "cc005-third");
     await enter(third, "task.ui", ["docs/ui-notes.md"]);
     const incomplete = await until(

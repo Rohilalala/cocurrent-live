@@ -12,7 +12,7 @@ import type { Pool, QueryConfig } from "pg";
 import { PRESENCE_WINDOWS, type ExclusionReason } from "./collab/verification.js";
 import { CONNECTION_LOST } from "./pool.js";
 import { READINESS_DEADLINE_MS, type ReadinessCheck } from "./readiness.js";
-import { describeError } from "./service.js";
+import { SERVICE_STATES, describeError, type ServiceState } from "./service.js";
 
 /**
  * CC-016 failure detection for the pilot entry point: liveness, readiness, one structured log line
@@ -92,9 +92,11 @@ function pinoOptions(
       // Fastify's defaults log the raw URL and the client address. A route template only.
       req: (req: FastifyRequest) => ({ method: req.method, route: routeOf(req) }),
       // An error is its code (a SQLSTATE for PostgreSQL) or name: never its message, stack or
-      // other fields (a pg error's `detail` quotes row values; a stack names install paths).
+      // other fields (a pg error's `detail` quotes row values; a stack names install paths). A
+      // string (`err: e.name`) is held to the same rule, so `err: e.message` cannot leak.
       // (Fastify's type wants pino's {type, message, stack}; pino itself takes any function.)
-      err: ((err: unknown) => (typeof err === "string" ? err : describeError(err))) as never,
+      err: ((err: unknown) =>
+        describeError(typeof err === "string" ? { name: err } : err)) as never,
     },
     hooks: {
       // The one gate every log call passes, ours and Fastify's: an Error argument becomes
@@ -134,6 +136,8 @@ export interface OperabilityOptions {
   readonly readiness: () => Promise<readonly ReadinessCheck[]>;
   /** How long one read is reused (default 5 s); tests shorten it. */
   readonly cacheMs?: number;
+  /** Room verification (CollabVerification); absent when COCURRENT_COLLAB_VERIFICATION=off. */
+  readonly verification?: { states(): readonly ServiceState[] } | undefined;
 }
 
 export interface Operability {
@@ -338,15 +342,24 @@ export function createOperability(
       return reply.code(ready ? 200 : 503).send({ ready, checks });
     });
     operator.get("/metrics", async (_req, reply) =>
-      reply.header("content-type", METRICS_CONTENT_TYPE).send(render(await read(), o.pool)),
+      reply.header("content-type", METRICS_CONTENT_TYPE).send(render(await read(), o)),
     );
   }
 
-  function render({ ready, checks, signals }: Snapshot, pool: Pool): string {
+  function render({ ready, checks, signals }: Snapshot, o: OperabilityOptions): string {
+    const { pool, verification } = o;
     const out = new Exposition();
     out
-      .family("cocurrent_build_info", "gauge", "Release id of this process (always 1).")
-      .sample("cocurrent_build_info", { release }, 1);
+      .family(
+        "cocurrent_build_info",
+        "gauge",
+        "Release id and room verification mode (on, off) of this process (always 1).",
+      )
+      .sample(
+        "cocurrent_build_info",
+        { release, verification: verification === undefined ? "off" : "on" },
+        1,
+      );
     out
       .family("cocurrent_ready", "gauge", "1 when every readiness check passes (same as /readyz).")
       .sample("cocurrent_ready", {}, ready ? 1 : 0);
@@ -400,7 +413,20 @@ export function createOperability(
       .sample("cocurrent_db_pool_connections", { state: "total" }, pool.totalCount)
       .sample("cocurrent_db_pool_connections", { state: "idle" }, pool.idleCount)
       .family("cocurrent_db_pool_waiting_requests", "gauge", "Queries waiting for a connection.")
-      .sample("cocurrent_db_pool_waiting_requests", {}, pool.waitingCount);
+      .sample("cocurrent_db_pool_waiting_requests", {}, pool.waitingCount)
+      .family(
+        "cocurrent_verification_rooms",
+        "gauge",
+        "Rooms this process verifies, by scheduler state (ownership_lost: re-acquired on the next touch).",
+      );
+    const states = verification?.states() ?? [];
+    for (const state of SERVICE_STATES) {
+      out.sample(
+        "cocurrent_verification_rooms",
+        { state },
+        states.filter((s) => s === state).length,
+      );
+    }
 
     // Database-derived signals; absent while the database is unreachable (readiness says so).
     if (signals !== null) {

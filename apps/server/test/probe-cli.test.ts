@@ -13,9 +13,9 @@ import { main as probeMain, resolveOrigin, runProbe } from "../src/probe-cli.js"
 
 const CREDENTIAL = "c".repeat(64);
 
-function credentialFile(mode: number): string {
+function credentialFile(mode: number, credential = CREDENTIAL): string {
   const file = join(mkdtempSync(join(tmpdir(), "cc016-probe-")), "device.cred");
-  writeFileSync(file, `${CREDENTIAL}\n`);
+  writeFileSync(file, `${credential}\n`);
   chmodSync(file, mode);
   return file;
 }
@@ -103,6 +103,8 @@ describe("CC-016 probe-cli (offline)", () => {
       shared,
       link,
       fifo,
+      // Private, but shorter than any device credential.
+      credentialFile(0o600, "c".repeat(15)),
     ]) {
       const result = await probe({
         ...env,
@@ -136,6 +138,9 @@ describe("CC-016 probe-cli (offline)", () => {
     expect(result.ok).toBe(false);
     expect(stepOf(result.text, "context")).toBe(0);
     expect(stepOf(result.text, "liveness")).toBe(1);
+    // ok:true without a delivery receipt is not a context read either.
+    const receiptless = await serve({ ...GOOD, "/pilot/v1/context/current": [200, '{"ok":true}'] });
+    expect(stepOf((await runProbe(receiptless, CREDENTIAL)).text, "context")).toBe(0);
 
     const redirected = await serve({ ...GOOD, "/readyz": [302, ""] });
     result = await runProbe(redirected, CREDENTIAL);

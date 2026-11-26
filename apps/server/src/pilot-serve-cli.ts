@@ -236,14 +236,22 @@ export async function main(): Promise<number> {
   // starting, shutting down, or opted out of verification.
   operability.register(app, operator, {
     pool,
+    verification,
     readiness: async () => {
       const base = await checkReadiness({ problems: [], pool, available });
+      const lost = verification?.states().filter((s) => s === "ownership_lost").length ?? 0;
       const check: ReadinessCheck =
         verification === undefined
           ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
           : !serving
             ? { name: "verification", ok: false, detail: "not started or shutting down" }
-            : await runnerDaemonCheck();
+            : lost > 0
+              ? {
+                  name: "verification",
+                  ok: false,
+                  detail: `degraded: ${String(lost)} room(s) lost ownership; each is owned again on its next save or heartbeat`,
+                }
+              : await runnerDaemonCheck();
       return [...base.checks, check];
     },
   });

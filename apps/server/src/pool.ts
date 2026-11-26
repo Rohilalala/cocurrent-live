@@ -15,11 +15,15 @@ export function createPool(databaseUrl: string | null): Pool | null {
     max: 10,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
-    // TCP keepalive on idle connections, so a peer that vanished is noticed. No pool-wide query
-    // timeout: migrations and long transactions run on this pool; only readiness and the metrics
-    // query set their own (readiness.ts, operability.ts).
+    // TCP keepalive on idle connections, so a peer that vanished is noticed.
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
+    // No statement outlives the 15 s request timeout (CC-016): the server cancels one that runs
+    // too long, and the client gives up a second later on a database that stopped answering, so a
+    // stall cannot hold every connection. Readiness and the metrics query set 2 s of their own.
+    // ponytail: migrations share the bound; exempt migrate() when one needs longer.
+    statement_timeout: 15_000,
+    query_timeout: 16_000,
     application_name: "cocurrent-server",
   });
   // A lost connection (database restart, network cut, terminated backend) is an 'error' EVENT:

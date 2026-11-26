@@ -39,15 +39,17 @@ export interface ServiceSchedulerOptions {
   readonly onEvent?: (event: string, payload: Record<string, unknown>) => void;
 }
 
-export type ServiceState =
-  | "starting"
-  | "idle"
-  | "scheduling"
-  | "retrying"
-  | "degraded"
-  | "ownership_lost"
-  | "draining"
-  | "stopped";
+export const SERVICE_STATES = [
+  "starting",
+  "idle",
+  "scheduling",
+  "retrying",
+  "degraded",
+  "ownership_lost",
+  "draining",
+  "stopped",
+] as const;
+export type ServiceState = (typeof SERVICE_STATES)[number];
 
 /**
  * BOUNDED, credential-safe error identity.

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -8,6 +9,7 @@ import { Exposition, REQUEST_ID_HEADER, createOperability } from "../src/operabi
 import { PilotError } from "../src/pilot/errors.js";
 import { CONNECTION_LOST } from "../src/pool.js";
 import { checkReadiness, type ReadinessCheck } from "../src/readiness.js";
+import type { ServiceState } from "../src/service.js";
 import { ROOT } from "./support/m4-fixture.js";
 
 /**
@@ -22,7 +24,7 @@ function standInPool(query: () => Promise<never> = () => Promise.reject(new Erro
   return Object.assign(new EventEmitter(), {
     totalCount: 2,
     idleCount: 1,
-    waitingCount: 0,
+    waitingCount: 3,
     query,
   }) as unknown as Pool & EventEmitter;
 }
@@ -44,7 +46,12 @@ function build(
     ok("database"),
     ok("verification"),
   ],
-  options: { cacheMs?: number; pool?: Pool & EventEmitter; connectionTimeout?: number } = {},
+  options: {
+    cacheMs?: number;
+    pool?: Pool & EventEmitter;
+    connectionTimeout?: number;
+    states?: ServiceState[];
+  } = {},
 ): Built {
   const out: string[] = [];
   const ops = createOperability("unit-test", { write: (l) => void out.push(l) });
@@ -56,7 +63,13 @@ function build(
   });
   const operator = Fastify(ops.serverOptions);
   const pool = options.pool ?? standInPool();
-  ops.register(app, operator, { pool, readiness, cacheMs: options.cacheMs ?? 0 });
+  const states = options.states;
+  ops.register(app, operator, {
+    pool,
+    readiness,
+    cacheMs: options.cacheMs ?? 0,
+    verification: states === undefined ? undefined : { states: () => states },
+  });
   app.get("/things/:thingId", async () => ({ ok: true }));
   app.post("/things/:thingId", async () => ({ ok: true }));
   app.get("/refuse", async () => {
@@ -79,6 +92,9 @@ function build(
 }
 
 const metricsOf = async (b: Built) => (await b.operator.inject({ url: "/metrics" })).body;
+
+/** promtool, when installed: nothing is downloaded. */
+const PROMTOOL = spawnSync("promtool", ["--version"]).status === 0;
 
 describe("CC-016 operability (offline)", () => {
   it("escapes label values so a value cannot break the exposition format", () => {
@@ -114,7 +130,7 @@ describe("CC-016 operability (offline)", () => {
     expect(text).toContain("cocurrent_ready 0");
     expect(text).toContain('cocurrent_readiness_check{check="database"} 1');
     expect(text).toContain('cocurrent_readiness_check{check="verification"} 0');
-    expect(text).toContain('cocurrent_build_info{release="unit-test"} 1');
+    expect(text).toContain('cocurrent_build_info{release="unit-test",verification="off"} 1');
   });
 
   it("labels requests by route template, keeps histograms cumulative and codes bounded", async () => {
@@ -147,6 +163,9 @@ describe("CC-016 operability (offline)", () => {
     expect(text).toContain('cocurrent_scheduler_events_total{event="degraded"} 1');
     expect(text).toContain('cocurrent_scheduler_events_total{event="executed"} 1');
     expect(text).toContain('cocurrent_db_pool_connections{state="total"} 2');
+    expect(text).toContain("cocurrent_db_pool_waiting_requests 3");
+    // Fastify's own request log (raw URL, client address) stays off.
+    expect(b.lines().map((l) => l["msg"])).not.toContain("incoming request");
     expect(text).toContain("cocurrent_db_connections_lost_total 0");
     // No database: its signals are absent rather than zero.
     expect(text).not.toContain("cocurrent_verification_queue_depth");
@@ -214,6 +233,12 @@ describe("CC-016 operability (offline)", () => {
       Object.assign(new Error("cc016-client-marker"), { code: "ERR_HTTP_REQUEST_TIMEOUT" }),
       socket,
     );
+    // A client that hung up is not a refusal.
+    b.app.server.emit(
+      "clientError",
+      Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+      socket,
+    );
     await new Promise((resolve) => setTimeout(resolve, 50));
     const text = await metricsOf(b);
     await b.app.close();
@@ -226,6 +251,7 @@ describe("CC-016 operability (offline)", () => {
     expect(text).toContain(
       'cocurrent_http_requests_total{route="unmatched",method="unknown",status="408",code="ERR_HTTP_REQUEST_TIMEOUT"} 1',
     );
+    expect(text).not.toContain("ECONNRESET");
     const statuses = b.lines().map((l) => l["status"]);
     expect(statuses).toEqual(expect.arrayContaining([414, "timeout", 408]));
     expect(b.raw()).not.toContain("cc016-long-marker");
@@ -250,6 +276,9 @@ describe("CC-016 operability (offline)", () => {
       { err: Object.assign(new Error("duplicate key cc016-row-marker"), { code: "23505" }) },
       "pilot request failed",
     );
+    // A string `err` gets the same treatment: an error name passes, a message never does.
+    b.app.log.error({ err: "connection to cc016-string-marker refused" }, "string err");
+    b.app.log.error({ err: "TypeError" }, "named err");
     const raw = b.raw();
     for (const marker of [
       "cc016-url-marker",
@@ -261,6 +290,7 @@ describe("CC-016 operability (offline)", () => {
       "cc016-host-marker",
       "cc016-format-marker",
       "cc016-row-marker",
+      "cc016-string-marker",
     ]) {
       expect(raw, marker).not.toContain(marker);
     }
@@ -271,6 +301,7 @@ describe("CC-016 operability (offline)", () => {
     });
     // A PostgreSQL error is its SQLSTATE.
     expect(lines.find((l) => l["msg"] === "pilot request failed")?.["err"]).toBe("23505");
+    expect(lines.find((l) => l["msg"] === "named err")?.["err"]).toBe("TypeError");
     expect(lines.filter((l) => l["msg"] === "message withheld").length).toBeGreaterThanOrEqual(3);
   });
 
@@ -324,6 +355,34 @@ describe("CC-016 operability (offline)", () => {
     expect(released).toEqual([true]);
   });
 
+  it("keeps a readiness connection whose checks ran, and discards one whose check threw", async () => {
+    const released: unknown[] = [];
+    const pool = (ledger: () => Promise<unknown>) =>
+      ({
+        connect: async () => ({
+          query: async (q: unknown) =>
+            q === "SELECT to_regclass('cocurrent_migrations')::text AS present" ? ledger() : {},
+          release: (destroy?: unknown) => void released.push(destroy),
+        }),
+      }) as unknown as Pool;
+    await checkReadiness({ problems: [], pool: pool(async () => ({ rows: [{ present: null }] })) });
+    await checkReadiness({ problems: [], pool: pool(() => Promise.reject(new Error("x"))) });
+    expect(released).toEqual([false, true]);
+  });
+
+  it("reports the verification mode and the rooms in each scheduler state", async () => {
+    const on = await metricsOf(
+      build(undefined, { states: ["ownership_lost", "idle", "ownership_lost", "degraded"] }),
+    );
+    expect(on).toContain('cocurrent_build_info{release="unit-test",verification="on"} 1');
+    expect(on).toContain('cocurrent_verification_rooms{state="ownership_lost"} 2');
+    expect(on).toContain('cocurrent_verification_rooms{state="degraded"} 1');
+    expect(on).toContain('cocurrent_verification_rooms{state="idle"} 1');
+    expect(on).toContain('cocurrent_verification_rooms{state="retrying"} 0');
+    const off = await metricsOf(build());
+    expect(off).toContain('cocurrent_verification_rooms{state="ownership_lost"} 0');
+  });
+
   it("shares one readiness read between callers for the cache window", async () => {
     let reads = 0;
     const b = build(
@@ -358,4 +417,18 @@ describe("CC-016 operability (offline)", () => {
       expect(selector).toContain('route!~"/healthz|/readyz|/metrics"');
     }
   });
+
+  it.skipIf(!PROMTOOL)(
+    "alert rules pass promtool's check and their unit tests (infra/alert-rules.test.yaml)",
+    () => {
+      for (const args of [
+        ["check", "rules", "alert-rules.yaml"],
+        ["test", "rules", "alert-rules.test.yaml"],
+      ]) {
+        const run = spawnSync("promtool", args, { cwd: `${ROOT}/infra`, encoding: "utf8" });
+        expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+      }
+    },
+    60_000,
+  );
 });
