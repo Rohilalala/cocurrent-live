@@ -65,6 +65,7 @@ import {
   readDevicePairing,
   reportSessionEvent,
   reportSessionOutput,
+  type PilotClientLabel,
   type PilotHttpOptions,
 } from "./pilot-api.js";
 import {
@@ -397,12 +398,13 @@ async function readHookStdin(): Promise<PilotHookInput> {
  */
 async function reportQuietly(
   http: PilotHttpOptions,
+  client: PilotClientLabel,
   event: Parameters<typeof reportSessionEvent>[1],
   sessionKey: string,
   bundleHash?: string,
 ): Promise<void> {
   try {
-    await reportSessionEvent({ ...http, timeoutMs: 2_000 }, event, sessionKey, bundleHash);
+    await reportSessionEvent({ ...http, timeoutMs: 2_000 }, event, sessionKey, client, bundleHash);
   } catch (cause) {
     if (cause instanceof PilotRefusal) err(`cocurrent: activity report skipped (${cause.code})`);
   }
@@ -459,6 +461,7 @@ async function deliverForHook(
   sessionId: string,
   binding: PilotBinding,
   http: PilotHttpOptions,
+  client: PilotClientLabel,
 ): Promise<DeliverOutcome> {
   const sessionKey = sessionKeyFor(sessionId);
   let bookkeeping: { prepared: string | null; started: boolean } = {
@@ -492,12 +495,12 @@ async function deliverForHook(
   // Pilot activity reports: best effort, after the lease, never a claim the model read anything.
   if (outcome.status === "written") {
     if (bookkeeping.started || event === "SessionStart") {
-      await reportQuietly(http, "session.started", sessionKey);
+      await reportQuietly(http, client, "session.started", sessionKey);
     }
     if (bookkeeping.prepared !== null) {
-      await reportQuietly(http, "context.prepared", sessionKey, bookkeeping.prepared);
+      await reportQuietly(http, client, "context.prepared", sessionKey, bookkeeping.prepared);
     } else {
-      await reportQuietly(http, "session.active", sessionKey);
+      await reportQuietly(http, client, "session.active", sessionKey);
     }
   }
   return outcome;
@@ -508,14 +511,14 @@ async function deliverForHook(
  * cannot be assumed to hold any earlier Cocurrent output. It cannot block a prompt, so every
  * failure (including a busy lease past 5 s) exits 0; the next prompt delivers.
  */
-async function commandHookSessionStart(): Promise<number> {
+async function commandHookSessionStart(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
   if (binding === null || sessionId === "") return EXIT_OK;
   try {
     const { http } = loadBound(cwd);
-    await deliverForHook("SessionStart", sessionId, binding, http);
+    await deliverForHook("SessionStart", sessionId, binding, http, client);
     return EXIT_OK;
   } catch (cause) {
     if (cause instanceof PilotRefusal) {
@@ -545,7 +548,7 @@ async function commandHookSessionStart(): Promise<number> {
  * holds this session's output lease past 7 s: required context is unconfirmed, so the user
  * resends. An unbound workspace never blocks.
  */
-async function commandHookUserPromptSubmit(): Promise<number> {
+async function commandHookUserPromptSubmit(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
@@ -555,7 +558,7 @@ async function commandHookUserPromptSubmit(): Promise<number> {
     if (sessionId === "") {
       throw new PilotRefusal("NO_SESSION", "the hook payload carried no session_id");
     }
-    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http);
+    const outcome = await deliverForHook("UserPromptSubmit", sessionId, binding, http, client);
     if (outcome.status === "busy") {
       err("Cocurrent context delivery is still in progress in another process; resend the prompt");
       return EXIT_BLOCK_PROMPT;
@@ -588,7 +591,7 @@ const CHECKPOINT_INTERVAL_MS = 5_000;
  * stderr. It never invents a first delivery and writes nothing when nothing is new. The tool input
  * on stdin is never read.
  */
-async function commandHookPreToolUse(): Promise<number> {
+async function commandHookPreToolUse(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   const binding = bindingForWorkspace(cwd);
@@ -606,7 +609,7 @@ async function commandHookPreToolUse(): Promise<number> {
     const { http } = loadBound(cwd);
     fs.mkdirSync(path.dirname(stamp), { recursive: true, mode: 0o700 });
     fs.writeFileSync(stamp, "", { mode: 0o600 });
-    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http);
+    const outcome = await deliverForHook("PreToolUse", sessionId, binding, http, client);
     if (outcome.status === "busy") err("cocurrent: update deferred (another delivery is running)");
   } catch (cause) {
     err(`cocurrent: update deferred (${(cause as { code?: string }).code ?? "error"})`);
@@ -621,7 +624,7 @@ async function commandHookPreToolUse(): Promise<number> {
  * `session.ended` as proof a session is still running. That is why the contract's recency values
  * describe when an event last arrived and never claim process liveness.
  */
-async function commandHookSessionEnd(): Promise<number> {
+async function commandHookSessionEnd(client: PilotClientLabel): Promise<number> {
   const input = await readHookStdin();
   const { sessionId, cwd } = readHookIdentity(input, process.cwd());
   if (sessionId === "") return EXIT_OK;
@@ -629,7 +632,7 @@ async function commandHookSessionEnd(): Promise<number> {
   if (binding === null) return EXIT_OK;
   try {
     const { http } = loadBound(cwd);
-    await reportQuietly(http, "session.ended", sessionKeyFor(sessionId));
+    await reportQuietly(http, client, "session.ended", sessionKeyFor(sessionId));
   } catch {
     /* best effort by contract */
   }
@@ -683,6 +686,9 @@ const INSTALLED_HOOKS: readonly (readonly [string, string, number])[] = [
   ["SessionEnd", "session-end", 5],
 ];
 
+/** What a Codex hook command adds so its session events say Codex; a Claude hook adds nothing. */
+const CODEX_HOOK_ARGS = ["--client", "codex"] as const;
+
 /** Replace this installer's entry for one event, keeping every unrelated hook. */
 function replaceHook(
   hooks: Record<string, unknown>,
@@ -729,7 +735,7 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
   const config = readJsonFile(hooksFile);
   const hooks = (config.hooks ?? {}) as Record<string, unknown>;
   for (const [event, sub, timeout] of HOOKS)
-    replaceHook(hooks, event, `${runner} hook ${sub}`, timeout);
+    replaceHook(hooks, event, `${runner} hook ${sub} ${CODEX_HOOK_ARGS.join(" ")}`, timeout);
   config.hooks = hooks;
   fs.writeFileSync(hooksFile, `${JSON.stringify(config, null, 2)}\n`);
 
@@ -758,11 +764,11 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
   out(`  hooks:  ${hooksFile}  (SessionStart, UserPromptSubmit, PreToolUse)`);
   out(`  mcp:    ${tomlFile}  [mcp_servers.cocurrent-pilot]`);
   out("Nothing was written under ~/.codex.");
+  out("Codex asks you to review and trust new or changed hooks; they do not run until you do.");
   out("");
   if (trusted) {
-    out("Codex records this project as trusted: the project hooks and MCP server load, and each");
-    out("session's context is delivered through its hooks (session delivery, per native session).");
-    out("Review them in Codex with /hooks.");
+    out("Codex records this project as trusted. Folder trust is not hook trust: Codex runs each");
+    out("hook only after you trust it in its own review (/hooks), and nothing here can see that.");
   } else {
     out("Codex does not record this project as trusted, so it will NOT load these project hooks");
     out("or this MCP server. Trust the project when Codex asks at start-up (your decision; this");
@@ -773,6 +779,14 @@ function installCodex(workspace: string, runner: string, selfPath: string): numb
     out("yourself with `codex mcp add`, which is global). Without a sessionKey its answer is a");
     out("point-in-time response, not recorded as session delivery.");
   }
+  const layout = gitLayout(workspace);
+  if (layout.kind === "linked") {
+    out("");
+    out(`WARNING: this is a linked worktree of ${layout.main}. Codex 0.155.1 reads project hooks`);
+    out("from the main worktree, not this one, so these hooks will not run here (the MCP server");
+    out("still loads). For a Codex participant, use a standalone clone and install there.");
+  }
+  out("Check discovery, trust and activation: cocurrent-pilot doctor --client codex");
   return EXIT_OK;
 }
 
@@ -908,13 +922,15 @@ function hookCommands(json: Record<string, unknown>, event: string): string[] {
  * Whether `file` registers THIS connector's hook for every event the installer writes.
  *
  * Structural on purpose: the command has to sit under the right event, run this CLI and end with
- * that event's subcommand. An unrelated hook whose text merely mentions `hook session-start`, or
- * our command registered under the wrong event, is not an installation, and reporting it as one
- * would send a human into a native session that silently delivers nothing.
+ * that event's subcommand, then exactly `extra` (the client's own arguments). An unrelated hook
+ * whose text merely mentions `hook session-start`, or our command registered under the wrong
+ * event, is not an installation, and reporting it as one would send a human into a native session
+ * that silently delivers nothing.
  */
 function hooksInstalledIn(
   file: string,
   events: readonly (readonly [string, string, number])[],
+  extra: readonly string[] = [],
 ): Health {
   if (!fs.existsSync(file)) return "missing";
   let json: Record<string, unknown>;
@@ -930,11 +946,12 @@ function hooksInstalledIn(
     events.map(([event, sub]) => {
       const states = hookCommands(json, event).map((command) => {
         const argv = argvOf(command);
-        // EXACTLY the installer's four arguments, in its order: runtime, this CLI, `hook`, this
-        // event's own subcommand. Review 25: checking argv[1] and the last two arguments accepted
-        // `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
-        if (argv.length !== 4) return "missing" as Health;
+        // EXACTLY the installer's arguments, in its order: runtime, this CLI, `hook`, this event's
+        // own subcommand, then the client's own. Review 25: checking argv[1] and the last two
+        // arguments accepted `<node> <cli> bogus hook <sub>`, which exits with usage and runs no hook.
+        if (argv.length !== 4 + extra.length) return "missing" as Health;
         if (argv[2] !== "hook" || argv[3] !== sub) return "missing";
+        if (extra.some((arg, i) => argv[4 + i] !== arg)) return "missing";
         // `<node> <this cli> hook <sub>`: the interpreter has to be a supported runtime and the
         // script this connector's own CLI. `echo pilot-cli.js hook session-start` is neither, and
         // `/usr/bin/false <this cli> hook session-start` runs nothing whatever the path says.
@@ -1029,6 +1046,117 @@ function codexMcpInstalledIn(file: string): Health {
     runtime,
     scriptHealth(bridges[0] as string, ownPaths().bridge, "pilot-mcp-server.js"),
   ]);
+}
+
+/**
+ * Exact client versions with retained native evidence (docs/mcp-collaboration/STATE.md). Codex
+ * 0.155.1: "M8 A44 diagnosis" and rehearsal 3 (project hooks are read from a clone's MAIN worktree
+ * only). Claude Code 2.1.280: rehearsal 3, A41 (PreToolUse delivery). Every other version is
+ * unqualified until an operator run qualifies it (onboarding/COMPATIBILITY.md).
+ */
+const QUALIFIED_VERSIONS: Readonly<Record<"claude" | "codex", readonly string[]>> = {
+  claude: ["2.1.280"],
+  codex: ["0.155.1"],
+};
+
+/**
+ * The installed client's `x.y.z` from `<client> --version`, or null. This runs the user's own
+ * client binary from PATH, as `docker info` does; nothing configured in the workspace is executed.
+ */
+function clientVersion(client: "claude" | "codex"): string | null {
+  const probe = spawnSync(client, ["--version"], { encoding: "utf8", timeout: 10_000 });
+  if (probe.status !== 0) return null;
+  return /\d+\.\d+\.\d+/.exec(probe.stdout)?.[0] ?? null;
+}
+
+function clientCheck(client: "claude" | "codex", version: string | null): Check {
+  const qualified = QUALIFIED_VERSIONS[client].join(", ");
+  if (version !== null && QUALIFIED_VERSIONS[client].includes(version))
+    return check(`${client} client`, "ok", `${version}, a version with retained native evidence`);
+  return check(
+    `${client} client`,
+    "unknown",
+    `${version ?? `no working \`${client} --version\` on PATH`}: unqualified (qualified: ${qualified})`,
+    "treat hook delivery here as unproven until an operator qualifies this exact version",
+  );
+}
+
+type GitLayout =
+  | { kind: "standalone" }
+  | { kind: "linked"; main: string }
+  | { kind: "subdirectory"; top: string }
+  | { kind: "none" };
+
+/**
+ * The workspace's Git layout, read-only. `--git-dir` equals `--git-common-dir` in a clone's own
+ * (main) worktree and differs in a `git worktree add` worktree, whose main worktree owns the
+ * common directory.
+ */
+function gitLayout(workspace: string): GitLayout {
+  const probe = spawnSync(
+    "git",
+    ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
+    { cwd: workspace, encoding: "utf8", timeout: 10_000 },
+  );
+  if (probe.status !== 0) return { kind: "none" };
+  const [top, gitDir, common] = probe.stdout.trim().split("\n").map(canonicalRoot) as [
+    string,
+    string,
+    string,
+  ];
+  if (gitDir !== common)
+    return {
+      kind: "linked",
+      main: path.basename(common) === ".git" ? path.dirname(common) : common,
+    };
+  return top === workspace ? { kind: "standalone" } : { kind: "subdirectory", top };
+}
+
+/**
+ * Whether Codex will DISCOVER the installed hooks, from the layout and the exact version. Codex
+ * 0.155.1 started in a linked worktree reads the main worktree's `.codex/hooks.json` and ignores
+ * this one's, while it still loads this worktree's `.codex/config.toml` (so the MCP server works
+ * and the hooks never run). Discovery is not activation and neither is delivery.
+ */
+function codexDiscovery(installed: Health, layout: GitLayout, version: string | null): Check {
+  const name = "codex hooks discovery";
+  const qualified = version !== null && QUALIFIED_VERSIONS.codex.includes(version);
+  const clone = "use a standalone clone (git clone <repo> <dir>), then pair and install there";
+  if (installed !== "ok")
+    return check(name, "unknown", "no complete installation here to discover");
+  if (layout.kind === "linked")
+    return check(
+      name,
+      qualified ? "missing" : "unknown",
+      `linked worktree of ${layout.main}: Codex 0.155.1 reads project hooks from the main worktree, not this one` +
+        (qualified ? "" : `; ${version ?? "this unknown version"} is unqualified`),
+      `for a Codex participant, ${clone}`,
+    );
+  if (layout.kind === "none")
+    return check(
+      name,
+      "unknown",
+      "not a Git checkout; Codex hook discovery is qualified only in a clone's own worktree",
+      clone,
+    );
+  if (layout.kind === "subdirectory")
+    return check(
+      name,
+      "unknown",
+      `a subdirectory of ${layout.top}; discovery is qualified only at a clone's root`,
+      "pair and install at the clone's root",
+    );
+  return qualified
+    ? check(
+        name,
+        "ok",
+        `standalone clone: Codex ${version} reads this workspace's .codex/hooks.json`,
+      )
+    : check(
+        name,
+        "unknown",
+        `standalone clone, but ${version ?? "an unknown version"} is unqualified`,
+      );
 }
 
 /** Is a Docker daemon reachable? Read-only: `docker info` starts nothing. */
@@ -1247,10 +1375,30 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
           health === "ok" ? "" : `cocurrent-pilot install --client claude --workspace ${workspace}`,
         ),
       );
+      checks.push(
+        clientCheck("claude", clientVersion("claude")),
+        health === "missing"
+          ? check(
+              "claude hooks active",
+              "missing",
+              "cannot be active: the installation is incomplete",
+            )
+          : check(
+              "claude hooks active",
+              "unknown",
+              "unverified — needs operator confirmation: doctor cannot see whether Claude Code loaded these hooks (folder trust, hook review)",
+              "in a Claude Code session here, run /hooks and confirm the four Cocurrent hooks are listed",
+            ),
+      );
     } else {
       const hooksFile = path.join(workspace, ".codex", "hooks.json");
       const tomlFile = path.join(workspace, ".codex", "config.toml");
-      const hooks = hooksInstalledIn(hooksFile, HOOKS);
+      const hooks = hooksInstalledIn(hooksFile, HOOKS, CODEX_HOOK_ARGS);
+      // Written before CODEX_HOOK_ARGS: the hooks still deliver, but their events say Claude Code.
+      const outdated = hooks === "missing" && hooksInstalledIn(hooksFile, HOOKS) !== "missing";
+      const hooksDetail = outdated
+        ? "hooks outdated (rerun install --client codex)"
+        : `hooks ${hooks}`;
       const toml = codexMcpInstalledIn(tomlFile);
       const health: Health =
         hooks === "ok" && toml === "ok"
@@ -1262,22 +1410,52 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
         check(
           "codex install",
           health,
-          `hooks ${hooks}, mcp ${toml}`,
+          `${hooksDetail}, mcp ${toml}`,
           health === "ok" ? "" : `cocurrent-pilot install --client codex --workspace ${workspace}`,
         ),
       );
+      const version = clientVersion("codex");
+      const discovery = codexDiscovery(health, gitLayout(workspace), version);
+      const trusted = codexTrusts(workspace);
       checks.push(
-        codexTrusts(workspace)
-          ? check("codex trust", "ok", "Codex records this project as trusted")
+        clientCheck("codex", version),
+        discovery,
+        trusted
+          ? check(
+              "codex trust",
+              "ok",
+              "Codex records this project folder as trusted (folder trust is not hook trust)",
+            )
           : check(
               "codex trust",
               "missing",
               "Codex does not record this project as trusted, so it loads neither these hooks nor this MCP server",
               "trust the project when Codex asks at start-up; this tool never edits ~/.codex",
             ),
+        discovery.health === "missing" || !trusted
+          ? check(
+              "codex hooks active",
+              "missing",
+              `cannot be active: ${discovery.health === "missing" ? "Codex does not discover them here" : "the folder is not trusted"}`,
+            )
+          : check(
+              "codex hooks active",
+              "unknown",
+              "unverified — needs operator confirmation: Codex runs each discovered hook only after you trust it in its own review",
+              "in a Codex session here, open /hooks: SessionStart, UserPromptSubmit and PreToolUse must each read Active 1",
+            ),
       );
     }
   }
+  // ponytail: never OK from here; reading a recorded session receipt needs a read-only receipt route.
+  checks.push(
+    check(
+      "session delivery",
+      "unknown",
+      "not proven by doctor: installed files, discovery and trust are not delivery, and doctor reads no session receipt",
+      "prove it in a native session: a teammate message with a fresh nonce must reach the session before any Cocurrent tool call (RUNBOOK S3)",
+    ),
+  );
 
   /* report ---------------------------------------------------------------- */
   out(`workspace:   ${workspace}`);
@@ -1874,20 +2052,23 @@ async function main(): Promise<number> {
     case "logout":
     case "disconnect":
       return commandLogout(argv);
-    case "hook":
+    case "hook": {
+      // Only a Codex install writes `--client codex` (CODEX_HOOK_ARGS); every other hook is Claude's.
+      const client: PilotClientLabel = flag(argv, "client") === "codex" ? "codex" : "claude-code";
       switch (argv[1] ?? "") {
         case "session-start":
-          return commandHookSessionStart();
+          return commandHookSessionStart(client);
         case "user-prompt-submit":
-          return commandHookUserPromptSubmit();
+          return commandHookUserPromptSubmit(client);
         case "pre-tool-use":
-          return commandHookPreToolUse();
+          return commandHookPreToolUse(client);
         case "session-end":
-          return commandHookSessionEnd();
+          return commandHookSessionEnd(client);
         default:
           err("unknown hook");
           return EXIT_ERROR;
       }
+    }
     default:
       process.stdout.write(HELP_TEXT);
       return command === "" || command === "--help" || command === "-h" ? EXIT_OK : EXIT_ERROR;
@@ -2155,7 +2336,7 @@ async function commandPropose(argv: readonly string[]): Promise<number> {
   // `propose <draftId>` submits a draft of the approved context; the titled form below is the
   // older pilot-knowledge proposal.
   if (UUID.test(argv[1] ?? "") && flag(argv, "title") === undefined) {
-    return company(argv, "cocurrent_propose", { draftId: argv[1] });
+    return company(argv, "cocurrent_propose", { draftId: argv[1], version: draftVersion(argv) });
   }
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const title = flag(argv, "title");
@@ -2331,12 +2512,24 @@ function findSessionByKey(sessionKey: string): ReturnType<typeof readSessionStat
  *
  * Drafting is the model's job; not destroying an existing file is not. This never overwrites.
  */
-/** `draft new|edit|retire|document`: a draft of the approved context on the server. */
+/** `--version <n>`: the draft version a change starts from (`draft show` prints it). */
+const draftVersion = (argv: readonly string[]): number | undefined => {
+  const value = flag(argv, "version");
+  return value === undefined ? undefined : Number(value);
+};
+
+/** `draft new|show|edit|retire|document`: a draft of the approved context on the server. */
 async function commandSpecDraft(argv: readonly string[]): Promise<number> {
   const [sub, a, b, c, d] = positional(argv);
+  const version = draftVersion(argv);
   switch (sub) {
     case "new":
       return company(argv, "cocurrent_draft", { title: a });
+    case "show":
+      return company(argv, "cocurrent_draft", {
+        draftId: a,
+        ...(b === undefined ? {} : { read: b }),
+      });
     case "edit": {
       if (a === undefined || b === undefined) {
         err("usage: cocurrent-pilot draft edit <draftId> <record.json | ->");
@@ -2351,10 +2544,11 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
         draftId: a,
         record,
         ...(parsed.node !== undefined && parsed.edges !== undefined ? { edges: parsed.edges } : {}),
+        version,
       });
     }
     case "retire":
-      return company(argv, "cocurrent_draft", { draftId: a, retire: b });
+      return company(argv, "cocurrent_draft", { draftId: a, retire: b, version });
     case "document":
       if (a === undefined || b === undefined || c === undefined || d === undefined) {
         err("usage: cocurrent-pilot draft document <draftId> <sourceId> <repo path> <file | ->");
@@ -2367,6 +2561,7 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
           path: c,
           content: fs.readFileSync(d === "-" ? 0 : path.resolve(d), "utf8"),
         },
+        version,
       });
     default:
       return EXIT_ERROR;
@@ -2374,7 +2569,8 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
 }
 
 function commandDraft(argv: readonly string[]): number | Promise<number> {
-  if (["new", "edit", "retire", "document"].includes(argv[1] ?? "")) return commandSpecDraft(argv);
+  if (["new", "show", "edit", "retire", "document"].includes(argv[1] ?? ""))
+    return commandSpecDraft(argv);
   const target = argv[1];
   if (target === undefined || target.startsWith("--")) {
     err("usage: cocurrent-pilot draft <path> [--validate knowledge]   (content on stdin)");
@@ -2586,10 +2782,12 @@ Write  (the server enforces authority; PM/Admin where required)
   rooms new "<title>"                          open a room at the approved revision (PMs)
   propose "<change>" --title "<t>" --rationale "<why>"
   draft new "<title>"                          a draft of the approved context, on the server
-  draft edit <draftId> <record.json | ->       replace or add one record (its edges kept if omitted)
-  draft retire <draftId> <recordId>
-  draft document <draftId> <sourceId> <repo path> <file | ->
-  propose <draftId>                            submit a draft; the approver decides in the dashboard
+  draft show <draftId> [<id>]                  its version, records and documents (or one in full)
+  draft edit <draftId> <record.json | -> --version <n>   replace or add one record (edges kept if omitted)
+  draft retire <draftId> <recordId> --version <n>
+  draft document <draftId> <sourceId> <repo path> <file | -> --version <n>
+  propose <draftId> --version <n>              submit a draft; the approver decides in the dashboard
+                                               (<n>: the version draft show printed; a change since is refused)
   request-approval <proposalId>                ask the approver to look; prints the review link
 
 Local

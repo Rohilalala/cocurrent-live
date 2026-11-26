@@ -19,6 +19,21 @@ with one next step per missing item. It writes nothing, starts nothing and creat
 nothing; it exits non-zero when something is missing. It cannot tell you whether the
 server's rooms, joins or approvals are production policy, and it says so.
 
+Per client it keeps four facts apart (CR-07), because each can hold without the next:
+
+| Row | `OK` means | Never `OK` from |
+|---|---|---|
+| `<client> install` | this build's hook and MCP entries are in the workspace files | — |
+| `<client> client` | `<client> --version` is an exact version with retained native evidence (Codex 0.155.1, Claude Code 2.1.280); any other version reads `UNKNOWN … unqualified` | a newer version |
+| `codex hooks discovery` | a standalone clone (its own main worktree) on a qualified Codex. A linked `git worktree add` worktree is `MISSING`: Codex 0.155.1 reads project hooks from the main worktree there | file presence |
+| `codex trust` | `~/.codex/config.toml` records this folder as trusted (read, never written) | — |
+| `<client> hooks active` | never: per-hook review is invisible to `doctor`, so it is `UNKNOWN — unverified, needs operator confirmation` (`/hooks` in a session), or `MISSING` when an earlier row rules it out | folder trust |
+| `session delivery` | never: `doctor` reads no session receipt, so it is always `UNKNOWN` | any of the above |
+
+Exit status: `0` when no row is `MISSING`, `1` otherwise. `UNKNOWN` rows never change the
+exit status, so a `0` is not a statement that delivery works. There is no `--json`; the row
+names above are stable.
+
 ## The same ground, by hand
 
 ```bash

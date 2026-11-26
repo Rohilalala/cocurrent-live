@@ -486,7 +486,12 @@ export function registerProjectRoutes(app: FastifyInstance, deps: PilotDeps): vo
         Math.max(typeof query.limit === "string" ? Number(query.limit) : 50, 1),
         200,
       );
-      const before = typeof query.before === "string" ? query.before : null;
+      const beforeMs = typeof query.before === "string" ? Date.parse(query.before) : null;
+      // Refused here, not by a PostgreSQL cast error that surfaces as a 500.
+      if (!Number.isInteger(limit) || Number.isNaN(beforeMs)) {
+        throw invalid("limit must be an integer and before a timestamp");
+      }
+      const before = beforeMs === null ? null : new Date(beforeMs).toISOString();
       const res = await pool.query<{
         id: string;
         action: string;

@@ -39,7 +39,7 @@ test('the real example failure names the failed check and the approved records i
   assert.ok(lines.length >= 8 && lines.length <= 15, 'terminal sized, got ' + String(lines.length) + ' lines');
 
   // Identity, copied whole from the projection.
-  assert.ok(output.includes('candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8'));
+  assert.ok(output.includes('candidate 23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b'));
   assert.ok(output.includes('attempt attempt.1 (ordinal 1), approved revision 1'));
   assert.ok(output.includes('sessions session.api=4 session.ui=7'));
 
@@ -217,7 +217,7 @@ test('a long free-text detail is bounded with a visible omission marker', () => 
   assert.equal(line.includes('x'.repeat(MAX_DETAIL_CODE_POINTS + 1)), false, 'the source text is bounded');
 
   // Identity is never truncated, however long the free text is.
-  assert.ok(output.includes('candidate b95eb2845de385cbc099c407850cf32b2de216db8edb23290144ec56dcf94ee8'));
+  assert.ok(output.includes('candidate 23e830884b43180cbe8a4759287532e0eaed686aaf2a2674b25232aff858a14b'));
 });
 
 test('rendering is pure: it never mutates the projection and is order independent', () => {

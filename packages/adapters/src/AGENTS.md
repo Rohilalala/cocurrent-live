@@ -29,6 +29,10 @@ The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.
 sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
 when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
 refused, never cut. There is no approval tool.
+Every `tools/call` is checked in `callTool` against the inputSchema the tool advertises
+(`validateSchema`, CC-008) before any request: an undeclared, mistyped, missing or oversized argument is
+one `INVALID_INPUT` refusal for local, company and registry tools alike. Never read, drop or ignore an
+argument the schema does not declare; `cocurrent_draft`'s record and edges ARE the requirements schema's.
 `send()` bounds the COMPLETE encoded frame (UTF-8 bytes after escaping, envelope included) and refuses
 an oversized reply under the caller's own request id; never write a refusal with `id: null` for a
 request that parsed.
@@ -60,6 +64,11 @@ prefetch, the lease wait and a refetch, so a client never kills a hook inside it
 `install --client codex` writes only `<workspace>/.codex/hooks.json` and the
 `[mcp_servers.cocurrent-pilot]` table of `<workspace>/.codex/config.toml`, and only READS
 `$CODEX_HOME/config.toml` (default `~/.codex`) to report trust.
+Its hook commands end with `--client codex` (`CODEX_HOOK_ARGS`): that argument is the only way a
+hook knows its client, and a hook without it reports `client: "claude-code"`. `doctor` requires
+exactly those arguments for Codex; an install written before them reads `hooks outdated (rerun
+install --client codex)`, and any change to a hook command makes Codex ask the user to review the
+hooks again (the install output says so).
 Delivery facts stay separate: the companion's transport receipt, this store's session output, and an
 agent's acknowledgement never stand in for one another.
 `renderDelivery`'s labels are budget-neutral (M6 review 17): a repeat, a reset and a "more pending"
@@ -98,6 +107,13 @@ for the server's typed refusal: it writes the diagnostic to stderr, writes no co
 completes no delivery and advances no cursor. UserPromptSubmit still exits 2 on that refusal and
 PreToolUse still defers; `scripts/m8/a47-clean-clone.mjs` proves the installer's and doctor's file
 behaviour in a fresh clone under an isolated HOME.
+CC-007 (CR-07): per client, `doctor` keeps installed files, the exact client version
+(`QUALIFIED_VERSIONS`, from retained native evidence only), Codex hook discovery (Git layout:
+a linked worktree's hooks are not read by Codex 0.155.1), folder trust and hook activation as
+separate rows. Activation is never `ok` (per-hook review is invisible here) and `session
+delivery` is always `unknown`: never derive delivery from file presence or trust. Never auto-trust
+a hook or write a client's global configuration. Adding a version to `QUALIFIED_VERSIONS` needs
+a retained operator run of that exact version.
 
 # Last updated
 2026-10-06

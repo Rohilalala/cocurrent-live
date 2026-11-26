@@ -46,8 +46,10 @@ Setup cannot start without these, and no agent may invent them:
    from. The connector only accepts a literal loopback origin, so a remote server
    is always reached through a local forward.
 3. **Who approves your device**, and how to reach them. Pairing shows a short
-   code that a signed-in project member must approve in the dashboard. You cannot
-   approve your own device.
+   code that a signed-in project member approves with their browser session
+   (`POST /pilot/v1/device-pairings/approve`; the dashboard has no pairing page).
+   The device acts as whoever approves it, so approve your own device while
+   signed in as yourself; a device someone else approves carries their identity.
 4. **Your account**, if the dashboard is part of your workflow — a project admin
    creates users, memberships, authority and task role. None of that is
    self-service.

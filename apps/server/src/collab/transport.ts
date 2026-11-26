@@ -45,6 +45,8 @@ export const MAX_OVERLAY_BYTES = 20 * 1_048_576;
 const MAX_MANIFEST_BODY = 1_048_576;
 const MAX_EVENT_PAGE = 200;
 const SHA256 = /^[a-f0-9]{64}$/;
+/** The protocol's registry id; a room selector outside it (a NUL byte, say) never reaches SQL. */
+const ROOM_SELECTOR = /^[a-zA-Z][a-zA-Z0-9._-]{0,95}$/;
 
 /** A refusal with a stable machine-readable reason as its first detail. */
 const refuse = (
@@ -71,6 +73,8 @@ async function roomParticipant(
   lock = false,
   includeLeft = false,
 ): Promise<{ participant: ParticipantRow; room: RoomRow }> {
+  if (!ROOM_SELECTOR.test(selector))
+    throw notFound("no such participant in a room of this project");
   const res = await db.query<
     { participant_id: string; participant_state: string; participant_member_id: string } & RoomRow
   >(
@@ -414,7 +418,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           const sessionId = wireId.participant(participant.id);
           const latest = await db.query<{ sequence: string; manifest_hash: string }>(
             `SELECT sequence::text, manifest_hash FROM session_snapshots
-            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+            WHERE project_id = $1 AND session_id = $2 ORDER BY session_snapshots.sequence DESC LIMIT 1`,
             [room.project_id, sessionId],
           );
           const intent = await db.query<{ revision: number; spec_revision: number }>(
@@ -453,11 +457,14 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         throw notFound("no such participant in a room of this project");
       }
       if (ended(participant.state)) throw finishedRefusal();
+      // The state is re-checked in the write: a release or leave can commit after the read above.
       const res = await pool.query<{ observed_at: Date }>(
-        `UPDATE collab_participants SET last_heartbeat_at = now() WHERE id = $1
+        `UPDATE collab_participants SET last_heartbeat_at = now()
+          WHERE id = $1 AND state NOT IN ('finished', 'left')
          RETURNING last_heartbeat_at AS observed_at`,
         [participant.id],
       );
+      if (res.rows[0] === undefined) throw finishedRefusal();
       deps.verification?.poke(room.id, "heartbeat");
       return reply.code(200).send({
         ok: true,

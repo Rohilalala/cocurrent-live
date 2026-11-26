@@ -459,7 +459,24 @@ export async function addMembership(
     [projectId, userId, authority, taskRole],
   );
   const again = restored.rows[0]?.id;
-  if (again !== undefined) return { id: again, restored: true };
+  if (again !== undefined) {
+    // CC-009-D1: restoring the record would revive every credential of the earlier membership,
+    // including one minted from an approved pairing while the person was removed. All of those
+    // predate this restore, so end them here. Pairings go first: a claim already holding its row
+    // has committed its device before the device statement below runs. The day of slack defeats a
+    // claim whose transaction began before this one and re-checks `expires_at > now()`.
+    await db.query(
+      `UPDATE pilot_device_pairings SET expires_at = now() - interval '1 day'
+        WHERE project_id = $1 AND approved_by = $2 AND state = 'approved' AND expires_at > now()`,
+      [projectId, userId],
+    );
+    await db.query(
+      `UPDATE pilot_devices SET revoked_at = now()
+        WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [projectId, userId],
+    );
+    return { id: again, restored: true };
+  }
   const id = randomUUID();
   await db
     .query(

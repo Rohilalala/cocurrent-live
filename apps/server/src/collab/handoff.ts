@@ -111,7 +111,7 @@ async function snapshotOf(
     `SELECT sequence::text, manifest_hash, epoch_id, base_commit, manifest, blobs_dir
        FROM session_snapshots
       WHERE project_id = $1 AND session_id = $2 ${sequence === null ? "" : "AND sequence = $3"}
-      ORDER BY sequence DESC LIMIT 1`,
+      ORDER BY session_snapshots.sequence DESC LIMIT 1`,
     sequence === null
       ? [room.project_id, wireId.participant(participantId)]
       : [room.project_id, wireId.participant(participantId), String(sequence)],

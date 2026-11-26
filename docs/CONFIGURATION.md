@@ -25,7 +25,7 @@ Read by every server entry point.
 | `COCURRENT_HOST` | `127.0.0.1` | listen interface. The API is a private-interface service by design. |
 | `COCURRENT_PORT` | `4310` | listen port for `index.js`. Not used by `pilot-serve-cli.js`. |
 | `COCURRENT_MAX_BODY_BYTES` | `1048576` | request body limit. Must be a positive integer. |
-| `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. |
+| `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. `pilot-serve-cli.js` also uses it as the socket idle timeout (a stalled request body is closed) and exits 2 on an invalid value. |
 
 A non-integer or non-positive value for the three numeric variables is reported
 as a configuration problem and the fallback is used.
@@ -40,14 +40,63 @@ as a configuration problem and the fallback is used.
 | `COCURRENT_PILOT_PORT` | `4319` | `pilot-serve-cli.js` only. Must be an integer in 1–65535. `demo-cli.js` takes its port from its config file. |
 | `COCURRENT_PILOT_SECURE_COOKIES` | `0` | `1` forces `Secure` on the session cookie. Set it behind HTTPS; leaving it on over plain loopback HTTP prevents the cookie from being stored. |
 | `COCURRENT_PILOT_ALLOWED_ORIGINS` | own origin | comma-separated extra origins accepted by the CSRF check. |
+| `COCURRENT_PILOT_TRUST_PROXY` | off | Used by `pilot-serve-cli.js` only; `demo-cli.js` ignores it but, with the pilot enabled, also exits 2 on a bad value. Comma-separated IP addresses or CIDR blocks of the reverse proxy in front of the pilot; `X-Forwarded-For`/`-Proto` are believed only from those peers, so the login and pairing rate limits key on the real client. Never `true`, a hop count or a hostname. Each entry must be at least /8 (IPv4) or /32 (IPv6) long and lie wholly inside a private, loopback or link-local range (10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, fc00::/7, fe80::/10, ::1), because the proxy is always a sibling container or the same host; a single address counts as /32 or /128. CGNAT `100.64.0.0/10` (Tailscale addresses, for one) is refused, as are public ranges and IPv6 zone ids (`%eth0`). Any other value is a problem and the process exits 2 before touching the database. Off, every request behind a proxy shares the proxy's address, so one client's failed logins lock that username out for everyone and pairing creation shares one throttle. Set it whenever a proxy is in front (`infra/compose.staging.yaml` names Caddy's pinned address). |
 | `COCURRENT_PILOT_SESSION_TTL_HOURS` | `12` | browser session lifetime. |
 
-`pilot-serve-cli.js` always listens on `127.0.0.1`; that is not overridable.
+`pilot-serve-cli.js` listens on `127.0.0.1` unless `COCURRENT_PILOT_HOST` is exactly `0.0.0.0`, the one other value it accepts (any other exits 2). Only the container image sets `0.0.0.0`; its port is published on host loopback (`infra/compose.product.yaml`) or not at all (`infra/compose.staging.yaml`).
 
 The dashboard is built with `corepack pnpm --filter @cocurrent/dashboard build`
 and its `dist/` is served as it is on disk, under the server's CSP header
 (same-origin scripts, styles, fonts and requests only). Nothing may be inlined
 into the build: an inline style or script is blocked.
+
+## Room verification (`pilot-serve-cli.js`)
+
+The shipped entry point verifies collaboration rooms with the real constrained
+runner (`apps/runner/src/demo-runner.ts`, run by Node's type stripping) on the
+same host, through `CollabVerification`. It refuses to start (exit 2, before
+touching the database) unless exactly one of these is set:
+
+| variable | meaning |
+|---|---|
+| `COCURRENT_COLLAB_RUNNER_CONFIG` | absolute path to the operator's trusted runner config (below). Room verification on. |
+| `COCURRENT_COLLAB_VERIFICATION` | exactly `off`: serve without room verification. Every room reports `setup_required` and `/readyz` answers 503. Any other value, or both variables at once, exits 2. |
+
+The runner config is JSON, read by `readCollabRunnerConfig`:
+
+| field | meaning |
+|---|---|
+| `baselineRepository` | absolute path to a Git repository holding every pinned room's baseline commit. Must exist at startup. |
+| `trustedRoot` | absolute path to the operator's trusted harness directory. Must exist at startup. |
+| `trustedInventory` | non-empty list of `{ path, sha256 }` for the trusted files; re-verified on every run. |
+| `privateRoot` | absolute path to the runner's private work area (one subdirectory per attempt). |
+| `imageRef` | the check image, pinned by digest: `name@sha256:<64 hex>`. |
+| `profile` | the check profile this operator is prepared to run. A room runs its APPROVED profile from the database; if this one does not hash to it, or the baseline commit is absent, the attempt is recorded `setup_required` and never run. |
+
+The host needs a Docker daemon the server's user can reach, and the image
+present locally (`--pull never`). Joins always follow the project's room
+settings (`settingsJoinPolicy`, company dashboard D9): project members whose
+role is in `rooms.join` (PM and engineer by default; viewers never). There is
+no variable that changes who may join.
+
+`GET /healthz` is liveness only. `GET /readyz` is 200 only when the database is
+reachable, the schema is fully migrated, verification has started (not shutting
+down) and `docker info` answers within 5 s; otherwise 503 with a per-check
+breakdown (`config`, `database`, `migrations`, `verification`). Scheduler events
+(`executed`, `superseded`, `degraded`, `draining`, …) go to stderr as one JSON
+line each, ids and states only.
+
+On SIGTERM or SIGINT the process reports not ready, aborts an in-flight run
+without recording it (its dispatch stays pending), closes and exits 0. On the
+next start every pinned open room is resumed, pending work included.
+
+Not yet a deployable operator path (CC-005): pinning a room's epoch, baseline
+commit and approved check profile (no production code writes those columns),
+and proposing or approving a check profile (`proposeCheckProfile` and
+`approveCheckProfile` exist in `collab/spec.ts` with no route). A room without
+pins reports `setup_required`. The product Compose stack
+(`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`: its
+image contains no container runtime, and the separate runner worker is D07.
 
 ## Approved-verification demo (`/demo/*`)
 

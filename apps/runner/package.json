@@ -6,6 +6,7 @@
   "description": "Runner-owned preparatory primitives. Package-local manifest only; it adds no dependency and pins no shared version.",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test src/*.test.mjs proof/*.test.mjs"
+    "test": "node --test src/*.test.mjs proof/*.test.mjs",
+    "test:container": "COCURRENT_RUNNER_CONTAINER_TESTS=1 node --test src/demo-runner.test.mjs"
   }
 }

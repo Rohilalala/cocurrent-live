@@ -144,6 +144,11 @@ select.input { padding-right: 8px; }
 .diff .was { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted); }
 /* "Blue pencil": what the approval would put in the record. */
 .diff .now { color: var(--info-text); background: var(--info-bg); box-shadow: inset 2px 0 0 var(--info-mark); }
+/* Devices: the same table, sized by its content; on a phone it scrolls inside its card. */
+.card.scroll-x { overflow-x: auto; }
+.diff.devices { table-layout: auto; min-width: 640px; }
+.diff.devices tbody th { width: auto; color: var(--text); }
+.diff.devices .tag { margin: 0 6px 4px 0; }
 
 @media (max-width: 960px) {
   .grid-2 { grid-template-columns: 1fr; }

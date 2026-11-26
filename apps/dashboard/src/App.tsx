@@ -9,6 +9,7 @@ import { Link } from "./ui/Link.js";
 import { Empty, ErrorState, Loading } from "./ui/States.js";
 import { Collection } from "./pages/Collection.js";
 import { CompanySettings } from "./pages/CompanySettings.js";
+import { Devices } from "./pages/Devices.js";
 import { Draft } from "./pages/Draft.js";
 import { Drafts } from "./pages/Drafts.js";
 import { Members } from "./pages/Members.js";
@@ -80,6 +81,8 @@ function page(route: Route, company: Company) {
       return <Thread key={route.threadId} projectId={route.projectId} threadId={route.threadId} />;
     case "members":
       return <Members projectId={route.projectId} company={company} />;
+    case "devices":
+      return <Devices projectId={route.projectId} />;
     case "projectSettings":
       return <ProjectSettings projectId={route.projectId} />;
     case "people":

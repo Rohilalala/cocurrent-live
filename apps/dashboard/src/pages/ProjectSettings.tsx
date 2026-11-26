@@ -197,6 +197,17 @@ function describe(before: unknown, after: unknown, prefix = ""): string[] {
 
 export function SettingsHistory({ url }: { url: string }) {
   const load = useApi<{ history: SettingsChange[] }>(`${url}/history`);
+  // A failed read is said, never shown as "no changes".
+  if (load.state === "error") {
+    return (
+      <>
+        <SectionHead icon={Clock01Icon}>Changes</SectionHead>
+        <section className="card">
+          <ErrorState error={load.error} onRetry={load.reload} />
+        </section>
+      </>
+    );
+  }
   if (load.state !== "ready" || load.data.history.length === 0) return null;
   return (
     <>

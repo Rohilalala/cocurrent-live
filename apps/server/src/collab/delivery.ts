@@ -17,6 +17,7 @@ import { buildContextBundle } from "../pilot/context.js";
 import { requireDevice, type DeviceActor, type PilotConfig } from "../pilot/auth.js";
 import { PilotError, invalid, notFound, unauthenticated } from "../pilot/errors.js";
 import { loadContextSources } from "../pilot/project-routes.js";
+import { rejectUnknown } from "../pilot/routes.js";
 import { readEventPage } from "./events.js";
 import { deliveryTaskAndRoom } from "./intents.js";
 import { MESSAGE_NOTICE, openMessagesAddressedTo, recordAck } from "./messages.js";
@@ -852,6 +853,7 @@ export function registerCollabDelivery(
     "/collab/context",
     async (req, reply) => {
       const actor = await requireDevice(pool, req);
+      rejectUnknown(req.query, ["afterSeq", "limit", "state"]);
       const after = Number(req.query.afterSeq ?? "0");
       const limit = Number(req.query.limit ?? String(DELIVERY_PAGE_LIMIT));
       if (!Number.isSafeInteger(after) || after < 0) throw invalid("afterSeq must be a cursor");

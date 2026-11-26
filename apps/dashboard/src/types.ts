@@ -172,6 +172,8 @@ export interface DraftSummary {
   readonly baseRevision: number;
   readonly author: Person;
   readonly proposalId: string | null;
+  /** One more on every write; a save sends the version it started from (DRAFT_CHANGED). */
+  readonly version: number;
   readonly updatedAt: string;
 }
 
@@ -258,6 +260,19 @@ export interface ProjectMember {
   readonly authority: Authority;
   readonly taskRole: string;
   readonly createdAt: string;
+}
+
+/** GET /devices (`PilotDevice`, packages/contracts/src/pilot.ts). */
+export interface Device {
+  readonly id: string;
+  readonly name: string;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly userId: string;
+  readonly username: string;
+  readonly createdAt: string;
+  readonly lastSeenAt: string | null;
+  readonly revokedAt: string | null;
 }
 
 export interface ApproverView {

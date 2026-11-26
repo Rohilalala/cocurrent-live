@@ -1,6 +1,7 @@
 import { Alert02Icon, Folder01Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import type { ApiError } from "../api.js";
+import { time } from "../format.js";
 import { Icon, type IconSvgElement } from "./Icon.js";
 
 export function Loading({ label = "Loading" }: { label?: string }) {
@@ -81,13 +82,15 @@ export function problem(error: ApiError): string {
     case "REVISION_CONFLICT":
       return "A newer revision was approved. Review again.";
     case "DIGEST_MISMATCH":
-      return "This isn't the proposal you reviewed. Reload and review again.";
+      return "This isn't the proposal you reviewed. Review it again.";
     case "NO_DESIGNATED_LEAD":
       return "This project has no approver, so nothing can be approved.";
     case "PROPOSAL_NOT_PENDING":
       return "This proposal was already decided.";
     case "NOT_APPROVABLE":
       return "This proposal has blocking problems and can't be approved.";
+    case "DRAFT_CHANGED":
+      return "This draft was changed elsewhere after you opened it (in another tab, or by your coding session), so this wasn't applied.";
   }
   if (error.code === "FORBIDDEN") {
     return /password/i.test(error.message)
@@ -130,5 +133,36 @@ export function FormError({ error }: { error: ApiError | null }) {
     <p className="error-text" role="alert">
       {problem(error)}
     </p>
+  );
+}
+
+/** Why a live page isn't current, in words that are true about whether it is still asking. */
+export function staleness(at: number, unconfirmed: ApiError | undefined): string {
+  const why =
+    unconfirmed?.code === "OFFLINE"
+      ? "You're offline, so this page can't ask the server until you're back online."
+      : unconfirmed === undefined || unconfirmed.code === "UNANSWERED"
+        ? "Waiting for the server to answer."
+        : "The server can't be reached right now; this page asks again shortly.";
+  return `Not up to date: last updated ${time(at)}. ${why}`;
+}
+
+/**
+ * Whether a live page is up to date (CR-03). The region is always mounted, so a change is
+ * announced once, politely; it says nothing while the page is current.
+ */
+export function Freshness({
+  current,
+  at,
+  unconfirmed,
+}: {
+  current: boolean;
+  at: number;
+  unconfirmed: ApiError | undefined;
+}) {
+  return (
+    <div role="status">
+      {!current && <p className="notice quiet">{staleness(at, unconfirmed)}</p>}
+    </div>
   );
 }
