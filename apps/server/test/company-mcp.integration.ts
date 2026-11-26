@@ -161,6 +161,46 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     expect(state.rows).toEqual([{ state: "pending", submitted_via: "device" }]);
   });
 
+  test("a session's change carries the draft's version: one the dashboard has saved past is refused", async () => {
+    const b = await bridge("pm");
+    const created = await b.tool("cocurrent_draft", { title: "Versioned from a session" });
+    expect(created.text).toContain("version 1)");
+    const draftId = /draft ([0-9a-f-]{36})/.exec(created.text)?.[1] ?? "";
+    const url = `/projects/${fx.billing}/drafts/${draftId}`;
+    const view = (await fx.get("pm", url)).json.data;
+    const node = view.graph.nodes.find((n: { id: string }) => n.id === "ctr.email");
+    const edges = view.graph.edges.filter((e: { from: string }) => e.from === "ctr.email");
+    // The person saves the same record in the dashboard first.
+    const saved = await fx.send("pm", "PUT", `${url}/records/ctr.email`, {
+      node: { ...node, description: "From the dashboard" },
+      edges,
+      version: 1,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+
+    const session = { ...node, description: "From the session" };
+    const stale = await b.tool("cocurrent_draft", { draftId, record: session, version: 1 });
+    expect([stale.isError, stale.text]).toEqual([
+      true,
+      "COCURRENT REFUSED (CONFLICT): the draft changed since version 1; it is version 2 now",
+    ]);
+    const refusedPropose = await b.tool("cocurrent_propose", { draftId, version: 1 });
+    expect(refusedPropose.text).toContain("it is version 2 now");
+    const kept = (await fx.get("pm", url)).json.data;
+    expect(kept.draft.version).toBe(2);
+    expect(kept.graph.nodes.find((n: { id: string }) => n.id === "ctr.email").description).toBe(
+      "From the dashboard",
+    );
+
+    // Given the current version, or none (the tool then reads it first), the change is saved.
+    const fresh = await b.tool("cocurrent_draft", { draftId, record: session, version: 2 });
+    expect(fresh.text, fresh.text).toContain("version 3)");
+    const retired = await b.tool("cocurrent_draft", { draftId, retire: "task.ui" });
+    expect(retired.text, retired.text).toContain("version 4)");
+    const proposed = await b.tool("cocurrent_propose", { draftId });
+    expect(proposed.isError, proposed.text).toBe(false);
+  });
+
   /**
    * CC-008: every hash of every table, so "refused" also proves "changed nothing". The device
    * credential's last-use stamp is the one write a refused authenticated call may make.
@@ -189,7 +229,7 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       .id as string;
     const submitted = (await fx.send("pm", "POST", drafts, { title: "CC-008 submitted" })).json.data
       .draft.id as string;
-    const proposal = await fx.send("pm", "POST", `${drafts}/${submitted}/submit`, {});
+    const proposal = await fx.send("pm", "POST", `${drafts}/${submitted}/submit`, { version: 1 });
     expect(proposal.status, JSON.stringify(proposal.json)).toBe(200);
     const { proposalId, proposalDigest } = proposal.json.data as Record<string, string>;
     const node = structuredClone(

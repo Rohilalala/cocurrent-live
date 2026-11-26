@@ -42,18 +42,11 @@ describe.skipIf(DATABASE_URL === "")("the project overview", () => {
     const draft = created.json.data;
     const node = structuredClone(draft.graph.nodes.find((n: { id: string }) => n.id === "cmp.api"));
     node.description = `${String(node.description)} Changed.`;
-    await fx.send(
-      "engineer",
-      "PUT",
-      `/projects/${fx.billing}/drafts/${draft.draft.id as string}/records/cmp.api`,
-      { node },
-    );
-    const submitted = await fx.send(
-      "engineer",
-      "POST",
-      `/projects/${fx.billing}/drafts/${draft.draft.id as string}/submit`,
-      {},
-    );
+    const url = `/projects/${fx.billing}/drafts/${draft.draft.id as string}`;
+    await fx.send("engineer", "PUT", `${url}/records/cmp.api`, { node, version: 1 });
+    const submitted = await fx.send("engineer", "POST", `${url}/submit`, {
+      version: (await fx.get("engineer", url)).json.data.draft.version,
+    });
     expect(submitted.status, JSON.stringify(submitted.json)).toBe(200);
     expect((await overview("approver")).attention).toMatchObject({
       awaitingMyDecision: 1,

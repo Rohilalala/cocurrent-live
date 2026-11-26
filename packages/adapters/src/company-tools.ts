@@ -76,7 +76,7 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
   {
     name: "cocurrent_draft",
     description:
-      "Create a draft of the approved context (give a title), or change one of your drafts: replace or add a record (record, and optionally its outgoing edges; left out, its current edges are kept), retire a record (retire), or store a reference document's text (document). Nothing is approved here.",
+      "Create a draft of the approved context (give a title), or change one of your drafts: replace or add a record (record, and optionally its outgoing edges; left out, its current edges are kept), retire a record (retire), or store a reference document's text (document). Give the draft's version from its last answer: if the draft changed since (in the dashboard), the change is refused instead of overwriting it. Nothing is approved here.",
     inputSchema: {
       type: "object",
       properties: {
@@ -85,6 +85,7 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
         record: requirementNodeSchema,
         edges: { type: "array", items: requirementEdgeSchema },
         retire: { type: "string" },
+        version: { type: "integer", minimum: 1 },
         document: {
           type: "object",
           properties: {
@@ -102,10 +103,10 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
   {
     name: "cocurrent_propose",
     description:
-      "Submit one of your drafts as a proposal. Only the project's approver can approve it, in the dashboard.",
+      "Submit one of your drafts as a proposal, at the version from its last answer. Only the project's approver can approve it, in the dashboard.",
     inputSchema: {
       type: "object",
-      properties: { draftId: { type: "string" } },
+      properties: { draftId: { type: "string" }, version: { type: "integer", minimum: 1 } },
       required: ["draftId"],
       additionalProperties: false,
     },
@@ -339,7 +340,7 @@ async function record(c: CompanyContext, id: unknown): Promise<string> {
 }
 
 interface DraftView {
-  draft: { id: string; title: string; state: string; baseRevision: number };
+  draft: { id: string; title: string; state: string; baseRevision: number; version: number };
   graph: { edges: Edge[] };
   diff: { addedIds: string[]; changedIds: string[]; retiredIds: string[] };
   diagnostics: { severity: string; code: string; message: string }[];
@@ -350,7 +351,7 @@ interface DraftView {
 function draftSummary(v: DraftView): string {
   const errors = v.diagnostics.filter((d) => d.severity === "error");
   return [
-    `draft ${v.draft.id} "${v.draft.title}" (${v.draft.state}) from revision ${String(v.draft.baseRevision)}`,
+    `draft ${v.draft.id} "${v.draft.title}" (${v.draft.state}, version ${String(v.draft.version)}) from revision ${String(v.draft.baseRevision)}`,
     `${String(v.diff.changedIds.length)} changed, ${String(v.diff.addedIds.length)} added, ${String(v.diff.retiredIds.length)} retired${v.stale ? "; a newer revision was approved since it started" : ""}`,
     errors.length === 0
       ? "nothing blocks approval"
@@ -364,7 +365,7 @@ function draftSummary(v: DraftView): string {
 async function draft(c: CompanyContext, args: Record<string, unknown>): Promise<string> {
   const drafts = `${project(c)}/drafts`;
   if (args.draftId === undefined) {
-    if (["record", "edges", "retire", "document"].some((k) => args[k] !== undefined)) {
+    if (["record", "edges", "retire", "document", "version"].some((k) => args[k] !== undefined)) {
       throw new PilotRefusal("INVALID_INPUT", "without a draftId, only a title is accepted");
     }
     const made = await pilotRequest<DraftView>(c.http, "POST", drafts, {
@@ -387,17 +388,23 @@ async function draft(c: CompanyContext, args: Record<string, unknown>): Promise<
       "with a draftId, title is not accepted, and edges only go with a record",
     );
   }
+  // The version this change starts from: the caller's, or else the one read here, so the tool's own
+  // read (a record's current edges) and its write cannot straddle a change made elsewhere.
+  const current =
+    args.version === undefined || (args.record !== undefined && args.edges === undefined)
+      ? await pilotRequest<DraftView>(c.http, "GET", path)
+      : undefined;
+  const version = args.version ?? current?.draft.version;
   if (args.record !== undefined) {
     const node = args.record as { id?: unknown };
     const id = text(node.id, "record.id");
     // Left out, the record keeps its current outgoing edges in the draft.
-    const edges =
-      args.edges ??
-      (await pilotRequest<DraftView>(c.http, "GET", path)).graph.edges.filter((e) => e.from === id);
+    const edges = args.edges ?? current?.graph.edges.filter((e) => e.from === id);
     return draftSummary(
       await pilotRequest<DraftView>(c.http, "PUT", `${path}/records/${encodeURIComponent(id)}`, {
         node,
         edges,
+        version,
       }),
     );
   }
@@ -407,15 +414,20 @@ async function draft(c: CompanyContext, args: Record<string, unknown>): Promise<
         c.http,
         "DELETE",
         `${path}/records/${encodeURIComponent(text(args.retire, "retire"))}`,
+        { version },
       ),
     );
   }
   return draftSummary(
-    await pilotRequest<DraftView>(c.http, "PUT", `${path}/documents`, args.document),
+    await pilotRequest<DraftView>(c.http, "PUT", `${path}/documents`, {
+      ...(args.document as Record<string, unknown>),
+      version,
+    }),
   );
 }
 
-async function propose(c: CompanyContext, draftId: unknown): Promise<string> {
+async function propose(c: CompanyContext, draftId: unknown, given: unknown): Promise<string> {
+  const path = `${project(c)}/drafts/${encodeURIComponent(text(draftId, "draftId"))}`;
   const p = await pilotRequest<{
     proposalId: string;
     proposalDigest: string;
@@ -424,8 +436,9 @@ async function propose(c: CompanyContext, draftId: unknown): Promise<string> {
   }>(
     c.http,
     "POST",
-    `${project(c)}/drafts/${encodeURIComponent(text(draftId, "draftId"))}/submit`,
-    {},
+    `${path}/submit`,
+    // Without the caller's version, the one read just now.
+    { version: given ?? (await pilotRequest<DraftView>(c.http, "GET", path)).draft.version },
   );
   return [
     `proposal ${p.proposalId} submitted; digest ${p.proposalDigest}`,
@@ -469,7 +482,7 @@ export async function callCompanyTool(
     case "cocurrent_draft":
       return draft(c, args);
     case "cocurrent_propose":
-      return propose(c, args.draftId);
+      return propose(c, args.draftId, args.version);
     case "cocurrent_request_approval":
       return requestApproval(c, args.proposalId);
     case "cocurrent_threads":

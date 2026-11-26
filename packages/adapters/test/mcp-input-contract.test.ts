@@ -188,8 +188,10 @@ describe("the draft record has a declared shape", () => {
       { draftId, record: NODE, edges: [{ from: "ctr.email", type: "affects", approved: true }] },
       /must NOT have additional properties/,
     );
-    await reached("cocurrent_draft", { draftId, record: NODE, edges: [] });
+    await reached("cocurrent_draft", { draftId, record: NODE, edges: [], version: 3 });
     expect(requests.at(-1)).toMatchObject({ method: "PUT" });
+    // The version the caller gave is the one the save starts from.
+    expect(JSON.parse(requests.at(-1)?.body ?? "{}")).toMatchObject({ version: 3 });
   });
 
   it("an argument that would be silently ignored is refused instead", async () => {
@@ -197,5 +199,7 @@ describe("the draft record has a declared shape", () => {
     await refused("cocurrent_draft", { draftId, retire: "ctr.email", title: "x" }, /title/);
     await refused("cocurrent_draft", { draftId, retire: "ctr.email", edges: [] }, /edges/);
     await refused("cocurrent_draft", { title: "t", retire: "ctr.email" }, /only a title/);
+    await refused("cocurrent_draft", { title: "t", version: 1 }, /only a title/);
+    await refused("cocurrent_draft", { draftId, retire: "ctr.email", version: 0 }, />= 1/);
   });
 });
