@@ -47,6 +47,8 @@ const PROXY_RANGES: readonly (readonly [string, number])[] = [
  * choose their own rate-limit bucket.
  */
 function trustEntryProblem(entry: string): string | null {
+  // isIP accepts zone ids that Fastify's proxy-addr refuses (`%eth0.100`); a proxy needs none.
+  if (entry.includes("%")) return `${entry} has an IPv6 zone id`;
   const slash = entry.indexOf("/");
   const address = slash === -1 ? entry : entry.slice(0, slash);
   const version = isIP(address);

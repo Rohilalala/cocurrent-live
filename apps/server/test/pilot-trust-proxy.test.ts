@@ -68,6 +68,58 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
     expect(loaded.problems).toEqual([]);
     expect(loaded.trustProxy).toEqual(accepted);
     expect(() => Fastify({ trustProxy: loaded.trustProxy })).not.toThrow();
+    // Values isIP or a trim would let through and Fastify refuses only after migrating.
+    for (const bad of ["fe80::1%eth0.100", "fe80::1%eth0", "10.0.0.1 /8", "10.0.0.1/ 8"]) {
+      const refused = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: bad });
+      expect(refused.trustProxy, bad).toBe(false);
+      expect(refused.problems.join(" "), bad).toContain(bad);
+    }
+  });
+
+  it("pins both outer edges of every allowed range, and refuses CGNAT", () => {
+    const inside = [
+      "10.0.0.0",
+      "10.255.255.255",
+      "172.16.0.0",
+      "172.31.255.255",
+      "192.168.0.0",
+      "192.168.255.255",
+      "127.0.0.0",
+      "127.255.255.255",
+      "169.254.0.0",
+      "169.254.255.255",
+      "fc00::",
+      "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fe80::",
+      "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "::1",
+    ];
+    const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: inside.join(",") });
+    expect(loaded.problems).toEqual([]);
+    expect(() => Fastify({ trustProxy: loaded.trustProxy })).not.toThrow();
+    for (const outside of [
+      "9.255.255.255",
+      "11.0.0.0",
+      "11.0.0.0/8",
+      "172.15.255.255",
+      "172.32.0.0",
+      "192.167.255.255",
+      "192.169.0.0",
+      "126.255.255.255",
+      "128.0.0.0",
+      "169.253.255.255",
+      "169.255.0.0",
+      "100.64.0.1",
+      "fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fe00::",
+      "fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "fec0::",
+      "::",
+      "::2",
+    ]) {
+      const refused = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: outside });
+      expect(refused.problems.join(" "), outside).toContain("not in a private");
+    }
   });
 
   it("treats an empty or blank value as off", () => {
@@ -101,6 +153,7 @@ describe("COCURRENT_PILOT_TRUST_PROXY", () => {
       ["caddy/8", "does not start with an IP address"],
       ["fd00::/129", "above /128"],
       ["10.0.0.0/0008", "no numeric prefix length"],
+      ["fe80::1%eth0", "has an IPv6 zone id"],
     ]) {
       const loaded = loadPilotConfig({ ...base, COCURRENT_PILOT_TRUST_PROXY: raw });
       expect(loaded.trustProxy, raw).toBe(false);
