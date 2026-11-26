@@ -51,7 +51,9 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
 - `GET /readyz` answers 503 with a per-check breakdown (config, database, migrations).
   `pilot-serve-cli.js` adds a `verification` check (started, not draining, `docker info`
-  answers); it is 503 with `COCURRENT_COLLAB_VERIFICATION=off`.
+  answers); it is 503 with `COCURRENT_COLLAB_VERIFICATION=off`. There the public port answers
+  only `{ ready }`; the breakdown and `/metrics` are on the operator listener
+  (`COCURRENT_OPERATOR_PORT`, CC-016).
   It is the first thing to read when the server is running but refusing work.
 - `pilot-serve-cli.js` exits 2 before touching the database without exactly one of
   `COCURRENT_COLLAB_RUNNER_CONFIG` or `COCURRENT_COLLAB_VERIFICATION=off`. Its E2E (shipped entry
@@ -59,11 +61,13 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - Refusals are schema-valid failure envelopes, so `validateOperationResult` in a test will
   tell you whether a response is contract-correct.
 - CC-016 (`src/operability.ts`): `pilot-serve-cli.js` writes one JSON line per request to
-  stdout (`reqId` = the envelope's `requestId`, route template, status, duration, error code)
-  and serves `GET /metrics` (Prometheus text: requests, pool, readiness, verification queue,
-  room freshness and exclusions). `src/probe-cli.ts` is the external synthetic probe. Signals,
-  alert rules and dashboards: docs/OPERATIONS.md "Failure detection". Test:
-  `COCURRENT_TEST_DATABASE_URL=… corepack pnpm --filter @cocurrent/server exec vitest run --project integration test/operability.integration.ts`.
+  stdout and nothing else (`reqId` = the `x-request-id` header and the envelope's `requestId`,
+  route template, status, duration, error code; start-up text is on stderr), and serves
+  `GET /metrics` (Prometheus text: requests, pool, readiness, verification queue, room
+  freshness and exclusions) on the operator listener only. `src/probe-cli.ts` is the external
+  synthetic probe. Signals, alert rules and dashboards: docs/OPERATIONS.md "Failure
+  detection". Tests: `… vitest run --project integration test/operability.integration.ts
+  test/pool.integration.ts` and `… --project unit test/operability.test.ts test/probe-cli.test.ts`.
 
 # Landmines
 - Never return ok:true from an unimplemented operation. CAPABILITY_MISSING is the honest
@@ -106,8 +110,12 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   and give any separate `pg.Client` its own error listener (ownership.ts does).
 - Telemetry (logs, `/metrics`, probe output) carries route TEMPLATES (`req.routeOptions.url`),
   never `req.url`, and no id as a metric label. Fastify's request logging stays off
-  (`pilotLogging`): its "route not found" line prints the raw URL. The sentinel test in
-  `test/operability.integration.ts` fails if either regresses.
+  (`createOperability`): its "route not found" line prints the raw URL. Log messages pass the
+  `logMethod` gate (errors become a code or name; anything not a plain phrase is withheld), so
+  never put a value in a message: put bounded fields in the object. The sentinel tests in
+  `test/operability.integration.ts` and `test/operability.test.ts` fail if any regresses.
+- Never add a route that reveals totals, ids or readiness detail to the public listener: it is
+  what a proxy routes. Operator-only routes go on the operator listener (`register`).
 
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 
