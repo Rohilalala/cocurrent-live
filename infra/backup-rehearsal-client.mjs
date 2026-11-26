@@ -4,7 +4,9 @@
  * stack's own network with the image's own contract code:
  *
  *   seed    realistic state through /pilot/v1; identities and expectations to /work/state.json
- *   mutate  after the backup: revoke a device, remove a person from the company, publish a note
+ *   mutate  after the backup: revoke a device, remove a person from the company, sign out, disable an
+ *           account, reset a password, move a person out of a team and its managers, change the
+ *           approver, publish a note
  *   check   after the restore: the restored identities, data and room, plus one new write
  *
  * One PASS/FAIL line per check, exit status = failures. Secrets (passwords, the session token,
@@ -160,9 +162,19 @@ const KNOWLEDGE = {
   ],
 };
 
+const adminPassword = () => readFileSync("/work/admin_password", "utf8").trim();
+/** An operator password reset, as the dashboard's operator console does it. */
+async function resetPassword(admin, user) {
+  user.password = randomBytes(16).toString("hex");
+  await must(200, "POST", `/operator/users/${user.id}/password`, {
+    cookie: admin,
+    body: { newPassword: user.password, password: adminPassword() },
+  });
+}
+
 async function seed() {
   const state = { users: {}, devices: {} };
-  const admin = await login("rehearsal-admin", readFileSync("/work/admin_password", "utf8").trim());
+  const admin = await login("rehearsal-admin", adminPassword());
   if (admin === null) {
     console.error("setup: the bootstrap admin cannot sign in");
     process.exit(2);
@@ -171,6 +183,7 @@ async function seed() {
     ["alice", "Alice PM"],
     ["bob", "Bob Engineer"],
     ["carol", "Carol Engineer"],
+    ["dave", "Dave Engineer"],
   ]) {
     const password = randomBytes(16).toString("hex");
     const user = await must(201, "POST", "/users", {
@@ -180,6 +193,8 @@ async function seed() {
     state.users[name] = { id: user.id, username: `${name}-rehearsal`, password };
   }
   const { alice, bob, carol } = state.users;
+  // A reset BEFORE the backup, which the restore must not report as undone.
+  await resetPassword(admin, bob);
   const org = await must(201, "POST", "/organizations", {
     cookie: admin,
     body: { name: "Rehearsal Co", firstAdminUserId: alice.id },
@@ -203,6 +218,18 @@ async function seed() {
     });
   }
   await must(200, "PUT", `${p}/approver`, { cookie: aliceCookie, body: { userId: alice.id } });
+  const team = await must(201, "POST", `/companies/${org.id}/teams`, {
+    cookie: aliceCookie,
+    body: { name: "Billing team" },
+  });
+  state.teamId = team.id;
+  await must(200, "PUT", `/companies/${org.id}/people/${bob.id}/team`, {
+    cookie: aliceCookie,
+    body: { teamId: team.id },
+  });
+  await must(200, "PUT", `/companies/${org.id}/teams/${team.id}/managers/${bob.id}`, {
+    cookie: aliceCookie,
+  });
 
   // Approved context, the product's own way: knowledge, imported into a draft, submitted, and
   // approved in the browser by the designated approver with her password.
@@ -256,6 +283,15 @@ async function seed() {
   state.devices.bobLaptop = await pairDevice(project.id, bobCookie, "bob-laptop");
   state.devices.bobSpare = await pairDevice(project.id, bobCookie, "bob-spare");
   state.devices.carolLaptop = await pairDevice(project.id, carolCookie, "carol-laptop");
+  // Approved and never claimed: it could still mint a credential within its lifetime.
+  const unclaimed = await must(201, "POST", "/device-pairings", {
+    body: { deviceName: "bob-unclaimed", projectId: project.id },
+  });
+  await must(200, "POST", "/device-pairings/approve", {
+    cookie: bobCookie,
+    body: { userCode: unclaimed.userCode },
+  });
+  state.unclaimedPairing = { id: unclaimed.pairingId, pollSecret: unclaimed.pollSecret };
 
   // LABELLED FIXTURE (HD-B), as the server's own tests do: no production path pins a room to an
   // epoch, a baseline commit and an approved check profile, and snapshots need all three. The
@@ -326,10 +362,11 @@ async function seed() {
   // A delivered context bundle, so delivery rows exist too.
   await must(200, "GET", "/context/current", { device: state.devices.bobLaptop.credential });
 
-  state.aliceCookie = aliceCookie; // the pre-backup browser session
+  state.aliceCookie = aliceCookie; // the pre-backup browser sessions
+  state.bobCookie = bobCookie;
   writeFileSync(STATE, JSON.stringify(state, null, 2), { mode: 0o600 });
   pass(
-    `seed: 3 users, a company, a project with approved revision 1, a note, a file, 3 paired devices, a room with ${String(state.snapshot.sequence)} snapshots`,
+    `seed: 4 users, a company with a team, a project with approved revision 1, a note, a file, 3 paired devices and an unclaimed pairing, a room with ${String(state.snapshot.sequence)} snapshots`,
   );
 }
 
@@ -342,6 +379,24 @@ async function mutate() {
   await must(200, "POST", `/devices/${state.devices.bobSpare.id}/revoke`, { cookie });
   await must(200, "DELETE", `/companies/${state.organizationId}/members/${state.users.carol.id}`, {
     cookie,
+  });
+  await must(200, "POST", "/auth/logout", { cookie: state.bobCookie });
+  const admin = await login("rehearsal-admin", adminPassword());
+  await must(200, "POST", `/operator/users/${state.users.dave.id}/disable`, { cookie: admin });
+  const carolBefore = state.users.carol.password;
+  await resetPassword(admin, state.users.carol);
+  state.users.carol.password = carolBefore; // the restore brings the pre-backup password back
+  const company = `/companies/${state.organizationId}`;
+  await must(200, "PUT", `${company}/people/${state.users.bob.id}/team`, {
+    cookie,
+    body: { teamId: null },
+  });
+  await must(200, "DELETE", `${company}/teams/${state.teamId}/managers/${state.users.bob.id}`, {
+    cookie,
+  });
+  await must(200, "PUT", `/projects/${state.projectId}/approver`, {
+    cookie,
+    body: { userId: state.users.bob.id },
   });
   state.noteAfter = `Written after the backup ${randomUUID().slice(0, 8)}`;
   await must(201, "POST", `/projects/${state.projectId}/notes`, {
@@ -365,7 +420,7 @@ async function mutate() {
 
 async function check() {
   const state = JSON.parse(readFileSync(STATE, "utf8"));
-  const { alice, carol } = state.users;
+  const { alice, carol, dave } = state.users;
   const p = `/projects/${state.projectId}`;
 
   const me = await api("GET", "/auth/me", { cookie: state.aliceCookie });
@@ -376,6 +431,22 @@ async function check() {
   );
   const fresh = await login(alice.username, alice.password);
   expect(fresh !== null, "a password set before the backup signs in");
+  expect(
+    (await api("GET", "/auth/me", { cookie: state.bobCookie })).status === 401,
+    "bob's browser session, signed out after the backup, stays signed out (401)",
+  );
+  expect(
+    (await login(dave.username, dave.password)) === null,
+    "dave, disabled after the backup, cannot sign in",
+  );
+  const claim = await api("GET", `/device-pairings/${state.unclaimedPairing.id}`, {
+    headers: { "x-cocurrent-pairing-secret": state.unclaimedPairing.pollSecret },
+  });
+  expect(
+    claim.json.data?.state === "expired" && claim.json.data.deviceCredential === null,
+    "a pairing approved before the backup and never claimed has expired and mints no credential",
+    ` (HTTP ${String(claim.status)}, ${String(claim.json.data?.state)})`,
+  );
 
   const laptop = state.devices.bobLaptop.credential;
   expect(

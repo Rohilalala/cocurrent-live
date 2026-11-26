@@ -7,6 +7,7 @@
 #                                                   revocation and removal records
 #   infra/backup.sh restore <set-directory> [<records-file>] [--confirm]
 #                           [--accept-stale-records=<reason>]   into a NEW, empty project
+#   infra/backup.sh mac <file>                      HMAC of a file, for the off-host copy
 #
 # Every command acts on the Compose project in COMPOSE_PROJECT_NAME and COMPOSE_FILE, with the
 # stack's own inputs exported (docs/STAGING.md), and needs COCURRENT_BACKUP_KEY_FILE: a file of 64
@@ -29,13 +30,15 @@ RECORDS_HEADER="# cocurrent revocation records v1"
 # restore procedure exports them right before restoring; COCURRENT_RECORDS_MAX_AGE may only lower it.
 RECORDS_MAX_AGE=900
 KEY=${COCURRENT_BACKUP_KEY_FILE:-}
+key_hex="" work="" lock="" failed="" # globals: need_key fills key_hex, restore's EXIT trap reads the rest
 TAB=$'\t'
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 STAMP='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z'
 
 compose() { docker compose --progress quiet "$@"; }
-# Database tools run as the container's unprivileged `postgres` account, never root.
-pg() { compose exec -T --user postgres postgres "$@"; }
+# Database tools run as the container's unprivileged `postgres` account, never root, and pass a
+# restore's UNRECONCILED mark (event_triggers=off), which refuses every other login (see restore).
+pg() { compose exec -T --user postgres -e PGOPTIONS=-cevent_triggers=off postgres "$@"; }
 psql_() { pg psql -X -q -v ON_ERROR_STOP=1 -U cocurrent -d cocurrent "$@"; }
 # A one-off container of the pilot image with the upload volume mounted, running `$1`.
 tool() { compose run --rm --no-deps -T --entrypoint "$1" pilot "${@:2}"; }
@@ -46,19 +49,29 @@ die() {
 }
 info() { awk -v k="$1" '$1 == k { print $2 }' "$2/BACKUP-INFO"; }
 
-# need_key <dir>...: the key file exists, is owner-only, holds 64 hex digits, and is not inside any
-# given directory nor in the repository this script came from.
+# need_key <dir>...: the key file exists, is owned by you or root, is owner-only, sits in a directory
+# no group or other may write to, holds 64 hex digits (read once per run, into key_hex), and is not
+# inside any given directory nor in the repository this script came from. ACLs are not inspected.
 need_key() {
-  local key_dir dir root
+  local mode owner key_dir dir root
   [ -n "$KEY" ] && [ -f "$KEY" ] && [ -r "$KEY" ] ||
     die "REFUSED: COCURRENT_BACKUP_KEY_FILE must name the readable backup key file; nothing was done" 4
-  # shellcheck disable=SC2012 # only the mode column is read
-  [ "$(ls -ln "$KEY" | cut -c5-10)" = ------ ] ||
-    die "REFUSED: the backup key file must be readable by its owner only; nothing was done" 4
-  if [ "$(wc -l <"$KEY" | tr -d ' ')" != 1 ] || ! LC_ALL=C grep -Eqx '[0-9a-f]{64}' "$KEY"; then
-    die "REFUSED: the backup key file must hold one line of 64 hex digits; nothing was done" 4
-  fi
   key_dir=$(cd "$(dirname "$KEY")" && pwd -P)
+  if [ -z "$key_hex" ]; then
+    # shellcheck disable=SC2012 # only the mode and owner columns are read
+    read -r mode _ owner _ < <(ls -ln "$KEY")
+    [ "${mode:4:6}" = ------ ] ||
+      die "REFUSED: the backup key file must be readable by its owner only; nothing was done" 4
+    [ "$owner" = "$(id -u)" ] || [ "$owner" = 0 ] ||
+      die "REFUSED: the backup key file must be owned by you or by root; nothing was done" 4
+    # shellcheck disable=SC2012 # only the group and other write bits are read
+    [[ "$(ls -lnd "$key_dir" | cut -c6,9)" != *w* ]] ||
+      die "REFUSED: the backup key file must not be in a group- or world-writable directory; nothing was done" 4
+    if [ "$(wc -l <"$KEY" | tr -d ' ')" != 1 ] || ! read -r key_hex <"$KEY" ||
+      ! [[ "$key_hex" =~ ^[0123456789abcdef]{64}$ ]]; then
+      die "REFUSED: the backup key file must hold one line of 64 hex digits; nothing was done" 4
+    fi
+  fi
   root=$(cd "$(dirname "$0")/.." && pwd -P)
   [ ! -e "$root/.git" ] || set -- "$@" "$root"
   for dir in "$@"; do
@@ -69,14 +82,13 @@ need_key() {
   done
 }
 
-# HMAC-SHA256 (RFC 2104) of stdin under the key. The key is read by the shell's own `read` and
+# HMAC-SHA256 (RFC 2104) of stdin under the key. The key was read by the shell's own `read` and is
 # only ever passed to builtins, so it is in no process's arguments or environment.
 hmac() {
-  local key i byte ipad="" opad="" inner
-  read -r key <"$KEY"
+  local i byte ipad="" opad="" inner
   for ((i = 0; i < 64; i++)); do
     byte=0
-    [ "$i" -ge 32 ] || byte=$((16#${key:$((i * 2)):2}))
+    [ "$i" -ge 32 ] || byte=$((16#${key_hex:$((i * 2)):2}))
     ipad+=$(printf '\\x%02x' $((byte ^ 0x36)))
     opad+=$(printf '\\x%02x' $((byte ^ 0x5c)))
   done
@@ -176,9 +188,11 @@ backup() {
 # What the CURRENT database says is revoked, disabled or removed, as the next numbered export in
 # <records-directory>: `<project>-<sequence>.tsv` plus `.hmac`. The header names this stack and
 # database cluster, the sequence, the previous export's HMAC and the export time; then one record
-# per line, `<kind> TAB <uuid> TAB <UTC timestamp | uuid>`, ids and timestamps only. The exports
-# themselves are the durable sequence: keep them together (and off the host). Restore applies them
-# so that a backup older than these decisions cannot bring access back.
+# per line, `<kind> TAB <uuid> TAB <UTC timestamp | uuid>`, ids and timestamps only (a `password`
+# record is the time of an operator password reset, never a hash). The exports themselves are the
+# durable sequence: keep them together (and off the host). Restore applies them so that a backup
+# older than these decisions cannot bring access back. A failed run leaves only `<n>.tsv.partial`
+# (and possibly `<n>.tsv.hmac`), which the next run overwrites.
 revocations() {
   local dir=${1:?usage: infra/backup.sh revocations <records-directory>}
   [ -d "$dir" ] || die "no such directory: $dir"
@@ -190,7 +204,7 @@ revocations() {
   seq=$((${latest%% *} + 1))
   [ "$seq" = 1 ] || prev=$(cat "${latest#* }.hmac")
   out=$(printf '%s/%s-%06d.tsv' "$dir" "$COMPOSE_PROJECT_NAME" "$seq")
-  [ ! -e "$out" ] && [ ! -e "$out.hmac" ] && [ ! -e "$out.partial" ] || die "$out already exists"
+  [ ! -e "$out" ] || die "$out already exists, but is not the next export of this stack and cluster; use another directory"
   {
     echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME cluster $cluster seq $seq prev $prev" \
       "epoch $(date +%s) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -205,6 +219,8 @@ SELECT kind, a, b FROM (
     FROM pilot_users WHERE disabled_at IS NOT NULL
   UNION ALL SELECT 'membership', id::text, to_char(removed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
     FROM pilot_membership_records WHERE removed_at IS NOT NULL
+  UNION ALL SELECT 'password', target_user_id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    FROM pilot_operator_actions WHERE action = 'password.reset' AND target_user_id IS NOT NULL
   UNION ALL SELECT 'company_member', organization_id::text, user_id::text FROM pilot_company_members
   UNION ALL SELECT 'team_member', team_id::text, user_id::text FROM pilot_team_members
   UNION ALL SELECT 'team_manager', team_id::text, user_id::text FROM pilot_team_managers
@@ -223,7 +239,7 @@ SQL
 valid_records() {
   LC_ALL=C grep -Eqx "$RECORDS_HEADER from [A-Za-z0-9_.-]+ cluster [0-9]+ seq [0-9]+ prev ([0-9a-f]{64}|none) epoch [0-9]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z" <(head -1 "$1") &&
     ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
-      -e "(device|session|user|membership)$TAB$UUID$TAB$STAMP" \
+      -e "(device|session|user|membership|password)$TAB$UUID$TAB$STAMP" \
       -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" >/dev/null
 }
 # The header's fields, in order: from cluster seq prev epoch.
@@ -233,37 +249,45 @@ header() {
   echo "$from $cluster $seq $prev $epoch"
 }
 
-# latest_export <dir> <project> <cluster>: "<sequence> <file>" of the newest authentic export of
-# that stack in <dir>, or "0 -". Files that do not parse or authenticate are not exports.
+# latest_export <dir> <project> <cluster>: "<sequence> <file>" of the newest export of that stack in
+# <dir>, or "0 -". Every *.tsv in <dir> must be an authentic export, and that stack's exports must
+# form one unbroken chain, each naming the HMAC of the one before (older ones may be pruned).
+# Anything else stops the caller: a damaged or missing newer export would make an older one look
+# current. Deleting every newer export, or showing an old one alone, is bounded only by the age limit.
 # ponytail: one HMAC per file; prune old exports once a directory holds thousands.
 latest_export() {
-  local f from cluster seq best="0 -"
+  local f from cluster seq prev chain=""
   for f in "$1"/*.tsv; do
-    if [ -f "$f" ] && valid_records "$f" && authentic "$f" "$f.hmac"; then
-      read -r from cluster seq _ < <(header "$f")
-      if [ "$from" = "$2" ] && [ "$cluster" = "$3" ] && [ "$seq" -gt "${best%% *}" ]; then
-        best="$seq $f"
-      fi
-    fi
+    [ -e "$f" ] || continue
+    { valid_records "$f" && authentic "$f" "$f.hmac"; } ||
+      die "REFUSED: $f is not an authentic revocations export (damaged, tampered with, or another key's); find out why before moving it aside; nothing was done" 4
+    read -r from cluster seq prev _ < <(header "$f")
+    [ "$from $cluster" != "$2 $3" ] || chain+="$seq $prev $(cat "$f.hmac") $f"$'\n'
   done
-  echo "$best"
+  chain=$(sort -n <<<"${chain%$'\n'}")
+  awk 'NR > 1 && ($1 != s + 1 || $2 != h) { exit 1 } { s = $1; h = $3 }' <<<"$chain" ||
+    die "REFUSED: the exports of $2 in $1 are not one chain (one is missing, duplicated or carries the wrong previous HMAC); nothing was done" 4
+  if [ -z "$chain" ]; then echo "0 -"; else tail -1 <<<"$chain" | cut -d' ' -f1,4-; fi
 }
 
 # Re-apply validated records to a restored database, in one transaction under a role that exists
 # only inside it and may change nothing but the columns below. The records reach the database only
 # as COPY data into a temporary table; every statement is fixed text in this script. Marks are
 # copied onto rows that lack them; hard-deleted access rows absent from the current set are
-# deleted. It never grants.
+# deleted; every unclaimed device pairing expires (one could mint a credential). It never grants.
+# It lists, as `PASSWORD RESET UNDONE: <username>: <id>`, users with a password reset the restored
+# copy does not hold, and in the same transaction drops the UNRECONCILED mark.
 reconcile() {
   local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
   tail -n +2 "$1" | psql_ -1 -At -F ': ' \
     -c "CREATE ROLE cocurrent_reconcile NOLOGIN" \
     -c "GRANT SELECT ON pilot_devices, pilot_sessions, pilot_users, pilot_membership_records,
-          pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads
-          TO cocurrent_reconcile" \
+          pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads,
+          pilot_device_pairings, pilot_operator_actions TO cocurrent_reconcile" \
     -c "GRANT UPDATE (revoked_at) ON pilot_devices, pilot_sessions TO cocurrent_reconcile" \
     -c "GRANT UPDATE (disabled_at) ON pilot_users TO cocurrent_reconcile" \
     -c "GRANT UPDATE (removed_at, generation) ON pilot_membership_records TO cocurrent_reconcile" \
+    -c "GRANT UPDATE (expires_at) ON pilot_device_pairings TO cocurrent_reconcile" \
     -c "GRANT DELETE ON pilot_team_managers, pilot_team_members, pilot_company_members,
           collab_project_leads TO cocurrent_reconcile" \
     -c "SET ROLE cocurrent_reconcile" \
@@ -295,13 +319,22 @@ reconcile() {
     -c "WITH x AS (DELETE FROM collab_project_leads t WHERE NOT EXISTS
           ($present 'project_lead' AND r.a = t.pilot_project_id AND r.b::uuid = t.lead_user_id) RETURNING 1)
         SELECT 'approver appointments deleted', count(*) FROM x" \
+    -c "WITH x AS (UPDATE pilot_device_pairings SET expires_at = now()
+          WHERE state <> 'claimed' AND expires_at > now() RETURNING 1)
+        SELECT 'unclaimed device pairings expired', count(*) FROM x" \
+    -c "SELECT 'PASSWORD RESET UNDONE', u.username, u.id FROM pilot_users u WHERE EXISTS
+          ($present 'password' AND r.a = u.id AND NOT EXISTS (SELECT 1 FROM pilot_operator_actions o
+             WHERE o.action = 'password.reset' AND o.target_user_id = r.a AND o.created_at = r.b::timestamptz))
+        ORDER BY 2" \
     -c "RESET ROLE" \
     -c "DROP OWNED BY cocurrent_reconcile" \
-    -c "DROP ROLE cocurrent_reconcile"
+    -c "DROP ROLE cocurrent_reconcile" \
+    -c "DROP EVENT TRIGGER cocurrent_unreconciled_restore" \
+    -c "DROP FUNCTION cocurrent_unreconciled_restore()"
 }
 
 restore() {
-  local set_dir="" records="" confirm=0 stale="" arg started
+  local set_dir="" records="" confirm=0 stale="" arg started log="" override=""
   for arg in "$@"; do
     case "$arg" in
       --confirm) confirm=1 ;;
@@ -312,15 +345,17 @@ restore() {
   done
   [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>]" 2
   started=$(date +%s)
+  umask 077
 
   # 1. Everything is checked before anything is created: a refusal leaves no trace. The set and the
   #    records are first copied into a private directory, and every check and every later read
   #    uses only that copy, so nothing can be swapped in after it was authenticated. Needs free
-  #    space for one more copy of the set in TMPDIR.
+  #    space for one more copy of the set in TMPDIR (a template, because macOS mktemp -d ignores
+  #    TMPDIR). Only SIGKILL leaves it behind.
   need_key "$set_dir" "$(dirname "$set_dir")"
   [ -z "$records" ] || need_key "$(dirname "$records")"
-  work=$(mktemp -d) # global: the EXIT traps below read it
-  trap 'rm -rf "$work"' EXIT
+  work=$(mktemp -d "${TMPDIR:-/tmp}/cocurrent-restore.XXXXXX")
+  trap 'rm -rf "$work"; [ -z "$lock" ] || rmdir "$lock"; [ -z "$failed" ] || echo "$failed" >&2' EXIT
   local name
   for name in $SET_FILES SHA256SUMS SHA256SUMS.hmac; do
     [ -f "$set_dir/$name" ] && [ ! -L "$set_dir/$name" ] ||
@@ -360,7 +395,7 @@ restore() {
       die "REFUSED: $records is export $seq, but export ${latest%% *} (${latest#* }) is newer beside it; nothing was created" 4
     # ... and fresh, or explicitly and audibly accepted as stale.
     [[ "$max_age" =~ ^[0-9]+$ ]] && [ "$max_age" -le "$RECORDS_MAX_AGE" ] ||
-      die "COCURRENT_RECORDS_MAX_AGE may only lower the limit of $RECORDS_MAX_AGE s" 2
+      die "REFUSED: COCURRENT_RECORDS_MAX_AGE may only lower the limit of $RECORDS_MAX_AGE s" 2
     age=$(($(date +%s) - epoch))
     [ "$age" -ge -60 ] || die "REFUSED: $records is dated in the future; nothing was created" 4
     if [ "$age" -gt "$max_age" ]; then
@@ -368,11 +403,17 @@ restore() {
         die "REFUSED: $records was exported $age s ago, more than $max_age s; export again, or pass --accept-stale-records=<reason> (logged); nothing was created" 4
       [[ "$stale" =~ ^[A-Za-z0-9\ ._,:-]{1,200}$ ]] ||
         die "--accept-stale-records takes a reason of letters, digits, spaces and . _ , : -" 2
-      printf '%s OVERRIDE stale revocation records %s (export %s, %s s old) accepted by %s for %s: %s\n' \
-        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$records" "$seq" "$age" "${USER:-unknown}" "$COMPOSE_PROJECT_NAME" "$stale" |
-        tee -a "$(dirname "$records")/restore-overrides.log" >&2
+      override="OVERRIDE stale revocation records $records (export $seq, $age s old) accepted by ${USER:-unknown} (uid $(id -u) $(id -un)) for $COMPOSE_PROJECT_NAME: $stale"
     fi
+    # The audit trail of this restore (an override, passwords it undoes), beside the records.
+    log="$(dirname "$records")/restore.log"
+    { [ -w "$(dirname "$records")" ] && { [ ! -e "$log" ] || [ -w "$log" ]; }; } ||
+      die "REFUSED: the restore log $log cannot be written (the records directory must be writable); nothing was created" 4
   fi
+  # One restore per project at a time: the empty-project check alone lets two through.
+  mkdir "/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock" 2>/dev/null ||
+    die "REFUSED: another restore into $COMPOSE_PROJECT_NAME holds /tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock (remove it only if no restore is running); nothing was created" 4
+  lock="/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock"
   local label="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
   if [ -n "$(docker container ls -aq --filter "$label")$(docker volume ls -q --filter "$label")" ]; then
     die "REFUSED: project $COMPOSE_PROJECT_NAME already has containers or volumes; restore only into a new project" 4
@@ -381,17 +422,31 @@ restore() {
     echo "restore: will re-apply export $seq of $from, exported $age s ago:" \
       "$(tail -n +2 "$work/records.tsv" | cut -f1 | sort | uniq -c | awk '{ printf "%s%s %s", sep, $1, $2; sep = ", " }')"
     echo "  Decisions taken after that export are NOT in it and will not be re-applied."
+    [ -z "$override" ] || echo "$override" >&2
     if [ "$confirm" != 1 ]; then
       [ -t 0 ] || die "REFUSED: opening needs confirmation: answer at a terminal, or pass --confirm; nothing was created" 4
       printf 'Type OPEN to restore into %s and open it with these records: ' "$COMPOSE_PROJECT_NAME"
       read -r arg
       [ "$arg" = OPEN ] || die "REFUSED: not confirmed; nothing was created" 4
     fi
+    [ -z "$override" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $override" >>"$log"
   fi
 
-  # 2. Database, into the new project's own fresh PostgreSQL, all or nothing.
-  trap 'rm -rf "$work"; echo "FAILED: $COMPOSE_PROJECT_NAME holds an unverified restore and stays closed (the pilot was not started); inspect it, then remove it with docker compose down -v" >&2' EXIT
+  # 2. Database, into the new project's own fresh PostgreSQL, all or nothing. First the mark
+  #    (CC-RETENTION-001): a login event trigger that refuses every login but this script's (pg
+  #    passes event_triggers=off), so however the pilot is started it exits on this copy until
+  #    reconcile drops the mark. It is made in the empty database before the load, so restored rows
+  #    never exist without it.
+  failed="FAILED: nothing was restored into $COMPOSE_PROJECT_NAME; remove what was created with docker compose down -v, then restore again"
   compose up -d --wait postgres
+  psql_ <<'SQL'
+CREATE FUNCTION cocurrent_unreconciled_restore() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'UNRECONCILED RESTORE: this database holds a backup whose later revocations were never re-applied, so it refuses every login. Remove this target and restore again with current revocation records (docs/BACKUP.md)';
+END $$;
+CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON login EXECUTE FUNCTION cocurrent_unreconciled_restore();
+SQL
+  failed="FAILED: $COMPOSE_PROJECT_NAME holds an incomplete, unreconciled restore and stays closed: its database refuses the pilot (UNRECONCILED). Remove it with docker compose down -v, then restore again"
   pg pg_restore -U cocurrent -d cocurrent --exit-on-error \
     --single-transaction --no-owner --no-privileges <"$work/database.dump"
   fingerprint | diff -q "$work/tables.txt" - >/dev/null ||
@@ -420,18 +475,41 @@ restore() {
 
   # 5. CC-RETENTION-001: current revocations before any access, or the target stays closed.
   if [ -z "$records" ]; then
-    trap 'rm -rf "$work"' EXIT
-    echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed (the pilot was not started)."
-    echo "  Export them from the current system with 'infra/backup.sh revocations <directory>' and restore again; if none can be established, opening is an owner decision."
+    failed=""
+    echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed: the pilot was not started, and its database is marked UNRECONCILED and refuses the pilot however it is started."
+    echo "  To open it: export records from the current system ('infra/backup.sh revocations <directory>'), remove this target ('docker compose down -v') and restore again with that export within 15 minutes. With no current system, opening without records is an owner decision (docs/BACKUP.md)."
     exit 3
   fi
   echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
-  reconcile "$work/records.tsv" | sed 's/^/  reconciled /'
+  [ -z "$override" ] || psql_ -v detail="$override" <<'SQL'
+CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL);
+INSERT INTO cocurrent_restore_overrides (detail) VALUES (:'detail');
+SQL
+  local reconciled resets
+  reconciled=$(reconcile "$work/records.tsv")
+  sed -n '/^PASSWORD RESET UNDONE: /!s/^/  reconciled /p' <<<"$reconciled"
+  resets=$(sed -n 's/^PASSWORD RESET UNDONE: \(.*\): \(.*\)$/  \1 (\2)/p' <<<"$reconciled")
+  if [ -n "$resets" ]; then
+    resets="WARNING: PASSWORD RESETS UNDONE. These users had their password reset after the backup; the restore brought back the pre-backup password, which signs in again (the new one does not). Reset each again before people work${override:+. The export is stale, so a reset after it is missing and this list may be incomplete}:
+$resets"
+    echo "$resets" >&2
+    # shellcheck disable=SC2001 # a prefix on every line
+    sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) $COMPOSE_PROJECT_NAME: /" <<<"$resets" >>"$log"
+  fi
 
   # 6. Open.
+  failed="FAILED: $COMPOSE_PROJECT_NAME is restored and reconciled, but did not come up healthy and may be partly running; see docker compose ps and logs"
   compose up -d --wait
-  trap 'rm -rf "$work"' EXIT
+  failed=""
   echo "restore: $COMPOSE_PROJECT_NAME is serving the backup of $(info captured_at "$work") with export $seq applied; took $(($(date +%s) - started)) s"
+}
+
+# mac <file>: the HMAC of a file under the backup key, e.g. of the encrypted off-host copy, so it is
+# authenticated before it is decrypted (docs/BACKUP.md).
+mac() {
+  [ -f "${1:-}" ] || die "usage: infra/backup.sh mac <file>" 2
+  need_key "$(dirname "$1")"
+  hmac <"$1"
 }
 
 # unsafe_archive <tar file> <tar command>: true when the archive, as that tar lists it, holds anything
@@ -445,6 +523,6 @@ unsafe_archive() {
 }
 
 case "${1:-}" in
-  backup | revocations | restore) "$@" ;;
-  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>]" 2 ;;
+  backup | revocations | restore | mac) "$@" ;;
+  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] | mac <file>" 2 ;;
 esac

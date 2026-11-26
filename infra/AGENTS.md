@@ -30,7 +30,7 @@ Staging: `docker compose -p cocurrent-staging -f infra/compose.staging.yaml conf
 inputs in docs/STAGING.md, and `infra/staging-rehearsal.sh` for the full local rehearsal (own
 project `cocurrent-staging-rehearsal`, ports 127.0.0.1:18443/18480, torn down on exit).
 
-Backup and restore: `infra/backup.sh backup|revocations|restore` with COMPOSE_PROJECT_NAME,
+Backup and restore: `infra/backup.sh backup|revocations|restore|mac` with COMPOSE_PROJECT_NAME,
 COMPOSE_FILE and COCURRENT_BACKUP_KEY_FILE set (docs/BACKUP.md), and `infra/backup-rehearsal.sh` for the full local rehearsal
 (projects `cocurrent-backup-rehearsal`, `cocurrent-restore-*`, ports 127.0.0.1:18543/18580, edge
 subnet 10.250.244.0/28, torn down on exit).
@@ -77,8 +77,15 @@ startup detail.
   and loaded with COPY; the SQL that applies them is fixed text in backup.sh.
 - Sets and records are trusted only through their HMAC under COCURRENT_BACKUP_KEY_FILE. Keep the
   key out of argv and the environment (backup.sh reads it with `read` and uses builtins only).
-- restore checks and reads only its private copy of the set and records (mktemp -d), never the
-  original directory after authenticating; it needs TMPDIR space for one more copy of the set.
+- restore checks and reads only its private copy of the set and records
+  (`${TMPDIR:-/tmp}/cocurrent-restore.*`), never the original directory after authenticating; it
+  needs TMPDIR space for one more copy of the set. Only SIGKILL leaves that copy behind.
+- A restored database refuses every login until reconcile drops its UNRECONCILED mark (a PG17 login
+  event trigger made before the load). backup.sh's own `pg` passes it with
+  `PGOPTIONS=-cevent_triggers=off`; any other psql into a held target needs the same, and the pilot
+  exits on it by design. Never drop the mark by hand except on the owner's decision (docs/BACKUP.md).
+- Every `*.tsv` in a records directory must authenticate and each stack's exports must chain; a
+  stray or old-key `.tsv` there stops `revocations` and `restore`. Start a new directory per key.
 
 # Last updated
 2026-11-26
