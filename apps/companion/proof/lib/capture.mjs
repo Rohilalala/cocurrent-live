@@ -97,6 +97,7 @@ const CREDENTIAL_SIGNATURES = CREDENTIAL_SPEC.signatures.map((s) => ({
   ...s, regex: new RegExp(`${CREDENTIAL_SPEC.startBoundary}(?:${s.pattern})`, 'g'),
 }));
 const TOKEN_BYTE = new RegExp(CREDENTIAL_SPEC.tokenByte);
+const PLACEHOLDER_BODY = new RegExp(CREDENTIAL_SPEC.placeholderBody);
 
 /**
  * Credential signatures in `bytes` (a Buffer), per specs/credential-signatures.json, in signature
@@ -105,19 +106,22 @@ const TOKEN_BYTE = new RegExp(CREDENTIAL_SPEC.tokenByte);
  * rescans inside a token run.
  */
 export function findCredentials(bytes) {
-  const text = bytes.toString('latin1');
+  const raw = bytes.toString('latin1');
   const found = [];
-  for (const { id, block, prefixes, regex } of CREDENTIAL_SIGNATURES) {
-    if (!prefixes.some((p) => text.includes(p))) continue;
-    let line = 1;
-    let counted = 0;
-    for (const m of text.matchAll(regex)) {
-      const end = m.index + m[0].length;
-      if (end < text.length && TOKEN_BYTE.test(text[end])) continue;
-      const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
-      if (body.includes('EXAMPLE') || new Set(body).size <= 3) continue;
-      for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
-      found.push({ id, block, offset: m.index, line });
+  // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too.
+  for (const text of raw.includes('\0') ? [raw, raw.replaceAll('\0', '')] : [raw]) {
+    for (const { id, block, prefixes, regex } of CREDENTIAL_SIGNATURES) {
+      if (!prefixes.some((p) => text.includes(p))) continue;
+      let line = 1;
+      let counted = 0;
+      for (const m of text.matchAll(regex)) {
+        const end = m.index + m[0].length;
+        if (end < text.length && TOKEN_BYTE.test(text[end])) continue;
+        const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
+        if (body.includes('EXAMPLE') || new Set(body).size <= 3 || PLACEHOLDER_BODY.test(body)) continue;
+        for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
+        found.push({ id, block, offset: m.index, line });
+      }
     }
   }
   return found;

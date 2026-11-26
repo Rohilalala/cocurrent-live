@@ -32,21 +32,49 @@ const BASE64 = `${ALNUM}+/`;
 const armor = (label: string) => `${"-".repeat(5)}BEGIN ${label}${"-".repeat(5)}`;
 const pem = (label: string) =>
   `${armor(label)}\\n${chars(`pem ${label}`, 64, BASE64)}\\n${chars(`pem2 ${label}`, 40, BASE64)}`;
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const slackBody = () => `${chars("slack-a", 12, "0123456789")}-${chars("slack-b", 24)}`;
+/** One random-bodied token per provider VARIANT, grouped in spec order. */
 const POSITIVES: [string, string][] = [
   ["anthropic", `sk-ant-api03-${chars("anthropic", 93, URLSAFE)}AA`],
-  ["openai", `sk-proj-${chars("openai", 64, URLSAFE)}`],
+  ["anthropic", `sk-ant-${chars("anthropic-min", 24)}`],
+  // Random lowercase bodies, with or without dashes and digits, are not human-readable words.
+  ["anthropic", `sk-ant-${chars("lower", 30, "abcdefghijklmnopqrstuvwxyz")}`],
+  [
+    "anthropic",
+    `sk-ant-${chars("lower-a", 12, "abcdefghijklmnopqrstuvwxyz0123456789")}-${chars("lower-b", 12, "abcdefghijklmnopqrstuvwxyz0123456789")}`,
+  ],
+  ...["proj", "svcacct", "admin", "None"].map((kind): [string, string] => [
+    "openai",
+    `sk-${kind}-${chars(`openai ${kind}`, 64, URLSAFE)}`,
+  ]),
   ["openai", `sk-${chars("openai-legacy", 48)}`],
-  ["github", github],
+  ...["p", "o", "u", "s", "r"].map((k): [string, string] => [
+    "github",
+    `gh${k}_${chars(`gh ${k}`, 36)}`,
+  ]),
+  ["github", `ghs_${chars("gh long", 40)}`],
   ["github", `github_pat_${chars("pat-a", 22)}_${chars("pat-b", 59)}`],
-  ["slack", `xoxb-${chars("slack-a", 12, "0123456789")}-${chars("slack-b", 24)}`],
+  ...["b", "p", "a", "e", "r", "s"].map((k): [string, string] => [
+    "slack",
+    `xox${k}-${slackBody()}`,
+  ]),
+  ["slack", `xoxe.xoxp-${slackBody()}`],
   [
     "slack",
     `xapp-1-${chars("xapp-a", 11, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")}-${chars("xapp-b", 13, "0123456789")}-${chars("xapp-c", 64, "0123456789abcdef")}`,
   ],
+  ["slack", `xwfp-${slackBody()}`],
   ["notion", `ntn_${chars("notion", 46)}`],
-  ["aws", `AKIA${chars("aws", 16, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")}`],
+  ["notion", `secret_${chars("notion-secret", 43)}`],
+  ["aws", `AKIA${chars("aws", 16, B32)}`],
+  ["aws", `ASIA${chars("aws-session", 16, B32)}`],
   ["google", `AIza${chars("google", 35, URLSAFE)}`],
   ["stripe", `sk_live_${chars("stripe", 99)}`],
+  ["stripe", `rk_live_${chars("stripe-rk", 40)}`],
+  ["stripe", `sk_org_${chars("stripe-org", 30)}`],
+  ["stripe_test", `sk_test_${chars("stripe-test", 40)}`],
+  ["stripe_test", `rk_test_${chars("stripe-rk-test", 40)}`],
   ["huggingface", `hf_${chars("huggingface", 34)}`],
   ["private_key", pem("PRIVATE KEY")],
   [
@@ -62,8 +90,21 @@ const CONTROLS = [
   `token = "ghp_${"ab".repeat(18)}"\n`,
   `token = "ghp_${"abc".repeat(12)}"\n`,
   `x${github}\n`,
-  `${github}x\n`,
+  `a-${github}\n`,
+  `AKIA${chars("aws glued", 16, B32)}x\n`,
   `${github.slice(0, -1)}\n`,
+  `AKIA${chars("aws glued", 16, B32)}-old\n`,
+  `AKIA${chars("aws glued", 16, B32)}_old\n`,
+  `sk-ant-${chars("anthropic-short", 23)}\n`,
+  // Human-readable vendor documentation placeholders.
+  `SLACK_BOT_TOKEN=xoxb-${"your-slack-bot-token"}\n`,
+  `OPENAI_API_KEY=sk-proj-${"your-openai-api-key-here"}\n`,
+  `ANTHROPIC_API_KEY=sk-ant-${"your-anthropic-key-goes-here"}\n`,
+  // A private key header with no key material after it.
+  `const HEADER = "${armor("RSA PRIVATE KEY")}";\n`,
+  `if (pem.startsWith("${armor("PRIVATE KEY")}")) parse(pem);\n`,
+  `${armor("PRIVATE KEY")}\n${chars("doc key", 24, BASE64)}...\n`,
+  `${armor("OPENSSH PRIVATE KEY")}\n...\n${"-".repeat(5)}END OPENSSH PRIVATE KEY${"-".repeat(5)}\n`,
   "export const greeting = 'sk-ant- ghp_ AKIA eyJ';\n",
   `${armor("PUBLIC KEY")}\n${chars("pub", 64, BASE64)}\n`,
   `${armor("RSA PUBLIC KEY")}\n${chars("rsa pub", 64, BASE64)}\n`,
@@ -76,6 +117,8 @@ const ESCAPED = [
   (t: string) => `{"a":"line\\n${t}"}`,
   (t: string) => `{"a":"x\\r${t}"}`,
   (t: string) => `{"a":"x\\t${t}"}`,
+  (t: string) => `{"a":"x\\b${t}"}`,
+  (t: string) => `{"a":"x\\f${t}"}`,
   (t: string) => `{"a":"\\u0022${t}\\u0022"}`,
   (t: string) => `Authorization:%20Bearer%20${t}`,
   (t: string) => `%22${t}%22`,
@@ -109,6 +152,18 @@ function* adversarial(): Generator<[string, Buffer]> {
       yield [id, fill(`.${p}${"a".repeat(23)} `)];
     }
   }
+  // Armor headers that almost lead to key material, as text and as 1 MiB of UTF-16.
+  const armorLines = `${armor("PRIVATE KEY")}\n${`Ab: ${"x".repeat(200)}\n`.repeat(9)}${"A".repeat(63)}\n`;
+  yield ["private_key", fill(armorLines)];
+  yield [
+    "private_key",
+    Buffer.from(
+      fill(armorLines)
+        .toString("latin1")
+        .slice(0, MIB / 2),
+      "utf16le",
+    ),
+  ];
 }
 
 describe("findCredentials", () => {
@@ -137,6 +192,29 @@ describe("findCredentials", () => {
     }
   });
 
+  test("an ASCII token in UTF-16LE or UTF-16BE is found anywhere in the file, by both", () => {
+    const utf16 = Buffer.from(`NAME=${github}\n`, "utf16le");
+    for (const buffer of [
+      Buffer.concat([Buffer.from("a".repeat(8100)), utf16]),
+      Buffer.from(utf16).swap16(),
+      Buffer.concat([Buffer.from("漢字".repeat(3000), "utf16le"), utf16]),
+    ]) {
+      for (const find of [findCredentials, companionFind]) {
+        expect(
+          find(buffer)
+            .filter((f) => f.block)
+            .map((f) => f.id),
+        ).toEqual(["github"]);
+      }
+    }
+  });
+
+  test("a sequential doc-style body with digits still blocks (known limit)", () => {
+    expect(
+      findCredentials(Buffer.from(`ghp_${"1234567890"}${"abcdefghijklmnopqrstuvwxyz"}`)),
+    ).toMatchObject([{ id: "github", block: true }]);
+  });
+
   test("four distinct body bytes is a token; three or fewer is a placeholder", () => {
     for (const find of [findCredentials, companionFind]) {
       expect(find(Buffer.from(`ghp_${"abcd".repeat(9)}`)).map((f) => f.id)).toEqual(["github"]);
@@ -152,6 +230,7 @@ describe("findCredentials", () => {
       "DSA PRIVATE KEY",
       "OPENSSH PRIVATE KEY",
       "ENCRYPTED PRIVATE KEY",
+      "PGP PRIVATE KEY BLOCK",
     ]) {
       const body = chars(`pem ${label}`, 64, BASE64);
       for (const text of [
@@ -165,6 +244,21 @@ describe("findCredentials", () => {
             [["private_key", true]],
           ]);
         }
+      }
+    }
+    // Armor headers before the key material: legacy encrypted PEM, PGP, and the SSH2 format.
+    const body = chars("pem headers", 70, BASE64);
+    for (const text of [
+      `${armor("RSA PRIVATE KEY")}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${chars("iv", 32, "0123456789ABCDEF")}\n\n${body}\n`,
+      `${armor("PGP PRIVATE KEY BLOCK")}\nVersion: GnuPG v2\nComment: test\n\n${body}\n`,
+      `${"-".repeat(4)} BEGIN SSH2 ENCRYPTED PRIVATE KEY ${"-".repeat(4)}\nComment: "rsa-key-1"\n${body}\n`,
+      `{"k":"${"-".repeat(4)} BEGIN SSH2 ENCRYPTED PRIVATE KEY ${"-".repeat(4)}\\nComment: \\"rsa\\"\\n${body}\\n"}`,
+    ]) {
+      for (const find of [findCredentials, companionFind]) {
+        expect([text.slice(0, 40), find(Buffer.from(text)).map((f) => f.id)]).toEqual([
+          text.slice(0, 40),
+          ["private_key"],
+        ]);
       }
     }
   });
@@ -189,6 +283,8 @@ describe("findCredentials", () => {
       ...POSITIVES.map(([, token]) => Buffer.from(`k=${token}\n`)),
       Buffer.from(POSITIVES.map(([, token]) => token).join("\n")),
       ...CONTROLS.map((text) => Buffer.from(text)),
+      Buffer.from(`é ✓ ${github}\n${POSITIVES[0]?.[1] ?? ""}`),
+      Buffer.concat([Buffer.from("a".repeat(8100)), Buffer.from(`NAME=${github}\n`, "utf16le")]),
     ];
     for (const buffer of buffers) {
       expect(companionFind(buffer)).toEqual(findCredentials(buffer));
