@@ -42,7 +42,8 @@ export function powerTransitions(fromMs: number, toMs: number) {
   try {
     const log = execFileSync("/usr/bin/pmset", ["-g", "log"], {
       encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
+      // The log only grows: 84 MB on the CC-023 host (2026-11-26) overflowed a 64 MiB buffer.
+      maxBuffer: 512 * 1024 * 1024,
       timeout: 20_000,
     });
     return { supported: true as const, ...window, transitions: transitionsIn(log, fromMs, toMs) };
