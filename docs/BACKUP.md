@@ -371,6 +371,14 @@ check, which needs a second account to rehearse (checked by hand, above). Not mu
 in-container archive check on its own (only the host-side one is reached by a crafted archive), and
 the wording of the HOLD_CLOSED and FAILED messages.
 
+Second mutation round, after the verifier's review: 9 mutants, each alone. 7 make the rehearsal
+fail: the mark's schema dumped by `backup`; `mac` producing set tags; the password match without
+its time; the mark made after the load; an override logged before the confirmation; no hold for
+unacknowledged undone resets; the acceptance not recorded in the database. 2 survive:
+reconciliation run outside one transaction (no rehearsal check makes its last statement fail yet:
+open), and `mac --verify` without its tag-format check (equivalent: a refused key or an empty or
+malformed tag already fails the comparison).
+
 Measured 2026-11-26 on Docker Desktop (linux/arm64), rehearsal data (59 tables, 5 referenced files,
 `database.dump` about 200 KB): backup 8-9 s with the pilot stopped 7-8 s; restore 16-18 s from
 the command to the stack serving; the whole rehearsal about 75 s. Against the proposed targets that is
