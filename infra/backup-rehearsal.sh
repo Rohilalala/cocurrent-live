@@ -307,8 +307,9 @@ if [ "$held" = 3 ] && [ -z "$(compose ps -q pilot)" ] &&
 else
   fail "restore without current records: exit $held"
 fi
+# The log is matched in bash: `logs | grep -q` fails at random under pipefail (SIGPIPE).
 if ! compose up -d --wait --wait-timeout 60 >/dev/null 2>&1 &&
-  compose logs --no-color pilot 2>/dev/null | grep -q 'UNRECONCILED RESTORE' &&
+  [[ "$(compose logs --no-color pilot 2>/dev/null)" == *"UNRECONCILED RESTORE"* ]] &&
   [ -z "$(compose ps -q caddy)" ]; then
   pass "docker compose up on the held target fails: the pilot exits on the UNRECONCILED mark and nothing serves"
 else
