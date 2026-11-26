@@ -9,8 +9,9 @@
 # and writes a note. It exports the current revocation records, encrypts the backup set the way it
 # would leave the host, DESTROYS the stack and its volumes, and restores the decrypted set into a
 # fresh project: database, uploads, re-applied revocations, then the checks below over TLS and
-# through the API. A corrupt set, and a records file carrying SQL or a psql meta-command, must be
-# refused without creating anything, and a restore without current records must stay closed. One PASS/FAIL line per check; exits with the number of failed
+# through the API. Corrupt or unauthenticated sets and records (SQL or a psql meta-command in
+# them, a forged or recomputed digest, records from another stack or older than the backup, no
+# key) must be refused without creating anything, and a restore without records must stay closed. One PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed. Removes every container, network, volume, image and
 # temporary file it made.
 #
@@ -58,9 +59,11 @@ fi
 
 umask 077
 tmp=$(mktemp -d)
-mkdir "$tmp/work" "$tmp/backups" "$tmp/offhost" "$tmp/recovered"
+mkdir "$tmp/work" "$tmp/backups" "$tmp/offhost" "$tmp/recovered" "$tmp/records" "$tmp/keys"
 openssl rand -hex 16 >"$tmp/work/admin_password"
-openssl rand -hex 32 >"$tmp/backup.key" # stands in for the operator's key file outside the repository
+# Stands in for the operator's key: its own directory, apart from backups, records and the repository.
+export COCURRENT_BACKUP_KEY_FILE="$tmp/keys/backup.key"
+openssl rand -hex 32 >"$COCURRENT_BACKUP_KEY_FILE"
 
 # The staging file pins Caddy and the pilot's trusted proxy to 10.250.240.2; only those
 # addresses change here.
@@ -168,6 +171,10 @@ compose up -d --wait
 client seed
 completed=1 # setup done; from here every problem is a counted FAIL
 
+# Authentic records that predate the backup, for the refusal checks at the end.
+infra/backup.sh revocations "$tmp/records/early.tsv" >/dev/null
+sleep 1
+
 # --- backup
 if out=$(infra/backup.sh backup "$tmp/backups"); then
   echo "$out"
@@ -193,13 +200,13 @@ fi
 
 # --- after the backup: decisions the backup does not know about
 client mutate
-records="$tmp/records.tsv"
+records="$tmp/records/current.tsv"
 infra/backup.sh revocations "$records"
 pass "current revocation records exported from the live database ($(($(wc -l <"$records") - 1)) records: ids and timestamps)"
 
 # --- the copy that leaves the host: encrypted with a key read from a file
 (cd "$tmp/backups" && tar -cf - "$set_name") |
-  openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$tmp/backup.key" -out "$tmp/offhost/$set_name.tar.enc"
+  openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$COCURRENT_BACKUP_KEY_FILE" -out "$tmp/offhost/$set_name.tar.enc"
 if ! grep -qa 'cocurrent-backup-1' "$tmp/offhost/$set_name.tar.enc" &&
   ! grep -qaF "$(state noteBefore)" "$tmp/offhost/$set_name.tar.enc"; then
   pass "off-host copy encrypted (AES-256-CBC, PBKDF2) with a key file; no plaintext marker in it"
@@ -214,7 +221,7 @@ if [ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPO
 else
   fail "source volumes survived the teardown"
 fi
-openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$tmp/backup.key" -in "$tmp/offhost/$set_name.tar.enc" |
+openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$COCURRENT_BACKUP_KEY_FILE" -in "$tmp/offhost/$set_name.tar.enc" |
   tar -x -C "$tmp/recovered"
 recovered="$tmp/recovered/$set_name"
 
@@ -278,39 +285,53 @@ else
   fail "device credentials over TLS"
 fi
 client check
+# Authentic records of ANOTHER stack (this restored one), for the refusal checks below.
+infra/backup.sh revocations "$tmp/records/other.tsv" >/dev/null
 
-# --- a corrupt set, or records that are not records, are refused before anything is created
+# --- refused before anything is created: corrupt or unauthenticated sets and records
 use cocurrent-restore-refused
 untouched() {
   [ -z "$(docker container ls -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]
 }
-# refused <what> <set> <records>: exit 4, a REFUSED line, and no container or volume made.
+# refused <what> <reason> <set> <records> [<key file>]: exit 4 with REFUSED naming <reason>, and no
+# container or volume made. The reason is checked so that an earlier, unrelated refusal cannot pass.
 refused() {
   local code=0
-  infra/backup.sh restore "$2" "$3" >/dev/null 2>"$tmp/refusal" || code=$?
-  if [ "$code" = 4 ] && grep -q '^REFUSED' "$tmp/refusal" && untouched; then
-    pass "$1 is refused (exit 4) and the target project gets no container or volume"
+  env COCURRENT_BACKUP_KEY_FILE="${5-$COCURRENT_BACKUP_KEY_FILE}" \
+    infra/backup.sh restore "$3" "$4" >/dev/null 2>"$tmp/refusal" || code=$?
+  if [ "$code" = 4 ] && grep -q "^REFUSED: .*$2" "$tmp/refusal" && untouched; then
+    pass "$1 is refused ($2) and the target gets no container or volume"
   else
     fail "$1: exit $code, $(cat "$tmp/refusal")"
   fi
 }
-cp -R "$recovered" "$tmp/corrupt"
-size=$(wc -c <"$tmp/corrupt/database.dump" | tr -d ' ')
-head -c $((size / 2)) "$recovered/database.dump" >"$tmp/corrupt/database.dump"
-refused "a truncated database.dump" "$tmp/corrupt" "$records"
+digest() { sha256sum <"$1" | cut -d' ' -f1; }
+half() { head -c $(($(wc -c <"$1") / 2)) "$1"; }
 
-# The attacker here can rewrite the sidecar too, so the checksum passes and the strict parser
-# alone must refuse. Refused before any container exists, nothing could have run either line.
-forge() {
-  { cat "$records" && echo "$2"; } >"$tmp/$1.tsv"
-  echo "$(sha256sum <"$tmp/$1.tsv" | cut -d' ' -f1)  $1.tsv" >"$tmp/$1.tsv.sha256"
-}
-forge injected "UPDATE pilot_users SET is_product_admin = true;"
-refused "a records file with an injected SQL statement" "$recovered" "$tmp/injected.tsv"
-forge meta "\\! touch /tmp/meta-command-ran"
-refused "a records file with a psql meta-command" "$recovered" "$tmp/meta.tsv"
-grep -v "^device$(printf '\t')" "$records" >"$tmp/dropped.tsv"
-cp "$records.sha256" "$tmp/dropped.tsv.sha256"
-refused "a records file with its device revocation deleted (sidecar not rewritten)" "$recovered" "$tmp/dropped.tsv"
+corrupt="$tmp/damaged/$set_name"
+mkdir "$tmp/damaged"
+cp -R "$recovered" "$corrupt"
+half "$recovered/database.dump" >"$corrupt/database.dump"
+refused "a truncated database.dump" "does not match its SHA256SUMS" "$corrupt" "$records"
+# Without the key a forger can recompute SHA256SUMS but not SHA256SUMS.hmac.
+# shellcheck disable=SC2046 # the set's own fixed file names
+(cd "$corrupt" && sha256sum $(awk '{ print $2 }' SHA256SUMS) >SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS)
+refused "a truncated database.dump with SHA256SUMS recomputed" "not a backup set this key authenticated" "$corrupt" "$records"
+
+# A line that is not a record is refused by the parser, whatever its authentication says.
+for case in "injected:UPDATE pilot_users SET is_product_admin = true;" "meta:\\! touch /tmp/meta-command-ran"; do
+  { cat "$records" && echo "${case#*:}"; } >"$tmp/records/${case%%:*}.tsv"
+  cp "$records.hmac" "$tmp/records/${case%%:*}.tsv.hmac"
+done
+refused "a records file with an injected SQL statement" "not a revocation record" "$recovered" "$tmp/records/injected.tsv"
+refused "a records file with a psql meta-command" "not a revocation record" "$recovered" "$tmp/records/meta.tsv"
+# Well-formed but forged: the device revocation dropped, and a recomputed plain sha256 as its digest.
+grep -v "^device$(printf '\t')" "$records" >"$tmp/records/forged.tsv"
+digest "$tmp/records/forged.tsv" >"$tmp/records/forged.tsv.hmac"
+refused "records with the device revocation dropped and a recomputed sha256" "not authenticated by this key" \
+  "$recovered" "$tmp/records/forged.tsv"
+refused "authentic records of another stack" "not the stack this backup was taken from" "$recovered" "$tmp/records/other.tsv"
+refused "authentic records older than the backup" "not newer than the backup" "$recovered" "$tmp/records/early.tsv"
+refused "a restore without the key file" "COCURRENT_BACKUP_KEY_FILE must name" "$recovered" "$records" "$tmp/keys/absent.key"
 
 echo "TIMINGS backup ${backup_took} s (pilot stopped ${backup_paused} s); restore ${restore_took} s from command to serving (proposed RTO 4 h, RPO 24 h)"
