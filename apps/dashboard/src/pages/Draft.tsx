@@ -374,7 +374,7 @@ function collectionOfKind(kind: string): string {
   return "tasks";
 }
 
-function RecordEditor({
+export function RecordEditor({
   path,
   editing,
   nodes,

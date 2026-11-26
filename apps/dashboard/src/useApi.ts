@@ -22,6 +22,11 @@ export type Load<T> =
 export const LIVE_MS = 15_000;
 /** How long after its read was sent a live answer may count as current. */
 export const CURRENT_MS = 2 * LIVE_MS;
+/**
+ * How often a current answer re-checks both clocks. Ticks and events re-check too, so a wall-clock
+ * jump ends currency within CHECK_MS while the page's timers run, and at once when it is shown.
+ */
+export const CHECK_MS = 1_000;
 
 const OFFLINE = new ApiError("OFFLINE", "the browser is offline", 0);
 const UNANSWERED = new ApiError("UNANSWERED", "the last read was not answered", 0);
@@ -73,9 +78,10 @@ export const BROWSER: Browser = {
  *
  * A live read (CR-03: verdicts, presence) also asks every LIVE_MS while the tab is shown, and at
  * once when it is shown again or back online. A tick never starts a second read: an unanswered one
- * casts doubt instead. An answer stops being current CURRENT_MS after its read was sent, on a
- * timer of its own. A failure keeps the last answer, unconfirmed, so an open dialog survives; an
- * error with no answer stays on screen while it asks again; a refusal ends the asking.
+ * casts doubt instead, and one unanswered for CURRENT_MS is given up. An answer stops being
+ * current CURRENT_MS after its read was sent, on a timer of its own. A failure keeps the last
+ * answer, unconfirmed by the latest cause known, so an open dialog survives; an error with no
+ * answer stays on screen while it asks again; a refusal ends the asking.
  */
 export function startRead<T>(
   path: string,
@@ -91,7 +97,7 @@ export function startRead<T>(
   let expiry: ReturnType<typeof setTimeout> | undefined;
   const reads = new Set<AbortController>();
 
-  const emit = () => {
+  const emit = (recheck = false) => {
     clearTimeout(expiry);
     if (answer === null) {
       show(error === null ? { state: "loading" } : { state: "error", error });
@@ -99,20 +105,27 @@ export function startRead<T>(
     }
     const now = stamp();
     const current = live && doubt === undefined && fresh(answer.sent, now);
-    show({
-      state: "ready",
-      data: answer.data,
-      at: answer.sent.wall,
-      current,
-      ...(doubt === undefined ? {} : { unconfirmed: doubt }),
-    });
-    if (current) expiry = setTimeout(emit, CURRENT_MS - (now.mono - answer.sent.mono));
+    // A re-check that finds it still current changes nothing on screen.
+    if (!(recheck && current)) {
+      show({
+        state: "ready",
+        data: answer.data,
+        at: answer.sent.wall,
+        current,
+        ...(doubt === undefined ? {} : { unconfirmed: doubt }),
+      });
+    }
+    const left = CURRENT_MS - (now.mono - answer.sent.mono);
+    if (current) expiry = setTimeout(() => emit(true), Math.min(CHECK_MS, left));
   };
 
   const read = () => {
     const mine = ++latest;
     const sent = stamp();
     const stop = new AbortController();
+    // A live read unanswered for CURRENT_MS could no longer be current: give it up, ask again.
+    // (Aborting one that has settled does nothing.)
+    if (live) setTimeout(() => stop.abort(), CURRENT_MS);
     pending = true;
     reads.add(stop);
     if (!live && error !== null) {
@@ -131,9 +144,13 @@ export function startRead<T>(
         },
         (e: unknown) => {
           if (mine !== latest) return;
-          const failure = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
+          const failure = stop.signal.aborted
+            ? UNANSWERED
+            : e instanceof ApiError
+              ? e
+              : new ApiError("NETWORK", "", 0);
           pending = false;
-          if (live && answer !== null && !refusal(failure)) doubt ??= failure;
+          if (live && answer !== null && !refusal(failure)) doubt = failure;
           else [answer, error] = [null, failure];
           emit();
         },
@@ -148,18 +165,22 @@ export function startRead<T>(
       if (doubt === OFFLINE) doubt = UNANSWERED;
       if (browser.visible()) {
         if (!pending) read();
-        else if (tick) doubt ??= UNANSWERED;
+        else if (tick) doubt = UNANSWERED;
       }
     }
     emit();
   };
 
+  let gone = false;
   read();
   const timer = live ? setInterval(() => again(true), LIVE_MS) : undefined;
   const unwatch = live ? browser.watch(() => again(false)) : () => undefined;
   return {
-    reload: read,
+    reload: () => {
+      if (!gone) read();
+    },
     dispose: () => {
+      gone = true;
       latest += 1;
       clearInterval(timer);
       clearTimeout(expiry);
@@ -201,46 +222,48 @@ export interface ActionState {
 }
 
 /**
- * One user action's runs, apart from React so their order can be tested with held replies. Only
- * the newest run's outcome lands: an older run, or any run that ends after the page is gone,
- * resolves undefined and shows nothing, so its caller neither applies an old reply nor navigates.
+ * One user action's runs, apart from React so their order can be tested with held replies. A run
+ * belongs to the page (the path) it started on, not to the dialog that started it: closing the
+ * dialog keeps its result for the page, while leaving the page makes it resolve undefined and show
+ * nothing, so its caller neither applies the reply nor navigates. Only the newest run's result is
+ * returned; every run's failure is shown, since a trigger with no busy guard (a drag) can start a
+ * newer run before an older one is refused.
  */
-export function actionControl(set: (state: ActionState) => void): {
-  run: <R>(work: () => Promise<R>) => Promise<R | undefined>;
-  dispose: () => void;
-} {
+export function actionControl(
+  set: (state: ActionState) => void,
+  // ponytail: the page is its path (routes are paths only), so leaving and coming back before the
+  // reply, or signing out in place, counts as the same page; key by a navigation count if it matters.
+  here: () => string = () => window.location.pathname,
+) {
   let latest = 0;
+  let state: ActionState = { busy: false, error: null };
+  const show = (next: Partial<ActionState>) => set((state = { ...state, ...next }));
   return {
-    run: async (work) => {
+    run: async <R>(work: () => Promise<R>): Promise<R | undefined> => {
       const mine = ++latest;
-      set({ busy: true, error: null });
+      const page = here();
+      show({ busy: true, error: null });
       try {
         const result = await work();
-        if (mine !== latest) return undefined;
-        set({ busy: false, error: null });
+        if (here() !== page || mine !== latest) return undefined;
+        show({ busy: false });
         return result;
       } catch (e) {
-        if (mine === latest)
-          set({ busy: false, error: e instanceof ApiError ? e : new ApiError("NETWORK", "", 0) });
+        if (here() === page) {
+          const error = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
+          show(mine === latest ? { busy: false, error } : { error });
+        }
         return undefined;
       }
     },
-    dispose: () => {
-      latest += 1;
-    },
+    clear: () => show({ error: null }),
   };
 }
 
-/** One user action against the server, through actionControl; it ends only when the page goes. */
+/** One user action against the server, through actionControl. */
 export function useAction<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
   const [state, setState] = useState<ActionState>({ busy: false, error: null });
   const [control] = useState(() => actionControl(setState));
-  useEffect(() => control.dispose, [control]);
   const run = useCallback((...args: A) => control.run(() => fn(...args)), [control, fn]);
-  return {
-    run,
-    busy: state.busy,
-    error: state.error,
-    clear: () => setState((s) => ({ ...s, error: null })),
-  };
+  return { run, busy: state.busy, error: state.error, clear: control.clear };
 }

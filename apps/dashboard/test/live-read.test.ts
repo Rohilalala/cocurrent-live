@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { LIVE_MS, startRead, type Browser, type Load } from "../src/useApi.js";
+import {
+  CHECK_MS,
+  CURRENT_MS,
+  LIVE_MS,
+  startRead,
+  type Browser,
+  type Load,
+} from "../src/useApi.js";
 
 /** A request the test answers when it chooses; `aborted` once the reader gives up on it. */
 interface Held {
@@ -107,6 +114,23 @@ describe("a live answer stops being current on its own, 30 s after its request s
     reader.dispose();
   });
 
+  test("a live page asks again every 15 s", async () => {
+    start();
+    await answerLatest(200, OK({ n: 1 }));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(reads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads()).toBe(2);
+  });
+
+  test("an answer is dated when its read was sent, not when it arrived", async () => {
+    const sent = Date.now();
+    start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await answerLatest(200, OK({ n: 1 }));
+    expect(last()).toMatchObject({ state: "ready", at: sent });
+  });
+
   test("being shown again or back online while a read is open casts no doubt", async () => {
     start();
     await answerLatest(200, OK({ n: 1 }));
@@ -147,6 +171,71 @@ describe("currency is bounded by both clocks (F2)", () => {
     vi.setSystemTime(Date.now() + 3_600_000);
     await vi.advanceTimersByTimeAsync(LIVE_MS);
     expect(isCurrent()).toBe(false);
+  });
+});
+
+describe("both clocks are re-checked with no tick or event", () => {
+  test("the monotonic clock ends currency at 30 s though the wall clock was set back", async () => {
+    start();
+    await answerLatest(200, OK({ n: 1 }));
+    tab.visible = false; // no reads, so nothing else casts doubt
+    await vi.advanceTimersByTimeAsync(20_000);
+    vi.setSystemTime(Date.now() - 20_000);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(isCurrent()).toBe(false);
+  });
+
+  test("a wall-clock jump ends currency within CHECK_MS (1 s), with no tick", async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    const reader = start();
+    await answerLatest(200, OK({ n: 1 }));
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await vi.advanceTimersByTimeAsync(CHECK_MS - 1);
+    expect([CHECK_MS, isCurrent()]).toEqual([1_000, true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(isCurrent()).toBe(false);
+    reader.dispose();
+  });
+});
+
+describe("why it isn't current is the latest cause known", () => {
+  test("an error after an unanswered read, then an unanswered read after the error", async () => {
+    start();
+    await answerLatest(200, OK({ n: 1 }));
+    await vi.advanceTimersByTimeAsync(2 * LIVE_MS);
+    expect(last()).toMatchObject({ unconfirmed: { code: "UNANSWERED" } });
+    await answerLatest(500, FAILED);
+    expect(last()).toMatchObject({ unconfirmed: { code: "INTERNAL" } });
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
+    expect(reads()).toBe(3);
+    expect(last()).toMatchObject({ unconfirmed: { code: "INTERNAL" } });
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
+    expect(last()).toMatchObject({ unconfirmed: { code: "UNANSWERED" } });
+  });
+});
+
+describe("a hung read", () => {
+  test("is given up 30 s after it was sent and asked again; the page is never current meanwhile", async () => {
+    start();
+    await answerLatest(200, OK({ n: 1 }));
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
+    const hung = open()[0] as Held;
+    await vi.advanceTimersByTimeAsync(CURRENT_MS - 1);
+    expect([hung.aborted, isCurrent()]).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(hung.aborted).toBe(true);
+    expect(last()).toMatchObject({ current: false, unconfirmed: { code: "UNANSWERED" } });
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
+    expect(reads()).toBe(3);
+    await answerLatest(200, OK({ n: 2 }));
+    expect(isCurrent()).toBe(true);
+  });
+
+  test("a read that is not live is never given up", async () => {
+    start(false);
+    await vi.advanceTimersByTimeAsync(4 * LIVE_MS);
+    expect(open()).toHaveLength(1);
   });
 });
 
@@ -242,6 +331,15 @@ describe("what a live read never does", () => {
     expect(last()).toMatchObject({ state: "ready", data: { n: 2 }, current: true });
   });
 
+  test("a successful reload after a refusal shows the answer and asks again", async () => {
+    const reader = start();
+    await answerLatest(404, GONE);
+    reader.reload();
+    await answerLatest(200, OK({ n: 1 }));
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
+    expect(reads()).toBe(3);
+  });
+
   test("a refusal replaces the answer: the person may no longer see it", async () => {
     for (const code of ["NOT_FOUND", "FORBIDDEN"]) {
       start();
@@ -268,10 +366,18 @@ describe("what a live read never does", () => {
   test("once disposed, a current answer's expiry shows nothing", async () => {
     const reader = start();
     await answerLatest(200, OK({ n: 1 }));
+    await vi.advanceTimersByTimeAsync(LIVE_MS);
     reader.dispose();
     const before = shown.length;
     await vi.advanceTimersByTimeAsync(2 * LIVE_MS);
     expect(shown.length).toBe(before);
+  });
+
+  test("once disposed, a reload reads nothing", async () => {
+    const reader = start();
+    reader.dispose();
+    reader.reload();
+    expect(reads()).toBe(1);
   });
 
   test("an answer already on its way when disposed is ignored", async () => {

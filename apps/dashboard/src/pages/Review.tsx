@@ -370,7 +370,7 @@ function ChangeCard({ change: c, projectId }: { change: Change; projectId: strin
   );
 }
 
-function Decide({
+export function Decide({
   verb,
   projectId,
   review,

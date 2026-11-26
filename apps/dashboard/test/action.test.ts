@@ -1,6 +1,29 @@
-import { describe, expect, test } from "vitest";
+import { act, createElement, type ReactElement } from "react";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "../src/api.js";
-import { actionControl, type ActionState } from "../src/useApi.js";
+import { RecordEditor } from "../src/pages/Draft.js";
+import { Decide } from "../src/pages/Review.js";
+import { NewRoom } from "../src/pages/Rooms.js";
+import { navigate } from "../src/router.js";
+import { actionControl, useAction, type ActionState } from "../src/useApi.js";
+import { mount } from "./mount.js";
+
+const captured = vi.hoisted(() => ({
+  form: null as ReactElement<{ onSubmit: (e: unknown) => Promise<void> }> | null,
+}));
+// The dialog renders nothing here; its form is kept so the test can submit it.
+vi.mock("../src/ui/Dialog.js", () => ({
+  Dialog: ({ children }: { children: ReactElement<{ onSubmit: () => Promise<void> }> }) => {
+    captured.form = children;
+    return null;
+  },
+}));
+vi.mock("../src/router.js", async (original) => ({
+  ...(await original<typeof import("../src/router.js")>()),
+  navigate: vi.fn(),
+}));
+
+afterEach(() => vi.unstubAllGlobals());
 
 /** A run the test settles when it chooses. */
 function held<R>() {
@@ -16,7 +39,11 @@ function held<R>() {
 function control() {
   const states: ActionState[] = [];
   const runs: ReturnType<typeof held<string>>[] = [];
-  const actions = actionControl((s) => states.push(s));
+  const page = { path: "/p/p" };
+  const actions = actionControl(
+    (s) => states.push(s),
+    () => page.path,
+  );
   const c = {
     run: (_what: string) =>
       actions.run(() => {
@@ -24,14 +51,15 @@ function control() {
         runs.push(h);
         return h.promise;
       }),
-    dispose: actions.dispose,
+    clear: actions.clear,
   };
-  return { c, states, runs, last: () => states.at(-1) };
+  return { c, states, runs, page, last: () => states.at(-1) };
 }
 
 const FAILED = new ApiError("INTERNAL", "", 500);
+const REFUSED = new ApiError("FORBIDDEN", "", 403);
 
-describe("an action's outcome lands only for its newest run, and never after the page is gone", () => {
+describe("an action's result lands only for its newest run, and never after the page is gone", () => {
   test("one run: busy, then its result; a failure shows its error and resolves undefined", async () => {
     const { c, runs, last } = control();
     const first = c.run("a");
@@ -43,9 +71,11 @@ describe("an action's outcome lands only for its newest run, and never after the
     runs[1]?.reject(FAILED);
     await expect(second).resolves.toBeUndefined();
     expect(last()).toEqual({ busy: false, error: FAILED });
+    void c.run("try again");
+    expect(last()).toEqual({ busy: true, error: null });
   });
 
-  test("an older run that lands after a newer one started resolves undefined and changes nothing", async () => {
+  test("an older run that succeeds after a newer one started resolves undefined and changes nothing", async () => {
     const { c, runs, states, last } = control();
     const older = c.run("retire a");
     const newer = c.run("retire b");
@@ -58,20 +88,36 @@ describe("an action's outcome lands only for its newest run, and never after the
     expect(last()).toEqual({ busy: false, error: null });
   });
 
-  test("busy stays on while the newest run is out, whatever an older one does", async () => {
+  test("an older run's refusal is shown, busy stays on for the newer run, and its success keeps the refusal", async () => {
     const { c, runs, last } = control();
-    const older = c.run("a");
-    void c.run("b");
-    runs[0]?.reject(FAILED);
-    await older;
-    expect(last()).toEqual({ busy: true, error: null });
+    const older = c.run("drag team a");
+    const newer = c.run("drag person c");
+    runs[0]?.reject(REFUSED);
+    await expect(older).resolves.toBeUndefined();
+    expect(last()).toEqual({ busy: true, error: REFUSED });
+    runs[1]?.resolve("moved c");
+    await expect(newer).resolves.toBe("moved c");
+    expect(last()).toEqual({ busy: false, error: REFUSED });
   });
 
-  test("a run that finishes after the page is gone resolves undefined and shows nothing", async () => {
+  test("clear takes the error away, and a later result doesn't bring it back", async () => {
+    const { c, runs, last } = control();
+    const older = c.run("a");
+    const newer = c.run("b");
+    runs[0]?.reject(REFUSED);
+    await older;
+    c.clear();
+    expect(last()).toEqual({ busy: true, error: null });
+    runs[1]?.resolve("done");
+    await newer;
+    expect(last()).toEqual({ busy: false, error: null });
+  });
+
+  test("a run that finishes after the person left the page resolves undefined and shows nothing", async () => {
     for (const settle of ["resolve", "reject"] as const) {
-      const { c, runs, states } = control();
+      const { c, runs, states, page } = control();
       const pending = c.run("create");
-      c.dispose();
+      page.path = "/p/p/rooms";
       const seen = states.length;
       if (settle === "resolve") runs[0]?.resolve("made");
       else runs[0]?.reject(FAILED);
@@ -88,5 +134,116 @@ describe("an action's outcome lands only for its newest run, and never after the
     runs[0]?.resolve("hits for ab");
     await expect(abc).resolves.toBe("hits for abc");
     await expect(ab).resolves.toBeUndefined();
+  });
+});
+
+describe("a dialog closed while its action runs: the page that is still there gets the result", () => {
+  let run: () => Promise<string | undefined>;
+  function Opener({ work }: { work: () => Promise<string> }) {
+    run = useAction(work).run;
+    return null;
+  }
+
+  test("useAction: closing doesn't drop the result; leaving the page does", async () => {
+    for (const leave of [false, true]) {
+      const reply = held<string>();
+      const view = await mount(createElement(Opener, { work: () => reply.promise }));
+      let result: Promise<string | undefined> | undefined;
+      await act(async () => {
+        result = run();
+      });
+      await view.unmount();
+      if (leave) window.location.pathname = "/p/p/rooms";
+      reply.resolve("saved");
+      await expect(result).resolves.toBe(leave ? undefined : "saved");
+    }
+  });
+
+  /** Holds the next request until `answer` is called. */
+  function serve() {
+    const reply = held<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => reply.promise),
+    );
+    return (status: number, body: unknown) =>
+      reply.resolve(new Response(JSON.stringify(body), { status }));
+  }
+
+  /** Submits the dialog's form, closes the dialog, then lets the server answer. */
+  async function submitThenClose(
+    dialog: ReactElement,
+    status: number,
+    body: unknown,
+  ): Promise<void> {
+    const answer = serve();
+    const view = await mount(dialog);
+    let submitted: Promise<void> | undefined;
+    await act(async () => {
+      submitted = captured.form?.props.onSubmit({ preventDefault: () => undefined });
+    });
+    await view.unmount();
+    answer(status, body);
+    await submitted;
+  }
+
+  test("Draft: a record saved after its editor closed still updates the page", async () => {
+    const onSaved = vi.fn();
+    const node = {
+      id: "t.a",
+      kind: "task",
+      title: "B",
+      description: "",
+      sourceRefs: [],
+      paths: [],
+      tags: [],
+      priority: "should",
+      verification: "manual",
+      details: { contractText: "", checkProfileId: "", acceptanceText: "" },
+    };
+    await submitThenClose(
+      createElement(RecordEditor, {
+        path: "/projects/p/drafts/d",
+        editing: { node: node as never, edges: [], isNew: false },
+        nodes: [],
+        sources: [],
+        canRequirements: true,
+        onClose: () => undefined,
+        onSaved,
+      }),
+      200,
+      { ok: true, data: { title: "saved as B" } },
+    );
+    expect(onSaved).toHaveBeenCalledWith({ title: "saved as B" });
+  });
+
+  test("Review: a decision made after its dialog closed still re-reads the page", async () => {
+    const onDone = vi.fn();
+    const proposal = { id: "pr", proposalDigest: "d".repeat(64), currentRevision: 3 };
+    await submitThenClose(
+      createElement(Decide, {
+        verb: "approve",
+        projectId: "p",
+        review: { proposal } as never,
+        onClose: () => undefined,
+        onDone,
+        onStale: () => undefined,
+      }),
+      200,
+      { ok: true, data: {} },
+    );
+    expect(onDone).toHaveBeenCalled();
+  });
+
+  test("Rooms: a room created after its dialog closed is still opened", async () => {
+    await submitThenClose(
+      createElement(NewRoom, { projectId: "p", onClose: () => undefined }),
+      200,
+      {
+        ok: true,
+        data: { id: "r9" },
+      },
+    );
+    expect(navigate).toHaveBeenCalledWith({ name: "room", projectId: "p", roomId: "r9" });
   });
 });
