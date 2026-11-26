@@ -22,7 +22,7 @@ proposed RPO 24 h and RTO 4 h and the proposed recovery-backup retention policy 
 | `compose.rendered.yaml` | `docker compose config` of the stack. Not secret: the database password is only a file reference |
 | `BACKUP-INFO` | format, capture time (UTC and epoch), Compose project, the database cluster's system identifier, the running pilot's image id, schema version |
 | `SHA256SUMS` | sha256 of each file above |
-| `SHA256SUMS.hmac` | HMAC-SHA256 of `SHA256SUMS` under the backup key, which authenticates the whole set |
+| `SHA256SUMS.hmac` | HMAC-SHA256 under the backup key of the line `cocurrent-set-v1` followed by `SHA256SUMS`, which authenticates the whole set |
 
 **The two halves are one unit.** `session_snapshots.blobs_dir` stores absolute paths, and a manifest
 is useless without the bytes it names ([DATA-INVENTORY.md](DATA-INVENTORY.md) §7). The pilot is
@@ -39,11 +39,18 @@ private area (there is no runner yet, D07), and anything on participants' machin
 
 Every command needs `COCURRENT_BACKUP_KEY_FILE`, the path of one file holding 64 hex digits
 (`openssl rand -hex 32`), readable by its owner only. `backup.sh` refuses to run without it, and
-refuses a key that sits inside the backup directory, the set, the records file's directory or the
+refuses a key that is not owned by the caller or root, that sits in a group- or world-writable
+directory, or that sits inside the backup directory, the set, the records file's directory or the
 repository. The key authenticates (HMAC-SHA256) every backup set and every records file; `restore`
-accepts nothing it did not authenticate. The script reads it with the shell's own `read` and hands
-it only to shell builtins, so it never appears in process arguments, the environment, output or a
-log. The same file is the passphrase file of the off-host copy below.
+accepts nothing it did not authenticate. Every tag covers a purpose line first,
+`cocurrent-set-v1`, `cocurrent-records-v1` or `cocurrent-offhost-v1` (then a newline and the bytes),
+so a tag made for one purpose never verifies as another: `backup.sh mac` cannot be used to sign a
+set or a records file. The script reads it once per run with the shell's own
+`read` and hands it only to shell builtins, so it never appears in process arguments, the
+environment, output or a log. It is not the encryption key of the off-host copy below, which has
+its own. Known limit: the checks read the mode bits only; an ACL (on macOS, a `+` after the mode
+in `ls -le`) that grants someone else access is not detected, so keep ACLs off the key and its
+directory.
 
 Owner inputs, before staging holds anything worth restoring:
 
@@ -58,8 +65,8 @@ Owner inputs, before staging holds anything worth restoring:
   when the key changes. Rotate at once if the key may have leaked: an attacker with it can forge
   sets and records.
 
-Losing every copy of the key makes every backup unverifiable and every off-host copy
-undecryptable.
+Losing every copy of the key makes every backup and every off-host copy unverifiable; losing the
+encryption key makes every off-host copy undecryptable.
 
 ## Take a backup
 
@@ -80,17 +87,29 @@ before every release migration ([RELEASE.md](RELEASE.md)) and once a day.
 
 The runbook requires off-host storage that is encrypted and has restricted restore access; a copy
 on the same disk as the volumes is not disaster recovery. Until the backup system is chosen, the
-provider-neutral form is the set encrypted with the key file as its passphrase file:
+provider-neutral form is the set encrypted under its **own** key file (`openssl rand -hex 32`,
+mode 0600, held and escrowed like the backup key but separately), then authenticated: AES-CBC
+is not authenticated, and an altered ciphertext decrypts to altered plaintext, so nothing may
+decrypt or unpack a copy whose HMAC (over the ciphertext, under the backup key) does not match.
 
 ```sh
 tar -C /srv/cocurrent-backups -cf - "$set" |
-  openssl enc -aes-256-cbc -pbkdf2 -salt -pass "file:$COCURRENT_BACKUP_KEY_FILE" -out "$set.tar.enc"
-# and back:
-openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$COCURRENT_BACKUP_KEY_FILE" -in "$set.tar.enc" | tar -x
+  openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:/etc/cocurrent/offhost.key -out "$set.tar.enc"
+./backup.sh mac "$set.tar.enc" >"$set.tar.enc.hmac"   # ship both files
+# and back, as the operator account (never root), in a private directory:
+if [ "$(./backup.sh mac "$set.tar.enc")" = "$(cat "$set.tar.enc.hmac")" ]; then
+  install -d -m 700 /srv/cocurrent-recovered            # must not exist yet: new and empty
+  openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/etc/cocurrent/offhost.key -in "$set.tar.enc" |
+    tar -x -C /srv/cocurrent-recovered
+else
+  echo "REFUSED: $set.tar.enc is not authentic; do not decrypt it" >&2
+fi
 ```
 
-CBC itself is not authenticated; after decryption the set's `SHA256SUMS.hmac` is what proves it
-came from this key.
+Unpack only after the HMAC matched, and never as root: a non-root `tar` cannot create device
+files or set other owners. `backup.sh mac` reads the key the same way as every other command, and
+its tags (purpose `offhost`) are never valid for a set or records.
+After unpacking, `restore` still authenticates the set itself (`SHA256SUMS.hmac`).
 
 ## Restore
 
@@ -112,28 +131,73 @@ export COMPOSE_PROJECT_NAME=cocurrent-staging-restore COCURRENT_STAGING_SECRETS_
 
 Before it creates anything, `restore` prints the export's sequence, age and record counts per kind
 and asks the operator to type `OPEN`; scripted runs pass `--confirm` instead. It first copies the
-set and the records into a private directory from `mktemp -d` and checks and reads only that copy,
-so TMPDIR needs free space for **one more copy of the set** (point TMPDIR at a private directory
-on a large enough disk).
+set and the records into a private 0700 directory, `${TMPDIR:-/tmp}/cocurrent-restore.XXXXXX`
+(a template, because macOS `mktemp -d` ignores TMPDIR otherwise), and checks and reads only that
+copy, so TMPDIR needs free space for **one more copy of the set** (point TMPDIR at a private
+directory on a large enough disk). Every exit, Ctrl-C and SIGTERM removes it; only SIGKILL (or a
+power cut) leaves that plaintext copy behind: find it with `ls -d "${TMPDIR:-/tmp}"/cocurrent-restore.*`
+and remove it with `rm -rf`. Two restores into one project cannot overlap: the first holds
+`/tmp/cocurrent-restore-<project>.lock` until it exits, and a killed restore leaves it, to be
+removed by hand once no restore runs.
 
 What `restore` does, in order, and where it stops:
 
 | Step | Stops with |
 |---|---|
-| The key file is present, private and outside the set, the backup directory and the records directory; every set file is a regular file, copied to the private directory; `SHA256SUMS.hmac` authenticates `SHA256SUMS`, which lists exactly the set's files, each matching; the archive holds only files and directories inside the volume; the records file parses, is authenticated by its `.hmac`, names the stack and database cluster in `BACKUP-INFO`, was exported after the capture, is the newest authentic export of that stack in its directory, and is at most 15 minutes old (or `--accept-stale-records=<reason>`, logged); the target project has no container or volume; the operator confirmed | `REFUSED`, exit 4. Nothing was created |
-| `pg_restore --single-transaction --exit-on-error` into the new project's empty PostgreSQL, then every table's count and digest compared with `tables.txt` | exit 1 |
+| The key file is present, yours or root's, private, in a directory only its owner writes, and outside the set, the backup directory and the records directory; every set file is a regular file, copied to the private directory; `SHA256SUMS.hmac` authenticates `SHA256SUMS`, which lists exactly the set's files, each matching; the archive holds only files and directories inside the volume; the records file parses, is authenticated by its `.hmac`, names the stack and database cluster in `BACKUP-INFO`, was exported after the capture, is the newest export of that stack in its directory, where every export authenticates and they form one chain, and is at most 15 minutes old (or `--accept-stale-records=<reason>`); the records directory is writable (`restore.log`); no other restore holds the target's lock; the target project has no container or volume; the operator confirmed | `REFUSED`, exit 4 (2 for a bad option). Nothing was created |
+| The UNRECONCILED mark is made in the new project's empty PostgreSQL, then `pg_restore --single-transaction --exit-on-error`, then every table's count and digest compared with `tables.txt` | exit 1 |
 | The image's migration files must be exactly the restored ledger, so starting it neither upgrades nor refuses the copy. Otherwise use the image recorded in `BACKUP-INFO` | exit 1 |
 | `uploads.tar` listed again by the tar inside the pilot image that extracts it (links, devices, absolute or `..` paths refused), extracted into the new, empty volume, then every entry of `references.sha256` re-hashed there | exit 1 |
 | No records file: the pilot is not started | `HOLD_CLOSED`, exit 3 |
-| Records re-applied (next section), then the whole stack started | exit 0, serving |
+| Records re-applied and the mark dropped in one transaction (next section), a warning for every password reset this undoes, then the whole stack started | exit 0, serving |
 
-After exit 1 or 3 the target keeps whatever was restored, and its pilot never started; inspect
-it, then remove it with `docker compose down -v`. After exit 0 run the staging smoke in RELEASE.md.
+**The UNRECONCILED mark.** Before it loads the dump, `restore` creates a login event trigger
+(`cocurrent_unreconciled_restore`, PostgreSQL 17) in the target's empty database. Until the
+reconciliation drops it, in the same transaction that re-applies the records, the database refuses
+every login with `UNRECONCILED RESTORE: ...`, except `backup.sh`'s own (which connects with
+`event_triggers=off`). So a target left by exit 1, exit 3, Ctrl-C or SIGTERM can never serve
+the unreconciled copy, however it is started: `docker compose up` fails, and the pilot's log shows
+the message as it exits. It lives in the database rather than in the server because every start
+path, any compose file or a direct `node`, has to log in, and it needs no server change or
+migration.
+
+From a held or failed target there is one way forward: export current records, remove the target
+and restore again, within 15 minutes of the export.
+
+```sh
+COMPOSE_PROJECT_NAME=cocurrent-staging ./backup.sh revocations /srv/cocurrent-records
+docker compose -p cocurrent-staging-restore -f compose.staging.yaml down -v
+./backup.sh restore /srv/cocurrent-backups/<set> /srv/cocurrent-records/cocurrent-staging-<sequence>.tsv
+```
+
+To inspect a held copy, pass the mark the way the script does:
+`docker compose exec -T -e PGOPTIONS=-cevent_triggers=off postgres psql -U cocurrent -d cocurrent`.
+With no current system to export from, opening without records is an owner decision; it means
+dropping the mark by hand (`DROP EVENT TRIGGER cocurrent_unreconciled_restore;` in that session)
+and then the residual-risk steps below. After exit 0 run the staging smoke in RELEASE.md. If the
+last step fails, the restore is complete and reconciled but the stack did not come up healthy and
+may be partly running: `docker compose ps` and `logs` say why.
 
 A restore **on the host where `cocurrent-staging` is running** fails with "Pool overlaps": the
 staging file pins the edge subnet, and the restore's one-off pilot containers create the target's
 edge network. Restore on another host, or give the target an override with another edge subnet,
 Caddy address, trusted proxy and publish ports, as `infra/backup-rehearsal.sh` does.
+
+**Rollback on the same staging host.** The live stack holds the pinned subnet and ports 80/443, so
+it must be down (its volumes kept) between the export and the restore, and all of it must fit in
+15 minutes from the export:
+
+```sh
+export COCURRENT_BACKUP_KEY_FILE=/etc/cocurrent/backup.key
+COMPOSE_PROJECT_NAME=cocurrent-staging ./backup.sh revocations /srv/cocurrent-records   # 1. export
+docker compose -p cocurrent-staging -f compose.staging.yaml down    # 2. no -v: volumes kept
+export COMPOSE_PROJECT_NAME=cocurrent-staging-restore COCURRENT_STAGING_SECRETS_DIR=/srv/cocurrent-restore-secrets
+./backup.sh restore /srv/cocurrent-backups/<set> /srv/cocurrent-records/cocurrent-staging-<sequence>.tsv
+# 3. if it fails: docker compose -p cocurrent-staging-restore -f compose.staging.yaml down -v,
+#    then bring the old stack back: docker compose -p cocurrent-staging -f compose.staging.yaml up -d --wait
+```
+
+The old project's volumes stay until the owner decides to remove them (`down -v` on it).
 
 ## Reconciliation (CC-RETENTION-001)
 
@@ -145,24 +209,32 @@ The records file is data and is never executed. Its header names the stack, the 
 its sequence, the previous export's HMAC and the export time,
 `# cocurrent revocation records v1 from <project> cluster <system id> seq <n> prev <hmac|none> epoch <s> at <UTC>`;
 then one record per line, `<kind> TAB <uuid> TAB <value>`, where the value is a UTC timestamp with
-microseconds for `device`, `session`, `user` and `membership`, and a uuid for `company_member`,
-`team_member`, `team_manager` and `project_lead`. `<file>.hmac` authenticates it under the backup
-key. Each export takes the next sequence after the newest authentic export of the same stack in the
-directory, so the exports kept together are the durable sequence; keep the directory, and copy
-each export off the host as it is made. `restore` refuses the whole file if any line has another
-shape (a SQL statement, a psql meta-command, an empty line), if the HMAC does not match, if it
-names another stack or cluster, if it is not newer than the backup's capture, if a newer authentic
-export of the stack lies beside it, or if it is more than 15 minutes old. Fifteen minutes is the
-restore procedure itself (export, then restore at once), far inside the RPO; anything older may
-miss decisions taken since, so export again. When the source is gone and only an older export
-survives, `--accept-stale-records=<reason>` accepts it: the line goes to stderr and to
-`restore-overrides.log` beside the records, with the time, the export, its age, `$USER` and the
-reason. `COCURRENT_RECORDS_MAX_AGE` may only lower the limit. A file with no records is valid and
-still authenticated; a missing file is never read as "nothing to reconcile", it holds the restore
-closed.
+microseconds for `device`, `session`, `user`, `membership` and `password` (a user's id and the time
+of an operator password reset; never a hash), and a uuid for `company_member`, `team_member`,
+`team_manager` and `project_lead`. `<file>.hmac` authenticates it under the backup key (purpose
+`records`). Each
+export takes the next sequence after the newest export of the same stack in the directory and
+names its HMAC, so the exports kept together are the durable sequence; keep the directory, and
+copy each export off the host as it is made. A failed export leaves only `<n>.tsv.partial` (and
+perhaps `<n>.tsv.hmac`), which the next run overwrites. `restore` refuses the whole file if any
+line has another shape (a SQL statement, a psql meta-command, an empty line), if the HMAC does not
+match, if it names another stack or cluster, if it is not newer than the backup's capture, if any
+`*.tsv` beside it does not authenticate, if that stack's exports there do not form one chain (each
+carrying its predecessor's HMAC; a pruned beginning is allowed, a gap or a duplicate is not), if a
+newer export lies beside it, or if it is more than 15 minutes old. Fifteen minutes is the restore
+procedure itself (export, then restore at once), far inside the RPO; anything older may miss
+decisions taken since, so export again. When the source is gone and only an older export survives,
+`--accept-stale-records=<reason>` accepts it. Only once the restore proceeds (after the target
+check and the confirmation) is the override written to stderr, to `restore.log` beside the records
+(mode 0600: the time, the export, its age, `$USER` and the real uid and account name, the target,
+the reason) and, after the load, to the restored database's `cocurrent_restore_overrides` table.
+`restore` refuses to start when that directory cannot be written. `COCURRENT_RECORDS_MAX_AGE` may
+only lower the limit. A file with no records is valid and still authenticated; a missing file is
+never read as "nothing to reconcile", it holds the restore closed.
 The records reach PostgreSQL only as `COPY` data into a temporary table, and the fixed statements
 in `backup.sh` apply them inside one transaction under a role that exists only in that transaction
-and may update only the four mark columns and delete only from the four access tables.
+and may update only the mark columns (`revoked_at`, `disabled_at`, `removed_at` with the membership
+`generation`, and a pairing's `expires_at`) and delete only from the four access tables.
 
 | Decision after the backup | Re-applied as |
 |---|---|
@@ -172,11 +244,19 @@ and may update only the four mark columns and delete only from the four access t
 | Project membership removed | `removed_at`, and a generation bump as `removeMembership` does |
 | Removed from a company, a team, or as a team manager (these rows are hard-deleted) | restored rows absent from the current set are deleted |
 | Approver changed or cleared | the restored appointment is deleted when the current one differs: no approver until re-appointed |
+| Device pairing approved and not yet claimed (any, at restore time) | expired, as revoking devices or removing a member does: it could mint a credential |
+
+**Password resets are listed, not re-applied.** The session revocation of a reset is re-applied,
+but the restored copy holds the old password hash, so the pre-backup password signs in again and
+the new one does not. The export carries every operator password reset (user id and time); a
+reset the restored copy does not hold happened after the backup, and `restore` prints a
+`WARNING: PASSWORD RESETS UNDONE` with each such username and id, and writes the same lines to
+`restore.log`. Reset each listed password again (operator console, or
+`POST /pilot/v1/operator/users/<id>/password`) before people work. With
+`--accept-stale-records` the warning says the list may be incomplete: resets after the export are
+not in it.
 
 Not re-applied, because nothing records them in a form a restore can use:
-
-- **A password reset after the backup.** Its session revocation is re-applied, but the old password
-  hash comes back, so the old password signs in again.
 - **Reductions that are not removals**: PM to engineer, company admin to member, the operator flag,
   a task role change, a setting tightened (for example `sharing.deliverToSessions`). The restored
   copy has the backup's values.
@@ -188,70 +268,91 @@ Not re-applied, because nothing records them in a form a restore can use:
   append-only ledger kept off the host): decision D7 in DATA-INVENTORY.md.
 
 **Residual risk.** A restore re-applies exactly the export it is given. Every device revoked, person
-removed, session ended or account disabled after the newest export that survived the disaster is
-**not** re-applied, and the sequence check only knows the exports it can see: someone able to
-delete the newer ones and present an older one within 15 minutes of its export is not detected.
-So after any restore that used an older export, an override, or no export at all, treat every
-credential as suspect before people work again: in the dashboard's operator console (or
-`POST /pilot/v1/operator/users/<id>/revoke-devices` and `.../sign-out`, operator only, password
-re-confirmed), revoke every user's devices and sign everyone out, so that every connector pairs
-again and every person signs in again. Those routes exist today per user; there is no single
-"revoke everything" action.
+removed, session ended, account disabled or password reset after the newest export that survived
+the disaster is **not** re-applied or listed. The sequence check knows only the exports it can
+see: a damaged, unauthenticated or out-of-chain export beside the given one stops the restore, but
+someone able to delete every newer export (both files) or to present an old export alone in a
+fresh directory is bounded only by the 15-minute age limit. So after any restore that used an
+older export, an override, or no export at all, treat every credential as suspect before people
+work again: in the dashboard's operator console (or
+`POST /pilot/v1/operator/users/<id>/revoke-devices`, `.../sign-out` and `.../password`, operator
+only, password re-confirmed), revoke every user's devices, sign everyone out **and reset every
+password** (signing out alone leaves an undone reset's old password working), so that every
+connector pairs again and every person signs in again with a new password. Those routes exist
+today per user; there is no single "revoke everything" action.
 
 ## Local rehearsal
 
 ```sh
-infra/backup-rehearsal.sh     # from a checkout; about 65 s with a warm build cache
+infra/backup-rehearsal.sh     # from a checkout; about 75 s with a warm build cache
 ```
 
 It builds the image from `git archive HEAD` (extracted, as `staging-rehearsal.sh` does) and runs the
 staging file under its own projects (`cocurrent-backup-rehearsal`, `cocurrent-restore-rehearsal`,
-`cocurrent-restore-held`, `cocurrent-restore-refused`) with Caddy on `127.0.0.1:18543`/`18580` and
+`cocurrent-restore-refused`) with Caddy on `127.0.0.1:18543`/`18580` and
 an override that moves only the edge subnet to `10.250.244.0/28`, so it can run beside
-`staging-rehearsal.sh`. Its key is a fresh one in its own temporary directory. The client half,
+`staging-rehearsal.sh`. Its keys are fresh ones in its own temporary directory, and it crafts
+test sets and records under them with `openssl dgst -mac HMAC`, independently of `backup.sh`. The client half,
 `infra/backup-rehearsal-client.mjs`, runs in a one-off pilot container and calls `/pilot/v1` on the
 stack's own network. It prints one PASS/FAIL line per check, exits with the number of failures,
 and removes every container, network, volume, image and temporary file it made.
 
-The seed goes through the API: three users, a company, a project, members, an approver, knowledge
-imported into a draft and approved in the browser with a password, a note, an uploaded file, a room,
-three paired devices, two joined participants, an admitted intent and two snapshots with their
-blobs. One step is a labelled fixture, as in the server's tests: no production path pins a room to
+The seed goes through the API: four users (one password reset by the operator), a company with a
+team, a placement and a manager, a project, members, an approver, knowledge imported into a draft
+and approved in the browser with a password, a note, an uploaded file, a room, three paired devices
+and one approved but unclaimed pairing, two joined participants, an admitted intent and two
+snapshots with their blobs. One step is a labelled fixture, as in the server's tests: no production path pins a room to
 an epoch, baseline and approved check profile (HD-B), so that is done in SQL.
 
 | Rehearsed | Prepared, not exercised |
 |---|---|
-| Backup of database and uploads in one pause; every referenced file re-hashed; no password in the set | Off-host transfer and the provider's storage and access control |
-| Set encrypted with the key file, the stack and both volumes destroyed, the decrypted set restored into a fresh project with a new database password | A schedule. Nothing runs the backup daily, so today's RPO is "time since the last manual backup". A host timer, for example `15 3 * * * cd /srv/cocurrent && ./backup.sh backup /srv/cocurrent-backups` with the inputs and key path in its environment, plus the 26 h stale-backup alert (CC-016) is what meets 24 h |
-| Restored row counts and digests, migration ledger, every referenced blob and file | Selection and expiry: 7 daily and 4 weekly points, 30-day eligibility, verified cleanup within 5 days. Set names and `BACKUP-INFO` carry the capture time this needs |
-| `/healthz` and `/readyz` (schema 0017) over TLS; a pre-backup browser session and a pre-backup device authenticate; a password set before the backup signs in | Restore at production size and the operator's own time: fetching and decrypting the copy, exporting records, the smoke |
-| The device revoked and the person removed after the backup stay revoked and removed | The two-client core journey and a new verification result (no runner, D07) |
-| The note written after the backup is absent: data written after the last backup is lost | Restore of the product stack (`compose.product.yaml`); same services and layout, not run |
-| A new snapshot with new blobs is admitted on the restored room | A restore on the host of a running staging stack (see Restore) |
-| The set's files are overwritten in place as soon as the target exists; the restore still restores its authenticated private copy | Key escrow, the two operators' access and a rotation (owner inputs above) |
-| Two exports in sequence, the second carrying the first's HMAC | Revoking every user's devices after a disaster restore (residual risk above) |
-| Refused with no container or volume created, each for its own stated reason: a truncated dump; a truncated dump with `SHA256SUMS` recomputed; records with an injected SQL statement; records with a psql meta-command; records with a revocation dropped and a plain sha256 as their digest; authentic records of another stack; authentic records older than the backup; export 1 while export 2 lies beside it; no key file; no confirmation; an export over the age limit | |
-| An over-age export passes only with `--accept-stale-records=<reason>`, which is logged | |
-| Without records the restore holds closed, and the held copy still has the revoked device unrevoked | |
+| Backup of database and uploads in one pause; every referenced file re-hashed; no password in the set, searched in the dump's plain text (`pg_restore -f -`); `SHA256SUMS.hmac` equals `openssl dgst -mac HMAC` under the key | Off-host transfer and the provider's storage and access control |
+| Set encrypted under its own key and authenticated (`backup.sh mac`; one added byte fails it), the stack and both volumes destroyed, the copy authenticated, decrypted and unpacked as a non-root user into an empty directory | A schedule. Nothing runs the backup daily, so today's RPO is "time since the last manual backup". A host timer, for example `15 3 * * * cd /srv/cocurrent && ./backup.sh backup /srv/cocurrent-backups` with the inputs and key path in its environment, plus the 26 h stale-backup alert (CC-016) is what meets 24 h |
+| Without records the restore holds closed (exit 3) with the revoked device still unrevoked in it, and `docker compose up` on it fails on the UNRECONCILED mark with nothing serving | Selection and expiry: 7 daily and 4 weekly points, 30-day eligibility, verified cleanup within 5 days. Set names and `BACKUP-INFO` carry the capture time this needs |
+| That held target removed with `down -v` and restored again with records (stale on purpose, with `--accept-stale-records`): row counts and digests, migration ledger, every referenced blob and file | Restore at production size and the operator's own time: fetching and decrypting the copy, exporting records, the smoke |
+| `/healthz` and `/readyz` (schema 0017) over TLS; a pre-backup browser session and a pre-backup device authenticate; a password set before the backup signs in | The two-client core journey and a new verification result (no runner, D07) |
+| After the backup and re-applied: a device revoked, a person removed from the company, a browser session signed out, an account disabled, a team placement and a team manager removed, the approver changed; an approved unclaimed pairing expires | Restore of the product stack (`compose.product.yaml`); same services and layout, not run |
+| A password reset after the backup is listed as undone (one before it is not), with "may be incomplete" for the stale export, on stderr and in `restore.log`; the override is in `restore.log` (0600, real uid) and in `cocurrent_restore_overrides` | A restore on the host of a running staging stack, and the same-host rollback sequence (see Restore) |
+| The note written after the backup is absent: data written after the last backup is lost; a new snapshot with new blobs is admitted on the restored room | Key escrow, the two operators' access and a rotation (owner inputs above) |
+| The set's files and the records file are overwritten in place as soon as the target exists; the restore still uses its authenticated private copy, which sits in TMPDIR and is gone after every restore | Revoking every device, signing everyone out and resetting every password after a disaster restore (residual risk above) |
+| Two exports in sequence, the second carrying the first's HMAC; a failed export's `.partial` and lone `.hmac` do not block the next | The key owner check (needs a second account) and the final `compose up` failure message |
+| Refused with no container or volume created, each for its own stated reason: a truncated dump; a truncated dump with `SHA256SUMS` recomputed; a whole set sealed under another key; a sealed set whose `uploads.tar` holds a symbolic link; records with an injected SQL statement; with a psql meta-command; with a revocation dropped and a plain sha256 as their digest; an export tagged by `backup.sh mac`; authentic records with extra text in the header; of another stack; of the same project name on another cluster; of the same cluster under another project name; older than the backup; export 1 while export 2 lies beside it; export 1 while export 2 beside it fails its HMAC; an export 2 not carrying export 1's HMAC; records dated an hour ahead; an export 1000 s old under the default 900 s limit; `COCURRENT_RECORDS_MAX_AGE` raised above it (exit 2); no key file; a key its group can read; a key in a group-writable directory; a key inside the records directory; no confirmation; a read-only records directory; another restore holding the lock; an export over a lowered limit; a stale override for a target that already exists, which is then not logged | |
 
-Also checked by hand on 2026-11-26 and not repeated by the script: before the fixes, a records file
-holding a SQL statement and a `\!` line ran both (the statement changed a row; the meta-command
-created a file as root in the PostgreSQL container); a well-formed forged records file with a
-recomputed checksum reopened a revoked device; a set overwritten with another backup's files after
-authentication was restored with the other backup's content; and an older authentic export was
-accepted while a newer one existed; the HMAC matches `openssl dgst -mac HMAC` for text,
-binary and keys whose pads contain NUL bytes, under both `sha256sum` and `shasum`; a blob deleted
-from the volume fails the backup and leaves only `.partial` with the pilot running again; a missing
-blob in a re-checksummed `uploads.tar` and an altered `tables.txt` each stop the restore before the
-pilot starts; and each of these makes the rehearsal fail when removed: the reconciliation step, the
-records parser, the set and records HMAC checks, the stack and capture-time binding, reading the
-private copy, the export sequence check. The
-transaction-scoped `cocurrent_reconcile` role was refused an update of `pilot_users.is_product_admin`,
-and no such role is left after a restore.
+Checked by hand on 2026-11-26 before the first fixes, and not repeated by the script: a records
+file holding a SQL statement and a `\!` line ran both (the statement changed a row; the
+meta-command created a file as root in the PostgreSQL container); a well-formed forged records file
+with a recomputed checksum reopened a revoked device; a set overwritten with another backup's files
+after authentication was restored with the other backup's content; an older authentic export was
+accepted while a newer one existed. Also by hand: a blob deleted from the volume fails the backup
+and leaves only `.partial` with the pilot running again; a missing blob in a re-checksummed
+`uploads.tar` and an altered `tables.txt` each stop the restore before the pilot starts; the
+transaction-scoped `cocurrent_reconcile` role was refused an update of
+`pilot_users.is_product_admin`, and no such role is left after a restore; the key owner check
+refuses a key file when `id -u` reports another uid (exit 4). An earlier version of this paragraph
+said that removing any of a list of protections failed the rehearsal; for several of them that was
+not true, which is why the checks above were added.
+
+Mutation run, 2026-11-26: 39 mutants of `backup.sh`, each applied alone, each run through the whole
+rehearsal. 38 make it fail: a raised default age limit; no future-date check; no "may only lower"
+check; no cluster binding; no project binding; no key mode check; no key location check; HMAC
+under a constant zero key; broken session and user reconcile clauses (one each); no-op team
+manager, team member and approver deletes (one each); reconciliation reading the original records
+file; no temp-dir cleanup; both archive checks removed; no records header check; no UNRECONCILED
+mark; the mark never dropped; no password records exported; every reset listed; no "may be
+incomplete" note; no pairing expiry; a damaged export ignored; no chain check; a `.partial` that
+blocks again; the override logged before the target check; no `umask` (log readable by others);
+no real uid; no database override record; no read-only directory check; no lock; the lock never
+released; no writable-directory check on the key; `mktemp -d` without the TMPDIR template; a
+constant `mac`; `mac` producing records tags; no purpose line in the HMAC. Two of these first
+survived and were caught only after the rehearsal itself was fixed (it ended with exit 0 when a
+command stopped it early, and its own umask hid the log mode). One survives: removing the key owner
+check, which needs a second account to rehearse (checked by hand, above). Not mutated: the
+in-container archive check on its own (only the host-side one is reached by a crafted archive), and
+the wording of the HOLD_CLOSED and FAILED messages.
 
 Measured 2026-11-26 on Docker Desktop (linux/arm64), rehearsal data (59 tables, 5 referenced files,
-`database.dump` about 200 KB): backup 7-8 s with the pilot stopped 7-8 s; restore 14-16 s from
-the command to the stack serving; the whole rehearsal about 65 s. Against the proposed targets that is
+`database.dump` about 200 KB): backup 8-9 s with the pilot stopped 7-8 s; restore 16-18 s from
+the command to the stack serving; the whole rehearsal about 75 s. Against the proposed targets that is
 far inside RTO 4 h for the scripted part, and says nothing yet about size or operator time.
 
 ## Landmines
