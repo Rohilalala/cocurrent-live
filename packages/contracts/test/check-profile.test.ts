@@ -37,7 +37,7 @@ describe("validateCheckProfile: the closed trusted-harness container variant (M4
   it("accepts the reviewed demo profile at its reviewed digest", () => {
     expect(validateCheckProfile(HARNESS)).toEqual({ ok: true });
     expect(checkProfileDigest(HARNESS as unknown as CheckProfile)).toBe(
-      "6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f",
+      "0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387",
     );
   });
 

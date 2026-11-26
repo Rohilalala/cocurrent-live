@@ -82,7 +82,7 @@ The designated lead reviews `spec/account-demo.md`, `spec/graph.json`, the conte
 
 ```text
 graphHash: af5c06390a51dbfc8fa395346f9fb21202b7e0e4a44609a5452e2db5b3f538d1
-checkProfileDigest: 6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f
+checkProfileDigest: 0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387
 specRevision: 1
 ```
 

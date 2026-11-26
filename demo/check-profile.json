@@ -2,7 +2,7 @@
   "schemaVersion": "0.2.0",
   "profileId": "profile.demo.email",
   "runnerImageDigest": "sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb",
-  "fixtureDigest": "e7aced224a2ce9a0cc46867500c14e2665b9084273120cd4b401416d6e12573a",
+  "fixtureDigest": "ef166997aaa2da5d4f44b1a2f5cdf850263c567552b0cabf5b5f6c0c9af6d38e",
   "commands": [
     {
       "checkId": "check.email",

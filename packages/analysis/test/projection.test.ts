@@ -39,7 +39,7 @@ const graph: ApprovedGraph = parseApprovedGraph(
 );
 
 /** The digests the dispatch supplied are DATA. They are recomputed, never trusted. */
-const SUPPLIED_PROFILE_DIGEST = '6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f';
+const SUPPLIED_PROFILE_DIGEST = '0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387';
 const SUPPLIED_IMAGE = 'sha256:e9b5516b06baeaea9a8e65a7aec6a85fbb960a30b52b66968f2c8092b3e2a3eb';
 
 const API_MANIFEST = 'a'.repeat(63) + '1';

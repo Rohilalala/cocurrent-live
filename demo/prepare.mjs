@@ -79,7 +79,7 @@ if (!validation.approvable) throw new Error(JSON.stringify(validation));
 const graphHash = graphContentHash(graph);
 const profileHash = checkProfileDigest(profile);
 // This is a fixed demo profile. The legacy public schema only permits pnpm.
-if (profileHash !== '6a760fe00f344b92d158d2176cd1d9c1d058a97d8bdecf80a5528dd1ecf14a1f') {
+if (profileHash !== '0ad2f4fe4d1a87cc879afd2cfee967deff5a9c34ab4691d666a571440298f387') {
   throw new Error('Demo profile differs from the reviewed fixed profile; obtain a new explicit review.');
 }
 
