@@ -89,6 +89,8 @@ export function problem(error: ApiError): string {
       return "This proposal was already decided.";
     case "NOT_APPROVABLE":
       return "This proposal has blocking problems and can't be approved.";
+    case "DRAFT_CHANGED":
+      return "This draft was changed elsewhere after you opened it (in another tab, or by your coding session), so this wasn't applied.";
   }
   if (error.code === "FORBIDDEN") {
     return /password/i.test(error.message)

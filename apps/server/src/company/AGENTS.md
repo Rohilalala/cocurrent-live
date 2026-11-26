@@ -19,6 +19,9 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - Spec proposals are `/projects/:id/spec/proposals`. `/projects/:id/proposals` is the frozen pilot-knowledge contract; never route there.
 - Only `review.ts` may import `approveSpecProposal`/`rejectSpecProposal` (`test/collab-authority.test.ts`). A decision needs a human session, `can(approval.decide)` and the password right now (`requireDecider`); a wrong password is FORBIDDEN, never 401, because the dashboard treats 401 as signed out.
 - A draft is edited only by its author, under its row lock (`edit` in drafts.ts). Every edit must leave the graph schema-valid; approval-readiness is reported as diagnostics, not enforced.
+- Every draft write (record, retire, document, title, submit) carries `version`, is checked against the locked row (`requireVersion`) and moves it on by one (migration 0018); a stale one is CONFLICT whose first detail is `DRAFT_CHANGED`, checked after the author and the state (a submitted draft answers "already submitted"). A browser must send it. A device may leave it out and is then unchecked, as before: only bridges built from this version on (whose `cocurrent_draft`/`cocurrent_propose` require it) are protected; an older bridge can still overwrite a record the person just saved. `updated_at` is no substitute: it is the transaction's start time and reaches the browser in milliseconds.
+- Submit runs `proposeSpec` on its own locked client: holding the row lock while waiting for a second pool connection exhausted the pool (10) under parallel submits.
+- Accepted limits of the draft version: it covers the whole draft, so a change to an unrelated record elsewhere refuses a save until the person loads the current version, and the dashboard does not show what changed. After a database restore or a rollback below 0018, an open tab's version can be ahead of the server's or meaningless to it.
 - Stored documents are content-addressed and immutable (a trigger refuses changes). Anchors are lines that are exactly `[ANCHOR]` (`anchorsOf`).
 
 - Threads (`threads.ts`, D15): PMs and engineers post in a browser; viewers and devices read. A subject (`record:`, `draft:`, `proposal:`, `room:`) is checked against this project when the thread opens and resolved again on every read. Only a browser read marks a thread read. Thread text is never delivered to sessions and search labels it `type: "thread"`.
@@ -27,4 +30,4 @@ A refused request answers NOT_FOUND when the caller may not know the thing exist
 - The delivered text is budget-sensitive: `collab-delivery.integration.ts` A63 (f) sits within a few dozen characters of the connector budget. Any added wording in the project bundle (headers, per-item lines) must be paid for, or that test drops a notice.
 
 # Last updated
-2026-09-24 (slice 5)
+2026-11-26 (draft versions)

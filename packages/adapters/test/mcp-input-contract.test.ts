@@ -29,7 +29,7 @@ const VALID: Record<string, Record<string, unknown>> = {
   cocurrent_search: { query: "x" },
   cocurrent_record: { id: "req.a" },
   cocurrent_draft: { title: "t" },
-  cocurrent_propose: { draftId: "d" },
+  cocurrent_propose: { draftId: "d", version: 1 },
   cocurrent_request_approval: { proposalId: "p" },
   cocurrent_threads: {},
   cocurrent_share: { title: "t", body: "b" },
@@ -189,8 +189,10 @@ describe("the draft record has a declared shape", () => {
       { draftId, record: NODE, edges: [{ from: "ctr.email", type: "affects", approved: true }] },
       /must NOT have additional properties/,
     );
-    await reached("cocurrent_draft", { draftId, record: NODE, edges: [] });
+    await reached("cocurrent_draft", { draftId, record: NODE, edges: [], version: 3 });
     expect(requests.at(-1)).toMatchObject({ method: "PUT" });
+    // The version the caller gave is the one the save starts from.
+    expect(JSON.parse(requests.at(-1)?.body ?? "{}")).toMatchObject({ version: 3 });
   });
 
   it("an argument that would be silently ignored is refused instead", async () => {
@@ -198,5 +200,27 @@ describe("the draft record has a declared shape", () => {
     await refused("cocurrent_draft", { draftId, retire: "ctr.email", title: "x" }, /title/);
     await refused("cocurrent_draft", { draftId, retire: "ctr.email", edges: [] }, /edges/);
     await refused("cocurrent_draft", { title: "t", retire: "ctr.email" }, /only a title/);
+    await refused("cocurrent_draft", { title: "t", version: 1 }, /only a title/);
+    await refused("cocurrent_draft", { draftId, retire: "ctr.email", version: 0 }, />= 1/);
+    await refused("cocurrent_draft", { draftId, read: "ctr.email", version: 1 }, /read/);
+    await refused("cocurrent_draft", { draftId, read: "ctr.email", retire: "ctr.email" }, /read/);
+    await refused("cocurrent_draft", { draftId, version: 1 }, /read/);
+  });
+
+  it("a change to an existing draft without a version is refused before any request", async () => {
+    const draftId = "33333333-3333-4333-8333-333333333333";
+    const why = /version is required: read the draft first/;
+    await refused("cocurrent_draft", { draftId, record: NODE, edges: [] }, why);
+    await refused("cocurrent_draft", { draftId, record: NODE }, why);
+    await refused("cocurrent_draft", { draftId, retire: "ctr.email" }, why);
+    await refused(
+      "cocurrent_draft",
+      { draftId, document: { sourceId: "s", path: "docs/s.md", content: "x" } },
+      why,
+    );
+    await refused("cocurrent_propose", { draftId }, /required property 'version'/);
+    // Reading the draft, the way to learn its version, needs none.
+    await reached("cocurrent_draft", { draftId });
+    expect(requests.at(-1)).toMatchObject({ method: "GET" });
   });
 });

@@ -2361,7 +2361,7 @@ async function commandPropose(argv: readonly string[]): Promise<number> {
   // `propose <draftId>` submits a draft of the approved context; the titled form below is the
   // older pilot-knowledge proposal.
   if (UUID.test(argv[1] ?? "") && flag(argv, "title") === undefined) {
-    return company(argv, "cocurrent_propose", { draftId: argv[1] });
+    return company(argv, "cocurrent_propose", { draftId: argv[1], version: draftVersion(argv) });
   }
   const cwd = flag(argv, "workspace") ?? process.cwd();
   const title = flag(argv, "title");
@@ -2545,12 +2545,24 @@ function findSessionByKey(sessionKey: string): ReturnType<typeof readSessionStat
  *
  * Drafting is the model's job; not destroying an existing file is not. This never overwrites.
  */
-/** `draft new|edit|retire|document`: a draft of the approved context on the server. */
+/** `--version <n>`: the draft version a change starts from (`draft show` prints it). */
+const draftVersion = (argv: readonly string[]): number | undefined => {
+  const value = flag(argv, "version");
+  return value === undefined ? undefined : Number(value);
+};
+
+/** `draft new|show|edit|retire|document`: a draft of the approved context on the server. */
 async function commandSpecDraft(argv: readonly string[]): Promise<number> {
   const [sub, a, b, c, d] = positional(argv);
+  const version = draftVersion(argv);
   switch (sub) {
     case "new":
       return company(argv, "cocurrent_draft", { title: a });
+    case "show":
+      return company(argv, "cocurrent_draft", {
+        draftId: a,
+        ...(b === undefined ? {} : { read: b }),
+      });
     case "edit": {
       if (a === undefined || b === undefined) {
         err("usage: cocurrent-pilot draft edit <draftId> <record.json | ->");
@@ -2565,10 +2577,11 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
         draftId: a,
         record,
         ...(parsed.node !== undefined && parsed.edges !== undefined ? { edges: parsed.edges } : {}),
+        version,
       });
     }
     case "retire":
-      return company(argv, "cocurrent_draft", { draftId: a, retire: b });
+      return company(argv, "cocurrent_draft", { draftId: a, retire: b, version });
     case "document":
       if (a === undefined || b === undefined || c === undefined || d === undefined) {
         err("usage: cocurrent-pilot draft document <draftId> <sourceId> <repo path> <file | ->");
@@ -2581,6 +2594,7 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
           path: c,
           content: fs.readFileSync(d === "-" ? 0 : path.resolve(d), "utf8"),
         },
+        version,
       });
     default:
       return EXIT_ERROR;
@@ -2588,7 +2602,8 @@ async function commandSpecDraft(argv: readonly string[]): Promise<number> {
 }
 
 function commandDraft(argv: readonly string[]): number | Promise<number> {
-  if (["new", "edit", "retire", "document"].includes(argv[1] ?? "")) return commandSpecDraft(argv);
+  if (["new", "show", "edit", "retire", "document"].includes(argv[1] ?? ""))
+    return commandSpecDraft(argv);
   const target = argv[1];
   if (target === undefined || target.startsWith("--")) {
     err("usage: cocurrent-pilot draft <path> [--validate knowledge]   (content on stdin)");
@@ -2801,10 +2816,12 @@ Write  (the server enforces authority; PM/Admin where required)
   rooms new "<title>"                          open a room at the approved revision (PMs)
   propose "<change>" --title "<t>" --rationale "<why>"
   draft new "<title>"                          a draft of the approved context, on the server
-  draft edit <draftId> <record.json | ->       replace or add one record (its edges kept if omitted)
-  draft retire <draftId> <recordId>
-  draft document <draftId> <sourceId> <repo path> <file | ->
-  propose <draftId>                            submit a draft; the approver decides in the dashboard
+  draft show <draftId> [<id>]                  its version, records and documents (or one in full)
+  draft edit <draftId> <record.json | -> --version <n>   replace or add one record (edges kept if omitted)
+  draft retire <draftId> <recordId> --version <n>
+  draft document <draftId> <sourceId> <repo path> <file | -> --version <n>
+  propose <draftId> --version <n>              submit a draft; the approver decides in the dashboard
+                                               (<n>: the version draft show printed; a change since is refused)
   request-approval <proposalId>                ask the approver to look; prints the review link
 
 Local

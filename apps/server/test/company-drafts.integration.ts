@@ -81,6 +81,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
     const put = await fx.send("engineer", "PUT", `${drafts(fx.billing)}/${id}/records/ctr.email`, {
       node: contract,
       edges: outgoing(data, "ctr.email"),
+      version: 1,
     });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
     expect(put.json.data.diff.changedIds).toContain("ctr.email");
@@ -94,6 +95,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       {
         node: requirement,
         edges: outgoing(data, "req.email"),
+        version: 2,
       },
     );
     expect(refused.status).toBe(403);
@@ -105,6 +107,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       {
         node: asRequirement,
         edges: [],
+        version: 2,
       },
     );
     expect(kindChange.status).toBe(403);
@@ -117,6 +120,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       const ok = await fx.send(who, "PUT", `${drafts(fx.billing)}/${own}/records/req.email`, {
         node: req,
         edges: outgoing(ownData, "req.email"),
+        version: 1,
       });
       expect([who, ok.status]).toEqual([who, 200]);
     }
@@ -130,10 +134,16 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
     const res = await fx.send("engineer", "PUT", `${drafts(fx.billing)}/${id}/records/ctr.email`, {
       node: contract,
       edges: outgoing(data, "ctr.email"),
+      version: 1,
     });
     expect(res.status).toBe(403);
     expect(
-      (await fx.send("engineer", "PATCH", `${drafts(fx.billing)}/${id}`, { title: "Mine" })).status,
+      (
+        await fx.send("engineer", "PATCH", `${drafts(fx.billing)}/${id}`, {
+          title: "Mine",
+          version: 1,
+        })
+      ).status,
     ).toBe(403);
     expect((await fx.get("viewer", `${drafts(fx.billing)}/${id}`)).status).toBe(200);
   });
@@ -145,6 +155,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
     const bad = await fx.send("engineer", "PUT", `${drafts(fx.billing)}/${id}/records/ctr.email`, {
       node: { ...contract, priority: "urgent" },
       edges: [],
+      version: 1,
     });
     expect(bad.status).toBe(400);
     const mismatch = await fx.send(
@@ -154,6 +165,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       {
         node: contract,
         edges: [],
+        version: 1,
       },
     );
     expect(mismatch.status).toBe(400);
@@ -163,7 +175,9 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
 
   test("retiring a record removes it and its edges and lists its id", async () => {
     const id = await newDraft("engineer");
-    const res = await fx.send("engineer", "DELETE", `${drafts(fx.billing)}/${id}/records/task.ui`);
+    const res = await fx.send("engineer", "DELETE", `${drafts(fx.billing)}/${id}/records/task.ui`, {
+      version: 1,
+    });
     expect(res.status, JSON.stringify(res.json)).toBe(200);
     const data = await draftGraph("engineer", id);
     expect(data.graph.nodes.some((n: Node) => n.id === "task.ui")).toBe(false);
@@ -173,7 +187,11 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
     expect(data.graph.retiredIds).toContain("task.ui");
     expect(data.diff.retiredIds).toEqual(["task.ui"]);
     expect(
-      (await fx.send("engineer", "DELETE", `${drafts(fx.billing)}/${id}/records/req.email`)).status,
+      (
+        await fx.send("engineer", "DELETE", `${drafts(fx.billing)}/${id}/records/req.email`, {
+          version: 2,
+        })
+      ).status,
     ).toBe(403);
   });
 
@@ -184,6 +202,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       sourceId: "src-notes",
       path: "docs/notes.md",
       content,
+      version: 1,
     });
     expect(doc.status, JSON.stringify(doc.json)).toBe(200);
     const data = await draftGraph("engineer", id);
@@ -213,6 +232,7 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       {
         node: decision,
         edges: [],
+        version: 2,
       },
     );
     expect(added.status, JSON.stringify(added.json)).toBe(200);
@@ -230,8 +250,11 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
     await fx.send("engineer", "PUT", `${drafts(fx.billing)}/${id}/records/ctr.email`, {
       node: contract,
       edges: outgoing(data, "ctr.email"),
+      version: 1,
     });
-    const submit = await fx.send("engineer", "POST", `${drafts(fx.billing)}/${id}/submit`, {});
+    const submit = await fx.send("engineer", "POST", `${drafts(fx.billing)}/${id}/submit`, {
+      version: 2,
+    });
     expect(submit.status, JSON.stringify(submit.json)).toBe(200);
     expect(submit.json.data).toMatchObject({ approvable: true, baseRevision: 1 });
     expect(submit.json.data.proposalDigest).toMatch(/^[a-f0-9]{64}$/);
@@ -255,11 +278,13 @@ describe.skipIf(DATABASE_URL === "")("company dashboard drafts", () => {
       {
         node: contract,
         edges: [],
+        version: 3,
       },
     );
     expect(again.status).toBe(409);
     expect(
-      (await fx.send("engineer", "POST", `${drafts(fx.billing)}/${id}/submit`, {})).status,
+      (await fx.send("engineer", "POST", `${drafts(fx.billing)}/${id}/submit`, { version: 3 }))
+        .status,
     ).toBe(409);
   });
 

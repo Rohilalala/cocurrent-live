@@ -18,6 +18,20 @@ export function find(
   return match(props) ? props : find(props.children, match);
 }
 
+/** Every element's props in a tree, through every prop (a page head's actions too), not only children. */
+export function elements(
+  node: unknown,
+  out: Record<string, unknown>[] = [],
+): Record<string, unknown>[] {
+  if (Array.isArray(node)) for (const n of node) elements(n, out);
+  else if (typeof node === "object" && node !== null && "props" in node) {
+    const { props } = node as { props: Record<string, unknown> };
+    out.push(props);
+    for (const value of Object.values(props)) elements(value, out);
+  }
+  return out;
+}
+
 export async function mount(element: ReactElement) {
   const events = { addEventListener: () => undefined, removeEventListener: () => undefined };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
