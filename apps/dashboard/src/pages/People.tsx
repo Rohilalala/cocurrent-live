@@ -703,7 +703,7 @@ function TeamDialog({
   );
 }
 
-function TeamSharing({ teamId }: { teamId: string }) {
+export function TeamSharing({ teamId }: { teamId: string }) {
   const url = `/settings/team/${teamId}`;
   const load = useApi<SettingsView<{ sharing: { defaultAudience: "project" | "team" } }>>(url);
   const save = useAction(
@@ -721,6 +721,7 @@ function TeamSharing({ teamId }: { teamId: string }) {
       [url],
     ),
   );
+  if (load.state === "error") return <ErrorState error={load.error} onRetry={load.reload} />;
   if (load.state !== "ready") return null;
   return (
     <div className="field">

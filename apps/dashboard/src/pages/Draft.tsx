@@ -275,6 +275,8 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
                       <button
                         className="btn-icon"
                         aria-label={`Retire ${n.title}`}
+                        // One retire at a time: each answer is the whole draft as of that retire.
+                        disabled={retire.busy}
                         onClick={() => {
                           if (
                             window.confirm(`Retire ${n.id}? It and its relations leave this draft.`)
@@ -372,7 +374,7 @@ function collectionOfKind(kind: string): string {
   return "tasks";
 }
 
-function RecordEditor({
+export function RecordEditor({
   path,
   editing,
   nodes,

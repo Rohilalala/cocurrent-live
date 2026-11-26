@@ -67,6 +67,17 @@ describe("api client", () => {
     off();
   });
 
+  test("passes the caller's abort signal to fetch, so a read that is given up is cancelled", async () => {
+    respond(200, { ok: true, data: {} });
+    const stop = new AbortController();
+    await api("/projects/x/rooms/r", { signal: stop.signal });
+    const [, init] = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(init.signal).toBe(stop.signal);
+  });
+
   test("a response that is not the API's envelope is a NETWORK error, not a crash", async () => {
     respond(502, "<html>bad gateway</html>");
     await expect(api("/me")).rejects.toMatchObject({ code: "NETWORK", status: 502 });
