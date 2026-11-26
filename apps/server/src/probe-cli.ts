@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Exposition } from "./operability.js";
@@ -15,8 +15,10 @@ import { Exposition } from "./operability.js";
  *   node apps/server/dist/probe-cli.js > cocurrent_probe.prom.tmp; mv cocurrent_probe.prom.tmp cocurrent_probe.prom
  *
  * The output carries step names, outcomes, status codes and durations only: never the origin,
- * the credential or a response body. Each context read records a `context.delivered` activity row
- * for the synthetic member, as any device read does.
+ * the credential or a response body. What one run writes on the server: liveness and readiness
+ * write nothing; the context read sets the device's `pilot_devices.last_seen_at`, upserts one
+ * `pilot_context_deliveries` row per distinct bundle hash, and appends one `pilot_activity` row
+ * (`context.delivered`) for the synthetic member, as any device read does.
  * ponytail: read-only journey; the save -> verify half needs a pinned synthetic room, and pins
  * have no production writer yet (docs/CONFIGURATION.md).
  */
@@ -33,6 +35,7 @@ const STEPS = [
 export async function runProbe(
   origin: string,
   credential: string,
+  stepTimeoutMs = STEP_TIMEOUT_MS,
 ): Promise<{ ok: boolean; text: string }> {
   const started = performance.now();
   const results: { step: string; ok: boolean; status: number; seconds: number }[] = [];
@@ -42,7 +45,10 @@ export async function runProbe(
     let ok = false;
     try {
       const res = await fetch(`${origin}${path}`, {
-        signal: AbortSignal.timeout(STEP_TIMEOUT_MS),
+        signal: AbortSignal.timeout(stepTimeoutMs),
+        // A redirect is a failed step, never followed (it could leave the origin with the
+        // credential).
+        redirect: "manual",
         ...(device ? { headers: { authorization: `Bearer ${credential}` } } : {}),
       });
       status = res.status;
@@ -81,7 +87,12 @@ export async function runProbe(
   return { ok, text: out.text() };
 }
 
-/** The probe target's origin, or a refusal. No credentials or path in the URL. */
+const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
+
+/**
+ * The probe target's origin, or a refusal. No credentials or path in the URL, and https unless
+ * the target is on this machine: the device credential travels in every context read.
+ */
 export function resolveOrigin(raw: string | undefined): string | { refusal: string } {
   let url: URL;
   try {
@@ -90,7 +101,7 @@ export function resolveOrigin(raw: string | undefined): string | { refusal: stri
     return { refusal: "COCURRENT_PROBE_ORIGIN must be an http(s) origin" };
   }
   if (
-    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    !(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))) ||
     url.username !== "" ||
     url.password !== "" ||
     url.pathname !== "/" ||
@@ -99,7 +110,7 @@ export function resolveOrigin(raw: string | undefined): string | { refusal: stri
   ) {
     return {
       refusal:
-        "COCURRENT_PROBE_ORIGIN must be an http(s) origin with no credentials, path or query",
+        "COCURRENT_PROBE_ORIGIN must be an https origin (http only on loopback) with no credentials, path or query",
     };
   }
   return url.origin;
@@ -111,16 +122,20 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     process.stderr.write(`${origin.refusal}\n`);
     return 2;
   }
+  // The connector's rule for a stored device credential (packages/adapters pilot-client.ts): a
+  // regular file, not a link, readable by its owner only.
   const file = env.COCURRENT_PROBE_CREDENTIAL_FILE ?? "";
   let credential = "";
   try {
-    credential = isAbsolute(file) ? readFileSync(file, "utf8").trim() : "";
+    const stat = isAbsolute(file) ? lstatSync(file) : null;
+    const ownerOnly = process.platform === "win32" || ((stat?.mode ?? 0o777) & 0o077) === 0;
+    if (stat?.isFile() === true && ownerOnly) credential = readFileSync(file, "utf8").trim();
   } catch {
     // Reported below without the path or the error text.
   }
   if (!/^\S{16,512}$/.test(credential)) {
     process.stderr.write(
-      "COCURRENT_PROBE_CREDENTIAL_FILE must be an absolute path to a readable file holding the synthetic device credential\n",
+      "COCURRENT_PROBE_CREDENTIAL_FILE must be an absolute path to a regular file, readable by its owner only (chmod 600), holding the synthetic device credential\n",
     );
     return 2;
   }
