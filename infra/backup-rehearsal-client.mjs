@@ -193,8 +193,9 @@ async function seed() {
     state.users[name] = { id: user.id, username: `${name}-rehearsal`, password };
   }
   const { alice, bob, carol } = state.users;
-  // A reset BEFORE the backup, which the restore must not report as undone.
+  // Resets BEFORE the backup: bob's must not be reported as undone; dave gets another one after.
   await resetPassword(admin, bob);
+  await resetPassword(admin, state.users.dave);
   const org = await must(201, "POST", "/organizations", {
     cookie: admin,
     body: { name: "Rehearsal Co", firstAdminUserId: alice.id },
@@ -383,6 +384,7 @@ async function mutate() {
   await must(200, "POST", "/auth/logout", { cookie: state.bobCookie });
   const admin = await login("rehearsal-admin", adminPassword());
   await must(200, "POST", `/operator/users/${state.users.dave.id}/disable`, { cookie: admin });
+  await resetPassword(admin, state.users.dave); // his second reset, after the backup
   const carolBefore = state.users.carol.password;
   await resetPassword(admin, state.users.carol);
   state.users.carol.password = carolBefore; // the restore brings the pre-backup password back

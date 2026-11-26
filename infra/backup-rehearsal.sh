@@ -102,12 +102,14 @@ export COCURRENT_STAGING_HTTP_PUBLISH="127.0.0.1:$http_port"
 export COCURRENT_STAGING_HTTPS_PUBLISH="127.0.0.1:$https_port"
 export COCURRENT_IMAGE=unbuilt # replaced after the build; `down` still needs a value
 
-# Act on project $1, with its own fresh database password.
+# Act on project $1, with its own fresh database password: file 0644 in a 0700 directory, as
+# docs/STAGING.md requires (the pilot, uid 1000, reads the bind-mounted file on Linux).
 use() {
   export COMPOSE_PROJECT_NAME="$1" COCURRENT_STAGING_SECRETS_DIR="$tmp/secrets-$1"
   [ -d "$COCURRENT_STAGING_SECRETS_DIR" ] || {
-    mkdir "$COCURRENT_STAGING_SECRETS_DIR"
+    mkdir -m 700 "$COCURRENT_STAGING_SECRETS_DIR"
     openssl rand -hex 24 >"$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
+    chmod 644 "$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
   }
 }
 compose() { docker compose --progress quiet "$@"; }
@@ -275,10 +277,13 @@ else
   fail "the off-host copy carries plaintext"
 fi
 { cat "$enc" && printf x; } >"$tmp/offhost/tampered.enc"
-if [ "$(infra/backup.sh mac "$tmp/offhost/tampered.enc")" != "$(cat "$enc.hmac")" ]; then
-  pass "an off-host copy with one byte added fails its HMAC, before anything decrypts it"
+: >"$tmp/offhost/empty.hmac"
+if ! infra/backup.sh mac --verify "$tmp/offhost/tampered.enc" "$enc.hmac" 2>/dev/null &&
+  ! infra/backup.sh mac --verify "$enc" "$tmp/offhost/empty.hmac" 2>/dev/null &&
+  ! COCURRENT_BACKUP_KEY_FILE="$tmp/keys/absent.key" infra/backup.sh mac --verify "$enc" "$enc.hmac" 2>/dev/null; then
+  pass "mac --verify refuses an off-host copy with one byte added, an empty tag and a missing key"
 else
-  fail "a tampered off-host copy passes its HMAC"
+  fail "mac --verify accepted a tampered copy, an empty tag or no key"
 fi
 
 # --- the disaster: the stack and both of its volumes are gone
@@ -289,7 +294,7 @@ else
   fail "source volumes survived the teardown"
 fi
 # Authenticated first, then decrypted and unpacked by this (non-root) user into an empty directory.
-[ "$(infra/backup.sh mac "$enc")" = "$(cat "$enc.hmac")" ] || {
+infra/backup.sh mac --verify "$enc" "$enc.hmac" || {
   fail "the off-host copy does not authenticate"
   exit 1
 }
@@ -307,6 +312,13 @@ if [ "$held" = 3 ] && [ -z "$(compose ps -q pilot)" ] &&
 else
   fail "restore without current records: exit $held"
 fi
+# The mark's transaction precedes the load's: no restored row ever existed without it.
+if [ "$(sql "SELECT (SELECT xmin::text::bigint FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore')
+               < (SELECT min(xmin::text::bigint) FROM pilot_users)")" = t ]; then
+  pass "the UNRECONCILED mark was committed before the dump was loaded (transaction order)"
+else
+  fail "the mark was not made before the load"
+fi
 # The log is matched in bash: `logs | grep -q` fails at random under pipefail (SIGPIPE).
 if ! compose up -d --wait --wait-timeout 60 >/dev/null 2>&1 &&
   [[ "$(compose logs --no-color pilot 2>/dev/null)" == *"UNRECONCILED RESTORE"* ]] &&
@@ -314,6 +326,33 @@ if ! compose up -d --wait --wait-timeout 60 >/dev/null 2>&1 &&
   pass "docker compose up on the held target fails: the pilot exits on the UNRECONCILED mark and nothing serves"
 else
   fail "the held target started: $(compose ps 2>&1 | tail -3)"
+fi
+compose down -v >/dev/null 2>&1
+# With records, but the reset undone for carol not acknowledged: it holds closed, applies nothing.
+code=0
+infra/backup.sh restore "$recovered" "$records" --confirm >"$tmp/unacked.out" 2>&1 || code=$?
+if [ "$code" = 3 ] && grep -q "HOLD_CLOSED: 2 password reset(s) would be undone" "$tmp/unacked.out" &&
+  grep -q "^  carol-rehearsal (" "$tmp/unacked.out" && grep -q "^  dave-rehearsal (" "$tmp/unacked.out" &&
+  [ -z "$(compose ps -q pilot)" ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_devices WHERE name = 'bob-spare' AND revoked_at IS NULL")" = 1 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ]; then
+  pass "undone password resets not acknowledged: HOLD_CLOSED (exit 3) listing carol and dave (reset before and after), nothing re-applied, still marked"
+else
+  fail "unacknowledged undone reset: exit $code, $(tail -3 "$tmp/unacked.out")"
+fi
+# Opened by hand with only the trigger dropped (the mark's function left), then backed up: that
+# second-generation set must restore cleanly, because the mark's schema is never dumped.
+sql "DROP EVENT TRIGGER cocurrent_unreconciled_restore" >/dev/null
+compose up -d --wait >/dev/null 2>&1 || true
+gen2=$(infra/backup.sh backup "$tmp/backups" 2>&1 | sed -n 's/^backup //p')
+compose down -v >/dev/null 2>&1
+code=0
+[ -z "$gen2" ] || infra/backup.sh restore "$gen2" >/dev/null 2>&1 || code=$?
+if [ -n "$gen2" ] && [ "$code" = 3 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ]; then
+  pass "a backup of a copy opened by hand (mark function left behind) restores cleanly and is marked again"
+else
+  fail "second-generation restore: set '$gen2', exit $code"
 fi
 compose down -v >/dev/null 2>&1
 
@@ -340,7 +379,7 @@ swapper=$!
 restore_started=$(date +%s)
 reason="rehearsal: export made stale on purpose"
 if (umask 022 && COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$race" "$race_records" --confirm \
-  "--accept-stale-records=$reason") 2>&1 | tee "$tmp/restore.out"; then
+  "--accept-stale-records=$reason" --accept-undone-resets) 2>&1 | tee "$tmp/restore.out"; then
   restore_took=$(($(date +%s) - restore_started))
   pass "the held target removed with down -v and restored again with records: revocations re-applied, serving in $restore_took s"
 else
@@ -366,8 +405,10 @@ fi
 carol=$(state users.carol.id)
 if grep -q "PASSWORD RESETS UNDONE.*may be incomplete" "$tmp/restore.out" &&
   grep -q "^  carol-rehearsal ($carol)$" "$tmp/restore.out" && ! grep -q "^  bob-rehearsal " "$tmp/restore.out" &&
-  grep -q "$dst:   carol-rehearsal ($carol)$" "$log"; then
-  pass "the restore warns that carol's reset after the backup is undone (not bob's, made before it), says a stale export may miss some, and logs it"
+  grep -q "^  dave-rehearsal (" "$tmp/restore.out" &&
+  grep -q "$dst:   carol-rehearsal ($carol)$" "$log" && grep -q "ACCEPTED 2 undone password reset(s) .*(uid $(id -u) " "$log" &&
+  [ "$(sql "SELECT count(*) FROM cocurrent_restore_overrides WHERE detail LIKE 'ACCEPTED 2 undone%'")" = 1 ]; then
+  pass "with --accept-undone-resets: carol's and dave's resets after the backup are listed as undone (not bob's, made before it), with 'may be incomplete', and the acceptance is in restore.log and the database"
 else
   fail "password-reset warning: $(grep -A3 PASSWORD "$tmp/restore.out")"
 fi
@@ -462,6 +503,9 @@ openssl rand -hex 32 >"$tmp/keys/other.key"
 mkdir "$tmp/otherkey" && cp -R "$recovered" "$tmp/otherkey/$set_name"
 seal "$tmp/otherkey/$set_name" "$tmp/keys/other.key"
 refused "a set sealed with a different key" "not a backup set this key authenticated" "$tmp/otherkey/$set_name" "$records"
+mkdir "$tmp/mactag" && cp -R "$recovered" "$tmp/mactag/$set_name"
+infra/backup.sh mac "$tmp/mactag/$set_name/SHA256SUMS" >"$tmp/mactag/$set_name/SHA256SUMS.hmac"
+refused "a set whose tag was made by backup.sh mac" "not a backup set this key authenticated" "$tmp/mactag/$set_name" "$records"
 # A link in the upload archive, in a set sealed with the real key.
 mkdir "$tmp/unsafe" "$tmp/unsafe-volume" && cp -R "$recovered" "$tmp/unsafe/$set_name"
 ln -s /etc/passwd "$tmp/unsafe-volume/link"
@@ -530,6 +574,16 @@ refused "a restore while another holds the target's lock" "another restore into"
 rmdir "/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock"
 sleep 2
 COCURRENT_RECORDS_MAX_AGE=1 refused "an export older than the freshness limit" "more than 1 s" "$recovered" "$records"
+# An override for a restore that is not confirmed is not written either.
+code=0
+COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$recovered" "$records" "--accept-stale-records=unconfirmed override" \
+  </dev/null >/dev/null 2>"$tmp/refusal" || code=$?
+if [ "$code" = 4 ] && grep -q "opening needs confirmation" "$tmp/refusal" && untouched &&
+  ! grep -qs "unconfirmed override" "$tmp/records/restore.log"; then
+  pass "an override for a restore refused at the confirmation is not written to restore.log"
+else
+  fail "unconfirmed override: exit $code, $(cat "$tmp/refusal")"
+fi
 # With the override it passes that check, but this target already exists, so the restore stops
 # before creating anything: then nothing may be written to the log.
 code=0

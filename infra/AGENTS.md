@@ -86,10 +86,12 @@ startup detail.
 - restore checks and reads only its private copy of the set and records
   (`${TMPDIR:-/tmp}/cocurrent-restore.*`), never the original directory after authenticating; it
   needs TMPDIR space for one more copy of the set. Only SIGKILL leaves that copy behind.
-- A restored database refuses every login until reconcile drops its UNRECONCILED mark (a PG17 login
-  event trigger made before the load). backup.sh's own `pg` passes it with
-  `PGOPTIONS=-cevent_triggers=off`; any other psql into a held target needs the same, and the pilot
-  exits on it by design. Never drop the mark by hand except on the owner's decision (docs/BACKUP.md).
+- A restored database refuses every ordinary login until reconcile drops its UNRECONCILED mark (a
+  PG17 login event trigger plus schema `cocurrent_restore`, made before the load; `backup` never
+  dumps that schema). backup.sh's own `pg` passes it with `PGOPTIONS=-cevent_triggers=off`; any
+  other psql into a held target needs the same, and the pilot exits on it by design. A superuser
+  who sets event_triggers=off on purpose bypasses it. Never drop the mark by hand except on the
+  owner's decision, and then drop both (docs/BACKUP.md).
 - Every `*.tsv` in a records directory must authenticate and each stack's exports must chain; a
   stray or old-key `.tsv` there stops `revocations` and `restore`. Start a new directory per key.
 

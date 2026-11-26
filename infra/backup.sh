@@ -6,7 +6,8 @@
 #   infra/backup.sh revocations <records-directory> the next numbered export of current
 #                                                   revocation and removal records
 #   infra/backup.sh restore <set-directory> [<records-file>] [--confirm]
-#                           [--accept-stale-records=<reason>]   into a NEW, empty project
+#                           [--accept-stale-records=<reason>] [--accept-undone-resets]
+#                                                   into a NEW, empty project
 #   infra/backup.sh mac <file>                      HMAC of a file, for the off-host copy
 #
 # Every command acts on the Compose project in COMPOSE_PROJECT_NAME and COMPOSE_FILE, with the
@@ -56,6 +57,7 @@ need_key() {
   local mode owner key_dir dir root
   [ -n "$KEY" ] && [ -f "$KEY" ] && [ -r "$KEY" ] ||
     die "REFUSED: COCURRENT_BACKUP_KEY_FILE must name the readable backup key file; nothing was done" 4
+  [ ! -L "$KEY" ] || die "REFUSED: the backup key file must be the file itself, not a symbolic link; nothing was done" 4
   key_dir=$(cd "$(dirname "$KEY")" && pwd -P)
   if [ -z "$key_hex" ]; then
     # shellcheck disable=SC2012 # only the mode and owner columns are read
@@ -154,7 +156,8 @@ backup() {
   captured_epoch=$paused
   captured=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   cluster=$(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")
-  pg pg_dump -U cocurrent -d cocurrent -Fc >"$partial/database.dump"
+  # The restore mark's schema is never dumped, so a copy opened by hand cannot pass it on.
+  pg pg_dump -U cocurrent -d cocurrent -Fc --exclude-schema=cocurrent_restore >"$partial/database.dump"
   pg pg_restore --list <"$partial/database.dump" >"$partial/archive-index.txt"
   fingerprint >"$partial/tables.txt"
   schema=$(psql_ -At -c "SELECT max(version) FROM cocurrent_migrations")
@@ -278,15 +281,14 @@ latest_export() {
 # as COPY data into a temporary table; every statement is fixed text in this script. Marks are
 # copied onto rows that lack them; hard-deleted access rows absent from the current set are
 # deleted; every unclaimed device pairing expires (one could mint a credential). It never grants.
-# It lists, as `PASSWORD RESET UNDONE: <username>: <id>`, users with a password reset the restored
-# copy does not hold, and in the same transaction drops the UNRECONCILED mark.
+# In the same transaction it drops the UNRECONCILED mark.
 reconcile() {
   local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
   tail -n +2 "$1" | psql_ -1 -At -F ': ' \
     -c "CREATE ROLE cocurrent_reconcile NOLOGIN" \
     -c "GRANT SELECT ON pilot_devices, pilot_sessions, pilot_users, pilot_membership_records,
           pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads,
-          pilot_device_pairings, pilot_operator_actions TO cocurrent_reconcile" \
+          pilot_device_pairings TO cocurrent_reconcile" \
     -c "GRANT UPDATE (revoked_at) ON pilot_devices, pilot_sessions TO cocurrent_reconcile" \
     -c "GRANT UPDATE (disabled_at) ON pilot_users TO cocurrent_reconcile" \
     -c "GRANT UPDATE (removed_at, generation) ON pilot_membership_records TO cocurrent_reconcile" \
@@ -325,28 +327,49 @@ reconcile() {
     -c "WITH x AS (UPDATE pilot_device_pairings SET expires_at = now()
           WHERE state <> 'claimed' AND expires_at > now() RETURNING 1)
         SELECT 'unclaimed device pairings expired', count(*) FROM x" \
-    -c "SELECT 'PASSWORD RESET UNDONE', u.username, u.id FROM pilot_users u WHERE EXISTS
-          ($present 'password' AND r.a = u.id AND NOT EXISTS (SELECT 1 FROM pilot_operator_actions o
-             WHERE o.action = 'password.reset' AND o.target_user_id = r.a AND o.created_at = r.b::timestamptz))
-        ORDER BY 2" \
     -c "RESET ROLE" \
     -c "DROP OWNED BY cocurrent_reconcile" \
     -c "DROP ROLE cocurrent_reconcile" \
     -c "DROP EVENT TRIGGER cocurrent_unreconciled_restore" \
-    -c "DROP FUNCTION cocurrent_unreconciled_restore()"
+    -c "DROP SCHEMA cocurrent_restore CASCADE"
+}
+
+# undone_resets <records>: `<username>: <id>` of every user whose operator password reset in the
+# records the restored copy does not hold. The restore undoes it: the old password signs in again.
+# Read-only; the records reach the database only as COPY data.
+undone_resets() {
+  tail -n +2 "$1" | psql_ -At -F ': ' \
+    -c "CREATE TEMP TABLE reconcile_records (kind text NOT NULL, a uuid NOT NULL, b text NOT NULL)" \
+    -c "COPY reconcile_records FROM STDIN" \
+    -c "SELECT u.username, u.id FROM pilot_users u WHERE EXISTS
+          (SELECT 1 FROM reconcile_records r WHERE r.kind = 'password' AND r.a = u.id AND NOT EXISTS
+            (SELECT 1 FROM pilot_operator_actions o WHERE o.action = 'password.reset'
+               AND o.target_user_id = r.a AND o.created_at = r.b::timestamptz))
+        ORDER BY 1"
+}
+
+# in_db <line>: the line into the restored database's cocurrent_restore_overrides (audit trail).
+in_db() {
+  psql_ -v detail="$1" <<'SQL' || die "FAILED: the audit line could not be recorded in $COMPOSE_PROJECT_NAME"
+CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL);
+INSERT INTO cocurrent_restore_overrides (detail) VALUES (:'detail');
+SQL
 }
 
 restore() {
-  local set_dir="" records="" confirm=0 stale="" arg started log="" override=""
+  local set_dir="" records="" confirm=0 stale="" accept_resets=0 arg started log="" override=""
   for arg in "$@"; do
     case "$arg" in
       --confirm) confirm=1 ;;
+      --accept-undone-resets) accept_resets=1 ;;
       --accept-stale-records=*) stale=${arg#*=} ;;
       -*) die "unknown option: $arg" 2 ;;
       *) if [ -z "$set_dir" ]; then set_dir=$arg; elif [ -z "$records" ]; then records=$arg; else die "too many arguments" 2; fi ;;
     esac
   done
-  [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>]" 2
+  [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets]" 2
+  [[ "$COMPOSE_PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] ||
+    die "REFUSED: COMPOSE_PROJECT_NAME must be lowercase letters, digits, - and _; nothing was created" 2
   started=$(date +%s)
   umask 077
 
@@ -406,7 +429,7 @@ restore() {
         die "REFUSED: $records was exported $age s ago, more than $max_age s; export again, or pass --accept-stale-records=<reason> (logged); nothing was created" 4
       [[ "$stale" =~ ^[A-Za-z0-9\ ._,:-]{1,200}$ ]] ||
         die "--accept-stale-records takes a reason of letters, digits, spaces and . _ , : -" 2
-      override="OVERRIDE stale revocation records $records (export $seq, $age s old) accepted by ${USER:-unknown} (uid $(id -u) $(id -un)) for $COMPOSE_PROJECT_NAME: $stale"
+      override="OVERRIDE stale revocation records $records (export $seq, $age s old) accepted by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER}) for $COMPOSE_PROJECT_NAME: $stale"
     fi
     # The audit trail of this restore (an override, passwords it undoes), beside the records.
     log="$(dirname "$records")/restore.log"
@@ -414,13 +437,17 @@ restore() {
       die "REFUSED: the restore log $log cannot be written (the records directory must be writable); nothing was created" 4
   fi
   # One restore per project at a time: the empty-project check alone lets two through.
-  mkdir "/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock" 2>/dev/null ||
-    die "REFUSED: another restore into $COMPOSE_PROJECT_NAME holds /tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock (remove it only if no restore is running); nothing was created" 4
-  lock="/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock"
-  local label="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
-  if [ -n "$(docker container ls -aq --filter "$label")$(docker volume ls -q --filter "$label")" ]; then
-    die "REFUSED: project $COMPOSE_PROJECT_NAME already has containers or volumes; restore only into a new project" 4
+  local held_by existing label="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
+  if ! mkdir "/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock" 2>/dev/null; then
+    # shellcheck disable=SC2012 # only the owner column is read
+    held_by=$(ls -ldn "/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock" 2>/dev/null | awk '{ print $3 }')
+    die "REFUSED: another restore into $COMPOSE_PROJECT_NAME holds /tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock (uid ${held_by:-unknown}$([ "${held_by:-}" = "$(id -u)" ] || echo ', not you: that user or root must remove it')); remove it only if no restore is running; nothing was created" 4
   fi
+  lock="/tmp/cocurrent-restore-$COMPOSE_PROJECT_NAME.lock"
+  existing=$(docker container ls -aq --filter "$label" && docker volume ls -q --filter "$label") ||
+    die "REFUSED: docker could not list the containers and volumes of $COMPOSE_PROJECT_NAME; nothing was created" 4
+  [ -z "$existing" ] ||
+    die "REFUSED: project $COMPOSE_PROJECT_NAME already has containers or volumes; restore only into a new project" 4
   if [ -n "$records" ]; then
     echo "restore: will re-apply export $seq of $from, exported $age s ago:" \
       "$(tail -n +2 "$work/records.tsv" | cut -f1 | sort | uniq -c | awk '{ printf "%s%s %s", sep, $1, $2; sep = ", " }')"
@@ -437,17 +464,20 @@ restore() {
 
   # 2. Database, into the new project's own fresh PostgreSQL, all or nothing. First the mark
   #    (CC-RETENTION-001): a login event trigger that refuses every login but this script's (pg
-  #    passes event_triggers=off), so however the pilot is started it exits on this copy until
-  #    reconcile drops the mark. It is made in the empty database before the load, so restored rows
-  #    never exist without it.
+  #    passes event_triggers=off), so an ordinary start of the pilot exits on this copy until
+  #    reconcile drops the mark. A database superuser who sets event_triggers=off on purpose
+  #    bypasses it. It is made in the empty database before the load, so restored rows never exist
+  #    without it, in its own schema, which no dump holds (backup excludes it), so nothing loaded
+  #    can collide with it.
   failed="FAILED: nothing was restored into $COMPOSE_PROJECT_NAME; remove what was created with docker compose down -v, then restore again"
   compose up -d --wait postgres
-  psql_ <<'SQL'
-CREATE FUNCTION cocurrent_unreconciled_restore() RETURNS event_trigger LANGUAGE plpgsql AS $$
+  psql_ <<'SQL' || die "FAILED: the UNRECONCILED mark could not be made in $COMPOSE_PROJECT_NAME"
+CREATE SCHEMA cocurrent_restore;
+CREATE FUNCTION cocurrent_restore.unreconciled() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'UNRECONCILED RESTORE: this database holds a backup whose later revocations were never re-applied, so it refuses every login. Remove this target and restore again with current revocation records (docs/BACKUP.md)';
 END $$;
-CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON login EXECUTE FUNCTION cocurrent_unreconciled_restore();
+CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON login EXECUTE FUNCTION cocurrent_restore.unreconciled();
 SQL
   failed="FAILED: $COMPOSE_PROJECT_NAME holds an incomplete, unreconciled restore and stays closed: its database refuses the pilot (UNRECONCILED). Remove it with docker compose down -v, then restore again"
   pg pg_restore -U cocurrent -d cocurrent --exit-on-error \
@@ -479,26 +509,33 @@ SQL
   # 5. CC-RETENTION-001: current revocations before any access, or the target stays closed.
   if [ -z "$records" ]; then
     failed=""
-    echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed: the pilot was not started, and its database is marked UNRECONCILED and refuses the pilot however it is started."
+    echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed: the pilot was not started, and its database is marked UNRECONCILED and refuses every ordinary start of the pilot."
     echo "  To open it: export records from the current system ('infra/backup.sh revocations <directory>'), remove this target ('docker compose down -v') and restore again with that export within 15 minutes. With no current system, opening without records is an owner decision (docs/BACKUP.md)."
     exit 3
   fi
-  echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
-  [ -z "$override" ] || psql_ -v detail="$override" <<'SQL'
-CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL);
-INSERT INTO cocurrent_restore_overrides (detail) VALUES (:'detail');
-SQL
-  local reconciled resets
-  reconciled=$(reconcile "$work/records.tsv")
-  sed -n '/^PASSWORD RESET UNDONE: /!s/^/  reconciled /p' <<<"$reconciled"
-  resets=$(sed -n 's/^PASSWORD RESET UNDONE: \(.*\): \(.*\)$/  \1 (\2)/p' <<<"$reconciled")
+  # A password reset after the backup is undone by it; nothing opens until the operator says so.
+  local resets count
+  resets=$(undone_resets "$work/records.tsv" | sed 's/^\(.*\): \(.*\)$/  \1 (\2)/')
   if [ -n "$resets" ]; then
-    resets="WARNING: PASSWORD RESETS UNDONE. These users had their password reset after the backup; the restore brought back the pre-backup password, which signs in again (the new one does not). Reset each again before people work${override:+. The export is stale, so a reset after it is missing and this list may be incomplete}:
+    count=$(wc -l <<<"$resets" | tr -d ' ')
+    resets="WARNING: $count PASSWORD RESETS UNDONE. These users had their password reset after the backup; the restore brings back the pre-backup password, which signs in again (the new one does not). Reset each again before people work${override:+. The export is stale, so a reset after it is missing and this list may be incomplete}:
 $resets"
     echo "$resets" >&2
+    if [ "$accept_resets" != 1 ]; then
+      failed=""
+      echo "HOLD_CLOSED: $count password reset(s) would be undone (listed above) and were not acknowledged, so $COMPOSE_PROJECT_NAME stays closed and marked UNRECONCILED; nothing was re-applied."
+      echo "  To open it: remove this target ('docker compose down -v') and restore again with --accept-undone-resets, within 15 minutes of a fresh export; then reset each listed password."
+      exit 3
+    fi
     # shellcheck disable=SC2001 # a prefix on every line
     sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) $COMPOSE_PROJECT_NAME: /" <<<"$resets" >>"$log"
+    resets="ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $resets" >>"$log"
+    in_db "$resets"
   fi
+  [ -z "$override" ] || in_db "$override"
+  echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
+  reconcile "$work/records.tsv" | sed 's/^/  reconciled /'
 
   # 6. Open.
   failed="FAILED: $COMPOSE_PROJECT_NAME is restored and reconciled, but did not come up healthy and may be partly running; see docker compose ps and logs"
@@ -507,10 +544,21 @@ $resets"
   echo "restore: $COMPOSE_PROJECT_NAME is serving the backup of $(info captured_at "$work") with export $seq applied; took $(($(date +%s) - started)) s"
 }
 
-# mac <file>: the off-host HMAC of a file (purpose `offhost`, never valid for a set or records), so
-# the encrypted copy is authenticated before it is decrypted (docs/BACKUP.md).
+# mac <file> | mac --verify <file> <tag file>: the off-host HMAC of a file (purpose `offhost`, never
+# valid for a set or records), so the encrypted copy is authenticated before it is decrypted
+# (docs/BACKUP.md). --verify exits 0 only for a tag file of exactly one line of 64 hex digits that
+# matches.
 mac() {
-  [ -f "${1:-}" ] || die "usage: infra/backup.sh mac <file>" 2
+  if [ "${1:-}" = --verify ]; then
+    [ -f "${2:-}" ] && [ -f "${3:-}" ] || die "usage: infra/backup.sh mac --verify <file> <tag file>" 2
+    need_key "$(dirname "$2")"
+    { [ "$(wc -l <"$3" | tr -d ' ')" = 1 ] && LC_ALL=C grep -Eqx '[0-9a-f]{64}' "$3" &&
+      [ "$(hmac offhost <"$2")" = "$(cat "$3")" ]; } ||
+      die "REFUSED: $2 does not match its tag $3; do not decrypt it" 4
+    echo "authentic: $2"
+    return
+  fi
+  [ -f "${1:-}" ] || die "usage: infra/backup.sh mac <file> | mac --verify <file> <tag file>" 2
   need_key "$(dirname "$1")"
   hmac offhost <"$1"
 }
