@@ -67,6 +67,12 @@ touches 0001-0004, and an applied file is never edited.
 `pilot-serve-cli.js` and `demo-cli.js` both migrate on start, so this step is
 only needed to migrate without starting a server.
 
+Upgrading past `0018_capture_blocked.sql`: deploy the server first, then the
+companions. An older server refuses a heartbeat that carries `captureBlocked`
+(an unknown field); the companion logs `heartbeat_refused` and keeps the field,
+so its participant reads as absent until the server is upgraded. The migration
+is forward-only; its manual rollback is written in the file.
+
 ```
 COCURRENT_DATABASE_URL=postgresql://pilot:pilot@127.0.0.1:15451/pilot \
   node apps/server/dist/migrate-cli.js

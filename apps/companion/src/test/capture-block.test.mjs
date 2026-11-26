@@ -2,19 +2,24 @@
 // (a reason code only). The state machine, its pin to the wire enum, and the real heartbeat body a
 // companion sends over a fixture worktree whose capture is refused and then recovers.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { UNSUPPORTED_REASONS } from '../../proof/lib/capture.mjs';
 import { createFixture, destroyFixture } from '../../proof/lib/fixture.mjs';
-import { createCaptureBlock } from '../capture-block.mjs';
+import { COMPANION_REASONS, createCaptureBlock } from '../capture-block.mjs';
 import { runCompanion } from '../companion.mjs';
 
 const ineligible = (...unsupported) => Object.assign(new Error('capture is not eligible'), {
   code: 'overlay_ineligible', unsupported, refusals: [],
 });
+const undetermined = () => Object.assign(new Error('capture is not eligible'), {
+  code: 'overlay_incomplete', unsupported: [], refusals: [{ path: 'src/a.ts', reason: 'permission_denied' }],
+});
+const failure = (code) => Object.assign(new Error(code), { code });
 
 test('a refused capture blocks; only an accepted later capture or an unchanged one clears it', () => {
   const block = createCaptureBlock();
@@ -37,7 +42,7 @@ test('a refused capture blocks; only an accepted later capture or an unchanged o
   assert.equal(block.reason, null);
 
   block.captured(6);
-  block.blobRefused();
+  block.serverRefused('blob_refused');
   assert.equal(block.reason, 'blob_refused');
   block.accepted(6);
   assert.equal(block.reason, 'blob_refused', 'the refused upload never cleared it');
@@ -45,10 +50,46 @@ test('a refused capture blocks; only an accepted later capture or an unchanged o
   assert.equal(block.reason, null, 'saved source equal to the last accepted manifest is current');
 });
 
-test('the reason is a code from the wire enum: UNSUPPORTED_REASONS plus blob_refused', () => {
+test('an older re-sent manifest accepted after a newer capture does not clear the block', () => {
+  const block = createCaptureBlock();
+  block.refused(ineligible({ path: 'x', reason: 'binary' }));
+  block.captured(7);
+  block.accepted(6); // a manifest prepared before the block, re-sent by reconciliation
+  assert.equal(block.reason, 'binary');
+  block.accepted(7);
+  assert.equal(block.reason, null);
+});
+
+test('definitive failures block at once; an undetermined capture blocks only on the second in a row', () => {
+  for (const code of ['baseline_mismatch', 'overlay_cap_exceeded']) {
+    const block = createCaptureBlock();
+    block.refused(failure(code));
+    assert.equal(block.reason, code);
+  }
+  const server = createCaptureBlock();
+  server.serverRefused('snapshot_refused');
+  assert.equal(server.reason, 'snapshot_refused');
+
+  const block = createCaptureBlock();
+  block.refused(undetermined());
+  assert.equal(block.reason, null, 'one undetermined capture may be a file mid-save');
+  block.captured(3); // a good capture in between starts the count again
+  block.refused(undetermined());
+  assert.equal(block.reason, null);
+  block.refused(undetermined());
+  assert.equal(block.reason, 'overlay_incomplete');
+  // Errors that say nothing about the source (watcher, publish, coherence) never block or clear.
+  for (const code of ['capture_incoherent', 'publish_failed', undefined]) block.refused(failure(code));
+  assert.equal(block.reason, 'overlay_incomplete');
+});
+
+test('the wire enum, the companion reasons and the database CHECK agree', () => {
   const schema = JSON.parse(readFileSync(new URL('../../../../specs/protocol.schema.json', import.meta.url), 'utf8'));
   const wire = schema.$defs.CaptureBlockedReason.enum;
-  assert.deepEqual(wire.toSorted(), [...UNSUPPORTED_REASONS, 'blob_refused'].toSorted());
+  assert.deepEqual(wire.toSorted(), [...UNSUPPORTED_REASONS, ...COMPANION_REASONS].toSorted());
+  const sql = readFileSync(new URL('../../../server/migrations/0018_capture_blocked.sql', import.meta.url), 'utf8');
+  const checked = [...sql.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(checked.toSorted(), wire.toSorted());
   for (const reason of UNSUPPORTED_REASONS) {
     const block = createCaptureBlock();
     block.refused(ineligible({ path: 'a/b/c.bin', reason }));
@@ -79,9 +120,12 @@ async function waitFor(predicate, label) {
 }
 
 const reply = (data) => new Response(JSON.stringify({ ok: true, data }), { status: 200 });
+const invalid = () => new Response(JSON.stringify({
+  ok: false, error: { code: 'INVALID_INPUT', message: 'refused', details: ['/captureBlocked: must NOT have additional properties'] },
+}), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false } = {}) {
   const beats = [];
   let sequence = 0;
   const fetchImpl = async (url, init) => {
@@ -95,6 +139,8 @@ function fakeServer(fixture, { refuseBlobs = false } = {}) {
     }
     if (route === '/participants/heartbeat') {
       beats.push(init.body);
+      // A server without the field refuses it as an unknown property.
+      if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
       return reply({ observedAt: new Date().toISOString() });
     }
     if (route.includes('/blobs/')) {
@@ -103,6 +149,7 @@ function fakeServer(fixture, { refuseBlobs = false } = {}) {
       return new Response(JSON.stringify({ ok: false, error: refusal }), { status: 400 });
     }
     if (route.endsWith('/snapshots')) {
+      if (refuseSnapshots) return invalid();
       const manifest = JSON.parse(init.body);
       sequence = manifest.sequence;
       return reply({ status: 'accepted', sequence, manifestHash: manifest.manifestHash, replayed: false });
@@ -168,4 +215,86 @@ test('a blob the server refuses blocks the capture as blob_refused', async () =>
   } finally {
     await companion.stop();
   }
+});
+
+const git = (root, args) => execFileSync('git', ['-C', root, '-c', 'user.name=f', '-c', 'user.email=f@x.invalid', ...args]);
+
+/** A companion over a fresh fixture worktree with one accepted capture, and a recorder of log lines. */
+async function started(options = {}, prepare = () => {}) {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const root = fixture.worktrees.a;
+  writeFileSync(path.join(root, 'src/ordinary.ts'), 'export const ordinary = 1;\n');
+  prepare(root);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const server = fakeServer(fixture, options);
+  const logs = [];
+  const companion = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: root, stateDir, heartbeatMs: 40, pollMs: 40, fetchImpl: server.fetchImpl,
+    log: (event, fields) => logs.push({ event, ...fields }),
+  });
+  const blockedAs = () => JSON.parse(server.beats.at(-1) ?? '{}').captureBlocked;
+  return { root, stateDir, fixture, server, logs, companion, blockedAs };
+}
+
+test('a snapshot the server refuses (4xx) blocks as snapshot_refused', async () => {
+  const c = await started({ refuseSnapshots: true });
+  try {
+    await waitFor(() => c.blockedAs() === 'snapshot_refused', 'snapshot_refused');
+  } finally { await c.companion.stop(); }
+});
+
+test('persistent capture failures block: baseline moved, overlay too large, unreadable file twice', async () => {
+  for (const [expected, apply] of [
+    ['baseline_mismatch', (root) => { git(root, ['checkout', '-q', '--orphan', 'elsewhere']); git(root, ['commit', '-q', '--allow-empty', '-m', 'o']); writeFileSync(path.join(root, 'src/touch.ts'), '1\n'); }],
+    ['overlay_cap_exceeded', (root) => { for (let i = 0; i < 21; i += 1) writeFileSync(path.join(root, `big${String(i)}.txt`), 'a'.repeat(1024 * 1024 - 1)); }],
+    ['overlay_incomplete', async (root, c) => {
+      writeFileSync(path.join(root, 'src/locked.ts'), 'x\n', { mode: 0o000 });
+      // The watcher reports no event for a file it cannot read; an ordinary save triggers capture.
+      writeFileSync(path.join(root, 'src/first.ts'), 'x\n');
+      await waitFor(() => c.logs.some((l) => l.code === 'overlay_incomplete'), 'the first undetermined capture');
+      assert.equal(c.blockedAs(), undefined, 'one undetermined capture does not block');
+      writeFileSync(path.join(root, 'src/second.ts'), 'y\n'); // the next capture, still unreadable
+    }],
+  ]) {
+    const c = await started();
+    try {
+      await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+      assert.equal(c.blockedAs(), undefined);
+      await apply(c.root, c);
+      await waitFor(() => c.blockedAs() === expected, expected);
+      assert.ok(c.server.beats.every((b) => !b.includes('src/') && !b.includes('.txt')), expected);
+    } finally {
+      await c.companion.stop();
+      try { chmodSync(path.join(c.root, 'src/locked.ts'), 0o644); } catch { /* not that case */ }
+    }
+  }
+});
+
+test('an old server refusing the field: the refusal is logged as a code and the field is never dropped', async () => {
+  const c = await started({ oldServer: true }, (root) => writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2])));
+  try {
+    await waitFor(() => c.logs.filter((l) => l.event === 'heartbeat_refused').length >= 3, 'refusals logged');
+    const refusals = c.logs.filter((l) => l.event === 'heartbeat_refused');
+    assert.deepEqual(refusals[0], { event: 'heartbeat_refused', status: 400, code: 'INVALID_INPUT' });
+    assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === 'binary'), 'never sent without the field');
+  } finally { await c.companion.stop(); }
+});
+
+test('a restarted companion carries the block from its first heartbeat', async () => {
+  const c = await started({}, (root) => writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2])));
+  try {
+    await waitFor(() => c.blockedAs() === 'binary', 'blocked');
+  } finally { await c.companion.stop(); }
+  const again = fakeServer(c.fixture);
+  const restarted = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: c.root, stateDir: c.stateDir, heartbeatMs: 40, pollMs: 40, fetchImpl: again.fetchImpl,
+  });
+  try {
+    await waitFor(() => again.beats.length >= 2, 'heartbeats after restart');
+    assert.equal(JSON.parse(again.beats[0]).captureBlocked, 'binary');
+  } finally { await restarted.stop(); }
 });

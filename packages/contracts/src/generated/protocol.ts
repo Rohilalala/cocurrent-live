@@ -582,7 +582,7 @@ export type ResultAck =
       error: Error;
     };
 /**
- * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture, or blob_refused. A code only, never a path, a file name or content.
+ * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture; a persistent capture failure (baseline_mismatch, overlay_cap_exceeded, or overlay_incomplete on two captures in a row); or an upload the server refused with a 4xx (blob_refused, snapshot_refused). A code only, never a path, a file name or content.
  *
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "CaptureBlockedReason".
@@ -594,7 +594,11 @@ export type CaptureBlockedReason =
   | "file_too_large"
   | "submodule"
   | "symlink"
-  | "blob_refused";
+  | "blob_refused"
+  | "snapshot_refused"
+  | "baseline_mismatch"
+  | "overlay_cap_exceeded"
+  | "overlay_incomplete";
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Result_handoff_accept".
@@ -1800,7 +1804,11 @@ export interface RoomState {
         | "file_too_large"
         | "submodule"
         | "symlink"
-        | "blob_refused";
+        | "blob_refused"
+        | "snapshot_refused"
+        | "baseline_mismatch"
+        | "overlay_cap_exceeded"
+        | "overlay_incomplete";
     };
     contribution?: {
       state: "required";
@@ -2380,7 +2388,11 @@ export interface Heartbeat {
     | "file_too_large"
     | "submodule"
     | "symlink"
-    | "blob_refused";
+    | "blob_refused"
+    | "snapshot_refused"
+    | "baseline_mismatch"
+    | "overlay_cap_exceeded"
+    | "overlay_incomplete";
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

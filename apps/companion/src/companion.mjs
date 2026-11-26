@@ -112,13 +112,16 @@ export async function runCompanion({
         const put = await transport.putBlob(roomId, entry.sha256, bytes);
         if (put.status >= 500) return 'unreachable';
         if (put.status !== 200) {
-          block.blobRefused();
+          block.serverRefused('blob_refused');
           return refused(manifest, put);
         }
       }
       const answer = await transport.postSnapshot(roomId, manifest);
       if (answer.status >= 500) return 'unreachable';
-      if (answer.status !== 200) return refused(manifest, answer);
+      if (answer.status !== 200) {
+        block.serverRefused('snapshot_refused');
+        return refused(manifest, answer);
+      }
       store.settle(manifest.sequence, 'accepted', answer.body.data);
       block.accepted(manifest.sequence);
       counters.accepted += 1;
@@ -209,7 +212,12 @@ export async function runCompanion({
       if (answer.status === 200) {
         counters.heartbeats += 1;
         log('heartbeat', { observedAt: answer.body.data.observedAt });
-      } else if (refusalReason(answer) === 'PARTICIPANT_FINISHED') void stop('participant_finished');
+      } else {
+        // The code only: a refusal's details may name a property. Never retried without
+        // captureBlocked, which would let the server treat a stale snapshot as current again.
+        log('heartbeat_refused', { status: answer.status, code: answer.body?.error?.code ?? null });
+        if (refusalReason(answer) === 'PARTICIPANT_FINISHED') void stop('participant_finished');
+      }
     } catch (error) {
       if (!(error instanceof TransportUnavailable)) throw error;
     }

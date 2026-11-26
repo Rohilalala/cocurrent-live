@@ -5952,7 +5952,7 @@
       ]
     },
     "CaptureBlockedReason": {
-      "description": "Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture, or blob_refused. A code only, never a path, a file name or content.",
+      "description": "Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture; a persistent capture failure (baseline_mismatch, overlay_cap_exceeded, or overlay_incomplete on two captures in a row); or an upload the server refused with a 4xx (blob_refused, snapshot_refused). A code only, never a path, a file name or content.",
       "enum": [
         "baseline_symlink",
         "binary",
@@ -5960,7 +5960,11 @@
         "file_too_large",
         "submodule",
         "symlink",
-        "blob_refused"
+        "blob_refused",
+        "snapshot_refused",
+        "baseline_mismatch",
+        "overlay_cap_exceeded",
+        "overlay_incomplete"
       ]
     },
     "Heartbeat": {

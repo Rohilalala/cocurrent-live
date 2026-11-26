@@ -35,11 +35,18 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
 - The transport receipt is sent only AFTER the page is committed to the inbox. It means "this
   machine holds these events", never that a session saw them (M5 owns session output).
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
-- `captureBlocked` (src/capture-block.mjs): while the latest capture was refused (an unsupported
-  reason such as `credential_content`, or `blob_refused`) every heartbeat carries that reason CODE,
-  never a path, name or content. Only the server's acceptance of a later capture, or a capture equal to
-  the last accepted manifest, clears it; an undetermined (refusals-only) capture changes nothing. The
-  state is in memory: after a restart the first capture sets it again (until then heartbeats omit it).
+- `captureBlocked` (src/capture-block.mjs, rule in its header): while the latest capture did not reach
+  the server every heartbeat carries that reason CODE, never a path, name or content. At once for
+  unsupported source (`credential_content`, `binary`, ...), `baseline_mismatch`, `overlay_cap_exceeded`
+  and a 4xx on a blob or snapshot (`blob_refused`, `snapshot_refused`); `overlay_incomplete` only on the
+  second refusals-only capture in a row; never for network failures or 5xx. Only the server's
+  acceptance of a capture made after the block, or a capture equal to the last accepted manifest,
+  clears it. The state is in memory, but the start-up capture runs (and refuses) before the first
+  heartbeat, so a restarted companion's first heartbeat already carries it.
+- Deploy the server before companions: an older server refuses a heartbeat carrying `captureBlocked`
+  (unknown field). The refusal is logged as `heartbeat_refused` with its status and code only, and the
+  companion never retries without the field (that would make the stale snapshot current again), so
+  the participant reads as absent after 90 s until the server is upgraded.
 - A capture identical to the last accepted manifest at the same pins is not sent (the 30 s sweep
   would otherwise create a new candidate every sweep); its reserved number is abandoned.
 - M7: a `left` participant is refused at startup like a finished one, and the server refuses its
