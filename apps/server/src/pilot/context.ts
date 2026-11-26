@@ -424,32 +424,41 @@ export function buildContextBundle(
 
   const omitted: PilotOmittedItem[] = [];
 
-  // PM and admin notes: all of them when they fit. Otherwise newest first, each whole if it fits
-  // what is left after the heading and the count line, which is sized for the largest count.
+  // PM and admin notes: all of them when they fit. Otherwise strictly newest first, each whole,
+  // stopping at the first that does not fit, so the ones left out are always the oldest; the
+  // heading and the count line are reserved first, sized for their longest wording.
   let includedNotes = noteItems;
   let notesHeaded = noteItems.length > 0;
+  let notesLeftOut = 0;
   const allNotes = sharesHeader + noteItems.map(knowledgeBlock).join("");
   const limit = Math.min(cap, PILOT_RENDER_LIMIT_CHARS);
   if (noteItems.length > 0 && rendered.length + allNotes.length > limit) {
+    const total = String(noteItems.length);
+    const read = "(no note is cut). Read them on the Shared page of the Cocurrent dashboard.\n\n";
     const countLine = (left: number) =>
-      `Left out for space: ${String(left)} of ${String(noteItems.length)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.\n\n`;
-    let room = limit - rendered.length - sharesHeader.length - countLine(noteItems.length).length;
+      left === noteItems.length
+        ? `Left out for space: all ${total} notes; not even the newest fits what this context leaves ${read}`
+        : `Left out for space: the ${String(left)} oldest of ${total} notes ${read}`;
+    const reserve = Math.max(
+      countLine(noteItems.length).length,
+      countLine(noteItems.length - 1).length + total.length - String(noteItems.length - 1).length,
+    );
+    let room = limit - rendered.length - sharesHeader.length - reserve;
     const kept = new Set<PilotContextItem>();
     for (const item of noteItems.toReversed()) {
       const cost = knowledgeBlock(item).length;
-      if (cost > room) continue;
+      if (cost > room) break;
       kept.add(item);
       room -= cost;
     }
     includedNotes = noteItems.filter((item) => kept.has(item));
     const left = noteItems.filter((item) => !kept.has(item));
+    notesLeftOut = left.length;
     omitted.push(...left.map(leftOut));
     // The heading and the line are shown whenever the hard ceiling allows, even when `cap` leaves
     // no room for a note, so a room session always reads how many were left out. Past the
-    // ceiling, no note text at all: the omissions above still name every note.
-    notesHeaded =
-      rendered.length + sharesHeader.length + countLine(noteItems.length).length <=
-      PILOT_RENDER_LIMIT_CHARS;
+    // ceiling the whole section is dropped (shares too, below): the omissions name every note.
+    notesHeaded = rendered.length + sharesHeader.length + reserve <= PILOT_RENDER_LIMIT_CHARS;
     if (notesHeaded) {
       rendered +=
         sharesHeader + countLine(left.length) + includedNotes.map(knowledgeBlock).join("");
@@ -463,6 +472,11 @@ export function buildContextBundle(
   let shareSection = "";
   let shareRefs = "";
   for (const item of shareItems) {
+    // PM notes left out with no room for their count line: no share takes the section either.
+    if (notesLeftOut > 0 && !notesHeaded) {
+      omitted.push(leftOut(item));
+      continue;
+    }
     const headerCost = !notesHeaded && shareSection === "" ? sharesHeader.length : 0;
     const remaining = limit - rendered.length - shareSection.length - shareRefs.length - headerCost;
     const full = knowledgeBlock(item);

@@ -24,6 +24,7 @@ import {
   intentFor,
   member,
   operation,
+  padApproved,
   seedM4,
   startServer,
   type Device,
@@ -55,13 +56,17 @@ const loadBody = (n: number) => `note-${String(n)}-start ${"p".repeat(610)} note
 /** A full output's stable context, after the connector's header. */
 const stable = (t: string) => t.slice(t.indexOf("\n---\n"));
 const countLine = (left: number, of: number) =>
-  `Left out for space: ${String(left)} of ${String(of)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
+  left === of
+    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`
+    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
 
 /** A room delivery's collaboration section, and the notes count line's numbers. */
 const CORE_END = "Contests against your claims arrive as update notices.";
 const collabOf = (text: string) => text.slice(text.indexOf(CORE_END));
 const counted = (text: string) => {
-  const m = /Left out for space: (\d+) of (\d+) notes/.exec(text);
+  const all = /Left out for space: all (\d+) notes/.exec(text);
+  if (all !== null) return { left: Number(all[1]), of: Number(all[1]) };
+  const m = /Left out for space: the (\d+) oldest of (\d+) notes/.exec(text);
   return m === null ? null : { left: Number(m[1]), of: Number(m[2]) };
 };
 
@@ -241,6 +246,13 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     const engList = await call(server.origin, eng, "GET", `/projects/${fx.project}/shares`);
     expect(engList.status).toBe(200);
     expect(engList.json.data.sessionNotes).toBeUndefined();
+    const viewer = await member(pool, fx.project, "backend", "notes-viewer");
+    await pool.query("UPDATE pilot_memberships SET authority = 'viewer' WHERE user_id = $1", [
+      viewer.userId,
+    ]);
+    const viewerList = await call(server.origin, viewer, "GET", `/projects/${fx.project}/shares`);
+    expect(viewerList.status).toBe(200);
+    expect(viewerList.json.data.sessionNotes).toBeUndefined();
 
     // Every built hook delivers: SessionStart and UserPromptSubmit exit 0 with the count line.
     const session = `nl-${randomUUID()}`;
@@ -293,7 +305,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     const mine = await current(eng);
     const left = mine.bundle.omittedOptionalItems.filter((o) => o.kind === "note").length;
     expect(answer.text).toContain(
-      `Sessions receive ${String(12 - left)} of 12 notes; the other ${String(left)} are left out for space, older ones first.`,
+      `Sessions receive ${String(12 - left)} of 12 notes (the session that receives the fewest); the ${String(left)} oldest ${left === 1 ? "is" : "are"} left out for space.`,
     );
     expect(d.bundleHash).not.toBe(before?.bundleHash);
 
@@ -452,18 +464,20 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     // Three more notes: the notes yield again, the collaboration section does not move.
     for (let n = 13; n <= 15; n += 1) await publish(n);
     const after = await delivery(reader);
+    // Notes fill no further than the server's room budget (DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE).
+    expect(after.stable.renderedContext.length).toBeLessThanOrEqual(10_000 - 1_800);
     expect(collabOf(after.stable.renderedContext)).toBe(collabOf(before.stable.renderedContext));
-    expect(counted(after.stable.renderedContext)).toEqual({
-      left: (first?.left ?? 0) + 3,
-      of: (first?.of ?? 0) + 3,
-    });
+    // Newest first: the three new notes come ahead of the long frontend note, which stops the rest.
+    const next = counted(after.stable.renderedContext);
+    expect(next?.of).toBe((first?.of ?? 0) + 3);
+    expect(next?.left).toBeLessThan((first?.left ?? 0) + 3);
     expect(after.stable.renderedContext).toContain(loadBody(15));
 
     // The connector confirms the same pilot hash the delivery carries.
     const mine = await current(reader);
     expect(mine.receipt.bundleHash).toBe(after.stable.sections.pilot.bundleHash);
     expect(mine.bundle.omittedOptionalItems.filter((o) => o.kind === "note")).toHaveLength(
-      (first?.left ?? 0) + 3,
+      next?.left ?? -1,
     );
 
     // Every hook path delivers within the connector's budget; none blocks.
@@ -583,6 +597,14 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       (await call(server.origin, eng, "GET", `/projects/${fx.project}/shares`)).json.data.canRetire,
     ).toBeUndefined();
 
+    // A note too long to ever reach a session is refused when it is published, not accepted.
+    const tooLong = await call(server.origin, pm, "POST", `/projects/${fx.project}/notes`, {
+      title: "Too long",
+      body: "t".repeat(7_001),
+      audience: { kind: "project" },
+    });
+    expect([tooLong.status, tooLong.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
+
     // PMs only: an engineer is refused and nothing moves.
     const refused = await call(
       server.origin,
@@ -628,4 +650,27 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     );
     expect(live.rows[0]?.retired_at).toBeNull();
   }, 90_000);
+
+  test("(refusal) approved context alone over the limit still refuses: the HTTP error, then each built hook", async () => {
+    // LAST on purpose: it leaves project A's approved context too large outside a room.
+    const at = await pool.query<{ room_id: string }>(
+      "SELECT room_id FROM collab_participants WHERE device_id = $1",
+      [reader.id],
+    );
+    await padApproved(pool, fx.lead, fx.project, at.rows[0]?.room_id as string, {
+      "task.api": 9_000,
+    });
+    const refused = await call(server.origin, eng, "GET", "/context/current");
+    expect([refused.status, refused.json.error?.code]).toEqual([422, "CONTEXT_TOO_LARGE"]);
+    const details = ((refused.json.error?.details ?? []) as string[]).join(" ");
+    expect(details).toMatch(/approved records/);
+    expect(details).not.toMatch(/note/);
+    const prompt = await hook(eng, "UserPromptSubmit", `rf-${randomUUID()}`);
+    expect([prompt.code, prompt.stdout]).toEqual([2, ""]);
+    expect(prompt.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect(prompt.stderr).toContain("Notes never cause this");
+    const start = await hook(eng, "SessionStart", `rf-start-${randomUUID()}`);
+    expect([start.code, start.stdout]).toEqual([0, ""]);
+    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+  }, 60_000);
 });

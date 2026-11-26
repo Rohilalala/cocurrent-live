@@ -54,11 +54,11 @@ export function Shared({ projectId }: { projectId: string }) {
         )}
         {load.state === "ready" && load.data.sessionNotes != null && (
           <p className="notice quiet">
-            Sessions receive only {load.data.sessionNotes.delivered} of{" "}
-            {load.data.sessionNotes.total} PM notes: the other{" "}
-            {load.data.sessionNotes.total - load.data.sessionNotes.delivered}, older ones first, are
-            left out for space. Everyone can still read them here; retire notes that are no longer
-            needed to make room.
+            The session that receives the fewest gets {load.data.sessionNotes.delivered} of{" "}
+            {load.data.sessionNotes.total} PM notes: the{" "}
+            {load.data.sessionNotes.total - load.data.sessionNotes.delivered} oldest are left out
+            for space. Everyone can still read them here; retire notes that are no longer needed to
+            make room.
           </p>
         )}
         {load.state === "ready" && load.data.shares.length === 0 && (
@@ -226,7 +226,7 @@ function NewShare({
             className="input area"
             rows={6}
             required
-            maxLength={8000}
+            maxLength={7000}
             value={body}
             onChange={(e) => setBody(e.target.value)}
           />

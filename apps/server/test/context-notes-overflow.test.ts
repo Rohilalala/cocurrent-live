@@ -22,7 +22,9 @@ const DEMO = JSON.parse(
 ) as RequirementsGraph;
 
 const LINE = (left: number, of: number) =>
-  `Left out for space: ${String(left)} of ${String(of)} notes (older ones first; no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
+  left === of
+    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`
+    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
 
 /** A PM's project-wide note, n-th in time. */
 const pmNote = (
@@ -125,35 +127,45 @@ describe("PM notes beyond the context budget", () => {
     expect(one.renderedContext).not.toContain("aaaa");
   });
 
-  test("(b) once notes are left out, the newest note that exactly fills what the heading and the line leave arrives; one character more and it is left out", () => {
+  test("(b) once notes are left out, the newest note that exactly fills what the heading and the line leave arrives; one character more and it is left out, and the older ones with it", () => {
     const heading = "## Shared by teammates, not approved context\n\n";
     const base = build(sources([], null)).renderedCharacters;
     const overhead =
       build(sources([pmNote(2, "")], null)).renderedCharacters - base - heading.length;
+    // The line is reserved at its longest wording ("all 2 notes ...").
     const room = PILOT_RENDER_LIMIT_CHARS - base - heading.length - `${LINE(2, 2)}\n\n`.length;
     const newest = (extra: number) => pmNote(2, "n".repeat(room - overhead + extra));
 
     const exact = build(sources([pmNote(1, "a".repeat(3_000)), newest(0)], null));
-    expect(exact.renderedCharacters).toBe(PILOT_RENDER_LIMIT_CHARS);
+    expect(exact.renderedCharacters).toBe(
+      PILOT_RENDER_LIMIT_CHARS - (LINE(2, 2).length - LINE(1, 2).length),
+    );
     expect(noteIds(exact)).toEqual([newest(0).id]);
     expect(exact.renderedContext).toContain(LINE(1, 2));
 
     const over = build(sources([pmNote(1, "a".repeat(3_000)), newest(1)], null));
     expect(over.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
-    expect(noteIds(over)).toEqual([pmNote(1, "").id]);
-    expect(omittedIds(over)).toEqual([newest(1).id]);
-    expect(over.renderedContext).toContain(LINE(1, 2));
+    expect(noteIds(over)).toEqual([]);
+    expect(omittedIds(over)).toEqual([pmNote(1, "").id, newest(1).id]);
+    expect(over.renderedContext).toContain(LINE(2, 2));
     expect(over.renderedContext).not.toContain("nnnn");
+    expect(over.renderedContext).not.toContain("aaaa");
   });
 
-  test("(c) a note too long for the room on its own is left out and counted, never cut; the others still arrive", () => {
+  test("(c) selection stops at the first note that does not fit: a newest note too long leaves out the older ones too, never cut, and the line says so", () => {
     const huge = `huge-start ${"h".repeat(7_900)} huge-end`;
     const notes = [pmNote(1, "older small note"), pmNote(2, "middle small note"), pmNote(3, huge)];
     const bundle = build(sources(notes));
     expect(bundle.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
-    expect(omittedIds(bundle)).toEqual([notes[2]?.id]);
-    expect(noteIds(bundle)).toEqual([notes[0]?.id, notes[1]?.id]);
-    expect(bundle.renderedContext).toContain(LINE(1, 3));
+    expect(omittedIds(bundle)).toEqual(notes.map((n) => n.id));
+    expect(noteIds(bundle)).toEqual([]);
+    expect(bundle.renderedContext).toContain(LINE(3, 3));
+    // A long note in the middle: the newer one arrives, the long one and every older one do not.
+    const middle = build(
+      sources([pmNote(1, "older small note"), pmNote(2, huge), pmNote(3, "newest")]),
+    );
+    expect(noteIds(middle)).toEqual([pmNote(3, "").id]);
+    expect(middle.renderedContext).toContain(LINE(2, 3));
     expect(bundle.renderedContext).not.toContain("huge-start");
     expect(bundle.renderedContext).not.toContain("hhhh");
 
@@ -168,7 +180,8 @@ describe("PM notes beyond the context budget", () => {
     for (const n of big.nodes) n.description = `${n.description} ${"detail ".repeat(200)}`;
     let thrown: unknown;
     try {
-      build(sources([pmNote(1, "a short note")], { revision: 9, graph: big }));
+      // A note longer than any approved record must still not be named as a cause.
+      build(sources([pmNote(1, "n".repeat(6_000))], { revision: 9, graph: big }));
     } catch (e) {
       thrown = e;
     }
@@ -192,12 +205,19 @@ describe("PM notes beyond the context budget", () => {
     const base = build(sources([], { revision: 3, graph: g })).renderedCharacters;
     const first = g.nodes[0];
     if (first === undefined) throw new Error("no node");
-    first.description += "z".repeat(PILOT_RENDER_LIMIT_CHARS - base - 20);
-    const tight = build(sources([pmNote(1, "x"), pmNote(2, "y")], { revision: 3, graph: g }));
+    // Room for a short share (about 180 characters) but not for the heading and the count line.
+    first.description += "z".repeat(PILOT_RENDER_LIMIT_CHARS - base - 185);
+    const tight = build(
+      sources([pmNote(1, "x"), pmNote(2, "y"), pmNote(3, "z", "engineer")], {
+        revision: 3,
+        graph: g,
+      }),
+    );
     expect(tight.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+    // The section goes as a whole: no teammate's share appears where the PM count cannot.
     expect(tight.renderedContext).not.toContain("## Shared by teammates");
     expect(noteIds(tight)).toEqual([]);
-    expect(omittedIds(tight)).toHaveLength(2);
+    expect(omittedIds(tight)).toHaveLength(3);
   });
 
   test("(f) once older notes are left out, one more note still delivers: it arrives and the count moves", () => {
@@ -259,7 +279,7 @@ describe("a caller's cap for the optional part (a room session's budget)", () =>
 
   test("teammates' shares and file excerpts take only what the cap leaves, as notes do", () => {
     const withExtras: ContextSources = {
-      ...sources([pmNote(1, "a short PM note"), pmNote(2, "an engineer tip", "engineer")], null),
+      ...sources([pmNote(1, "x".repeat(300)), pmNote(2, "an engineer tip", "engineer")], null),
       files: [
         {
           id: "f1",

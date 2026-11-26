@@ -401,6 +401,16 @@ export async function sessionNotes(
   config: PilotConfig,
   projectId: string,
 ): Promise<PilotSessionNotes | null> {
+  // Advisory and read after the write committed: a failure here must never turn a saved note or a
+  // retirement into an error the client would retry (and duplicate).
+  return countSessionNotes(pool, config, projectId).catch(() => null);
+}
+
+async function countSessionNotes(
+  pool: Pool,
+  config: PilotConfig,
+  projectId: string,
+): Promise<PilotSessionNotes | null> {
   return inSnapshot(pool, async (db) => {
     const sources = await loadContextSources(db, config, projectId);
     const pmNotes = new Set(

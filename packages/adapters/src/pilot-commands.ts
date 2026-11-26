@@ -92,7 +92,7 @@ export function sessionNotesLines(result: Pick<PilotNoteResult, "sessionNotes">)
   const s = result.sessionNotes;
   if (s === undefined || s === null) return [];
   return [
-    `Sessions receive ${String(s.delivered)} of ${String(s.total)} notes; the other ${String(s.total - s.delivered)} are left out for space, older ones first. Retire notes no longer needed on the dashboard's Shared page or with \`cocurrent-pilot retire-note <noteId>\`.`,
+    `Sessions receive ${String(s.delivered)} of ${String(s.total)} notes (the session that receives the fewest); the ${String(s.total - s.delivered)} oldest ${s.total - s.delivered === 1 ? "is" : "are"} left out for space. Retire notes no longer needed on the dashboard's Shared page or with \`cocurrent-pilot retire-note <noteId>\`.`,
   ];
 }
 

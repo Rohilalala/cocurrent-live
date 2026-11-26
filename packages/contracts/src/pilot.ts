@@ -309,7 +309,11 @@ export interface PilotCreateNoteRequest {
 
 export const PILOT_NOTE_LIMITS = Object.freeze({
   maxTitleChars: 200,
-  maxBodyChars: 8_000,
+  /**
+   * 7,000 since 2026-11-26 (was 8,000): with its heading, labels and the notes count line, a longer
+   * note could never fit the 8,000-character render, so it would be accepted and never delivered.
+   */
+  maxBodyChars: 7_000,
 });
 
 /** Only these three media types are accepted in this release. */

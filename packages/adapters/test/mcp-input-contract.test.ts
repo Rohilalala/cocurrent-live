@@ -147,7 +147,7 @@ describe("one refusal for every model-facing tool", () => {
     await refused("cocurrent_propose", {}, /must have required property 'draftId'/);
     await refused("cocurrent_request_approval", { proposalId: 7 }, /must be string/);
     await refused("cocurrent_search", { query: "x".repeat(201) }, /must NOT have more than 200/);
-    await refused("cocurrent_share", { title: "t", body: "b".repeat(8001) }, /more than 8000/);
+    await refused("cocurrent_share", { title: "t", body: "b".repeat(7001) }, /more than 7000/);
     await refused("cocurrent_pilot_file", { fileId: ["f"] }, /must be string/);
     await refused("cocurrent_collections", "approved", /must be object/);
     await refused("cocurrent_status", ["approved"], /must be object/);

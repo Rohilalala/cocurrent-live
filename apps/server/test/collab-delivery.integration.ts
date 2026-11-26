@@ -3280,17 +3280,17 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(confirmedOf(p2b, two)).toBe(second.eventSeq);
   }, 90_000);
 
-  test("owner decision 2026-11-26 (replaces the M6 note overflow): two 8,000-character PM notes are left out and counted, and every hook still delivers", async () => {
+  test("owner decision 2026-11-26 (replaces the M6 note overflow): two 7,000-character PM notes are left out and counted, and every hook still delivers", async () => {
     // LAST on purpose: it leaves two oversized notes in the project. They used to make the server
     // refuse every session. The server's approved-context refusal is in
     // test/context-notes-overflow.test.ts; the connector's own budget refusals are A71 and "ov".
     const settled = `m6-over-init-${randomUUID()}`;
     expect((await hook(p1, "SessionStart", settled)).code).toBe(0);
-    await publish("oversize-1", `oversize ${"k".repeat(7_900)}`);
-    await publish("oversize-2", `oversize ${"m".repeat(7_900)}`);
-    // Both oversized notes are the newest and cannot fit, so at least they are counted.
+    await publish("oversize-1", `oversize ${"k".repeat(6_900)}`);
+    await publish("oversize-2", `oversize ${"m".repeat(6_900)}`);
+    // The newest note cannot fit, so selection stops there: every note is counted, none is cut.
     const counted =
-      /Left out for space: ([2-9]|\d\d+) of \d+ notes \(older ones first; no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard\./;
+      /Left out for space: all \d+ notes; not even the newest fits what this context leaves \(no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard\./;
     const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
     expect(run.code, run.stderr).toBe(0);
     const out = must(parse(run.stdout));

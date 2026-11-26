@@ -139,7 +139,7 @@ export const COMPANY_TOOLS: { name: string; description: string; inputSchema: un
       type: "object",
       properties: {
         title: { type: "string", minLength: 1, maxLength: 200 },
-        body: { type: "string", minLength: 1, maxLength: 8000 },
+        body: { type: "string", minLength: 1, maxLength: 7000 },
         audience: { type: "string", enum: ["project", "team"] },
       },
       required: ["title", "body"],
