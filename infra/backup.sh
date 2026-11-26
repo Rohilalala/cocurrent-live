@@ -3,7 +3,7 @@
 # volume (uploaded files and the room blob store) taken as ONE consistent set.
 #
 #   infra/backup.sh backup <parent-directory>       writes <parent>/<project>-<UTC stamp>/
-#   infra/backup.sh revocations > <records-file>    current revocation and removal records
+#   infra/backup.sh revocations <new-records-file>  current revocation and removal records
 #   infra/backup.sh restore <set-directory> [<records-file>]   into a NEW, empty project
 #
 # Every command acts on the Compose project in COMPOSE_PROJECT_NAME and COMPOSE_FILE, with the
@@ -19,10 +19,15 @@ set -euo pipefail
 # stores absolute blob paths under it, so a restore keeps this exact layout.
 DATA=/var/lib/cocurrent/pilot
 SET_FILES="BACKUP-INFO database.dump archive-index.txt tables.txt uploads.tar references.sha256 compose.rendered.yaml"
-RECORDS_HEADER="-- cocurrent revocation records"
+RECORDS_HEADER="# cocurrent revocation records v1"
+TAB=$'\t'
+UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+STAMP='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z'
 
 compose() { docker compose --progress quiet "$@"; }
-psql_() { compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U cocurrent -d cocurrent "$@"; }
+# Database tools run as the container's unprivileged `postgres` account, never root.
+pg() { compose exec -T --user postgres postgres "$@"; }
+psql_() { pg psql -X -q -v ON_ERROR_STOP=1 -U cocurrent -d cocurrent "$@"; }
 # A one-off container of the pilot image with the upload volume mounted, running `$1`.
 tool() { compose run --rm --no-deps -T --entrypoint "$1" pilot "${@:2}"; }
 sum256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
@@ -80,8 +85,8 @@ backup() {
   compose stop pilot
   trap 'compose start --wait pilot || echo "WARNING: the pilot did not restart" >&2' EXIT
   paused=$(date +%s)
-  compose exec -T postgres pg_dump -U cocurrent -d cocurrent -Fc >"$partial/database.dump"
-  compose exec -T postgres pg_restore --list <"$partial/database.dump" >"$partial/archive-index.txt"
+  pg pg_dump -U cocurrent -d cocurrent -Fc >"$partial/database.dump"
+  pg pg_restore --list <"$partial/database.dump" >"$partial/archive-index.txt"
   fingerprint >"$partial/tables.txt"
   schema=$(psql_ -At -c "SELECT max(version) FROM cocurrent_migrations")
   tool tar -C "$DATA" -cf - . >"$partial/uploads.tar"
@@ -111,96 +116,120 @@ backup() {
   echo "  took $(($(date +%s) - started)) s; the pilot was stopped for $paused s"
 }
 
-# What the CURRENT database says is revoked, disabled or removed. Ids and timestamps only.
+# What the CURRENT database says is revoked, disabled or removed: one record per line,
+# `<kind> TAB <uuid> TAB <UTC timestamp | uuid>`, ids and timestamps only, plus a sha256 sidecar.
 # Restore applies it so that a backup older than these decisions cannot bring access back.
 revocations() {
-  echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  psql_ -At <<'SQL'
-\echo 'COPY reconcile_marks FROM stdin;'
-COPY (SELECT 'device', id, revoked_at FROM pilot_devices WHERE revoked_at IS NOT NULL
-      UNION ALL SELECT 'session', id, revoked_at FROM pilot_sessions WHERE revoked_at IS NOT NULL
-      UNION ALL SELECT 'user', id, disabled_at FROM pilot_users WHERE disabled_at IS NOT NULL
-      UNION ALL SELECT 'membership', id, removed_at FROM pilot_membership_records
-                 WHERE removed_at IS NOT NULL) TO STDOUT;
-\echo '\\.'
-\echo 'COPY reconcile_company_members FROM stdin;'
-COPY (SELECT organization_id, user_id FROM pilot_company_members) TO STDOUT;
-\echo '\\.'
-\echo 'COPY reconcile_team_members FROM stdin;'
-COPY (SELECT team_id, user_id FROM pilot_team_members) TO STDOUT;
-\echo '\\.'
-\echo 'COPY reconcile_team_managers FROM stdin;'
-COPY (SELECT team_id, user_id FROM pilot_team_managers) TO STDOUT;
-\echo '\\.'
-\echo 'COPY reconcile_project_leads FROM stdin;'
-COPY (SELECT pilot_project_id, lead_user_id FROM collab_project_leads) TO STDOUT;
-\echo '\\.'
+  local out=${1:?usage: infra/backup.sh revocations <new-records-file>}
+  [ ! -e "$out" ] && [ ! -e "$out.sha256" ] || die "$out already exists"
+  umask 077
+  {
+    echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    psql_ -At -F "$TAB" <<'SQL'
+SELECT kind, a, b FROM (
+  SELECT 'device' AS kind, id::text AS a,
+         to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS b
+    FROM pilot_devices WHERE revoked_at IS NOT NULL
+  UNION ALL SELECT 'session', id::text, to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    FROM pilot_sessions WHERE revoked_at IS NOT NULL
+  UNION ALL SELECT 'user', id::text, to_char(disabled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    FROM pilot_users WHERE disabled_at IS NOT NULL
+  UNION ALL SELECT 'membership', id::text, to_char(removed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+    FROM pilot_membership_records WHERE removed_at IS NOT NULL
+  UNION ALL SELECT 'company_member', organization_id::text, user_id::text FROM pilot_company_members
+  UNION ALL SELECT 'team_member', team_id::text, user_id::text FROM pilot_team_members
+  UNION ALL SELECT 'team_manager', team_id::text, user_id::text FROM pilot_team_managers
+  UNION ALL SELECT 'project_lead', pilot_project_id::text, lead_user_id::text FROM collab_project_leads
+) r ORDER BY 1, 2, 3;
 SQL
+  } >"$out"
+  valid_records "$out" || die "FAILED: the export does not validate as revocation records"
+  echo "$(sum256 <"$out" | cut -d' ' -f1)  $(basename "$out")" >"$out.sha256"
+  echo "revocations $out: $(($(wc -l <"$out") - 1)) records, sha256 in $out.sha256"
 }
 
-# Re-apply current records to a restored database: marks are copied onto rows that lack them,
-# and hard-deleted access rows absent from the current set are deleted. It never grants.
+# A records file is DATA. It is accepted only whole: the header line, then lines that each match
+# one of two exact shapes. Anything else (SQL, a psql meta-command, an empty line) refuses it all.
+valid_records() {
+  LC_ALL=C grep -Eqx "$RECORDS_HEADER from [A-Za-z0-9_.-]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z" <(head -1 "$1") &&
+    ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
+      -e "(device|session|user|membership)$TAB$UUID$TAB$STAMP" \
+      -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" >/dev/null
+}
+
+# Re-apply validated records to a restored database, in one transaction under a role that exists
+# only inside it and may change nothing but the columns below. The records reach the database only
+# as COPY data into a temporary table; every statement is fixed text in this script. Marks are
+# copied onto rows that lack them; hard-deleted access rows absent from the current set are
+# deleted. It never grants.
 reconcile() {
-  {
-    cat <<'SQL'
-CREATE TEMP TABLE reconcile_marks (kind text NOT NULL, id uuid NOT NULL, at timestamptz NOT NULL);
-CREATE TEMP TABLE reconcile_company_members (organization_id uuid, user_id uuid);
-CREATE TEMP TABLE reconcile_team_members (team_id uuid, user_id uuid);
-CREATE TEMP TABLE reconcile_team_managers (team_id uuid, user_id uuid);
-CREATE TEMP TABLE reconcile_project_leads (pilot_project_id uuid, lead_user_id uuid);
-SQL
-    tail -n +2 "$1"
-    cat <<'SQL'
-WITH x AS (UPDATE pilot_devices t SET revoked_at = r.at FROM reconcile_marks r
-            WHERE r.kind = 'device' AND r.id = t.id AND t.revoked_at IS NULL RETURNING 1)
-SELECT 'devices revoked', count(*) FROM x;
-WITH x AS (UPDATE pilot_sessions t SET revoked_at = r.at FROM reconcile_marks r
-            WHERE r.kind = 'session' AND r.id = t.id AND t.revoked_at IS NULL RETURNING 1)
-SELECT 'sessions revoked', count(*) FROM x;
-WITH x AS (UPDATE pilot_users t SET disabled_at = r.at FROM reconcile_marks r
-            WHERE r.kind = 'user' AND r.id = t.id AND t.disabled_at IS NULL RETURNING 1)
-SELECT 'users disabled', count(*) FROM x;
--- as removeMembership does: the mark plus a generation bump
-WITH x AS (UPDATE pilot_membership_records t SET removed_at = r.at, generation = t.generation + 1
-             FROM reconcile_marks r
-            WHERE r.kind = 'membership' AND r.id = t.id AND t.removed_at IS NULL RETURNING 1)
-SELECT 'project memberships removed', count(*) FROM x;
-WITH x AS (DELETE FROM pilot_team_managers t WHERE NOT EXISTS (SELECT 1 FROM reconcile_team_managers r
-            WHERE r.team_id = t.team_id AND r.user_id = t.user_id) RETURNING 1)
-SELECT 'team managers deleted', count(*) FROM x;
-WITH x AS (DELETE FROM pilot_team_members t WHERE NOT EXISTS (SELECT 1 FROM reconcile_team_members r
-            WHERE r.team_id = t.team_id AND r.user_id = t.user_id) RETURNING 1)
-SELECT 'team placements deleted', count(*) FROM x;
-WITH x AS (DELETE FROM pilot_company_members t WHERE NOT EXISTS (SELECT 1 FROM reconcile_company_members r
-            WHERE r.organization_id = t.organization_id AND r.user_id = t.user_id) RETURNING 1)
-SELECT 'company memberships deleted', count(*) FROM x;
-WITH x AS (DELETE FROM collab_project_leads t WHERE NOT EXISTS (SELECT 1 FROM reconcile_project_leads r
-            WHERE r.pilot_project_id = t.pilot_project_id AND r.lead_user_id = t.lead_user_id) RETURNING 1)
-SELECT 'approver appointments deleted', count(*) FROM x;
-SQL
-  } | psql_ -1 -At -F ': '
+  local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
+  tail -n +2 "$1" | psql_ -1 -At -F ': ' \
+    -c "CREATE ROLE cocurrent_reconcile NOLOGIN" \
+    -c "GRANT SELECT ON pilot_devices, pilot_sessions, pilot_users, pilot_membership_records,
+          pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads
+          TO cocurrent_reconcile" \
+    -c "GRANT UPDATE (revoked_at) ON pilot_devices, pilot_sessions TO cocurrent_reconcile" \
+    -c "GRANT UPDATE (disabled_at) ON pilot_users TO cocurrent_reconcile" \
+    -c "GRANT UPDATE (removed_at, generation) ON pilot_membership_records TO cocurrent_reconcile" \
+    -c "GRANT DELETE ON pilot_team_managers, pilot_team_members, pilot_company_members,
+          collab_project_leads TO cocurrent_reconcile" \
+    -c "SET ROLE cocurrent_reconcile" \
+    -c "CREATE TEMP TABLE reconcile_records (kind text NOT NULL, a uuid NOT NULL, b text NOT NULL)" \
+    -c "COPY reconcile_records FROM STDIN" \
+    -c "WITH x AS (UPDATE pilot_devices t SET revoked_at = r.b::timestamptz FROM reconcile_records r
+          WHERE r.kind = 'device' AND r.a = t.id AND t.revoked_at IS NULL RETURNING 1)
+        SELECT 'devices revoked', count(*) FROM x" \
+    -c "WITH x AS (UPDATE pilot_sessions t SET revoked_at = r.b::timestamptz FROM reconcile_records r
+          WHERE r.kind = 'session' AND r.a = t.id AND t.revoked_at IS NULL RETURNING 1)
+        SELECT 'sessions revoked', count(*) FROM x" \
+    -c "WITH x AS (UPDATE pilot_users t SET disabled_at = r.b::timestamptz FROM reconcile_records r
+          WHERE r.kind = 'user' AND r.a = t.id AND t.disabled_at IS NULL RETURNING 1)
+        SELECT 'users disabled', count(*) FROM x" \
+    -c "WITH x AS (UPDATE pilot_membership_records t
+                      SET removed_at = r.b::timestamptz, generation = t.generation + 1
+                     FROM reconcile_records r
+          WHERE r.kind = 'membership' AND r.a = t.id AND t.removed_at IS NULL RETURNING 1)
+        SELECT 'project memberships removed', count(*) FROM x" \
+    -c "WITH x AS (DELETE FROM pilot_team_managers t WHERE NOT EXISTS
+          ($present 'team_manager' AND r.a = t.team_id AND r.b::uuid = t.user_id) RETURNING 1)
+        SELECT 'team managers deleted', count(*) FROM x" \
+    -c "WITH x AS (DELETE FROM pilot_team_members t WHERE NOT EXISTS
+          ($present 'team_member' AND r.a = t.team_id AND r.b::uuid = t.user_id) RETURNING 1)
+        SELECT 'team placements deleted', count(*) FROM x" \
+    -c "WITH x AS (DELETE FROM pilot_company_members t WHERE NOT EXISTS
+          ($present 'company_member' AND r.a = t.organization_id AND r.b::uuid = t.user_id) RETURNING 1)
+        SELECT 'company memberships deleted', count(*) FROM x" \
+    -c "WITH x AS (DELETE FROM collab_project_leads t WHERE NOT EXISTS
+          ($present 'project_lead' AND r.a = t.pilot_project_id AND r.b::uuid = t.lead_user_id) RETURNING 1)
+        SELECT 'approver appointments deleted', count(*) FROM x" \
+    -c "RESET ROLE" \
+    -c "DROP OWNED BY cocurrent_reconcile" \
+    -c "DROP ROLE cocurrent_reconcile"
 }
 
 restore() {
   local set_dir=${1:?usage: infra/backup.sh restore <set-directory> [<records-file>]}
-  local records=${2:-} started name
+  local records=${2:-} started
   started=$(date +%s)
 
   # 1. Everything is checked before anything is created: a refusal leaves no trace.
-  for name in $SET_FILES SHA256SUMS; do
-    [ -f "$set_dir/$name" ] || die "REFUSED: $set_dir has no $name; nothing was created" 4
-    [ "$name" = SHA256SUMS ] || grep -q "  $name\$" "$set_dir/SHA256SUMS" ||
-      die "REFUSED: SHA256SUMS does not cover $name; nothing was created" 4
-  done
+  [ -f "$set_dir/SHA256SUMS" ] && [ "$(awk '{ print $2 }' "$set_dir/SHA256SUMS" | tr '\n' ' ')" = "$SET_FILES " ] ||
+    die "REFUSED: $set_dir/SHA256SUMS does not list exactly the files of a backup set; nothing was created" 4
   (cd "$set_dir" && sum256 --check --quiet SHA256SUMS) >&2 ||
     die "REFUSED: the backup set does not match its SHA256SUMS (corrupt or truncated); nothing was created" 4
   [ "$(info format "$set_dir")" = cocurrent-backup-1 ] || die "REFUSED: unknown backup format" 4
-  # Only plain files and directories, never a link, may come out of the archive.
-  if tar -tvf "$set_dir/uploads.tar" | cut -c1 | grep -qv '[-d]'; then
-    die "REFUSED: uploads.tar holds an entry that is not a file or directory; nothing was created" 4
+  # Only plain files and directories inside the volume, never a link or a path out of it.
+  if tar -tvf "$set_dir/uploads.tar" | cut -c1 | grep -qv '[-d]' ||
+    tar -tf "$set_dir/uploads.tar" | grep -qE '^/|(^|/)\.\.(/|$)'; then
+    die "REFUSED: uploads.tar holds a link or a path outside the volume; nothing was created" 4
   fi
-  if [ -n "$records" ] && [ "$(head -c ${#RECORDS_HEADER} "$records")" != "$RECORDS_HEADER" ]; then
-    die "REFUSED: $records is not an infra/backup.sh revocations file; nothing was created" 4
+  if [ -n "$records" ]; then
+    [ -f "$records" ] && [ -f "$records.sha256" ] &&
+      [ "$(sum256 <"$records" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$records.sha256")" ] ||
+      die "REFUSED: $records does not match its $records.sha256; nothing was created" 4
+    valid_records "$records" ||
+      die "REFUSED: $records holds a line that is not a revocation record; nothing was created" 4
   fi
   local label="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
   if [ -n "$(docker container ls -aq --filter "$label")$(docker volume ls -q --filter "$label")" ]; then
@@ -210,7 +239,7 @@ restore() {
   # 2. Database, into the new project's own fresh PostgreSQL, all or nothing.
   trap 'echo "FAILED: $COMPOSE_PROJECT_NAME holds an unverified restore and stays closed (the pilot was not started); inspect it, then remove it with docker compose down -v" >&2' EXIT
   compose up -d --wait postgres
-  compose exec -T postgres pg_restore -U cocurrent -d cocurrent --exit-on-error \
+  pg pg_restore -U cocurrent -d cocurrent --exit-on-error \
     --single-transaction --no-owner --no-privileges <"$set_dir/database.dump"
   fingerprint | diff -q "$set_dir/tables.txt" - >/dev/null ||
     die "FAILED: the restored tables differ from the backup's row counts and digests"
@@ -237,10 +266,10 @@ restore() {
   if [ -z "$records" ]; then
     trap - EXIT
     echo "HOLD_CLOSED: no current revocation records were given, so $COMPOSE_PROJECT_NAME stays closed (the pilot was not started)."
-    echo "  Export them from the current system with 'infra/backup.sh revocations' and restore again; if none can be established, opening is an owner decision."
+    echo "  Export them from the current system with 'infra/backup.sh revocations <file>' and restore again; if none can be established, opening is an owner decision."
     exit 3
   fi
-  echo "restore: re-applying current revocation records ($(head -1 "$records" | cut -c$((${#RECORDS_HEADER} + 2))-))"
+  echo "restore: re-applying $(($(wc -l <"$records") - 1)) current revocation records ($(head -1 "$records" | cut -c$((${#RECORDS_HEADER} + 2))-))"
   reconcile "$records" | sed 's/^/  reconciled /'
 
   # 6. Open.
@@ -251,5 +280,5 @@ restore() {
 
 case "${1:-}" in
   backup | revocations | restore) "$@" ;;
-  *) die "usage: infra/backup.sh backup <parent-directory> | revocations | restore <set-directory> [<records-file>]" 2 ;;
+  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <new-records-file> | restore <set-directory> [<records-file>]" 2 ;;
 esac

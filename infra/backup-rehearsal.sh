@@ -9,8 +9,8 @@
 # and writes a note. It exports the current revocation records, encrypts the backup set the way it
 # would leave the host, DESTROYS the stack and its volumes, and restores the decrypted set into a
 # fresh project: database, uploads, re-applied revocations, then the checks below over TLS and
-# through the API. A corrupt set must be refused without creating anything, and a restore without
-# current records must stay closed. One PASS/FAIL line per check; exits with the number of failed
+# through the API. A corrupt set, and a records file carrying SQL or a psql meta-command, must be
+# refused without creating anything, and a restore without current records must stay closed. One PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed. Removes every container, network, volume, image and
 # temporary file it made.
 #
@@ -193,8 +193,9 @@ fi
 
 # --- after the backup: decisions the backup does not know about
 client mutate
-infra/backup.sh revocations >"$tmp/records.sql"
-pass "current revocation records exported from the live database ($(grep -c $'\t' "$tmp/records.sql") rows: ids and timestamps)"
+records="$tmp/records.tsv"
+infra/backup.sh revocations "$records"
+pass "current revocation records exported from the live database ($(($(wc -l <"$records") - 1)) records: ids and timestamps)"
 
 # --- the copy that leaves the host: encrypted with a key read from a file
 (cd "$tmp/backups" && tar -cf - "$set_name") |
@@ -233,7 +234,7 @@ compose down -v >/dev/null 2>&1
 # --- the restore
 use cocurrent-restore-rehearsal
 restore_started=$(date +%s)
-if infra/backup.sh restore "$recovered" "$tmp/records.sql"; then
+if infra/backup.sh restore "$recovered" "$records"; then
   restore_took=$(($(date +%s) - restore_started))
   pass "restore into a fresh project, revocations re-applied, serving in $restore_took s"
 else
@@ -278,18 +279,38 @@ else
 fi
 client check
 
-# --- a corrupt set is refused before anything is created
+# --- a corrupt set, or records that are not records, are refused before anything is created
 use cocurrent-restore-refused
+untouched() {
+  [ -z "$(docker container ls -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]
+}
+# refused <what> <set> <records>: exit 4, a REFUSED line, and no container or volume made.
+refused() {
+  local code=0
+  infra/backup.sh restore "$2" "$3" >/dev/null 2>"$tmp/refusal" || code=$?
+  if [ "$code" = 4 ] && grep -q '^REFUSED' "$tmp/refusal" && untouched; then
+    pass "$1 is refused (exit 4) and the target project gets no container or volume"
+  else
+    fail "$1: exit $code, $(cat "$tmp/refusal")"
+  fi
+}
 cp -R "$recovered" "$tmp/corrupt"
 size=$(wc -c <"$tmp/corrupt/database.dump" | tr -d ' ')
 head -c $((size / 2)) "$recovered/database.dump" >"$tmp/corrupt/database.dump"
-refused=0
-infra/backup.sh restore "$tmp/corrupt" "$tmp/records.sql" 2>"$tmp/refusal" || refused=$?
-if [ "$refused" = 4 ] && grep -q '^REFUSED' "$tmp/refusal" &&
-  [ -z "$(docker container ls -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")$(docker volume ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME")" ]; then
-  pass "a truncated database.dump is refused (exit 4) and the target project gets no container or volume"
-else
-  fail "truncated backup: exit $refused, $(cat "$tmp/refusal")"
-fi
+refused "a truncated database.dump" "$tmp/corrupt" "$records"
+
+# The attacker here can rewrite the sidecar too, so the checksum passes and the strict parser
+# alone must refuse. Refused before any container exists, nothing could have run either line.
+forge() {
+  { cat "$records" && echo "$2"; } >"$tmp/$1.tsv"
+  echo "$(sha256sum <"$tmp/$1.tsv" | cut -d' ' -f1)  $1.tsv" >"$tmp/$1.tsv.sha256"
+}
+forge injected "UPDATE pilot_users SET is_product_admin = true;"
+refused "a records file with an injected SQL statement" "$recovered" "$tmp/injected.tsv"
+forge meta "\\! touch /tmp/meta-command-ran"
+refused "a records file with a psql meta-command" "$recovered" "$tmp/meta.tsv"
+grep -v "^device$(printf '\t')" "$records" >"$tmp/dropped.tsv"
+cp "$records.sha256" "$tmp/dropped.tsv.sha256"
+refused "a records file with its device revocation deleted (sidecar not rewritten)" "$recovered" "$tmp/dropped.tsv"
 
 echo "TIMINGS backup ${backup_took} s (pilot stopped ${backup_paused} s); restore ${restore_took} s from command to serving (proposed RTO 4 h, RPO 24 h)"
