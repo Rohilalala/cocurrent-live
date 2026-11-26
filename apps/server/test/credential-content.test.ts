@@ -297,6 +297,10 @@ describe("findCredentials", () => {
     for (const find of [findCredentials, companionFind]) {
       const glued = find(Buffer.from(`x\0${github}\n`));
       expect(glued.map((f) => [f.id, f.line])).toEqual([["github", 1]]);
+      // An ASCII token is reported once even though the NUL-free view sees it too.
+      expect(find(Buffer.from(`${github}\n\0`)).map((f) => [f.id, f.line])).toEqual([
+        ["github", 1],
+      ]);
       // UTF-16 findings come from the NUL-free view: line unknown.
       expect(find(Buffer.from(`NAME=${github}\n`, "utf16le")).map((f) => [f.id, f.line])).toEqual([
         ["github", 0],
