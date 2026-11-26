@@ -310,8 +310,9 @@ function diffAgainst(
 const diagnosticCodes = (diagnostics: readonly { code: string }[]): string[] =>
   [...new Set(diagnostics.map((d) => d.code))].toSorted();
 
+/** `db` may be a client inside the caller's transaction (a draft's submit, under its row lock). */
 export async function proposeSpec(
-  pool: Pool,
+  pool: Queryable,
   principal: SpecPrincipal,
   input: unknown,
 ): Promise<{

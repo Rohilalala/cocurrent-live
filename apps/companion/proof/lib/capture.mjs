@@ -62,7 +62,7 @@ export const EXCLUDED_REASONS = Object.freeze(['excluded_path']);
 // an omitted path is indistinguishable from an unchanged one, so these block
 // wire emission until an approved schema can carry them.
 export const UNSUPPORTED_REASONS = Object.freeze([
-  'baseline_symlink', 'binary', 'file_too_large', 'submodule', 'symlink',
+  'baseline_symlink', 'binary', 'credential_content', 'file_too_large', 'submodule', 'symlink',
 ]);
 
 // Every known omission, excluded plus unsupported. Reported for diagnostics.
@@ -87,6 +87,62 @@ const SENSITIVE = JSON.parse(
   readFileSync(new URL('../../../../specs/sensitive-paths.json', import.meta.url), 'utf8'),
 );
 const SENSITIVE_PATHS = SENSITIVE.paths.map((p) => p.split('/'));
+
+// Credential content (R12): the SAME signature file `findCredentials` in @cocurrent/contracts
+// reads, pinned to it by apps/server/test/credential-content.test.ts.
+const CREDENTIAL_SPEC = JSON.parse(
+  readFileSync(new URL('../../../../specs/credential-signatures.json', import.meta.url), 'utf8'),
+);
+const CREDENTIAL_SIGNATURES = CREDENTIAL_SPEC.signatures.map((s) => ({
+  ...s, regex: new RegExp(`${CREDENTIAL_SPEC.startBoundary}(?:${s.pattern})`, 'g'),
+}));
+const TOKEN_BYTE = new RegExp(CREDENTIAL_SPEC.tokenByte);
+const PLACEHOLDER_BODY = new RegExp(CREDENTIAL_SPEC.placeholderBody);
+const KEY = CREDENTIAL_SPEC.keyMaterial;
+const KEY_ESCAPE = new RegExp(KEY.escape, 'g');
+const KEY_ARMOR = new RegExp(KEY.armorLine, 'gm');
+const KEY_STOP = new RegExp(KEY.stop);
+const KEY_RUN = new RegExp(KEY.run, 'g');
+
+/** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
+function keyMaterialAfter(text, from, prefixes) {
+  let window = text.slice(from, from + KEY.window);
+  for (const p of prefixes) if (window.includes(p)) window = window.slice(0, window.indexOf(p)); // next header
+  window = window.replace(KEY_ESCAPE, '\n').replace(KEY_ARMOR, '');
+  const stop = window.search(KEY_STOP);
+  return ((stop < 0 ? window : window.slice(0, stop)).match(KEY_RUN) ?? []).join('').length >= KEY.min;
+}
+
+/**
+ * Credential signatures in `bytes` (a Buffer), per specs/credential-signatures.json, in signature
+ * order then by offset: `{ id, block, offset, line }` only. Nothing derived from the matched value
+ * is returned. The start boundary (spec `startBoundary`) is a lookbehind so the engine never
+ * rescans inside a token run.
+ */
+export function findCredentials(bytes) {
+  const raw = bytes.toString('latin1');
+  const found = [];
+  // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too. That view
+  // only adds signatures the raw view did not find, and its line numbers are unknown (0).
+  for (const text of raw.includes('\0') ? [raw, raw.replaceAll('\0', '')] : [raw]) {
+    const seen = new Set(found.map((f) => f.id));
+    for (const { id, block, prefixes, regex, keyMaterial } of CREDENTIAL_SIGNATURES) {
+      if (seen.has(id) || !prefixes.some((p) => text.includes(p))) continue;
+      let line = 1;
+      let counted = 0;
+      for (const m of text.matchAll(regex)) {
+        const end = m.index + m[0].length;
+        if (end < text.length && TOKEN_BYTE.test(text[end])) continue;
+        const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
+        if (body.includes('EXAMPLE') || new Set(body).size <= 3 || PLACEHOLDER_BODY.test(body)) continue;
+        if (keyMaterial && !keyMaterialAfter(text, end, prefixes)) continue;
+        for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
+        found.push({ id, block, offset: m.index, line: text === raw ? line : 0 });
+      }
+    }
+  }
+  return found;
+}
 
 export class BaselineMismatchError extends Error {
   constructor(message) {
@@ -565,6 +621,15 @@ export function captureOverlay({ root, baseCommit, limits = DEFAULT_LIMITS, onBy
       if (baseBlob.sha256 === digest && base.mode === mode) {
         continue; // saved bytes and mode equal B: nothing to report
       }
+    }
+    // R12: a plaintext credential in a file that WOULD BE UPLOADED blocks emission; a file equal
+    // to B never leaves the laptop and is not scanned. Never dropped (an omitted path reads as
+    // unchanged) or redacted (the manifest sha would lie). Checked before the entry is recorded,
+    // so its digest is discarded and onBytes is never called for it.
+    const credential = findCredentials(read.bytes).find((f) => f.block);
+    if (credential) {
+      unsupported.push({ path: relPath, reason: 'credential_content', signature: credential.id, line: credential.line });
+      continue;
     }
 
     if (overlayBytes + read.bytes.length > limits.maxOverlayBytes) {

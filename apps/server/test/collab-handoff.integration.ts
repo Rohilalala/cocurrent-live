@@ -1215,6 +1215,71 @@ describe.skipIf(DATABASE_URL === "")(
       ).toEqual([]);
     });
 
+    test("R12: a checkpoint blob holding a credential, stored before the rule, is never served", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const p1 = await party(room, "backend", "task.api", ["src/producer.ts", "src/config.json"]);
+      const p3 = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
+      // A warn-only signature (a public browser key) is still served.
+      const producer = `export const key = "AIza${sha("public key").slice(0, 35)}";\n`;
+      await save(p1, room, [["src/producer.ts", producer]]);
+      // Written straight into the room store, as a blob stored before the content rule would be.
+      const leaked = `{ "token": "ghp_${sha("R12 checkpoint").slice(0, 36)}" }\n`;
+      const admitted = (
+        await pool.query<{ manifest: Record<string, any>; blobs_dir: string }>(
+          `SELECT manifest, blobs_dir FROM session_snapshots
+            WHERE project_id = $1 AND session_id = $2 ORDER BY sequence DESC LIMIT 1`,
+          [room.ws, p1.pt],
+        )
+      ).rows[0]!;
+      writeFileSync(join(admitted.blobs_dir, sha(leaked)), leaked);
+      const { manifestHash: _old, ...unsigned } = admitted.manifest;
+      const legacy = signManifest({
+        ...unsigned,
+        sequence: unsigned["sequence"] + 1,
+        files: [
+          {
+            path: "src/config.json",
+            operation: "upsert",
+            sha256: sha(leaked),
+            size: Buffer.byteLength(leaked),
+            mode: "100644",
+          },
+          ...unsigned["files"],
+        ],
+      } as never) as unknown as Record<string, any>;
+      await pool.query(
+        `INSERT INTO session_snapshots
+           (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
+            spec_revision, intent_revision, manifest, blobs_dir)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+        [
+          room.ws,
+          p1.pt,
+          String(legacy["sequence"]),
+          legacy["manifestHash"],
+          legacy["epochId"],
+          legacy["baseCommit"],
+          legacy["specRevision"],
+          legacy["intentRevision"],
+          JSON.stringify(legacy),
+          admitted.blobs_dir,
+        ],
+      );
+      const claims = [await claimId(p1, "src/producer.ts"), await claimId(p1, "src/config.json")];
+      const offered = await offer(p1, toParticipant(p3), claims);
+      expect(offered.status, JSON.stringify(offered.json)).toBe(200);
+      const base = `${server.origin}/pilot/v1/rooms/${room.ws}/handoffs/${offered.json.data.handoff.handoffId}/checkpoint`;
+      const get = (url: string) =>
+        fetch(url, { headers: { authorization: `Bearer ${p3.device.secret}` } });
+      const refused = await get(`${base}/blobs/${sha(leaked)}`);
+      const body = (await refused.json()) as Record<string, any>;
+      expect([refused.status, body.error?.details?.[0]]).toEqual([409, "BLOB_CREDENTIAL_REFUSED"]);
+      expect(JSON.stringify(body)).not.toContain(sha("R12 checkpoint").slice(0, 36));
+      const served = await get(`${base}/blobs/${sha(producer)}`);
+      expect(served.status).toBe(200);
+      await served.body?.cancel();
+    });
+
     test("review 32: a checkpoint holding a .git path is never listed and its blob never served", async () => {
       const room = await roomIn(fx.project, fx.profileId);
       const p1 = await party(room, "backend", "task.api", [

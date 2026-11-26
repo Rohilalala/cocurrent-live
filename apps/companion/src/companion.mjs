@@ -175,7 +175,15 @@ export async function runCompanion({
       log('snapshot_prepared', { sequence: manifest.sequence, manifestHash: manifest.manifestHash, files: manifest.files.length });
       await send(manifest, blobsDir);
     },
-    onError: ({ reason, error }) => log('capture_error', { reason, code: error?.code ?? error?.name }),
+    // A credential refusal names its reason, signature id, path and line, never any token byte.
+    onError: ({ reason, error }) => {
+      const found = error?.unsupported?.find((u) => u.reason === 'credential_content');
+      log('capture_error', {
+        reason,
+        code: error?.code ?? error?.name,
+        ...(found && { unsupported: found.reason, signature: found.signature, path: found.path, line: found.line }),
+      });
+    },
   });
 
   async function beat() {
