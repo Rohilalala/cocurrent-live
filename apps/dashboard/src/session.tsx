@@ -46,6 +46,7 @@ export function sessionControl(set: (session: Session) => void) {
   const end = () => {
     turn += 1;
     set({ status: "signedOut" });
+    applyTheme("system");
   };
   return {
     refresh,
@@ -57,7 +58,6 @@ export function sessionControl(set: (session: Session) => void) {
     // A failed sign-out is reported, never shown as success: the cookie would still be valid.
     signOut: async () => {
       await api("/auth/logout", { method: "POST", body: {} });
-      newSession();
       end();
     },
     /** The server said the session is gone. */
@@ -69,19 +69,22 @@ export function sessionControl(set: (session: Session) => void) {
   };
 }
 
+/** What SessionProvider does while mounted: read who is signed in, follow server sign-outs. */
+export function startSession(control: ReturnType<typeof sessionControl>): () => void {
+  void control.refresh();
+  const off = onSignedOut(control.signedOut);
+  return () => {
+    off();
+    control.dispose();
+  };
+}
+
 /** Who is signed in, read from the server; the session itself is the HttpOnly cookie. */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session>({ status: "loading" });
   const [control] = useState(() => sessionControl(setSession));
 
-  useEffect(() => {
-    void control.refresh();
-    const off = onSignedOut(control.signedOut);
-    return () => {
-      off();
-      control.dispose();
-    };
-  }, [control]);
+  useEffect(() => startSession(control), [control]);
 
   const { refresh, signIn, signOut } = control;
   return <Ctx.Provider value={{ session, refresh, signIn, signOut }}>{children}</Ctx.Provider>;

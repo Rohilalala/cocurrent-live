@@ -23,8 +23,9 @@ const signedOut = new Set<() => void>();
 let session = 0;
 
 /**
- * Sign-in and sign-out change whose cookie rides on requests. Call it after either succeeds: an
- * UNAUTHENTICATED answer to a request sent before then is about the previous session, not this one.
+ * A sign-in changes whose cookie rides on requests. Call it once one succeeds: an UNAUTHENTICATED
+ * answer to a request sent before then is about the previous session, not this one. (After a
+ * sign-out such an answer is true anyway, so sign-out needs no call.)
  */
 export function newSession(): void {
   session += 1;

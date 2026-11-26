@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, onSignedOut } from "../src/api.js";
-import { sessionControl, type Session } from "../src/session.js";
+import { sessionControl, startSession, type Session } from "../src/session.js";
 
 /** A request the test answers when it chooses: held responses, released in any order. */
 interface Held {
@@ -46,9 +46,14 @@ const person = (id: string) => ({
 const A = person("a");
 const B = person("b");
 
+/** The page's root element, where the applied theme lives. */
+let root: { dataset: Record<string, string> };
+
 /** A controller wired the way SessionProvider wires it, recording every state it sets. */
 function started() {
   holdEveryRequest();
+  root = { dataset: {} };
+  vi.stubGlobal("document", { documentElement: root });
   const states: Session[] = [];
   const control = sessionControl((s) => states.push(s));
   const off = onSignedOut(control.signedOut);
@@ -138,17 +143,21 @@ describe("a late session reply never changes who is signed in (CR-05)", () => {
   });
 
   test("a reply that arrives after the provider is gone changes nothing", async () => {
-    const { control, states } = started();
-    const reading = control.refresh();
-    control.dispose();
-    take("/me").answer(200, OK(A));
-    await reading;
+    holdEveryRequest();
+    vi.stubGlobal("document", { documentElement: { dataset: {} } });
+    const states: Session[] = [];
+    const stop = startSession(sessionControl((s) => states.push(s)));
+    const meA = take("/me");
+    stop();
+    meA.answer(200, OK(A));
+    await flush();
+    const read = api("/projects/p/overview").catch(() => undefined);
+    take("/projects/p/overview").answer(401, EXPIRED);
+    await read;
     expect(states).toEqual([]);
   });
 
   test("the previous person's late theme never repaints the signed-out page", async () => {
-    const root = { dataset: {} as Record<string, string> };
-    vi.stubGlobal("document", { documentElement: root });
     const { control } = started();
     const reading = control.refresh();
     take("/me").answer(200, OK(A));
@@ -160,5 +169,27 @@ describe("a late session reply never changes who is signed in (CR-05)", () => {
     theme.answer(200, OK({ effective: { theme: "dark" } }));
     await flush();
     expect(root.dataset.theme).toBeUndefined();
+  });
+
+  test("signing out, or the server ending the session, puts the theme back to the system's", async () => {
+    for (const end of ["signOut", "server"] as const) {
+      const { control } = started();
+      const reading = control.refresh();
+      take("/me").answer(200, OK(A));
+      await reading;
+      take("/settings/user/a").answer(200, OK({ effective: { theme: "dark" } }));
+      await flush();
+      expect(root.dataset.theme).toBe("dark");
+      if (end === "signOut") {
+        const out = control.signOut();
+        take("/auth/logout").answer(200, OK({}));
+        await out;
+      } else {
+        const read = api("/projects/p/overview").catch(() => undefined);
+        take("/projects/p/overview").answer(401, EXPIRED);
+        await read;
+      }
+      expect([end, root.dataset.theme]).toEqual([end, undefined]);
+    }
   });
 });
