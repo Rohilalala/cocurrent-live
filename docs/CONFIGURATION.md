@@ -81,10 +81,14 @@ no variable that changes who may join.
 
 `GET /healthz` is liveness only. `GET /readyz` is 200 only when the database is
 reachable, the schema is fully migrated, verification has started (not shutting
-down) and `docker info` answers within 5 s; otherwise 503 with a per-check
-breakdown (`config`, `database`, `migrations`, `verification`). Scheduler events
-(`executed`, `superseded`, `degraded`, `draining`, …) go to stderr as one JSON
-line each, ids and states only.
+down) and `docker info` answers within 5 s; otherwise 503, and it answers within
+2 s even when the database does not. On the public port it is a bare
+`{"ready":…}`; the per-check breakdown (`config`, `database`, `migrations`,
+`verification`) and `GET /metrics` are served only on the operator listener
+(`COCURRENT_OPERATOR_PORT`, below). Scheduler events (`executed`, `superseded`,
+`degraded`, `draining`, …) and the start-up lines go to stderr; stdout carries
+only the one-JSON-line-per-request log. Both are described in
+[OPERATIONS.md](OPERATIONS.md#failure-detection).
 
 On SIGTERM or SIGINT the process reports not ready, aborts an in-flight run
 without recording it (its dispatch stays pending), closes and exits 0. On the
@@ -97,6 +101,16 @@ and proposing or approving a check profile (`proposeCheckProfile` and
 pins reports `setup_required`. The product Compose stack
 (`infra/compose.product.yaml`) sets `COCURRENT_COLLAB_VERIFICATION=off`: its
 image contains no container runtime, and the separate runner worker is D07.
+
+## Failure detection (CC-016)
+
+| variable | read by | meaning |
+|---|---|---|
+| `COCURRENT_RELEASE_ID` | `pilot-serve-cli.js` | optional deployment or release id, put in every log line and in `cocurrent_build_info`. 1-128 characters of letters, digits and `._:+@-`, starting with a letter or digit; anything else exits 2. Unset reads `unset`. |
+| `COCURRENT_OPERATOR_PORT` | `pilot-serve-cli.js` | optional port of the OPERATOR listener, which alone serves `GET /metrics` and the detailed `GET /readyz`. Unset: no operator listener (no metrics). An integer in 1–65535 other than `COCURRENT_PILOT_PORT`; anything else exits 2. Never publish or proxy it. |
+| `COCURRENT_OPERATOR_HOST` | `pilot-serve-cli.js` | operator listener bind address: `127.0.0.1` (the default) or exactly `0.0.0.0`, for a scraper in another container on a private network; anything else exits 2. |
+| `COCURRENT_PROBE_ORIGIN` | `probe-cli.js` | **required.** The server's public origin: `https`, or `http` only on loopback (`127.0.0.1`, `[::1]`, `localhost`), with no credentials, path or query; anything else exits 2. |
+| `COCURRENT_PROBE_CREDENTIAL_FILE` | `probe-cli.js` | **required.** Absolute path to a regular file readable by its owner only (`chmod 600`; not a link) holding a SYNTHETIC tenant's paired device credential. Anything else, unreadable or empty exits 2; the path and the credential are never printed. |
 
 ## Approved-verification demo (`/demo/*`)
 

@@ -10,10 +10,11 @@ import {
 } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
 import { createPool } from "./pool.js";
-import { migrate } from "./migrate.js";
+import { migrate, readMigrations } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
 import { registerStatic } from "./pilot/static.js";
+import { createOperability, RELEASE_ID } from "./operability.js";
 import { checkReadiness, type ReadinessCheck } from "./readiness.js";
 import { loadConfig } from "./config.js";
 
@@ -50,9 +51,12 @@ import { loadConfig } from "./config.js";
  */
 const ALLOWED_HOSTS: readonly string[] = ["127.0.0.1", "0.0.0.0"];
 
-/** The bind address, or null when COCURRENT_PILOT_HOST is set to anything else. */
-export function resolveHost(env: NodeJS.ProcessEnv = process.env): string | null {
-  const raw = env.COCURRENT_PILOT_HOST ?? "";
+/** The bind address, or null when the variable (COCURRENT_PILOT_HOST) is set to anything else. */
+export function resolveHost(
+  env: NodeJS.ProcessEnv = process.env,
+  variable = "COCURRENT_PILOT_HOST",
+): string | null {
+  const raw = env[variable] ?? "";
   if (raw === "") return "127.0.0.1";
   return ALLOWED_HOSTS.includes(raw) ? raw : null;
 }
@@ -149,6 +153,38 @@ export async function main(): Promise<number> {
     return 2;
   }
 
+  // Names this deployment in every log line and in cocurrent_build_info (CC-016).
+  const release = process.env.COCURRENT_RELEASE_ID ?? "";
+  if (release !== "" && !RELEASE_ID.test(release)) {
+    process.stderr.write(
+      "COCURRENT_RELEASE_ID must be 1-128 characters of letters, digits and ._:+@- starting with a letter or digit\n",
+    );
+    return 2;
+  }
+
+  // CC-016: the detailed readiness body and /metrics live on a separate operator listener, never
+  // on the public port. Unset: no operator listener (a fixed default port would collide between
+  // the several servers one host runs). Loopback unless COCURRENT_OPERATOR_HOST is 0.0.0.0.
+  const rawOperatorPort = process.env.COCURRENT_OPERATOR_PORT ?? "";
+  const operatorPort = rawOperatorPort === "" ? null : Number(rawOperatorPort);
+  if (
+    operatorPort !== null &&
+    (!Number.isSafeInteger(operatorPort) ||
+      operatorPort < 1 ||
+      operatorPort > 65_535 ||
+      operatorPort === port)
+  ) {
+    process.stderr.write(
+      "COCURRENT_OPERATOR_PORT must be an integer between 1 and 65535, not COCURRENT_PILOT_PORT\n",
+    );
+    return 2;
+  }
+  const operatorHost = resolveHost(process.env, "COCURRENT_OPERATOR_HOST");
+  if (operatorHost === null) {
+    process.stderr.write("COCURRENT_OPERATOR_HOST must be 127.0.0.1 (the default) or 0.0.0.0\n");
+    return 2;
+  }
+
   const runnerConfig = resolveRunnerConfig();
   if (typeof runnerConfig === "string") {
     process.stderr.write(`${runnerConfig}\n`);
@@ -161,6 +197,9 @@ export async function main(): Promise<number> {
     return 2;
   }
   await migrate(pool);
+  // Read once: readiness compares the applied history with these on every check.
+  const available = readMigrations();
+  const operability = createOperability(release === "" ? "unset" : release);
 
   const verification =
     runnerConfig === null
@@ -173,14 +212,17 @@ export async function main(): Promise<number> {
           runnerConfig,
           // Scheduler events carry ids, states and error names only. One JSON line each.
           onEvent: (event, payload) => {
+            operability.schedulerEvent(event, payload);
             if (event === "scheduling" || event === "idle") return;
             process.stderr.write(`${JSON.stringify({ event, ...payload, at: Date.now() })}\n`);
           },
         });
   let serving = false;
 
+  // stdout carries only JSON log lines: one per request (operability.ts); start-up text goes to
+  // stderr.
   const app = Fastify({
-    logger: false,
+    ...operability.serverOptions,
     bodyLimit: 1_048_576,
     requestTimeout,
     connectionTimeout: requestTimeout,
@@ -188,22 +230,32 @@ export async function main(): Promise<number> {
     // rate-limit bucket key) and `req.protocol` describe the client or the nearest hop.
     trustProxy,
   });
-  // Liveness only. Touches no dependency, so a database outage cannot
-  // restart-loop a healthy process.
-  app.get("/healthz", async (_req, reply) => reply.code(200).send({ status: "alive" }));
-  // Readiness: the database, the schema and the verification runtime. 503 while
+  const operator =
+    operatorPort === null
+      ? null
+      : Fastify({
+          ...operability.serverOptions,
+          requestTimeout,
+          connectionTimeout: requestTimeout,
+        });
+  // Public: /healthz (liveness only) and a bare /readyz. Operator: the detailed /readyz and
+  // /metrics. Readiness: the database, the schema and the verification runtime. 503 while
   // starting, shutting down, or opted out of verification.
-  app.get("/readyz", async (_req, reply) => {
-    const base = await checkReadiness({ problems: [], pool });
-    const check: ReadinessCheck =
-      verification === undefined
-        ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
-        : !serving
-          ? { name: "verification", ok: false, detail: "not started or shutting down" }
-          : await runnerDaemonCheck();
-    const checks = [...base.checks, check];
-    const ready = checks.every((c) => c.ok);
-    return reply.code(ready ? 200 : 503).send({ ready, checks });
+  operability.register(app, operator, {
+    pool,
+    verification,
+    readiness: async () => {
+      const base = await checkReadiness({ problems: [], pool, available });
+      // A room that lost ownership is a per-room condition (cocurrent_verification_rooms), not
+      // instance readiness: it owns itself again on a backoff timer.
+      const check: ReadinessCheck =
+        verification === undefined
+          ? { name: "verification", ok: false, detail: "off (COCURRENT_COLLAB_VERIFICATION=off)" }
+          : !serving
+            ? { name: "verification", ok: false, detail: "not started or shutting down" }
+            : await runnerDaemonCheck();
+      return [...base.checks, check];
+    },
   });
   registerPilot(app, {
     pool,
@@ -222,6 +274,7 @@ export async function main(): Promise<number> {
   const shutdown = async (): Promise<void> => {
     serving = false;
     await verification?.close();
+    await operator?.close();
     await app.close();
     await pool.end();
     process.exit(0);
@@ -229,17 +282,30 @@ export async function main(): Promise<number> {
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 
-  await app.listen({ host, port });
+  // Fastify's own listening line lists every interface address; this one names none.
+  await app.listen({ host, port, listenTextResolver: () => "pilot listening" });
+  if (operator !== null && operatorPort !== null) {
+    await operator.listen({
+      host: operatorHost,
+      port: operatorPort,
+      listenTextResolver: () => "operator listening",
+    });
+  }
   // Resume every pinned open room, pending dispatches included.
   await verification?.start();
   serving = true;
-  process.stdout.write(`pilot API on http://${host}:${String(port)}/pilot/v1\n`);
-  process.stdout.write(
+  process.stderr.write(`pilot API on http://${host}:${String(port)}/pilot/v1\n`);
+  process.stderr.write(
+    operatorPort === null
+      ? "operator listener off (COCURRENT_OPERATOR_PORT unset): no /metrics\n"
+      : `operator /readyz and /metrics on http://${operatorHost}:${String(operatorPort)}\n`,
+  );
+  process.stderr.write(
     verification === undefined
       ? "room verification OFF: rooms report setup_required\n"
       : "room verification on (runner on this host)\n",
   );
-  process.stdout.write(
+  process.stderr.write(
     config.webDir === null
       ? "dashboard not served (COCURRENT_PILOT_WEB_DIR unset)\n"
       : `dashboard on http://${host}:${String(port)}/\n`,

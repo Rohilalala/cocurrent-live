@@ -1,11 +1,18 @@
-import type { Pool, PoolClient } from "pg";
+import type { Pool, PoolClient, QueryConfig } from "pg";
 import type { ConfigProblem } from "./config.js";
 import {
+  type MigrationFile,
   migrationLedgerExists,
   readAppliedMigrations,
   readMigrations,
   validateHistory,
 } from "./migrate.js";
+
+/**
+ * A readiness answer is due within this (operability.ts holds every caller to it): a partitioned
+ * database must read as not ready, not hang the orchestrator's probe or the scrape.
+ */
+export const READINESS_DEADLINE_MS = 2_000;
 
 export interface ReadinessCheck {
   readonly name: string;
@@ -24,6 +31,8 @@ export interface ReadinessDeps {
   /** Null when no database URL was configured, so there is nothing to probe. */
   readonly pool: Pool | null;
   readonly migrationsDir?: string;
+  /** The migration files, read once by a long-running caller instead of on every check. */
+  readonly available?: readonly MigrationFile[];
 }
 
 /**
@@ -59,15 +68,18 @@ export async function checkReadiness(deps: ReadinessDeps): Promise<ReadinessRepo
   }
 
   try {
-    await client.query("SELECT 1");
+    // Bounded on the client: a server that stopped answering rejects here, and the connection
+    // is discarded rather than returned to the pool with the query still pending.
+    await client.query({ text: "SELECT 1", query_timeout: READINESS_DEADLINE_MS } as QueryConfig);
     checks.push({ name: "database", ok: true, detail: "connection established" });
   } catch (err) {
     checks.push({ name: "database", ok: false, detail: categorise(err) });
     checks.push({ name: "migrations", ok: false, detail: "not checked: query failed" });
-    client.release();
+    client.release(true);
     return { ready: false, checks };
   }
 
+  let failed = false;
   try {
     // A probe must not mutate what it inspects, so the ledger is never created
     // here: an unmigrated database is reported not-ready instead.
@@ -80,7 +92,7 @@ export async function checkReadiness(deps: ReadinessDeps): Promise<ReadinessRepo
       return { ready: false, checks };
     }
 
-    const available = readMigrations(deps.migrationsDir);
+    const available = deps.available ?? readMigrations(deps.migrationsDir);
     const applied = await readAppliedMigrations(client);
     // Compare the whole ordered history, not just the highest version: an
     // edited or renamed already-applied file leaves the maximum version
@@ -110,8 +122,9 @@ export async function checkReadiness(deps: ReadinessDeps): Promise<ReadinessRepo
     }
   } catch (err) {
     checks.push({ name: "migrations", ok: false, detail: categorise(err) });
+    failed = true;
   } finally {
-    client.release();
+    client.release(failed);
   }
 
   return { ready: checks.every((c) => c.ok), checks };

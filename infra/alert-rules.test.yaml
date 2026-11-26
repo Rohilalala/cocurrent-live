@@ -1,0 +1,246 @@
+# `promtool test rules alert-rules.test.yaml` (run from infra/): thresholds, label values and the
+# verification-off exemptions of alert-rules.yaml. apps/server/test/operability.test.ts runs it when
+# promtool is on PATH.
+rule_files:
+  - alert-rules.yaml
+evaluation_interval: 1m
+
+tests:
+  # Verification on and failing: readiness and the journey page after 5 minutes, not before.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="on"}'
+        values: "1x15"
+      - series: 'cocurrent_ready{job="cocurrent-pilot",instance="pilot"}'
+        values: "0x15"
+      - series: 'cocurrent_readiness_check{job="cocurrent-pilot",instance="pilot",check="database"}'
+        values: "1x15"
+      - series: 'cocurrent_readiness_check{job="cocurrent-pilot",instance="pilot",check="verification"}'
+        values: "0x15"
+      - series: 'cocurrent_probe_success{job="probe",instance="probe"}'
+        values: "0x15"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="liveness"}'
+        values: "1x15"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="readiness"}'
+        values: "0x15"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="context"}'
+        values: "1x15"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CocurrentNotReady
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CocurrentNotReady
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: The pilot server reports not ready (see cocurrent_readiness_check).
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 6m
+        alertname: CocurrentCoreJourneyFailing
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: probe }
+            exp_annotations:
+              summary: The synthetic core journey has failed for 5 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Verification off: never ready and the readiness step always fails, which alone pages nothing;
+  # a failing database check or context read still does.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="off"}'
+        values: "1x20"
+      - series: 'cocurrent_ready{job="cocurrent-pilot",instance="pilot"}'
+        values: "0x20"
+      - series: 'cocurrent_readiness_check{job="cocurrent-pilot",instance="pilot",check="database"}'
+        values: "1x9 0x11"
+      - series: 'cocurrent_readiness_check{job="cocurrent-pilot",instance="pilot",check="verification"}'
+        values: "0x20"
+      - series: 'cocurrent_probe_success{job="probe",instance="probe"}'
+        values: "0x20"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="liveness"}'
+        values: "1x20"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="readiness"}'
+        values: "0x20"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="probe",step="context"}'
+        values: "1x9 0x11"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: CocurrentNotReady
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentCoreJourneyFailing
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentFastBudgetBurn
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: CocurrentSlowBudgetBurn
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: CocurrentNotReady
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: The pilot server reports not ready (see cocurrent_readiness_check).
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 16m
+        alertname: CocurrentCoreJourneyFailing
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: probe }
+            exp_annotations:
+              summary: The synthetic core journey has failed for 5 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # The scrape job's own `up`, and context reads by route template.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="cocurrent-pilot",instance="pilot"}'
+        values: "0x15"
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="on"}'
+        values: "1x15"
+      - series: 'cocurrent_http_request_duration_seconds_bucket{job="cocurrent-pilot",instance="pilot",route="/pilot/v1/context/current",method="GET",le="1"}'
+        values: "0x15"
+      - series: 'cocurrent_http_request_duration_seconds_bucket{job="cocurrent-pilot",instance="pilot",route="/pilot/v1/context/current",method="GET",le="2.5"}'
+        values: "0+60x15"
+      - series: 'cocurrent_http_request_duration_seconds_bucket{job="cocurrent-pilot",instance="pilot",route="/pilot/v1/context/current",method="GET",le="+Inf"}'
+        values: "0+60x15"
+      - series: 'cocurrent_http_request_duration_seconds_count{job="cocurrent-pilot",instance="pilot",route="/pilot/v1/context/current",method="GET"}'
+        values: "0+60x15"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: CocurrentMetricsMissing
+        exp_alerts:
+          - exp_labels: { severity: page, job: cocurrent-pilot, instance: pilot }
+            exp_annotations:
+              summary: No successful metrics scrape of the pilot server for 5 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 12m
+        alertname: CocurrentContextReadSlow
+        exp_alerts:
+          - exp_labels: { severity: ticket }
+            exp_annotations:
+              summary: Context read p95 is above 1 s.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Room states and lost connections: a state alert stays while the state does; one burst of lost
+  # connections (a database restart) does not page, a steady loss does.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_verification_rooms{job="cocurrent-pilot",instance="pilot",state="ownership_lost"}'
+        values: "0 0 1x30"
+      - series: 'cocurrent_verification_rooms{job="cocurrent-pilot",instance="pilot",state="degraded"}'
+        values: "1x30"
+      - series: 'cocurrent_db_connections_lost_total{job="cocurrent-pilot",instance="steady"}'
+        values: "0+1x30"
+      - series: 'cocurrent_db_connections_lost_total{job="cocurrent-pilot",instance="burst"}'
+        values: "0 0 10x30"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: CocurrentVerificationOwnershipLost
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: CocurrentVerificationOwnershipLost
+        exp_alerts:
+          - exp_labels:
+              { severity: ticket, job: cocurrent-pilot, instance: pilot, state: ownership_lost }
+            exp_annotations:
+              summary: A room has not been verified since its ownership session was lost.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 30m
+        alertname: CocurrentVerificationDegraded
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: cocurrent-pilot, instance: pilot, state: degraded }
+            exp_annotations:
+              summary: A room's verification scheduler gave up retrying and is still degraded.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 6m
+        alertname: CocurrentDatabaseConnectionsLost
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: CocurrentDatabaseConnectionsLost
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: cocurrent-pilot, instance: steady }
+            exp_annotations:
+              summary: Database connections have kept being lost for 10 minutes.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Budget burn, verification on: 20% of runs failing is past 14.4x (an error ratio of 0.072) and
+  # pages; 5% is not.
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="on"}'
+        values: "1x70"
+      - series: 'cocurrent_probe_success{job="probe",instance="fast"}'
+        values: "1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1 1 1 1 0 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="calm"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: CocurrentFastBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: fast }
+            exp_annotations:
+              summary: Availability error budget burning at 14.4x; investigate the latest release.
+              runbook: docs/OPERATIONS.md#failure-detection
+
+  # Budget burn, verification off: the readiness step always fails and is left out; both windows
+  # of each rule must burn. slow: 5% of context reads fail for hours (6x, not 14.4x). burst: its
+  # last 6 minutes fail (14.4x; 6x only in its short window). recovered: an hour failed long ago
+  # (6x only in the long window). blip: 21 minutes failed until 19 minutes ago (6x in both, 14.4x
+  # only in the long window).
+  - interval: 1m
+    input_series:
+      - series: 'cocurrent_build_info{job="cocurrent-pilot",instance="pilot",release="r1",verification="off"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_success{job="probe",instance="slow"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="slow",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="burst"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="burst",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0"
+      - series: 'cocurrent_probe_success{job="probe",instance="recovered"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="recovered",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+      - series: 'cocurrent_probe_success{job="probe",instance="blip"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="liveness"}'
+        values: "1x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="readiness"}'
+        values: "0x420"
+      - series: 'cocurrent_probe_step_success{job="probe",instance="blip",step="context"}'
+        values: "1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 419m
+        alertname: CocurrentSlowBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: ticket, job: probe, instance: slow }
+            exp_annotations:
+              summary: Availability error budget burning at 6x; defer risky releases.
+              runbook: docs/OPERATIONS.md#failure-detection
+          - exp_labels: { severity: ticket, job: probe, instance: blip }
+            exp_annotations:
+              summary: Availability error budget burning at 6x; defer risky releases.
+              runbook: docs/OPERATIONS.md#failure-detection
+      - eval_time: 419m
+        alertname: CocurrentFastBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: page, job: probe, instance: burst }
+            exp_annotations:
+              summary: Availability error budget burning at 14.4x; investigate the latest release.
+              runbook: docs/OPERATIONS.md#failure-detection

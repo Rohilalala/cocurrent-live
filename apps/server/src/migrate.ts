@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
+import { rollback } from "./pool.js";
 
 /**
  * Minimal forward-only migration harness: ordered .sql files, one row per
@@ -178,8 +179,11 @@ export interface MigrateResult {
 export async function migrate(pool: Pool, dir: string = MIGRATIONS_DIR): Promise<MigrateResult> {
   const available = readMigrations(dir);
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
+    // A migration may run longer than the pool's 15 s statement bound (pool.ts).
+    await client.query("SET LOCAL statement_timeout = 0");
     await client.query("SELECT pg_advisory_xact_lock($1)", [LOCK_KEY.toString()]);
     await ensureMigrationLedger(client);
     const applied = await readAppliedMigrations(client);
@@ -208,9 +212,9 @@ export async function migrate(pool: Pool, dir: string = MIGRATIONS_DIR): Promise
       latestVersion: available.at(-1)?.version ?? null,
     };
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw err;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }

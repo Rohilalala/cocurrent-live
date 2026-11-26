@@ -1,0 +1,184 @@
+# CC-016 alert rules in the Prometheus rule-file format, which Prometheus, Thanos, Mimir,
+# VictoriaMetrics and Grafana all load. NOT wired to any provider: no scraper, rule evaluator,
+# pager or contact list exists yet (CC-013). Thresholds are the operations runbook's PROPOSALS;
+# the product lead ratifies them after staging measurements. Every `cocurrent_*` metric named here
+# is checked against what the server and the probe emit, and so is every label value a rule
+# matches on, by apps/server/test/operability.integration.ts; alert-rules.test.yaml holds
+# `promtool test rules` cases (apps/server/test/operability.test.ts runs them when promtool is
+# installed).
+#
+# COCURRENT_COLLAB_VERIFICATION=off (the product Compose stack) is never ready by design, and its
+# probe's readiness step always fails. cocurrent_build_info{verification="off"} says so, and the
+# readiness rule then ignores the verification check, and the journey and budget rules the
+# readiness step (cocurrent:probe_journey_success), instead of paging forever. `on()` assumes one
+# pilot server per rule evaluator, as the pilot runs.
+#
+# Inputs: the pilot server's GET /metrics on its OPERATOR listener (COCURRENT_OPERATOR_PORT,
+# scraped from the host or a private network, never routed publicly; scrape job name
+# "cocurrent-pilot") and the synthetic probe's output (apps/server/dist/probe-cli.js, run every
+# minute from outside the server's host). See docs/OPERATIONS.md, "Failure detection".
+#
+# Not here, because nothing emits the signal yet: authority/privacy breach (no automated
+# detector; any confirmed case is SEV1), storage pressure (host exporter, needs the volume CC-013
+# names), backup stale (needs the CC-015 backup job).
+groups:
+  - name: cocurrent-availability
+    rules:
+      - record: cocurrent:probe_journey_success
+        # 1 when the journey passed: every probe step, or with verification off every step but
+        # readiness.
+        expr: cocurrent_probe_success unless on() cocurrent_build_info{verification="off"} or min by (job, instance) (cocurrent_probe_step_success{step!="readiness"}) and on() cocurrent_build_info{verification="off"}
+
+      - alert: CocurrentCoreJourneyFailing
+        # Probes every minute: five consecutive failures. Corroborate with real request errors
+        # (5xx ratio below) before acting; verify ingress vs app vs database, do not restart all.
+        expr: cocurrent:probe_journey_success == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: The synthetic core journey has failed for 5 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentProbeMissing
+        # A missing or late probe counts as bad, never as availability.
+        expr: absent(cocurrent_probe_last_run_timestamp_seconds) or (time() - cocurrent_probe_last_run_timestamp_seconds > 300)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: No synthetic probe result for 5 minutes; availability is unknown.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentFastBudgetBurn
+        # 99.5% objective, error budget 0.005; 14.4x burn in both the 1 h and 5 min windows.
+        expr: (1 - avg_over_time(cocurrent:probe_journey_success[1h])) > (14.4 * 0.005) and (1 - avg_over_time(cocurrent:probe_journey_success[5m])) > (14.4 * 0.005)
+        labels:
+          severity: page
+        annotations:
+          summary: Availability error budget burning at 14.4x; investigate the latest release.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentSlowBudgetBurn
+        # 6x burn in both the 6 h and 30 min windows.
+        expr: (1 - avg_over_time(cocurrent:probe_journey_success[6h])) > (6 * 0.005) and (1 - avg_over_time(cocurrent:probe_journey_success[30m])) > (6 * 0.005)
+        labels:
+          severity: ticket
+        annotations:
+          summary: Availability error budget burning at 6x; defer risky releases.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+  - name: cocurrent-service
+    rules:
+      - alert: CocurrentMetricsMissing
+        # The scrape fails or stopped: process down, operator listener unreachable, or a scrape
+        # that timed out. /metrics answers within 2 s even when the database does not, so a
+        # hang is a process problem. `up` is the scraper's own series.
+        expr: up{job="cocurrent-pilot"} == 0 or absent(cocurrent_build_info)
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: No successful metrics scrape of the pilot server for 5 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentNotReady
+        # Migration history mismatch, unreachable database or verification runtime down. Restore
+        # the intended artifact or config; never edit applied SQL. Verification off: every check
+        # but verification.
+        expr: cocurrent_ready == 0 unless on() cocurrent_build_info{verification="off"} or min by (job, instance) (cocurrent_readiness_check{check!="verification"}) == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: The pilot server reports not ready (see cocurrent_readiness_check).
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentServerErrors
+        # Five-minute 5xx ratio above 5% with a traffic floor of 6 requests per minute. Health
+        # and scrape routes are excluded from both sums: a server that is not ready answers
+        # /readyz 503 with no user traffic at all (verification off), and that is the not-ready
+        # alert's job.
+        expr: (sum(rate(cocurrent_http_requests_total{status=~"5..",route!~"/healthz|/readyz|/metrics"}[5m])) / sum(rate(cocurrent_http_requests_total{route!~"/healthz|/readyz|/metrics"}[5m]))) > 0.05 and sum(rate(cocurrent_http_requests_total{route!~"/healthz|/readyz|/metrics"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 5% of requests answer 5xx.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentContextReadSlow
+        # Context read objective: 95% within 1 s. Traffic floor 3 reads per minute.
+        expr: histogram_quantile(0.95, sum by (le) (rate(cocurrent_http_request_duration_seconds_bucket{route="/pilot/v1/context/current"}[5m]))) > 1 and sum(rate(cocurrent_http_request_duration_seconds_count{route="/pilot/v1/context/current"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Context read p95 is above 1 s.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentDatabasePoolSaturated
+        expr: cocurrent_db_pool_waiting_requests > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Queries have waited for a database connection for 5 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentDatabaseConnectionsLost
+        # One database restart drops the pool at once and stays under the 10 minutes; losses that
+        # keep coming are a flapping network or database.
+        expr: rate(cocurrent_db_connections_lost_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Database connections have kept being lost for 10 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+  - name: cocurrent-verification
+    rules:
+      - alert: CocurrentVerificationStuck
+        # Oldest eligible queued job older than 2 minutes for 10 minutes.
+        expr: cocurrent_verification_queue_oldest_age_seconds > 120
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: A verification dispatch has waited more than 2 minutes for 10 minutes.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentVerificationOwnershipLost
+        # The room's ownership session died (a database restart or network cut). It owns itself
+        # again on a backoff timer (1 s doubling to 60 s) or its next touch, so a short loss heals.
+        # Still lost after 15 minutes: another session holds the lock (perhaps one the database
+        # has not noticed is dead) or the database is unreachable. Nothing verifies the room.
+        expr: cocurrent_verification_rooms{state="ownership_lost"} > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: A room has not been verified since its ownership session was lost.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentVerificationDegraded
+        # A state, not an event: it stays until the room's scheduler completes a cycle again.
+        expr: cocurrent_verification_rooms{state="degraded"} > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: A room's verification scheduler gave up retrying and is still degraded.
+          runbook: docs/OPERATIONS.md#failure-detection
+
+      - alert: CocurrentEventDeliveryGap
+        # The checkpoint budget is NOT agreed; 100 events is a placeholder proposal. Compare the
+        # server, transport and output cursors; never skip a cursor to the head.
+        expr: cocurrent_room_transport_lag_max_events > 100
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: An active participant's companion is more than 100 events behind its room.
+          runbook: docs/OPERATIONS.md#failure-detection
