@@ -8,7 +8,7 @@ The company dashboard of docs/company-dashboard/SPEC.md: a hand-built React app 
 corepack pnpm --filter @cocurrent/dashboard test        # router, api client
 corepack pnpm --filter @cocurrent/dashboard typecheck
 corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
-# serve it: COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js
+# serve it: COCURRENT_COLLAB_VERIFICATION=off COCURRENT_PILOT_WEB_DIR=$PWD/apps/dashboard/dist node apps/server/dist/pilot-serve-cli.js
 ```
 
 ## Debug
