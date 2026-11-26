@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, onSignedOut } from "../src/api.js";
-import { sessionControl, startSession, type Session } from "../src/session.js";
+import { ME_MS, sessionControl, startSession, type Session } from "../src/session.js";
 
 /** A request the test answers when it chooses: held responses, released in any order. */
 interface Held {
@@ -191,5 +191,66 @@ describe("a late session reply never changes who is signed in (CR-05)", () => {
       }
       expect([end, root.dataset.theme]).toEqual([end, undefined]);
     }
+  });
+});
+
+describe("who is signed in is re-read, so changes made by others arrive", () => {
+  /** A provider's lifecycle with its interval on fake timers; fetch stays held. */
+  function mounted() {
+    holdEveryRequest();
+    vi.stubGlobal("document", { documentElement: { dataset: {} } });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const states: Session[] = [];
+    const stop = startSession(sessionControl((s) => states.push(s)));
+    return { states, stop, last: () => states.at(-1) };
+  }
+  afterEach(() => vi.useRealTimers());
+  const ADMIN_NOW = { ...A, companies: [{ id: "c", name: "Co", role: "admin", projects: [] }] };
+
+  test("a signed-in session reads /me again every ME_MS and takes the new membership", async () => {
+    const { stop, last } = mounted();
+    take("/me").answer(200, OK(A));
+    await flush();
+    take("/settings/user/a");
+    vi.advanceTimersByTime(ME_MS);
+    take("/me").answer(200, OK(ADMIN_NOW));
+    await flush();
+    expect(last()).toEqual({ status: "signedIn", me: ADMIN_NOW });
+    stop();
+  });
+
+  test("a failed re-read keeps the person signed in: no error page for a blip", async () => {
+    const { stop, last } = mounted();
+    take("/me").answer(200, OK(A));
+    await flush();
+    vi.advanceTimersByTime(ME_MS);
+    take("/me").fail();
+    await flush();
+    expect(last()).toEqual({ status: "signedIn", me: A });
+    stop();
+  });
+
+  test("a failed first read still shows the error, and a signed-out page reads nothing", async () => {
+    const { stop, last } = mounted();
+    take("/me").fail();
+    await flush();
+    expect(last()).toMatchObject({ status: "error" });
+    stop();
+    const second = mounted();
+    take("/me").answer(401, EXPIRED);
+    await flush();
+    expect(second.last()).toEqual({ status: "signedOut" });
+    vi.advanceTimersByTime(3 * ME_MS);
+    expect(held.filter((h) => h.path === "/me")).toEqual([]);
+    second.stop();
+  });
+
+  test("once the provider is gone, nothing is re-read", async () => {
+    const { stop } = mounted();
+    take("/me").answer(200, OK(A));
+    await flush();
+    stop();
+    vi.advanceTimersByTime(3 * ME_MS);
+    expect(held.filter((h) => h.path === "/me")).toEqual([]);
   });
 });

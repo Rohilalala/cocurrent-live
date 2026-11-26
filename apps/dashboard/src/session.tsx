@@ -18,14 +18,22 @@ interface SessionApi {
 
 const Ctx = createContext<SessionApi | null>(null);
 
+/** How often a signed-in page re-reads who it is signed in as. */
+export const ME_MS = 60_000;
+
 /**
  * The session's transitions, apart from React so held replies can be tested in order. Every read
  * of `/me`, sign-out and disposal starts a newer turn, and a reply lands only while its own turn is
  * still the latest: a late answer (or its theme) cannot sign someone back in after sign-out, bring
  * back the previous account, or turn a newer sign-in into an error.
  */
-export function sessionControl(set: (session: Session) => void) {
+export function sessionControl(show: (session: Session) => void) {
   let turn = 0;
+  let signedIn = false;
+  const set = (session: Session) => {
+    signedIn = session.status === "signedIn";
+    show(session);
+  };
   const refresh = async () => {
     const mine = ++turn;
     try {
@@ -40,7 +48,9 @@ export function sessionControl(set: (session: Session) => void) {
     } catch (e) {
       if (mine !== turn) return;
       const error = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
-      set(error.code === "UNAUTHENTICATED" ? { status: "signedOut" } : { status: "error", error });
+      // A re-read that fails for any other reason keeps the person signed in: no error page for a blip.
+      if (error.code === "UNAUTHENTICATED") set({ status: "signedOut" });
+      else if (!signedIn) set({ status: "error", error });
     }
   };
   const end = () => {
@@ -62,6 +72,8 @@ export function sessionControl(set: (session: Session) => void) {
     },
     /** The server said the session is gone. */
     signedOut: end,
+    /** Re-read who is signed in, while someone is: memberships and roles change elsewhere. */
+    recheck: () => (signedIn ? refresh() : Promise.resolve()),
     /** The provider is gone. */
     dispose: () => {
       turn += 1;
@@ -69,12 +81,17 @@ export function sessionControl(set: (session: Session) => void) {
   };
 }
 
-/** What SessionProvider does while mounted: read who is signed in, follow server sign-outs. */
+/**
+ * What SessionProvider does while mounted: read who is signed in, re-read it every ME_MS so a
+ * role, membership or approver change made by someone else arrives, follow server sign-outs.
+ */
 export function startSession(control: ReturnType<typeof sessionControl>): () => void {
   void control.refresh();
   const off = onSignedOut(control.signedOut);
+  const timer = setInterval(() => void control.recheck(), ME_MS);
   return () => {
     off();
+    clearInterval(timer);
     control.dispose();
   };
 }

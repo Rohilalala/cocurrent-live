@@ -7,7 +7,7 @@ import {
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
-import { useProject } from "../session.js";
+import { useProject, useSession } from "../session.js";
 import { PageHead } from "../shell/Header.js";
 import type {
   AccessRequest,
@@ -40,9 +40,12 @@ export function Members({ projectId, company }: { projectId: string; company: Co
   const approver = useApi<ApproverView>(`/projects/${projectId}/approver`);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<ProjectMember | null>(null);
+  const { refresh } = useSession();
+  // Any change here may be to the caller's own role or approver flag, which /me carries.
   const reload = () => {
     members.reload();
     approver.reload();
+    void refresh();
   };
 
   return (
