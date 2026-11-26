@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
 import { findCredentials as companionFind } from "../../companion/proof/lib/capture.mjs";
+import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
 
 /**
  * R12: plaintext credentials inside ordinary source. One signature file,
@@ -164,7 +165,18 @@ function* adversarial(): Generator<[string, Buffer]> {
       "utf16le",
     ),
   ];
+  // Armor lines each ending in a key header, plus one NUL (both views); headers padded with runs
+  // just too short to count; and a window full of allowed separators.
+  yield [
+    "private_key",
+    Buffer.concat([fill(`Comment: ${"x".repeat(40)} ${armor("PRIVATE KEY")}\n`), Buffer.from([0])]),
+  ];
+  yield ["private_key", fill(`${armor("PRIVATE KEY")}\n${`${"A".repeat(15)} `.repeat(20)}`)];
+  yield ["private_key", fill(`${armor("PRIVATE KEY")}${" ,'\"#>:-".repeat(300)}`)];
 }
+
+/** Each finding of `token` as [signature, blocks]. */
+const blocks = (token: string) => findCredentials(Buffer.from(token)).map((f) => [f.id, f.block]);
 
 describe("findCredentials", () => {
   test("finds every provider signature, with its byte offset and line only", () => {
@@ -213,6 +225,83 @@ describe("findCredentials", () => {
     expect(
       findCredentials(Buffer.from(`ghp_${"1234567890"}${"abcdefghijklmnopqrstuvwxyz"}`)),
     ).toMatchObject([{ id: "github", block: true }]);
+  });
+
+  test("private keys block in every real layout, by both, and a header without enough material does not", () => {
+    for (const [want, table] of [
+      [true, KEY_LAYOUTS],
+      [false, NOT_KEYS],
+      [true, KEY_BOUNDARIES],
+    ] as const) {
+      for (const [label, text] of table) {
+        for (const find of [findCredentials, companionFind]) {
+          const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
+          expect([label, blocked]).toEqual([label, want]);
+        }
+      }
+    }
+  });
+
+  test("placeholder words: the whole body, dashes or underscores, lowercase only", () => {
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const blocking = [
+      `sk-ant-abc-def${chars("tail", 30)}`, // starts like words, then random
+      `sk-ant-${[1, 2, 3, 4].map((i) => chars(`mixed ${String(i)}`, 6, letters)).join("-")}`,
+    ];
+    for (const token of blocking) {
+      for (const find of [findCredentials, companionFind]) {
+        expect([token.slice(0, 14), find(Buffer.from(token)).map((f) => f.block)]).toEqual([
+          token.slice(0, 14),
+          [true],
+        ]);
+      }
+    }
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`sk-proj-${"your_openai_api_key_here"}`))).toEqual([]);
+    }
+  });
+
+  test("GitHub body bounds: classic 36, or 37 to 255 with a digit; fine-grained 22-255 _ 59-255", () => {
+    const digit = (label: string, n: number) => `${chars(label, n - 1)}7`;
+    const cases: [string, boolean][] = [
+      [`ghp_${digit("max", 255)}`, true],
+      [`ghp_${digit("over", 256)}`, false],
+      [`ghs_${chars("camel", 41, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")}`, false],
+      [`github_pat_${chars("a", 21)}_${chars("b", 59)}`, false],
+      [`github_pat_${chars("a", 255)}_${chars("b", 255)}`, true],
+      [`github_pat_${chars("a", 256)}_${chars("b", 59)}`, false],
+      [`github_pat_${chars("a", 22)}_${chars("b", 58)}`, false],
+      [`github_pat_${chars("a", 22)}_${chars("b", 256)}`, false],
+    ];
+    for (const [token, want] of cases) {
+      for (const find of [findCredentials, companionFind]) {
+        expect([token.length, find(Buffer.from(token)).some((f) => f.id === "github")]).toEqual([
+          token.length,
+          want,
+        ]);
+      }
+    }
+  });
+
+  test("warn-only by decision: google and stripe_test never block; live Stripe keys do", () => {
+    expect(blocks(`AIza${chars("g", 35, URLSAFE)}`)).toEqual([["google", false]]);
+    expect(blocks(`sk_test_${chars("t", 40)}`)).toEqual([["stripe_test", false]]);
+    expect(blocks(`rk_test_${chars("r", 40)}`)).toEqual([["stripe_test", false]]);
+    expect(blocks(`sk_live_${chars("l", 40)}`)).toEqual([["stripe", true]]);
+    for (const token of [`AIza${chars("g", 35, URLSAFE)}`, `sk_test_${chars("t", 40)}`]) {
+      expect(companionFind(Buffer.from(token)).map((f) => f.block)).toEqual([false]);
+    }
+  });
+
+  test("with a NUL in the buffer: the raw view still finds a token after a letter and a NUL, once", () => {
+    for (const find of [findCredentials, companionFind]) {
+      const glued = find(Buffer.from(`x\0${github}\n`));
+      expect(glued.map((f) => [f.id, f.line])).toEqual([["github", 1]]);
+      // UTF-16 findings come from the NUL-free view: line unknown.
+      expect(find(Buffer.from(`NAME=${github}\n`, "utf16le")).map((f) => [f.id, f.line])).toEqual([
+        ["github", 0],
+      ]);
+    }
   });
 
   test("four distinct body bytes is a token; three or fewer is a placeholder", () => {

@@ -42,7 +42,21 @@ export const credentialSignatures = loadSpec("credential-signatures.json") as {
   tokenByte: string;
   placeholderBody: string;
   startBoundary: string;
-  signatures: { id: string; block: boolean; prefixes: string[]; pattern: string }[];
+  keyMaterial: {
+    window: number;
+    min: number;
+    escape: string;
+    armorLine: string;
+    stop: string;
+    run: string;
+  };
+  signatures: {
+    id: string;
+    block: boolean;
+    prefixes: string[];
+    pattern: string;
+    keyMaterial?: boolean;
+  }[];
 };
 export const protocolResponses = loadSpec("protocol-responses.json") as {
   schemaVersion: string;

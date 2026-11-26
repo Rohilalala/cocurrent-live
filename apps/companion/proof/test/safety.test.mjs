@@ -487,7 +487,7 @@ describe('R12: credential content makes a capture ineligible, and its bytes neve
       const handed = [];
       const overlay = captureOverlay({ root, baseCommit: fixture.baseCommit, onBytes: (e) => handed.push(e.path) });
       assert.deepEqual(overlay.unsupported, [
-        { path: 'notes.txt', reason: 'credential_content', signature: 'github', line: 1 },
+        { path: 'notes.txt', reason: 'credential_content', signature: 'github', line: 0 },
       ]);
       assert.deepEqual(handed, []);
     });

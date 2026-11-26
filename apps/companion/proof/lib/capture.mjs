@@ -98,6 +98,20 @@ const CREDENTIAL_SIGNATURES = CREDENTIAL_SPEC.signatures.map((s) => ({
 }));
 const TOKEN_BYTE = new RegExp(CREDENTIAL_SPEC.tokenByte);
 const PLACEHOLDER_BODY = new RegExp(CREDENTIAL_SPEC.placeholderBody);
+const KEY = CREDENTIAL_SPEC.keyMaterial;
+const KEY_ESCAPE = new RegExp(KEY.escape, 'g');
+const KEY_ARMOR = new RegExp(KEY.armorLine, 'gm');
+const KEY_STOP = new RegExp(KEY.stop);
+const KEY_RUN = new RegExp(KEY.run, 'g');
+
+/** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
+function keyMaterialAfter(text, from, prefixes) {
+  let window = text.slice(from, from + KEY.window);
+  for (const p of prefixes) if (window.includes(p)) window = window.slice(0, window.indexOf(p)); // next header
+  window = window.replace(KEY_ESCAPE, '\n').replace(KEY_ARMOR, '');
+  const stop = window.search(KEY_STOP);
+  return ((stop < 0 ? window : window.slice(0, stop)).match(KEY_RUN) ?? []).join('').length >= KEY.min;
+}
 
 /**
  * Credential signatures in `bytes` (a Buffer), per specs/credential-signatures.json, in signature
@@ -108,10 +122,12 @@ const PLACEHOLDER_BODY = new RegExp(CREDENTIAL_SPEC.placeholderBody);
 export function findCredentials(bytes) {
   const raw = bytes.toString('latin1');
   const found = [];
-  // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too.
+  // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too. That view
+  // only adds signatures the raw view did not find, and its line numbers are unknown (0).
   for (const text of raw.includes('\0') ? [raw, raw.replaceAll('\0', '')] : [raw]) {
-    for (const { id, block, prefixes, regex } of CREDENTIAL_SIGNATURES) {
-      if (!prefixes.some((p) => text.includes(p))) continue;
+    const seen = new Set(found.map((f) => f.id));
+    for (const { id, block, prefixes, regex, keyMaterial } of CREDENTIAL_SIGNATURES) {
+      if (seen.has(id) || !prefixes.some((p) => text.includes(p))) continue;
       let line = 1;
       let counted = 0;
       for (const m of text.matchAll(regex)) {
@@ -119,8 +135,9 @@ export function findCredentials(bytes) {
         if (end < text.length && TOKEN_BYTE.test(text[end])) continue;
         const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
         if (body.includes('EXAMPLE') || new Set(body).size <= 3 || PLACEHOLDER_BODY.test(body)) continue;
+        if (keyMaterial && !keyMaterialAfter(text, end, prefixes)) continue;
         for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
-        found.push({ id, block, offset: m.index, line });
+        found.push({ id, block, offset: m.index, line: text === raw ? line : 0 });
       }
     }
   }

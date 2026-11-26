@@ -7,6 +7,7 @@ import { signManifest } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
+import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
 import {
   call,
   fixtureRoom,
@@ -187,7 +188,7 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
       [Buffer.from(`${"x".repeat(100_000)}\ntoken=${token}\n`), 2],
       [
         Buffer.concat([Buffer.from("a".repeat(8100)), Buffer.from(`NAME=${token}\n`, "utf16le")]),
-        1,
+        0, // found in the NUL-free view, whose line is unknown
       ],
     ];
     for (const [bytes, line] of refused) {
@@ -221,6 +222,30 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
       warnOnly,
     );
     expect(stored.status, JSON.stringify(stored.json)).toBe(200);
+  });
+
+  test("R12: the blob route refuses every private-key layout and stores a header without key material", async () => {
+    for (const [want, table] of [
+      [400, KEY_LAYOUTS],
+      [200, NOT_KEYS],
+      [400, KEY_BOUNDARIES],
+    ] as const) {
+      for (const [label, text] of table) {
+        const bytes = Buffer.from(text);
+        const res = await call(
+          server.origin,
+          fx.devices.p3,
+          "PUT",
+          `/rooms/${R2.ws}/blobs/${shaOf(bytes)}`,
+          bytes,
+        );
+        expect([label, res.status, res.json.error?.details?.[1] ?? null]).toEqual([
+          label,
+          want,
+          want === 400 ? "private_key" : null,
+        ]);
+      }
+    }
   });
 
   test("A19 at the route: exact retry replays, changed manifest conflicts, gaps admitted, lower unseen stale", async () => {
