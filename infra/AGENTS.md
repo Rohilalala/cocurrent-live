@@ -31,6 +31,11 @@ project `cocurrent-staging-rehearsal`, ports 127.0.0.1:18443/18480, torn down on
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
 
+`capacity-rehearsal.sh <absolute raw dir outside the repository> [runs]` (CC-023) builds the
+pilot image from the committed tree and runs the CC-023 load (docs/CAPACITY.md) against it
+with the product stack's limits, a new database per run, then removes everything it made
+(containers `cc023-capacity-*`, ports 14823/15823 unless overridden).
+
 `alert-rules.yaml` (CC-016) is a Prometheus rule file with the operations runbook's proposed
 thresholds. Nothing loads it yet; every `cocurrent_*` name in it must be a metric the server or
 probe emits, and every label value a rule matches on must be one they emit
