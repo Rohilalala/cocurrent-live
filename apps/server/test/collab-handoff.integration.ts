@@ -610,6 +610,44 @@ describe.skipIf(DATABASE_URL === "")(
       expect(types).toEqual(expect.arrayContaining(["participant.left", "contribution.retained"]));
     });
 
+    test("past nine snapshots, latest, the handoff checkpoint and the kept contribution are the highest sequence, not the highest text", async () => {
+      const room = await roomIn(fx.project, fx.profileId);
+      const p1 = await party(room, "backend", "task.api", ["src/producer.ts"]);
+      const p3 = await party(room, "frontend", "task.ui", ["src/ui.ts"]);
+      for (let i = 1; i <= 10; i += 1)
+        await save(p1, room, [["src/producer.ts", `v${String(i)}\n`]]);
+      // As text "9" sorts above "10".
+      const latest = await call(
+        server.origin,
+        p1.device,
+        "GET",
+        `/rooms/${room.ws}/snapshots/latest`,
+      );
+      expect(latest.json.data?.sequence).toBe(10);
+      const last = await save(p1, room, [["src/producer.ts", "v11\n"]]);
+      expect(last.manifest.sequence).toBe(11);
+
+      const offered = await offer(p1, toParticipant(p3), [await claimId(p1, "src/producer.ts")]);
+      expect(offered.status, JSON.stringify(offered.json)).toBe(200);
+      const h = offered.json.data.handoff;
+      expect(h.checkpoint).toMatchObject({
+        sequence: 11,
+        manifestHash: last.manifest.manifestHash,
+      });
+
+      expect((await decide(p3, h, "decline")).status).toBe(200);
+      const released = await op(p1, "change", {
+        intent: intentFor("task.api", [], (await intentOf(p1))!.revision),
+      });
+      expect(released.json.data?.requestOutcome, JSON.stringify(released.json)).toBe("admitted");
+      const left = await op(p1, "project.leave", {});
+      expect(left.status, JSON.stringify(left.json)).toBe(200);
+      expect(left.json.data.retained).toEqual({
+        sequence: 11,
+        manifestHash: last.manifest.manifestHash,
+      });
+    });
+
     test("own withdrawal: named paths leave the contributor's view with a recorded reason and revision; nothing else changes", async () => {
       const room = await roomIn(fx.project, fx.profileId);
       const p1 = await party(room, "backend", "task.api", ["src/producer.ts", "docs/**"]);

@@ -75,7 +75,7 @@ export function Rooms({ projectId }: { projectId: string }) {
   );
 }
 
-function NewRoom({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+export function NewRoom({ projectId, onClose }: { projectId: string; onClose: () => void }) {
   const [title, setTitle] = useState("");
   const create = useAction(
     useCallback(

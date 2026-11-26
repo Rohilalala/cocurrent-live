@@ -1,9 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, onSignedOut } from "./api.js";
-import { applyTheme, type Theme } from "./theme.js";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { api, ApiError, newSession, onSignedOut } from "./api.js";
+import { applyTheme, themesApplied, type Theme } from "./theme.js";
 import type { Me, ProjectSummary } from "./types.js";
 
-type Session =
+export type Session =
   | { readonly status: "loading" }
   | { readonly status: "error"; readonly error: ApiError }
   | { readonly status: "signedOut" }
@@ -18,46 +18,95 @@ interface SessionApi {
 
 const Ctx = createContext<SessionApi | null>(null);
 
-/** Who is signed in, read from the server; the session itself is the HttpOnly cookie. */
-export function SessionProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session>({ status: "loading" });
+/** How often a signed-in page re-reads who it is signed in as. */
+export const ME_MS = 60_000;
 
-  const refresh = useCallback(async () => {
+/**
+ * The session's transitions, apart from React so held replies can be tested in order. Every read
+ * of `/me`, sign-out and disposal starts a newer turn, and a reply lands only while its own turn is
+ * still the latest: a late answer (or its theme) cannot sign someone back in after sign-out, bring
+ * back the previous account, or turn a newer sign-in into an error.
+ */
+export function sessionControl(show: (session: Session) => void) {
+  let turn = 0;
+  let signedIn = false;
+  const set = (session: Session) => {
+    signedIn = session.status === "signedIn";
+    show(session);
+  };
+  const refresh = async () => {
+    const mine = ++turn;
     try {
       const me = await api<Me>("/me");
-      setSession({ status: "signedIn", me });
-      // The person's theme; the page stays usable in the system palette if this fails.
+      if (mine !== turn) return;
+      set({ status: "signedIn", me });
+      // The person's theme; the page stays usable in the system palette if this fails. A theme
+      // applied meanwhile (a save in MySettings) is newer than this answer.
+      const applied = themesApplied();
       api<{ effective: { theme: Theme } }>(`/settings/user/${me.user.id}`).then(
-        (s) => applyTheme(s.effective.theme),
+        (s) => mine === turn && applied === themesApplied() && applyTheme(s.effective.theme),
         () => undefined,
       );
     } catch (e) {
+      if (mine !== turn) return;
       const error = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
-      setSession(
-        error.code === "UNAUTHENTICATED" ? { status: "signedOut" } : { status: "error", error },
-      );
+      // A re-read that fails for any other reason keeps the person signed in: no error page for a blip.
+      if (error.code === "UNAUTHENTICATED") set({ status: "signedOut" });
+      else if (!signedIn) set({ status: "error", error });
     }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-    return onSignedOut(() => setSession({ status: "signedOut" }));
-  }, [refresh]);
-
-  const signIn = useCallback(
-    async (username: string, password: string) => {
+  };
+  const end = () => {
+    turn += 1;
+    newSession();
+    set({ status: "signedOut" });
+    applyTheme("system");
+  };
+  return {
+    refresh,
+    signIn: async (username: string, password: string) => {
       await api("/auth/login", { method: "POST", body: { username, password } });
+      newSession();
       await refresh();
     },
-    [refresh],
-  );
+    // A failed sign-out is reported, never shown as success: the cookie would still be valid.
+    signOut: async () => {
+      await api("/auth/logout", { method: "POST", body: {} });
+      end();
+    },
+    /** The server said the session is gone. */
+    signedOut: end,
+    /** Re-read who is signed in, while someone is: memberships and roles change elsewhere. */
+    recheck: () => (signedIn ? refresh() : Promise.resolve()),
+    /** The provider is gone. */
+    dispose: () => {
+      turn += 1;
+    },
+  };
+}
 
-  // A failed sign-out is reported, never shown as success: the cookie would still be valid.
-  const signOut = useCallback(async () => {
-    await api("/auth/logout", { method: "POST", body: {} });
-    setSession({ status: "signedOut" });
-  }, []);
+/**
+ * What SessionProvider does while mounted: read who is signed in, re-read it every ME_MS so a
+ * role, membership or approver change made by someone else arrives, follow server sign-outs.
+ */
+export function startSession(control: ReturnType<typeof sessionControl>): () => void {
+  void control.refresh();
+  const off = onSignedOut(control.signedOut);
+  const timer = setInterval(() => void control.recheck(), ME_MS);
+  return () => {
+    off();
+    clearInterval(timer);
+    control.dispose();
+  };
+}
 
+/** Who is signed in, read from the server; the session itself is the HttpOnly cookie. */
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState<Session>({ status: "loading" });
+  const [control] = useState(() => sessionControl(setSession));
+
+  useEffect(() => startSession(control), [control]);
+
+  const { refresh, signIn, signOut } = control;
   return <Ctx.Provider value={{ session, refresh, signIn, signOut }}>{children}</Ctx.Provider>;
 }
 
