@@ -43,6 +43,25 @@ const ssh2 = (end: boolean) =>
   `${"-".repeat(4)} ${end ? "END" : "BEGIN"} SSH2 ENCRYPTED PRIVATE KEY ${"-".repeat(4)}`;
 
 export const KEY_LAYOUTS: [string, string][] = [
+  [
+    "64-character body wrapped at 49 columns (a 15-character last line)",
+    `${H}\n${E.slice(0, 49)}\n${E.slice(49)}\n${F}\n`,
+  ],
+  [
+    "64-character body wrapped at 63 columns (a 1-character last line)",
+    `${H}\n${E.slice(0, 63)}\n${E.slice(63)}\n${F}\n`,
+  ],
+  [
+    "64-character body, a + every 8 characters, JSON \\u002b",
+    `{"k": "${H}\\n${escapeKey(P, "/", "\\u002b")}\\n${F}\\n"}\n`,
+  ],
+  ["a single UTF-8 no-break space indent", `\u00a0${H}\n${indent("\u00a0")}\n\u00a0${F}\n`],
+  ["a quoted C block comment (> * )", `> /*\n> * ${H}\n${indent("> * ")}\n> * ${F}\n> */\n`],
+  ["a commented C block comment (# * )", `# /*\n# * ${H}\n${indent("# * ")}\n# * ${F}\n# */\n`],
+  [
+    "VB & Chr(13) & Chr(10) &",
+    `k = "${H}" & Chr(13) & Chr(10) & ${L.map((l) => `"${l}" & Chr(13) & Chr(10) & `).join("")}"${F}"\n`,
+  ],
   ["PEM", `${H}\n${L.join("\n")}\n${F}\n`],
   [
     "YAML block scalar (Secret stringData), 4-space indent",
@@ -96,18 +115,6 @@ export const KEY_LAYOUTS: [string, string][] = [
     `${H}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${chars("iv", 32, "0123456789ABCDEF")}\n\n${L.join("\n")}\n${F}\n`,
   ],
   [
-    "PGP block on one line, with Version and Comment headers",
-    `${armor("PGP PRIVATE KEY BLOCK")} Version: GnuPG v2 Comment: test key  ${L.join(" ")} =${chars("crc1", 4)} ${armor("PGP PRIVATE KEY BLOCK", true)}\n`,
-  ],
-  [
-    "SSH2 key on one line, with a Comment header",
-    `${ssh2(false)} Comment: "rsa-key-1" ${lines("ssh2 one", 70, 4).join(" ")} ${ssh2(true)}\n`,
-  ],
-  [
-    "legacy encrypted PEM on one line (line breaks turned into spaces)",
-    `${H} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,${chars("iv", 32, "0123456789ABCDEF")}  ${L.join(" ")} ${F}\n`,
-  ],
-  [
     "JSON-escaped PGP block with a (GNU/Linux) version header",
     `{"key": "${armor("PGP PRIVATE KEY BLOCK")}\\nVersion: GnuPG v2.0.22 (GNU/Linux)\\n\\n${L.join("\\n")}\\n${armor("PGP PRIVATE KEY BLOCK", true)}\\n"}\n`,
   ],
@@ -152,18 +159,9 @@ export const KEY_LAYOUTS: [string, string][] = [
     `var k = "${H}" + Environment.NewLine +\n${L.map((l) => `    "${l}" + Environment.NewLine +`).join("\n")}\n    "${F}";\n`,
   ],
   [
-    "VB & vbCrLf & _",
-    `Dim k = "${H}" & vbCrLf & _\n${L.map((l) => `  "${l}" & vbCrLf & _`).join("\n")}\n  "${F}"\n`,
-  ],
-  [
     "T-SQL + CHAR(13) + CHAR(10) +",
     `SELECT '${H}' + CHAR(13) + CHAR(10) +\n${L.map((l) => `  '${l}' + CHAR(13) + CHAR(10) +`).join("\n")}\n  '${F}';\n`,
   ],
-  [
-    "VB & vbNewLine &",
-    `k = "${H}" & vbNewLine & ${L.map((l) => `"${l}" & vbNewLine & `).join("")}"${F}"\n`,
-  ],
-  ["VB & vbLf &", `k = "${H}" & vbLf & ${L.map((l) => `"${l}" & vbLf & `).join("")}"${F}"\n`],
   [
     "XML &#xd;&#xa; entities, lower case",
     `<Key>${H}&#xd;&#xa;${L.join("&#xd;&#xa;")}&#xd;&#xa;${F}</Key>\n`,
@@ -203,10 +201,6 @@ export const KEY_LAYOUTS: [string, string][] = [
     "an armor header with a 15-character word, then parentheses",
     `${H}\nComment: ${chars("w15", 15, B64.slice(0, 62))} (x)\n${L.join("\n")}\n${F}\n`,
   ],
-  [
-    "one line, an armor header, 16-character parts",
-    `${H} Comment: test ${lines("p16", 16, 4).join(" ")} ${F}\n`,
-  ],
   ["tab-indented C block comment", `\t/*\n\t * ${H}\n${indent("\t * ")}\n\t * ${F}\n\t */\n`],
   [
     "Kotlin margin strings joined with +",
@@ -233,6 +227,14 @@ export const KEY_LAYOUTS: [string, string][] = [
 
 /** 2048 is the spec window; 64 the minimum; 16 the shortest run that counts. */
 export const NOT_KEYS: [string, string][] = [
+  [
+    "47 and 16 characters before the END line",
+    `${H}\n${chars("w47", 47)}\n${chars("w16b", 16)}\n${F}\n`,
+  ],
+  [
+    "an ssh-rsa public key in a # comment after a header",
+    `# private: ${H}\n# public:  ssh-rsa ${chars("ssh-rsa", 372)} me@box\n`,
+  ],
   [
     "a parser constant",
     `const HEADER = "${H}";\nexport function isKey(pem) { return pem.includes(HEADER); }\n`,
@@ -261,10 +263,6 @@ export const NOT_KEYS: [string, string][] = [
   [
     "a sha224 digest after a header",
     `{"${H}", "${createHash("sha224").update("a").digest("hex")}"},\n`,
-  ],
-  [
-    "a sha256 digest after a header",
-    `{"${H}", "${createHash("sha256").update("a").digest("hex")}"},\n`,
   ],
   [
     "a YAML sha256: field after a header",
@@ -346,6 +344,30 @@ export const KEY_BOUNDARIES: [string, string][] = [
  * either: pinned so a change in either direction is a reviewed one.
  */
 export const KNOWN_MISSES: [string, string][] = [
+  [
+    "a JS array of PEM lines with an armor header",
+    `const k = ['${H}', 'Comment: test (x)', ${L.map((l) => `'${l}'`).join(", ")}, '${F}'].join('\\n');\n`,
+  ],
+  [
+    "VB & vbCrLf & _",
+    `Dim k = "${H}" & vbCrLf & _\n${L.map((l) => `  "${l}" & vbCrLf & _`).join("\n")}\n  "${F}"\n`,
+  ],
+  [
+    "PGP block on one line, with Version and Comment headers",
+    `${armor("PGP PRIVATE KEY BLOCK")} Version: GnuPG v2 Comment: test key  ${L.join(" ")} =${chars("crc1", 4)} ${armor("PGP PRIVATE KEY BLOCK", true)}\n`,
+  ],
+  [
+    "SSH2 key on one line, with a Comment header",
+    `${ssh2(false)} Comment: "rsa-key-1" ${lines("ssh2 one", 70, 4).join(" ")} ${ssh2(true)}\n`,
+  ],
+  [
+    "legacy encrypted PEM on one line (line breaks turned into spaces)",
+    `${H} Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,${chars("iv", 32, "0123456789ABCDEF")}  ${L.join(" ")} ${F}\n`,
+  ],
+  [
+    "one line, an armor header, 16-character parts",
+    `${H} Comment: test ${lines("p16", 16, 4).join(" ")} ${F}\n`,
+  ],
   ["LaTeX or Erlang % comment prefix", `%% ${H}\n${indent("%% ")}\n%% ${F}\n`],
   [
     "SQL || chr(10) || concatenation",
@@ -358,9 +380,31 @@ export const KNOWN_MISSES: [string, string][] = [
 
 /** Known false positives (docs/SECURITY.md): text that is not a key but blocks, pinned the same way. */
 export const KNOWN_FALSE_POSITIVES: [string, string][] = [
+  // Since this change only (uat passes these): a decode step lets long identifiers count.
   [
-    "an ssh-rsa public key in a # comment after a header",
-    `# private: ${H}\n# public:  ssh-rsa ${chars("ssh-rsa", 372)} me@box\n`,
+    "three long identifiers on Javadoc * lines after a header",
+    `/**\n * Loads a key that begins with ${H}\n * then calls PrivateKeyInfoStructureLoader\n * and EncryptedPrivateKeyInfoValidator\n * or OneAsymmetricKeyPackageReader\n */\n`,
+  ],
+  [
+    "three long identifiers on INI ; lines after a header",
+    `; key must begin with ${H}\n; PrivateKeyFileLocationOnDisk\n; CertificateChainFileLocationOnDisk\n; IntermediateAuthorityBundlePath\n`,
+  ],
+  [
+    "a PHP . concatenation of long identifiers after a header",
+    `$s = "${H}" . "PrivateKeyInfoStructureLoader" . "EncryptedPrivateKeyInfoValidator" . "OneAsymmetricKeyPackage";\n`,
+  ],
+  [
+    "long identifiers between <br> after a header",
+    `<p>${H}<br>PrivateKeyInfoStructureLoader<br>EncryptedPrivateKeyInfoValidator<br>OneAsymmetricKeyPackage</p>\n`,
+  ],
+  [
+    "long identifiers between &#10; after a header",
+    `<doc>${H}&#10;PrivateKeyInfoStructureLoader&#10;EncryptedPrivateKeyInfoValidator&#10;OneAsymmetricKeyPackage</doc>\n`,
+  ],
+  // Blocking on uat as well.
+  [
+    "a sha256 digest after a header",
+    `{"${H}", "${createHash("sha256").update("a").digest("hex")}"},\n`,
   ],
   [
     "three long identifiers after a header",

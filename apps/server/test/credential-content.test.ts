@@ -431,6 +431,75 @@ describe("findCredentials", () => {
     }
   });
 
+  test("a base64 PEM blocks with a line break at any point of its prefix, at each byte alignment", () => {
+    const key = KEY_LAYOUTS.find(([l]) => l === "PEM")?.[1] ?? "";
+    // The fixed part ends 14, 16 and 17 characters into the stream for 0, 1 and 2 leading bytes.
+    for (const [lead, end] of [
+      ["", 14],
+      ["x", 16],
+      ["xy", 17],
+    ] as const) {
+      const encoded = Buffer.from(lead + key).toString("base64");
+      for (let at = 1; at < end; at += 1) {
+        const split = `${encoded.slice(0, at)}\n${encoded.slice(at)}`;
+        for (const find of [findCredentials, companionFind]) {
+          const found = find(Buffer.from(`v: ${split}\n`)).filter((f) => f.block);
+          expect([lead, at, found.map((f) => f.id)]).toEqual([lead, at, ["private_key_base64"]]);
+        }
+      }
+    }
+  });
+
+  test("decoding never changes a plain key body: a 64-character body holding decode-token letters still blocks", () => {
+    // Letters of every decode token (and of the dropped Visual Basic constants) that a base64 body
+    // can hold; a decode step that matched inside a body would drop it under the minimum of 64.
+    const tokens = [
+      "vbLf",
+      "vbCrLf",
+      "vbNewLine",
+      "PHPEOL",
+      "EnvironmentNewLine",
+      "chr10",
+      "CHAR13",
+      "br",
+      "BR",
+      "xA",
+      "x0A",
+      "u002f",
+      "u002B",
+      "u003d",
+      "nbsp",
+      "lt",
+      "amp",
+      "n",
+      "r",
+      "t",
+    ];
+    for (const token of tokens) {
+      for (const at of [0, 17, 40, 64 - token.length]) {
+        const random = chars(`body ${token} ${String(at)}`, 64, BASE64);
+        const body = `${random.slice(0, at)}${token}${random.slice(at + token.length)}`;
+        for (let width = 40; width <= 76; width += 3) {
+          const text = `${armor("PRIVATE KEY")}\n${(body.match(new RegExp(`.{1,${String(width)}}`, "g")) ?? []).join("\n")}\n${"-".repeat(5)}END PRIVATE KEY${"-".repeat(5)}\n`;
+          for (const find of [findCredentials, companionFind]) {
+            const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
+            expect([token, at, width, blocked]).toEqual([token, at, width, true]);
+          }
+        }
+      }
+    }
+  });
+
+  test("base64 of a header and a 64-character hex digest blocks: a known false positive, since this change", () => {
+    const digest = createHash("sha256").update("z").digest("hex");
+    const value = Buffer.from(`${armor("PRIVATE KEY")}\n${digest}\n`).toString("base64");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`x: ${value}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["private_key_base64", true],
+      ]);
+    }
+  });
+
   test("private_key_base64 reads its decoded bytes as latin1, as the scan reads every file", () => {
     // A latin1 no-break space between two runs is whitespace; as UTF-8 it would end the material.
     const text = `${armor("PRIVATE KEY")}\n${chars("nb1", 32, BASE64)}\u00a0${chars("nb2", 40, BASE64)}\n`;
