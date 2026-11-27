@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -328,6 +328,7 @@ export interface Server {
 export async function startServer(pool: Pool, verification?: CollabVerification): Promise<Server> {
   const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "collab-m4-data-")));
   const app = Fastify({ bodyLimit: 1_048_576 });
+  app.addHook("onClose", async () => rmSync(dataDir, { recursive: true, force: true }));
   registerPilot(app, {
     pool,
     config: {

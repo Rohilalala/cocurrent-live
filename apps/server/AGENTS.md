@@ -69,6 +69,22 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   synthetic probe. Signals, alert rules and dashboards: docs/OPERATIONS.md "Failure
   detection". Tests: `… vitest run --project integration test/operability.integration.ts
   test/pool.integration.ts` and `… --project unit test/operability.test.ts test/probe-cli.test.ts`.
+- CC-023 (`test/pilot-load.capacity.ts`, `test:capacity` beside A46): the HTTP load driver for the
+  shipped entry point. ONE action per invocation, `COCURRENT_LOAD_ACTION=seed|load|cleanup`; any
+  `COCURRENT_LOAD_*` the action does not read is a refusal (`chooseAction`), so never leave one
+  set. Seed and cleanup print the cluster first and confirm it by
+  `COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER` (`pg_control_system()`; every database here is
+  named `cocurrent`). Seed: `COCURRENT_LOAD_SEED_DATABASE_URL` + `COCURRENT_LOAD_CREDENTIAL_FILE`
+  (adds `cc023:` tenants, never resets). Load: `COCURRENT_LOAD_ORIGIN` + the file + exactly one of
+  `COCURRENT_LOAD_METRICS_ORIGIN` or `COCURRENT_LOAD_METRICS_COMMAND` (the operator listener).
+  Cleanup: `COCURRENT_LOAD_CLEANUP_DATABASE_URL`; it deletes (HARD) only where no real organization
+  exists, else retires in place (SOFT, no DELETE, no trigger change). HARD beside real tenants needs
+  `COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1`, the identifier again in
+  `COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_SYSTEM_IDENTIFIER`, and the hash its dry run printed in
+  `COCURRENT_LOAD_CLEANUP_HARD_DELETE_PLAN`. The harness files typecheck through
+  `tsconfig.test.json` (`typecheck` runs it); the rest of `test/` is not typechecked. Laptop
+  rehearsal: `infra/capacity-rehearsal.sh <raw dir>` (`COCURRENT_CAPACITY_QUICK=1` for a smoke).
+  Results and method: docs/CAPACITY.md.
 
 # Landmines
 - Never return ok:true from an unimplemented operation. CAPABILITY_MISSING is the honest
@@ -133,4 +149,4 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 
 # Last updated
-2026-11-26
+2026-11-27
