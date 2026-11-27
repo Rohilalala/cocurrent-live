@@ -12,7 +12,7 @@
 --   ALTER TABLE collab_participants DROP COLUMN capture_blocked_sequence;
 --   ALTER TABLE collab_participants DROP COLUMN capture_blocked;
 --   DROP INDEX collab_events_participant_joined;
---   DELETE FROM cocurrent_migrations WHERE version = '0019';
+--   DELETE FROM cocurrent_migrations WHERE version = '0020';
 
 ALTER TABLE collab_participants ADD COLUMN capture_blocked TEXT
   CHECK (capture_blocked IN (

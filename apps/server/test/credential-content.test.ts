@@ -127,18 +127,18 @@ const ESCAPED = [
 ];
 
 const MIB = 1 << 20;
-const fill = (unit: string): Buffer =>
-  Buffer.from(unit.repeat(Math.ceil(MIB / unit.length)).slice(0, MIB), "latin1");
+const fill = (unit: string, bytes = MIB): Buffer =>
+  Buffer.from(unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes), "latin1");
 
 const spec = JSON.parse(
   readFileSync(new URL("../../../specs/credential-signatures.json", import.meta.url), "utf8"),
 ) as { signatures: { id: string; block: boolean; prefixes: string[] }[] };
 
 /**
- * 1 MiB buffers per signature prefix, built to make a backtracking engine rescan a long token run
- * from every start or re-split it between adjacent quantifiers. Generated one at a time.
+ * Shapes per signature prefix, built to make a backtracking engine rescan a long token run from
+ * every start or re-split it between adjacent quantifiers: `make(bytes)` builds one of that size.
  */
-function* adversarial(): Generator<[string, Buffer]> {
+function* adversarial(): Generator<[string, (bytes: number) => Buffer]> {
   for (const { id, prefixes } of spec.signatures) {
     for (const p of prefixes) {
       for (const unit of [
@@ -147,33 +147,89 @@ function* adversarial(): Generator<[string, Buffer]> {
         `.${p}a.${p}${"a".repeat(2100)} `,
         `\\n${p}`,
         `%20${p}${"a".repeat(1100)}`,
+        `.${p}${"a".repeat(23)} `,
       ]) {
-        yield [id, fill(unit)];
+        yield [id, (bytes) => fill(unit, bytes)];
       }
-      yield [id, fill(`.${p}${"a".repeat(23)} `)];
     }
   }
-  // Armor headers that almost lead to key material, as text and as 1 MiB of UTF-16.
+  // Armor headers that almost lead to key material, as text and as UTF-16.
   const armorLines = `${armor("PRIVATE KEY")}\n${`Ab: ${"x".repeat(200)}\n`.repeat(9)}${"A".repeat(63)}\n`;
-  yield ["private_key", fill(armorLines)];
-  yield ["private_key", Buffer.concat([fill(armorLines).subarray(1), Buffer.from([0])])];
+  yield ["private_key", (bytes) => fill(armorLines, bytes)];
   yield [
     "private_key",
-    Buffer.from(
-      fill(armorLines)
-        .toString("latin1")
-        .slice(0, MIB / 2),
-      "utf16le",
-    ),
+    (bytes) => Buffer.concat([fill(armorLines, bytes).subarray(1), Buffer.from([0])]),
+  ];
+  yield [
+    "private_key",
+    (bytes) => Buffer.from(fill(armorLines, bytes / 2).toString("latin1"), "utf16le"),
   ];
   // Armor lines each ending in a key header, plus one NUL (both views); headers padded with runs
   // just too short to count; and a window full of allowed separators.
   yield [
     "private_key",
-    Buffer.concat([fill(`Comment: ${"x".repeat(40)} ${armor("PRIVATE KEY")}\n`), Buffer.from([0])]),
+    (bytes) =>
+      Buffer.concat([
+        fill(`Comment: ${"x".repeat(40)} ${armor("PRIVATE KEY")}\n`, bytes),
+        Buffer.from([0]),
+      ]),
   ];
-  yield ["private_key", fill(`${armor("PRIVATE KEY")}\n${`${"A".repeat(15)} `.repeat(20)}`)];
-  yield ["private_key", fill(`${armor("PRIVATE KEY")}${" ,'\"#>:-".repeat(300)}`)];
+  yield [
+    "private_key",
+    (bytes) => fill(`${armor("PRIVATE KEY")}\n${`${"A".repeat(15)} `.repeat(20)}`, bytes),
+  ];
+  yield [
+    "private_key",
+    (bytes) => fill(`${armor("PRIVATE KEY")}${" ,'\"#>:-".repeat(300)}`, bytes),
+  ];
+}
+
+type Scan = (bytes: Buffer) => unknown;
+
+/** Milliseconds per scan over one timed batch of `count` scans of `bytes`. */
+function batchMs(find: Scan, bytes: Buffer, count: number): number {
+  const started = performance.now();
+  for (let i = 0; i < count; i += 1) find(bytes);
+  return (performance.now() - started) / count;
+}
+
+/** The yardstick: V8 regex passes over base64 text, the scan's own engine, in ms per MiB. */
+const YARDSTICK = Buffer.from(
+  createHash("sha512").update("yardstick").digest("base64").repeat(3000),
+);
+function yardstickMsPerMiB(): number {
+  let best = Infinity;
+  for (let r = 0; r < 10; r += 1) {
+    const pass = () => YARDSTICK.toString("latin1").match(/[A-Za-z0-9+/]{16,}/g);
+    best = Math.min(best, batchMs(pass, YARDSTICK, 4));
+  }
+  return best * (MIB / YARDSTICK.length);
+}
+
+/**
+ * One shape scanned at N and at 4N, in ms per scan. N is the largest of 256, 128, 64, 32 and
+ * 16 KiB at which one 4N scan stays under 8 ms; each sample is a batch of about 2 ms; each side
+ * is the fastest of 10 samples, taken in turn. Short samples, because a throttled time slice or a
+ * collection lands inside a long one every time but misses most short ones, and the minimum
+ * drops the rest: pauses only ever add time.
+ */
+function scanAtNAnd4N(find: Scan, make: (bytes: number) => Buffer) {
+  const probe = make(256 * 1024);
+  const perByte =
+    Math.min(batchMs(find, probe, 1), batchMs(find, probe, 1), batchMs(find, probe, 1)) /
+    probe.length;
+  let n = 256 * 1024;
+  while (n > 16 * 1024 && perByte * 4 * n > 8) n /= 2;
+  const small = make(n);
+  const large = make(4 * n);
+  const count = Math.max(1, Math.ceil(2 / (perByte * n)));
+  let atN = Infinity;
+  let at4N = Infinity;
+  for (let r = 0; r < 10; r += 1) {
+    atN = Math.min(atN, batchMs(find, small, count));
+    at4N = Math.min(at4N, batchMs(find, large, Math.ceil(count / 4)));
+  }
+  return { n, atN, at4N };
 }
 
 /** Each finding of `token` as [signature, blocks]. */
@@ -372,6 +428,7 @@ describe("findCredentials", () => {
     ]);
   });
 
+  // CPU-bound: about 3 s on the Mac and 4.5 s in node:24.20.0-bookworm with --cpus=2 under load.
   test("agrees with the companion's capture gate on every buffer (same spec file)", () => {
     const buffers = [
       ...POSITIVES.map(([, token]) => Buffer.from(`k=${token}\n`)),
@@ -383,24 +440,39 @@ describe("findCredentials", () => {
     for (const buffer of buffers) {
       expect(companionFind(buffer)).toEqual(findCredentials(buffer));
     }
-    for (const [id, buffer] of adversarial()) {
+    for (const [id, make] of adversarial()) {
+      const buffer = make(MIB);
       expect([id, companionFind(buffer)]).toEqual([id, findCredentials(buffer)]);
     }
-  });
+  }, 60_000);
 
-  test("no pattern backtracks: each adversarial 1 MiB buffer scans in under 250 ms", () => {
+  /*
+   * Linear time and a bounded cost, measured so that a slow or busy machine does not fail it.
+   * - Each shape at N and 4N (scanAtNAnd4N): linear is 4x the time, backtracking 16x; the bound
+   *   is 8x. Measured largest ratio over all shapes: 4.9 on an M-series Mac, and 4.7 to 4.9 in
+   *   node:24.20.0-bookworm with --cpus=2 and two busy loops. Single 1 MiB scans failed about one
+   *   run in two there, and buffers grown to tens of milliseconds (8 to 32 MiB) reached 6.7 from
+   *   memory effects alone.
+   * - The worst shape's cost per MiB over the yardstick (a regex pass over base64 text, timed the
+   *   same way in the same process, so it scales with the machine): about 81 on the Mac and 66
+   *   to 69 in that container. The bound, 250, fails a 7x linear slowdown (above 450).
+   * - About 30 s on the Mac and 47 s in the loaded container: hence 300 s.
+   */
+  test("no pattern backtracks: every adversarial shape scans in linear time, at a bounded cost", () => {
+    const yardstick = yardstickMsPerMiB();
+    let worst = 0;
     for (const [name, find] of [
       ["contracts", findCredentials],
       ["companion", companionFind],
     ] as const) {
-      for (const [id, buffer] of adversarial()) {
-        const started = performance.now();
-        find(buffer);
-        const ms = performance.now() - started;
-        expect([name, id, ms < 250]).toEqual([name, id, true]);
+      for (const [id, make] of adversarial()) {
+        const { n, atN, at4N } = scanAtNAnd4N(find, make);
+        expect([name, id, n, at4N < 8 * atN]).toEqual([name, id, n, true]);
+        worst = Math.max(worst, at4N * (MIB / (4 * n)));
       }
     }
-  });
+    expect(worst / Math.min(yardstick, yardstickMsPerMiB())).toBeLessThan(250);
+  }, 300_000);
 
   test("docs/SECURITY.md names every signature of specs/credential-signatures.json", () => {
     const doc = readFileSync(new URL("../../../docs/SECURITY.md", import.meta.url), "utf8");

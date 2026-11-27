@@ -323,6 +323,8 @@ export interface PilotSnapshot {
   readonly contextRevision: number;
   readonly taskRole: string;
   readonly items: readonly PilotItemFingerprint[];
+  /** Keys (`kind:id`) of the items the server left out for space; absent in older state files. */
+  readonly omitted?: readonly string[];
   readonly capturedAt: string;
 }
 
@@ -453,6 +455,8 @@ export interface PilotDelta {
   readonly added: readonly PilotItemFingerprint[];
   readonly changed: readonly PilotItemFingerprint[];
   readonly removed: readonly PilotItemFingerprint[];
+  /** No longer delivered because the server left them out for space; still authorized. */
+  readonly leftOut: readonly PilotItemFingerprint[];
   readonly roleChanged: boolean;
   readonly fromRevision: number;
   readonly toRevision: number;
@@ -470,11 +474,16 @@ export function diffSnapshots(previous: PilotSnapshot, current: PilotSnapshot): 
     if (original === undefined) added.push(item);
     else if (original.digest !== item.digest) changed.push(item);
   }
-  for (const [key, item] of before) if (!after.has(key)) removed.push(item);
+  const omitted = new Set(current.omitted ?? []);
+  const leftOut: PilotItemFingerprint[] = [];
+  for (const [key, item] of before) {
+    if (!after.has(key)) (omitted.has(key) ? leftOut : removed).push(item);
+  }
   return {
     added,
     changed,
     removed,
+    leftOut,
     roleChanged: previous.taskRole !== current.taskRole,
     fromRevision: previous.contextRevision,
     toRevision: current.contextRevision,
