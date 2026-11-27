@@ -19,6 +19,7 @@ import {
 } from "@cocurrent/contracts";
 import type { PersistedAttempt } from "./attempts.js";
 import { prepareDispatch, readCurrentDispatch, readDispatch } from "./dispatch.js";
+import { rollback } from "./pool.js";
 
 /**
  * Demo runtime: admitted snapshots -> shared candidate identity -> prepared
@@ -1116,6 +1117,7 @@ export class DemoRuntime {
     // One transaction: a room-mode source records the outcome on its room (M5 delivery vector)
     // together with the result row, never one without the other.
     const client = await this.options.pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query("BEGIN");
       await this.options.selection?.recording?.(client, {
@@ -1138,10 +1140,10 @@ export class DemoRuntime {
       );
       await client.query("COMMIT");
     } catch (cause) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      broken = await rollback(client);
       throw cause;
     } finally {
-      client.release();
+      client.release(broken);
     }
 
     // Emit ONLY what was persisted, carrying the RESULT's own identity. The feed

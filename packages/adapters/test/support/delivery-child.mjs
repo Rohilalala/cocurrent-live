@@ -44,6 +44,8 @@ if (spec.pauseSetup === true) {
 const http = { origin: spec.binding.origin, credential: spec.credential };
 const sessionKey = sessionKeyFor(spec.sessionId);
 const pause = new Set(spec.pause ?? []);
+/** Bytes written to stdout so far; every gate marker carries it for the parent's `stdoutAt`. */
+let stdoutBytes = 0;
 
 const outcome = await deliverToSession({
   stateDir: sessionStateDir(spec.home, spec.binding, sessionKey),
@@ -54,7 +56,11 @@ const outcome = await deliverToSession({
   budget: PILOT_MAX_INJECTED_CHARACTERS,
   write: (text) => {
     const output = hookOutput(spec.event, text);
-    if (spec.partialBytes === undefined) return writeAll(1, output);
+    if (spec.partialBytes === undefined) {
+      writeAll(1, output);
+      stdoutBytes += Buffer.byteLength(output, "utf8");
+      return;
+    }
     writeSync(1, Buffer.from(output, "utf8").subarray(0, spec.partialBytes));
     process.kill(process.pid, "SIGKILL");
   },
@@ -66,11 +72,11 @@ const outcome = await deliverToSession({
   observeLease: spec.observeLease === true,
   fullState: spec.event === "SessionStart",
   checkpoint: async (name) => {
-    if (pause.has(name)) await gate(name);
+    if (pause.has(name)) await gate(name, stdoutBytes);
     else
       writeFileSync(
         join(process.env.COCURRENT_TEST_GATE_DIR, `${name}.reached`),
-        String(process.pid),
+        `${String(process.pid)} ${String(stdoutBytes)}`,
       );
   },
 });

@@ -140,14 +140,14 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       draft.json.data.graph.nodes.find((n: { id: string }) => n.id === "ctr.email"),
     );
     node.description = `${String(node.description)} Sent from a session.`;
-    const edited = await b.tool("cocurrent_draft", { draftId, record: node });
+    const edited = await b.tool("cocurrent_draft", { draftId, record: node, version: 1 });
     expect(edited.isError, edited.text).toBe(false);
     expect(edited.text).toContain("1 changed");
     // Edges were left out, so the record's approved relations are kept.
     const after = await fx.get("pm", `/projects/${fx.billing}/drafts/${draftId}`);
     expect(after.json.data.diff.changedIds).toEqual(["ctr.email"]);
 
-    const proposed = await b.tool("cocurrent_propose", { draftId });
+    const proposed = await b.tool("cocurrent_propose", { draftId, version: 2 });
     expect(proposed.isError, proposed.text).toBe(false);
     const proposalId = /proposal ([0-9a-f-]{36})/.exec(proposed.text)?.[1] ?? "";
     expect(proposed.text).toContain(`${origin}/p/${fx.billing}/review/${proposalId}`);
@@ -159,6 +159,78 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       [proposalId],
     );
     expect(state.rows).toEqual([{ state: "pending", submitted_via: "device" }]);
+  });
+
+  test("a session reads a draft, and a change from an older version is refused with what is there now", async () => {
+    const b = await bridge("pm");
+    const created = await b.tool("cocurrent_draft", { title: "Versioned from a session" });
+    expect(created.text).toContain("version 1)");
+    const draftId = /draft ([0-9a-f-]{36})/.exec(created.text)?.[1] ?? "";
+    const url = `/projects/${fx.billing}/drafts/${draftId}`;
+
+    // The read the agent writes from: version, each record whole, and the documents.
+    const read = await b.tool("cocurrent_draft", { draftId });
+    expect(read.isError, read.text).toBe(false);
+    expect(read.text).toContain("not approved context");
+    expect(read.text).toContain("(open, version 1)");
+    const line = read.text.split("\n").find((l) => l.startsWith('{"node":{"id":"ctr.email"'));
+    const { node, edges } = JSON.parse(line ?? "{}");
+    expect(node.description).toBeTruthy();
+    expect(edges.length).toBeGreaterThan(0);
+    const one = await b.tool("cocurrent_draft", { draftId, read: "ctr.email" });
+    expect(one.text).toContain(line);
+
+    // The person saves the same record in the dashboard meanwhile.
+    const saved = await fx.send("pm", "PUT", `${url}/records/ctr.email`, {
+      node: { ...node, description: "The person's text" },
+      edges,
+      version: 1,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+
+    const session = { ...node, description: "The session's text" };
+    const blind = await b.tool("cocurrent_draft", { draftId, record: session });
+    expect(blind.text).toMatch(/^COCURRENT REFUSED \(INVALID_INPUT\): version is required/);
+    const stale = await b.tool("cocurrent_draft", { draftId, record: session, version: 1 });
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toContain(
+      "COCURRENT REFUSED (CONFLICT): the draft was changed by someone else since version 1; it is version 2 now, and nothing was saved.",
+    );
+    expect(stale.text).toContain("Do NOT retry with the new version.");
+    expect(stale.text).toContain("ask the person before overwriting anything they changed");
+    expect(stale.text).toContain("The person's text");
+    const refusedPropose = await b.tool("cocurrent_propose", { draftId, version: 1 });
+    expect(refusedPropose.text).toContain("it is version 2 now, and nothing was saved.");
+    const kept = (await fx.get("pm", url)).json.data;
+    expect(kept.draft).toMatchObject({ state: "open", version: 2 });
+    expect(kept.graph.nodes.find((n: { id: string }) => n.id === "ctr.email").description).toBe(
+      "The person's text",
+    );
+
+    // A document refused the same way shows the stored text it would have replaced.
+    const doc = { sourceId: "src-notes", path: "docs/notes.md" };
+    expect(
+      (
+        await fx.send("pm", "PUT", `${url}/documents`, {
+          ...doc,
+          content: "[A]\nMine.\n",
+          version: 2,
+        })
+      ).status,
+    ).toBe(200);
+    const staleDoc = await b.tool("cocurrent_draft", {
+      draftId,
+      document: { ...doc, content: "[A]\nThe session's.\n" },
+      version: 2,
+    });
+    expect(staleDoc.text).toContain("it is version 3 now");
+    expect(staleDoc.text).toContain("[A]\nMine.\n");
+
+    // With the version it read, the change is saved.
+    const fresh = await b.tool("cocurrent_draft", { draftId, record: session, version: 3 });
+    expect(fresh.text, fresh.text).toContain("version 4)");
+    const proposed = await b.tool("cocurrent_propose", { draftId, version: 4 });
+    expect(proposed.isError, proposed.text).toBe(false);
   });
 
   /**
@@ -189,7 +261,7 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       .id as string;
     const submitted = (await fx.send("pm", "POST", drafts, { title: "CC-008 submitted" })).json.data
       .draft.id as string;
-    const proposal = await fx.send("pm", "POST", `${drafts}/${submitted}/submit`, {});
+    const proposal = await fx.send("pm", "POST", `${drafts}/${submitted}/submit`, { version: 1 });
     expect(proposal.status, JSON.stringify(proposal.json)).toBe(200);
     const { proposalId, proposalDigest } = proposal.json.data as Record<string, string>;
     const node = structuredClone(
@@ -310,7 +382,7 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
         "COCURRENT REFUSED (INVALID_INPUT)",
       ]);
     }
-    const stale = await b.tool("cocurrent_draft", { draftId: submitted, record: node });
+    const stale = await b.tool("cocurrent_draft", { draftId: submitted, record: node, version: 1 });
     expect(stale.text).toContain("CONFLICT");
 
     expect(await stateDigest()).toEqual(before);
@@ -330,7 +402,7 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       draft.json.data.graph.nodes.find((n: { id: string }) => n.id === "req.email"),
     );
     node.title = "Changed by an engineer";
-    const refused = await b.tool("cocurrent_draft", { draftId, record: node });
+    const refused = await b.tool("cocurrent_draft", { draftId, record: node, version: 1 });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("FORBIDDEN");
   });
@@ -434,10 +506,15 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
       draft.json.data.graph.nodes.find((n: { id: string }) => n.id === "cmp.api"),
     );
     node.description = `${String(node.description)} Edited in a terminal.`;
-    const edited = await cli(["draft", "edit", draftId, "-"], JSON.stringify(node));
+    const shown = await cli(["draft", "show", draftId, "cmp.api"]);
+    expect(shown.out).toContain("version 1)");
+    const edited = await cli(
+      ["draft", "edit", draftId, "-", "--version", "1"],
+      JSON.stringify(node),
+    );
     expect(edited.code, edited.err).toBe(0);
     expect(edited.out).toContain("1 changed");
-    const proposed = await cli(["propose", draftId]);
+    const proposed = await cli(["propose", draftId, "--version", "2"]);
     expect(proposed.code, proposed.err).toBe(0);
     const proposalId = /proposal ([0-9a-f-]{36})/.exec(proposed.out)?.[1] ?? "";
     const asked = await cli(["request-approval", proposalId]);

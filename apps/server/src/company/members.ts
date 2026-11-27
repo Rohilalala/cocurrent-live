@@ -16,6 +16,7 @@ import {
 import { can, resolveAccess, roleOf, type Access } from "./access.js";
 import { clearApproverIfHeldBy } from "./approver.js";
 import { projectAccess } from "./routes.js";
+import { rollback } from "../pool.js";
 
 /**
  * Company and project membership (docs/company-dashboard/SPEC.md D5, D12). Company admins manage
@@ -60,16 +61,17 @@ export async function inTransaction<T>(
   work: (db: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
     const result = await work(client);
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

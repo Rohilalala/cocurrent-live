@@ -118,6 +118,19 @@ describe("an action's result lands only for its newest run, and never after the 
     await expect(e).resolves.toBe("moved e");
   });
 
+  test("three runs out at once: the first success landing doesn't drop the second's", async () => {
+    const { c, runs } = control();
+    const one = c.run("move a");
+    const two = c.run("move b");
+    const three = c.run("move c");
+    runs[0]?.resolve("moved a");
+    await expect(one).resolves.toBe("moved a");
+    runs[1]?.resolve("moved b");
+    await expect(two).resolves.toBe("moved b");
+    runs[2]?.resolve("moved c");
+    await expect(three).resolves.toBe("moved c");
+  });
+
   test("a run started before the sign-in changed resolves undefined and shows nothing", async () => {
     vi.stubGlobal("document", { documentElement: { dataset: {} } });
     vi.stubGlobal("window", { location: { pathname: "/p/p/rooms" } });
@@ -227,6 +240,8 @@ describe("a dialog closed while its action runs: the page that is still there ge
         nodes: [],
         sources: [],
         canRequirements: true,
+        version: 1,
+        reread: async () => ({}) as never,
         onClose: () => undefined,
         onSaved,
       }),

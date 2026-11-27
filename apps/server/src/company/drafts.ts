@@ -18,7 +18,7 @@ import {
   specProjectId,
   type SpecPrincipal,
 } from "../collab/spec.js";
-import { conflict, forbidden, invalid, notFound } from "../pilot/errors.js";
+import { PilotError, conflict, forbidden, invalid, notFound } from "../pilot/errors.js";
 import {
   bodyObject,
   ok,
@@ -30,6 +30,7 @@ import {
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
 import { knowledgeStatus } from "./knowledge.js";
+import { rollback } from "../pool.js";
 
 /**
  * Drafts (docs/company-dashboard/SPEC.md §4): an editable copy of the active approved revision
@@ -92,13 +93,14 @@ interface DraftRow {
   readonly graph: RequirementsGraph;
   readonly state: "open" | "proposed" | "discarded";
   readonly proposal_id: string | null;
+  readonly version: number;
   readonly created_at: Date;
   readonly updated_at: Date;
 }
 
 const DRAFT_SELECT = `
   SELECT d.id, d.pilot_project_id, d.author_user_id, u.display_name AS author_name, d.base_revision,
-         d.title, d.graph, d.state, d.proposal_id, d.created_at, d.updated_at
+         d.title, d.graph, d.state, d.proposal_id, d.version, d.created_at, d.updated_at
     FROM collab_spec_drafts d JOIN pilot_users u ON u.id = d.author_user_id`;
 
 export async function currentRevision(db: Db, projectId: string): Promise<number> {
@@ -125,6 +127,7 @@ function summary(row: DraftRow) {
     baseRevision: row.base_revision,
     author: { id: row.author_user_id, name: row.author_name },
     proposalId: row.proposal_id,
+    version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -196,6 +199,38 @@ export function checkGraph(graph: RequirementsGraph): void {
   if (JSON.stringify(graph).length > MAX_DRAFT_CHARS) throw invalid("the draft is too large");
 }
 
+/**
+ * The draft version a write started from (body `version`). A browser must send it, so no dashboard
+ * tab can overwrite a draft it has not seen. A device may leave it out: a bridge installed before
+ * versions existed cannot send one, and its one-record writes then apply to the current draft
+ * under the row lock, as they always did.
+ */
+function versionOf(access: Access, body: Record<string, unknown>): number | null {
+  const version = body.version;
+  if (version === undefined) {
+    if (access.actor.kind === "device") return null;
+    // Only a dashboard tab loaded before versions existed sends none; reloading it empties its form.
+    throw invalid(
+      "this page is out of date: copy what you typed, then reload the page, paste it back and save again",
+    );
+  }
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw invalid("version must be the draft's version, a whole number from 1");
+  }
+  return version;
+}
+
+/** Refuse a write that started from another version than the locked row's. */
+function requireVersion(row: DraftRow, version: number | null): void {
+  if (version !== null && version !== row.version) {
+    throw new PilotError(
+      "CONFLICT",
+      `the draft changed since version ${String(version)}; it is version ${String(row.version)} now`,
+      ["DRAFT_CHANGED", `current version ${String(row.version)}`],
+    );
+  }
+}
+
 /** The engine principal for a dashboard or device caller. */
 export function principalOf(access: Access): SpecPrincipal {
   const a = access.actor;
@@ -209,42 +244,50 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
 
   /**
    * One edit of an open draft by its author, under the draft's row lock, so two edits never lose
-   * each other. `change` mutates the graph in place and returns the record kinds it touched.
+   * each other and one from an older version is refused. `change` mutates the graph in place and
+   * returns the record kinds it touched; `title`, when given, renames the draft in the same write.
    */
   async function edit(
     access: Access,
     draftId: string,
+    version: number | null,
     change: (
       graph: RequirementsGraph,
       db: PoolClient,
       row: DraftRow,
     ) => Promise<readonly string[]> | readonly string[],
+    title?: string,
   ) {
     const client = await pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query("BEGIN");
       const row = await readDraft(client, access.projectId, draftId, true);
       if (row.author_user_id !== access.actor.userId)
         throw forbidden("only the draft's author edits it");
       if (row.state !== "open") throw conflict("this draft was already submitted");
+      requireVersion(row, version);
       const graph = structuredClone(row.graph);
       requireKinds(access, await change(graph, client, row));
       checkGraph(graph);
-      const saved = await client.query<{ updated_at: Date }>(
-        "UPDATE collab_spec_drafts SET graph = $2::jsonb, updated_at = now() WHERE id = $1 RETURNING updated_at",
-        [row.id, JSON.stringify(graph)],
+      const saved = await client.query<{ version: number; updated_at: Date }>(
+        `UPDATE collab_spec_drafts
+            SET graph = $2::jsonb, title = coalesce($3, title), version = version + 1, updated_at = now()
+          WHERE id = $1 RETURNING version, updated_at`,
+        [row.id, JSON.stringify(graph), title ?? null],
       );
       await client.query("COMMIT");
       return draftView(pool, access, {
         ...row,
         graph,
-        updated_at: saved.rows[0]?.updated_at ?? row.updated_at,
+        title: title ?? row.title,
+        ...saved.rows[0],
       });
     } catch (cause) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      broken = await rollback(client);
       throw specError(cause);
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 
@@ -302,6 +345,22 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
     },
   );
 
+  /** One reference document of a draft with its stored text (null when only a hash is known). */
+  app.get<{ Params: { projectId: string; draftId: string; sourceId: string } }>(
+    "/projects/:projectId/drafts/:draftId/documents/:sourceId",
+    async (req, reply) => {
+      const access = await projectAccess(deps, req, req.params.projectId, "project.read");
+      const row = await readDraft(pool, access.projectId, req.params.draftId);
+      const source = row.graph.sources.find((s) => s.id === req.params.sourceId);
+      if (source === undefined) throw notFound("no such document in this draft");
+      const doc = await pool.query<{ content: string }>(
+        "SELECT content FROM collab_spec_documents WHERE pilot_project_id = $1 AND sha256 = $2",
+        [access.projectId, source.sha256],
+      );
+      return ok(reply, { ...source, version: row.version, content: doc.rows[0]?.content ?? null });
+    },
+  );
+
   app.patch<{ Params: { projectId: string; draftId: string } }>(
     "/projects/:projectId/drafts/:draftId",
     async (req, reply) => {
@@ -313,17 +372,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         true,
       );
       const body = bodyObject(req);
-      rejectUnknown(body, ["title"]);
+      rejectUnknown(body, ["title", "version"]);
       const title = requireString(body, "title", 200);
-      const row = await readDraft(pool, access.projectId, req.params.draftId);
-      if (row.author_user_id !== access.actor.userId)
-        throw forbidden("only the draft's author edits it");
-      if (row.state !== "open") throw conflict("this draft was already submitted");
-      await pool.query(
-        "UPDATE collab_spec_drafts SET title = $2, updated_at = now() WHERE id = $1",
-        [row.id, title],
-      );
-      return ok(reply, await draftView(pool, access, { ...row, title }));
+      const version = versionOf(access, body);
+      return ok(reply, await edit(access, req.params.draftId, version, () => [], title));
     },
   );
 
@@ -339,7 +391,8 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         true,
       );
       const body = bodyObject(req);
-      rejectUnknown(body, ["node", "edges"]);
+      rejectUnknown(body, ["node", "edges", "version"]);
+      const version = versionOf(access, body);
       const node = body.node as GraphNode;
       const edges = body.edges as GraphEdge[];
       const id = req.params.recordId;
@@ -354,7 +407,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
       }
       return ok(
         reply,
-        await edit(access, req.params.draftId, (graph) => {
+        await edit(access, req.params.draftId, version, (graph) => {
           const existing = graph.nodes.find((n) => n.id === id);
           graph.nodes =
             existing === undefined
@@ -378,10 +431,13 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         "draft.write.technical",
         true,
       );
+      const body = req.body === undefined || req.body === null ? {} : bodyObject(req);
+      rejectUnknown(body, ["version"]);
+      const version = versionOf(access, body);
       const id = req.params.recordId;
       return ok(
         reply,
-        await edit(access, req.params.draftId, async (graph, db, row) => {
+        await edit(access, req.params.draftId, version, async (graph, db, row) => {
           const existing = graph.nodes.find((n) => n.id === id);
           if (existing === undefined) throw notFound("no such record in this draft");
           graph.nodes = graph.nodes.filter((n) => n.id !== id);
@@ -408,7 +464,8 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         true,
       );
       const body = bodyObject(req);
-      rejectUnknown(body, ["sourceId", "path", "content"]);
+      rejectUnknown(body, ["sourceId", "path", "content", "version"]);
+      const version = versionOf(access, body);
       const sourceId = requireString(body, "sourceId", 96);
       const path = requireString(body, "path", 400);
       const content = body.content;
@@ -420,7 +477,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
       const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
       return ok(
         reply,
-        await edit(access, req.params.draftId, async (graph, db) => {
+        await edit(access, req.params.draftId, version, async (graph, db) => {
           // Content-addressed and immutable: the same text is the same row.
           await db.query(
             `INSERT INTO collab_spec_documents (pilot_project_id, sha256, content, byte_size, created_by)
@@ -442,33 +499,36 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
     "/projects/:projectId/drafts/:draftId/submit",
     async (req, reply) => {
       const access = await projectAccess(deps, req, req.params.projectId, "draft.submit", true);
-      rejectUnknown(req.body === undefined || req.body === null ? {} : bodyObject(req), []);
+      const body = req.body === undefined || req.body === null ? {} : bodyObject(req);
+      rejectUnknown(body, ["version"]);
+      const version = versionOf(access, body);
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         const row = await readDraft(client, access.projectId, req.params.draftId, true);
         if (row.author_user_id !== access.actor.userId)
           throw forbidden("only the draft's author submits it");
         if (row.state !== "open") throw conflict("this draft was already submitted");
-        // ponytail: the proposal commits on its own connection before the draft row; a crash in
-        // between leaves the draft open and a resubmit makes a second proposal. Acceptable while
-        // proposals are reviewed by a person; move proposeSpec onto this client if that changes.
-        const proposal = await proposeSpec(pool, principalOf(access), {
+        requireVersion(row, version);
+        // On this client, inside the row lock: one connection per submit, and the proposal and the
+        // draft's state commit together.
+        const proposal = await proposeSpec(client, principalOf(access), {
           pilotProjectId: access.projectId,
           graph: row.graph,
           sourceManifest: await manifestFor(client, access.projectId, row.graph, row.base_revision),
         });
         await client.query(
-          "UPDATE collab_spec_drafts SET state = 'proposed', proposal_id = $2, updated_at = now() WHERE id = $1",
+          "UPDATE collab_spec_drafts SET state = 'proposed', proposal_id = $2, version = version + 1, updated_at = now() WHERE id = $1",
           [row.id, proposal.proposalId],
         );
         await client.query("COMMIT");
         return ok(reply, proposal);
       } catch (cause) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw specError(cause);
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );

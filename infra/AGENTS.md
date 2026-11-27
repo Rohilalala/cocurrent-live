@@ -38,6 +38,15 @@ subnet 10.250.244.0/28, torn down on exit).
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
 
+`alert-rules.yaml` (CC-016) is a Prometheus rule file with the operations runbook's proposed
+thresholds. Nothing loads it yet; every `cocurrent_*` name in it must be a metric the server or
+probe emits, and every label value a rule matches on must be one they emit
+(`apps/server/test/operability.integration.ts` checks both). `alert-rules.test.yaml` holds the
+`promtool test rules` cases (run from infra/). CI runs `promtool check rules` and `promtool test
+rules` from the pinned `prom/prometheus` image; `apps/server/test/operability.test.ts` runs them
+when promtool is on PATH, and skips otherwise. Change a threshold or a label value and its case
+together.
+
 # Debug
 `docker compose -p cc-<agent> ... ps` shows the healthcheck state; the database is not
 usable until it reports `healthy`. `docker compose -p cc-<agent> ... logs postgres` has the

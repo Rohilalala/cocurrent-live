@@ -175,9 +175,12 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
     const put = await fx.send(who, "PUT", `${p}/drafts/${draft.draft.id}/records/req.email`, {
       node,
       edges,
+      version: 1,
     });
     expect(put.status, JSON.stringify(put.json)).toBe(200);
-    const submitted = await fx.send(who, "POST", `${p}/drafts/${draft.draft.id}/submit`, {});
+    const submitted = await fx.send(who, "POST", `${p}/drafts/${draft.draft.id}/submit`, {
+      version: 2,
+    });
     expect(submitted.status, JSON.stringify(submitted.json)).toBe(200);
     return submitted.json.data as { proposalId: string; proposalDigest: string };
   }

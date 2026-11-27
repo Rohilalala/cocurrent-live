@@ -150,7 +150,9 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | Emitter | Destination | Content | Current retention |
 |---|---|---|---|
 | Coordination API (`apps/server/src/index.ts:7`, `logger: true`) | stdout | Fastify request log: method, URL, status, duration, request id; never a body (`server.ts:53`) | Whatever the process supervisor keeps |
-| Pilot server (`pilot-serve-cli.ts:82`, `logger: false`) | stdout/stderr | Start-up lines and fatal messages only | same |
+| Pilot server (`pilot-serve-cli.ts`, `createOperability` in `operability.ts`, CC-016) | stdout (JSON lines only), stderr (start-up lines, scheduler events) | One line per request: UTC time, release id, request id, route template, method, status, duration, error code; errors as their code or name only; other messages only when a short plain phrase. Never a raw URL, query, header, body, credential, path, host name or pid (`test/operability.integration.ts`, `test/operability.test.ts`). Scheduler events: ids and states | same |
+| Pilot metrics (operator listener `GET /metrics`, `operability.ts`) | Pulled by the operator's scraper from `COCURRENT_OPERATOR_PORT` only | Host-wide counts, durations, gauges; labels are route templates, methods, statuses, error codes, check names, presence, exclusion reasons, release id. No ids | In process memory until restart; the scraper's own retention |
+| Synthetic probe (`probe-cli.ts`) | stdout | Step names, outcomes, status codes, durations, run time. Never the origin or credential | Wherever the operator writes it |
 | Product compose stack (`infra/compose.product.yaml`) | Docker json-file driver | Container stdout/stderr | **No `logging:` limits, so Docker's default keeps everything**; `docs/SECURITY.md` asks for size rotation |
 | Companion (`apps/companion/src/companion.mjs`) | stderr, one JSON line per event | Ids, sequences, reasons; no bodies or credentials (`apps/companion/src/AGENTS.md`) | Terminal or the launcher's capture |
 | Hooks (`pilot-cli.ts`) | stderr | `cocurrent: update deferred (<code>)` style lines | Native client's own transcript |

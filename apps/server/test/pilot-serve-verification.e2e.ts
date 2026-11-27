@@ -1,10 +1,11 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { OWNERSHIP_LOCK_NAMESPACE, projectLockKey } from "../src/ownership.js";
 import { createPool } from "../src/pool.js";
 import {
   call,
@@ -54,6 +55,7 @@ interface Served {
   readonly origin: string;
   readonly events: Record<string, any>[];
   stderr(): string;
+  stdout(): string;
   exited(): Promise<number | null>;
 }
 
@@ -85,23 +87,23 @@ function serve(port: number, env: Record<string, string>): Promise<Served> {
   let err = "";
   const events: Record<string, any>[] = [];
   const exit = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
-  child.stderr.setEncoding("utf8");
-  child.stderr.on("data", (chunk: string) => {
-    err += chunk;
-    for (const line of chunk.split("\n")) {
-      if (line.startsWith("{")) events.push(JSON.parse(line) as Record<string, any>);
-    }
-  });
   child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => (out += chunk));
+  child.stderr.setEncoding("utf8");
   return new Promise((resolve, reject) => {
-    child.stdout.on("data", (chunk: string) => {
-      out += chunk;
-      if (out.includes("pilot API on")) {
+    // Start-up text is on stderr (CC-016: stdout carries only JSON log lines).
+    child.stderr.on("data", (chunk: string) => {
+      err += chunk;
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("{")) events.push(JSON.parse(line) as Record<string, any>);
+      }
+      if (err.includes("pilot API on")) {
         resolve({
           child,
           origin: `http://127.0.0.1:${String(port)}`,
           events,
           stderr: () => err,
+          stdout: () => out,
           exited: () => exit,
         });
       }
@@ -115,12 +117,14 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
   let fx: M4Fixture;
   let operator: Operator;
   let port = 0;
+  let operatorPort = 0;
   let dataDir = "";
   let server: Served | null = null;
   const evidence: Record<string, unknown>[] = [];
 
   const env = () => ({
     COCURRENT_PILOT_DATA_DIR: dataDir,
+    COCURRENT_OPERATOR_PORT: String(operatorPort),
     COCURRENT_COLLAB_RUNNER_CONFIG: join(dirname(operator.baseline), "runner-config.json"),
   });
 
@@ -132,6 +136,7 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     operator = buildOperator();
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc005-data-")));
     port = await freePort();
+    operatorPort = await freePort();
   });
 
   afterAll(async () => {
@@ -160,7 +165,9 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       COCURRENT_PILOT_DATA_DIR: dataDir,
       COCURRENT_COLLAB_VERIFICATION: "off",
       COCURRENT_REQUEST_TIMEOUT_MS: "1000",
+      COCURRENT_OPERATOR_PORT: String(operatorPort),
     });
+    const operatorOrigin = `http://127.0.0.1:${String(operatorPort)}`;
     // CC-024: a stalled request body is closed within the bound, not held open forever.
     const stalled = await new Promise<string>((resolve) => {
       const socket = connect(port, "127.0.0.1", () =>
@@ -179,20 +186,67 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
       }, 10_000);
     });
     expect(stalled).not.toBe("still open after 10 s");
-    const ready = await fetch(`${off.origin}/readyz`);
+    // CC-016: the public listener answers a bare readiness and no metrics; the detail and the
+    // metrics are on the operator listener.
+    const publicReady = await fetch(`${off.origin}/readyz`);
+    expect(publicReady.status).toBe(503);
+    expect(await publicReady.json()).toEqual({ ready: false });
+    expect((await fetch(`${off.origin}/metrics`)).status).toBe(404);
+    const ready = await fetch(`${operatorOrigin}/readyz`);
     const body = (await ready.json()) as { checks: { name: string; ok: boolean }[] };
     expect(ready.status).toBe(503);
     expect(body.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(["verification"]);
+    const metrics = await (await fetch(`${operatorOrigin}/metrics`)).text();
+    expect(metrics).toContain("cocurrent_ready 0");
+    // The stalled request got no response, and is still counted and logged.
+    expect(metrics).toContain(
+      'cocurrent_http_requests_total{route="/pilot/v1/auth/login",method="POST",status="timeout"} 1',
+    );
     off.child.kill("SIGTERM");
     expect(await off.exited()).toBe(0);
+    // stdout is JSON lines only, none naming an interface address.
+    const lines = off.stdout().trim().split("\n");
+    expect(lines.length).toBeGreaterThan(3);
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      expect(parsed["release"], line).toBe("unset");
+    }
+    expect(off.stdout()).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+    expect(lines.map((l) => JSON.parse(l).status)).toContain("timeout");
+  });
+
+  test("the operator listener stays on loopback when the public one is widened", async () => {
+    const open = await serve(port, {
+      COCURRENT_PILOT_DATA_DIR: dataDir,
+      COCURRENT_COLLAB_VERIFICATION: "off",
+      // As the container image sets it; COCURRENT_OPERATOR_HOST is unset.
+      COCURRENT_PILOT_HOST: "0.0.0.0",
+      COCURRENT_OPERATOR_PORT: String(operatorPort),
+    });
+    try {
+      const listening = execFileSync(
+        "lsof",
+        ["-nP", "-a", "-p", String(open.child.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
+        { encoding: "utf8" },
+      );
+      const bound = listening
+        .split("\n")
+        .filter((l) => l.startsWith("n"))
+        .map((l) => l.slice(1));
+      expect(bound.toSorted()).toEqual([`*:${String(port)}`, `127.0.0.1:${String(operatorPort)}`]);
+    } finally {
+      open.child.kill("SIGTERM");
+      await open.exited();
+    }
   });
 
   test("week-2 exit: fail, exact pass, previous pass non-current, missing participant incomplete", async () => {
     server = await serve(port, env());
     const origin = server.origin;
 
-    // Readiness reflects the database, the schema AND the verification runtime.
-    const ready = await fetch(`${origin}/readyz`);
+    // Readiness reflects the database, the schema AND the verification runtime (operator listener).
+    expect(await (await fetch(`${origin}/readyz`)).json()).toEqual({ ready: true });
+    const ready = await fetch(`http://127.0.0.1:${String(operatorPort)}/readyz`);
     const readiness = (await ready.json()) as { ready: boolean; checks: { name: string }[] };
     expect(ready.status, JSON.stringify(readiness)).toBe(200);
     expect(readiness.checks.map((c) => c.name)).toEqual([
@@ -357,7 +411,52 @@ describe.skipIf(DATABASE_URL === "")("CC-005: the shipped entry point verifies a
     );
     evidence.push({ step: "non-current", immediately: right.state, candidate: again.candidate });
 
-    // 4. A third participant joins and has saved nothing: the room is incomplete, not passed.
+    // 4. The database drops every connection (a restart or failover), the room's ownership
+    // session with it. That is the room's condition, not the instance's: readiness stays ready
+    // while the gauge counts the room, and the room owns itself again with no save or heartbeat.
+    // A test session holds the room's lock for a while, so the loss outlasts the readiness cache.
+    const operatorOrigin = `http://127.0.0.1:${String(operatorPort)}`;
+    const signals = async () => {
+      const answer = await fetch(`${operatorOrigin}/readyz`);
+      const detail = (await answer.json()) as { checks: { name: string; ok: boolean }[] };
+      const metrics = await (await fetch(`${operatorOrigin}/metrics`)).text();
+      return {
+        status: answer.status,
+        verification: detail.checks.find((c) => c.name === "verification")?.ok,
+        lost: /^cocurrent_verification_rooms\{state="ownership_lost"\} (\d+)$/m.exec(metrics)?.[1],
+      };
+    };
+    const awaitSignals = async (accept: (s: Awaited<ReturnType<typeof signals>>) => boolean) => {
+      let seen = await signals();
+      for (let i = 0; i < 160 && !accept(seen); i += 1) {
+        await sleep(250);
+        seen = await signals();
+      }
+      return seen;
+    };
+    await pool.query(
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    );
+    const holder = new pg.Client({ connectionString: DATABASE_URL });
+    await holder.connect();
+    const locked = await holder.query<{ ok: boolean }>(
+      "SELECT pg_try_advisory_lock($1, $2) AS ok",
+      [OWNERSHIP_LOCK_NAMESPACE, projectLockKey(room.ws)],
+    );
+    expect(locked.rows[0]?.ok).toBe(true);
+    expect((await awaitSignals((s) => s.lost === "1")).lost).toBe("1");
+    await sleep(5_500);
+    expect(await signals()).toEqual({ status: 200, verification: true, lost: "1" });
+    await holder.end();
+    expect((await awaitSignals((s) => s.lost === "0")).lost).toBe("0");
+    await save(producer, "src/producer.ts", `${PRODUCER_OK}// after the database blip\n`);
+    const recovered = await until(
+      "verified after the database blip",
+      (v) => v.state === "complete_passed" && v.candidate?.attemptId !== again.candidate.attemptId,
+    );
+    evidence.push({ step: "ownership recovered", candidate: recovered.candidate });
+
+    // 5. A third participant joins and has saved nothing: the room is incomplete, not passed.
     const third = await member(pool, fx.project, "frontend", "cc005-third");
     await enter(third, "task.ui", ["docs/ui-notes.md"]);
     const incomplete = await until(

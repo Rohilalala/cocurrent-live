@@ -6,6 +6,7 @@ import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
   describeIssues,
+  findCredentials,
   isTransportExcludedPath,
   manifestHash,
   validateDef,
@@ -364,6 +365,16 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             "INVALID_INPUT",
             "BLOB_DIGEST_MISMATCH",
             "the bytes do not hash to the blob name",
+          );
+        }
+        // R12, defence in depth behind the companion's capture gate: never store a credential.
+        const credential = findCredentials(body).find((f) => f.block);
+        if (credential !== undefined) {
+          throw refuse(
+            "INVALID_INPUT",
+            "BLOB_CREDENTIAL_REFUSED",
+            `the bytes hold a ${credential.id} credential at line ${String(credential.line)}`,
+            [credential.id, `line ${String(credential.line)}`],
           );
         }
         const stored = await storeBlob(roomBlobDir(blobRoot, room.project_id), sha256, body);

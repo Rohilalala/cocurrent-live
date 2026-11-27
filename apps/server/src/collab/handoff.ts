@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { scopeDifference, scopeDigest, scopeEntries } from "@cocurrent/analysis";
 import {
+  findCredentials,
   isTransportExcludedPath,
   type DataHandoff,
   type DataHandoffAccept,
@@ -1175,6 +1176,12 @@ export function registerCheckpointRoutes(app: FastifyInstance, pool: Pool): void
       } catch {
         throw new PilotError("CONFLICT", "the checkpoint blob is missing from the room store", [
           "CHECKPOINT_BLOBS_MISSING",
+        ]);
+      }
+      // R12: a blob stored before the content rule is never handed on.
+      if (findCredentials(bytes).some((f) => f.block)) {
+        throw new PilotError("CONFLICT", "the checkpoint blob holds a credential", [
+          "BLOB_CREDENTIAL_REFUSED",
         ]);
       }
       return reply.code(200).header("content-type", "application/octet-stream").send(bytes);

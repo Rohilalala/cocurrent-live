@@ -24,6 +24,7 @@ import {
   type ValidationResult,
 } from "@cocurrent/context";
 import { appendEvent } from "./events.js";
+import { rollback } from "../pool.js";
 
 /**
  * Approved specification and check-profile stores, proposal review reads and the approval
@@ -309,8 +310,9 @@ function diffAgainst(
 const diagnosticCodes = (diagnostics: readonly { code: string }[]): string[] =>
   [...new Set(diagnostics.map((d) => d.code))].toSorted();
 
+/** `db` may be a client inside the caller's transaction (a draft's submit, under its row lock). */
 export async function proposeSpec(
-  pool: Pool,
+  pool: Queryable,
   principal: SpecPrincipal,
   input: unknown,
 ): Promise<{
@@ -441,6 +443,7 @@ export async function reviewSpecProposal(
   const pilotProjectId = uuidOf(record, "pilotProjectId");
   const proposalId = uuidOf(record, "proposalId");
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await requireMember(client, principal, pilotProjectId);
@@ -505,10 +508,10 @@ export async function reviewSpecProposal(
       },
     };
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 
@@ -564,16 +567,17 @@ function refuseDevice(
 
 async function inApproval<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
     const result = await work(client);
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

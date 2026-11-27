@@ -7,8 +7,8 @@ import {
   PencilEdit02Icon,
   SentIcon,
 } from "@hugeicons/core-free-icons";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
-import { api } from "../api.js";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { api, ApiError } from "../api.js";
 import { collectionMeta } from "../collections.js";
 import { day, plural } from "../format.js";
 import { navigate } from "../router.js";
@@ -21,7 +21,7 @@ import { Icon } from "../ui/Icon.js";
 import { Link } from "../ui/Link.js";
 import { Dot } from "../ui/Marks.js";
 import { SectionHead } from "../ui/Section.js";
-import { ErrorState, Loading, problem } from "../ui/States.js";
+import { ErrorState, FormError, Loading, problem } from "../ui/States.js";
 import { Discuss } from "./Threads.js";
 
 const KINDS = [
@@ -63,6 +63,18 @@ interface Editing {
   readonly isNew: boolean;
 }
 
+/** The newer of two answers about the draft: a reply that lands late never puts an older draft back. */
+export function newest(held: DraftView | null, next: DraftView): DraftView {
+  return held !== null && held.draft.version > next.draft.version ? held : next;
+}
+
+/** Refused because the draft changed after the version the person had was read. */
+const changedElsewhere = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.reason === "DRAFT_CHANGED";
+
+/** Any refusal of a draft write as out of date: changed, submitted or gone elsewhere. */
+const conflicted = (e: unknown): e is ApiError => e instanceof ApiError && e.code === "CONFLICT";
+
 export function Draft({ projectId, draftId }: { projectId: string; draftId: string }) {
   const project = useProject(projectId);
   const canRequirements = project?.role === "pm" || project?.isApprover === true;
@@ -72,18 +84,40 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
   const [doc, setDoc] = useState<{ sourceId: string; path: string; isNew: boolean } | null>(null);
   const [filter, setFilter] = useState("");
   const path = `/projects/${projectId}/drafts/${draftId}`;
+  const { reload } = load;
+  const show = useCallback((v: DraftView) => setFresh((f) => newest(f, v)), []);
+  /** The current version, read now and put on the page: what an editor offers after a refusal. */
+  const reread = useCallback(async () => {
+    const current = await api<DraftView>(path);
+    show(current);
+    return current;
+  }, [path, show]);
+  // Submit and retire act on the version on screen. Refused as stale, the page reads what is there.
+  const onStale = useCallback(
+    (e: unknown): never => {
+      if (conflicted(e)) reload();
+      throw e;
+    },
+    [reload],
+  );
 
   const submit = useAction(
     useCallback(
-      () => api<{ proposalId: string }>(`${path}/submit`, { method: "POST", body: {} }),
-      [path],
+      (version: number) =>
+        api<{ proposalId: string }>(`${path}/submit`, { method: "POST", body: { version } }).catch(
+          onStale,
+        ),
+      [path, onStale],
     ),
   );
   const retire = useAction(
     useCallback(
-      (id: string) =>
-        api<DraftView>(`${path}/records/${encodeURIComponent(id)}`, { method: "DELETE" }),
-      [path],
+      (id: string, version: number) =>
+        api<DraftView>(`${path}/records/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          body: { version },
+        }).catch(onStale),
+      [path, onStale],
     ),
   );
 
@@ -99,7 +133,7 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
       </>
     );
   }
-  const view = fresh ?? load.data;
+  const view = newest(fresh, load.data);
   const { draft, graph, diff } = view;
   const added = new Set(diff.addedIds);
   const changed = new Set(diff.changedIds);
@@ -128,7 +162,7 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
   });
 
   const onSubmit = async () => {
-    const result = await submit.run();
+    const result = await submit.run(view.draft.version);
     if (result !== undefined)
       navigate({ name: "review", projectId, proposalId: result.proposalId });
   };
@@ -281,7 +315,9 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
                           if (
                             window.confirm(`Retire ${n.id}? It and its relations leave this draft.`)
                           ) {
-                            void retire.run(n.id).then((v) => v !== undefined && setFresh(v));
+                            void retire
+                              .run(n.id, view.draft.version)
+                              .then((v) => v !== undefined && show(v));
                           }
                         }}
                       >
@@ -344,10 +380,13 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
           nodes={graph.nodes}
           sources={graph.sources.map((s) => s.id)}
           canRequirements={canRequirements}
+          version={view.draft.version}
+          reread={reread}
           onClose={() => setEditing(null)}
           onSaved={(v) => {
-            setFresh(v);
-            setEditing(null);
+            show(v);
+            // A late save from a dialog closed earlier must not close the one open now.
+            setEditing((e) => (e === editing ? null : e));
           }}
         />
       )}
@@ -355,10 +394,12 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
         <DocumentEditor
           path={path}
           doc={doc}
+          version={view.draft.version}
+          reread={reread}
           onClose={() => setDoc(null)}
           onSaved={(v) => {
-            setFresh(v);
-            setDoc(null);
+            show(v);
+            setDoc((d) => (d === doc ? null : d));
           }}
         />
       )}
@@ -374,12 +415,66 @@ function collectionOfKind(kind: string): string {
   return "tasks";
 }
 
+/**
+ * What a draft editor saves from: the version it opened on. A save refused because the draft
+ * changed elsewhere keeps every edit in the form and offers the current version; loading it puts it
+ * on the page and makes it the base, so saving again replaces it knowingly. Returns that base and
+ * the line to show for the save's error.
+ */
+function useBase(version: number, reread: () => Promise<DraftView>, error: ApiError | null) {
+  const [base, setBase] = useState(version);
+  const [loadedFor, setLoadedFor] = useState<ApiError | null>(null);
+  const load = useAction(reread);
+  // Refused for another reason (submitted elsewhere): the page shows the draft as it is now, and
+  // the form keeps its text under the server's reason.
+  useEffect(() => {
+    if (conflicted(error) && !changedElsewhere(error)) void reread().catch(() => undefined);
+  }, [error, reread]);
+  if (!changedElsewhere(error)) return [base, <FormError error={error} />] as const;
+  if (loadedFor === error) {
+    return [
+      base,
+      <p className="notice quiet" role="status">
+        The current version is on the page now. Save to put your edits over it, or cancel to keep
+        it.
+      </p>,
+    ] as const;
+  }
+  return [
+    base,
+    <>
+      <div className="modal-actions spread">
+        <p className="error-text" role="alert">
+          {problem(error)} Your edits are still here.
+        </p>
+        <button
+          type="button"
+          className="btn-line caps"
+          disabled={load.busy}
+          onClick={() =>
+            void load.run().then((current) => {
+              if (current === undefined) return;
+              setBase(current.draft.version);
+              setLoadedFor(error);
+            })
+          }
+        >
+          Load the current version
+        </button>
+      </div>
+      <FormError error={load.error} />
+    </>,
+  ] as const;
+}
+
 export function RecordEditor({
   path,
   editing,
   nodes,
   sources,
   canRequirements,
+  version,
+  reread,
   onClose,
   onSaved,
 }: {
@@ -388,6 +483,8 @@ export function RecordEditor({
   nodes: readonly GraphNode[];
   sources: readonly string[];
   canRequirements: boolean;
+  version: number;
+  reread: () => Promise<DraftView>;
   onClose: () => void;
   onSaved: (view: DraftView) => void;
 }) {
@@ -398,7 +495,7 @@ export function RecordEditor({
   const [tags, setTags] = useState(editing.node.tags.join(", "));
   const save = useAction(
     useCallback(
-      (body: { node: GraphNode; edges: GraphEdge[] }) =>
+      (body: { node: GraphNode; edges: GraphEdge[]; version: number }) =>
         api<DraftView>(`${path}/records/${encodeURIComponent(body.node.id)}`, {
           method: "PUT",
           body,
@@ -406,6 +503,7 @@ export function RecordEditor({
       [path],
     ),
   );
+  const [base, notice] = useBase(version, reread, save.error);
   const types = useMemo(
     () => Object.entries(RELATIONS).filter(([, r]) => r.from.includes(node.kind)),
     [node.kind],
@@ -426,6 +524,7 @@ export function RecordEditor({
     const saved = await save.run({
       node: finished,
       edges: edges.map((ed) => ({ ...ed, from: finished.id })),
+      version: base,
     });
     if (saved !== undefined) onSaved(saved);
   };
@@ -661,11 +760,7 @@ export function RecordEditor({
           )}
         </fieldset>
 
-        {save.error !== null && (
-          <p className="error-text" role="alert">
-            {problem(save.error)}
-          </p>
-        )}
+        {notice}
         <div className="modal-actions">
           <button className="btn-line caps" type="button" onClick={onClose}>
             Cancel
@@ -679,14 +774,18 @@ export function RecordEditor({
   );
 }
 
-function DocumentEditor({
+export function DocumentEditor({
   path,
   doc,
+  version,
+  reread,
   onClose,
   onSaved,
 }: {
   path: string;
   doc: { sourceId: string; path: string; isNew: boolean };
+  version: number;
+  reread: () => Promise<DraftView>;
   onClose: () => void;
   onSaved: (view: DraftView) => void;
 }) {
@@ -695,14 +794,20 @@ function DocumentEditor({
   const [content, setContent] = useState("");
   const save = useAction(
     useCallback(
-      (body: { sourceId: string; path: string; content: string }) =>
+      (body: { sourceId: string; path: string; content: string; version: number }) =>
         api<DraftView>(`${path}/documents`, { method: "PUT", body }),
       [path],
     ),
   );
+  const [base, notice] = useBase(version, reread, save.error);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const saved = await save.run({ sourceId: sourceId.trim(), path: docPath.trim(), content });
+    const saved = await save.run({
+      sourceId: sourceId.trim(),
+      path: docPath.trim(),
+      content,
+      version: base,
+    });
     if (saved !== undefined) onSaved(saved);
   };
   return (
@@ -752,11 +857,7 @@ function DocumentEditor({
           <span className="mono">[REQ-EMAIL]</span>. The text is stored by its hash and never
           changes afterwards.
         </p>
-        {save.error !== null && (
-          <p className="error-text" role="alert">
-            {problem(save.error)}
-          </p>
-        )}
+        {notice}
         <div className="modal-actions">
           <button className="btn-line caps" type="button" onClick={onClose}>
             Cancel

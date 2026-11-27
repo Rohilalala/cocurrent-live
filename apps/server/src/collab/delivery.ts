@@ -25,6 +25,7 @@ import { CollabRefusal, activeParticipant, bindingOf, inSnapshot, wireId } from 
 import { planSteps } from "./plan.js";
 import { HANDOFF_NOTICE, openOffersFor } from "./handoff.js";
 import { toSeq } from "./rooms.js";
+import { rollback } from "../pool.js";
 
 /**
  * M5 session delivery (docs/mcp-collaboration/PLAN.md §7.4-§7.6; ACCEPTANCE A21-A28, A49-A52,
@@ -652,6 +653,7 @@ export async function recordSessionOutput(
 }> {
   const participant = await activeParticipant(pool, actor);
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
     const v = report.vector;
@@ -741,10 +743,10 @@ export async function recordSessionOutput(
     await client.query("COMMIT");
     return { accepted: true, recorded, gen: report.gen, fence: report.fence };
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

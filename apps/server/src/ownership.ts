@@ -91,6 +91,10 @@ export async function acquireProjectOwnership(
     connectionString: databaseUrl,
     application_name: ownerApplicationName(key),
   });
+  // Before connect: a connection lost while connecting or during the lock query is an 'error'
+  // EVENT, and unhandled it exits the process (CC-016). The pending query rejects anyway, so the
+  // attempt ends below as could-not-acquire and the client is ended.
+  client.on("error", () => undefined);
 
   try {
     await client.connect();

@@ -55,6 +55,7 @@ import {
   requireString,
   requireUuid,
 } from "./routes.js";
+import { rollback } from "../pool.js";
 
 /* ------------------------------------------------------- actor resolution */
 
@@ -372,16 +373,17 @@ async function inSnapshot<T>(
   read: (db: { query: Pool["query"] }) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const result = await read(client);
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 
@@ -1181,6 +1183,7 @@ function registerKnowledgeRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const doc = validation.document;
 
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         // Lock the project row: the revision check and the write are one act.
@@ -1248,10 +1251,10 @@ function registerKnowledgeRoutes(app: FastifyInstance, deps: PilotDeps): void {
           201,
         );
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );
@@ -1324,6 +1327,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const audience = parseAudience(body.audience);
 
     const client = await pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query("BEGIN");
       const noteId = randomUUID();
@@ -1370,10 +1374,10 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
         201,
       );
     } catch (err) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      broken = await rollback(client);
       throw err;
     } finally {
-      client.release();
+      client.release(broken);
     }
   });
 }
@@ -1530,6 +1534,7 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
       await loadVisible(projectId, fileId, actor);
 
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         const updated = await client.query(
@@ -1573,10 +1578,10 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
           actor: { userId: actor.userId, username: actor.username, authority },
         });
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );
