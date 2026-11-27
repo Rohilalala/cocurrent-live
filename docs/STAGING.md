@@ -124,9 +124,9 @@ $c up -d --wait --no-deps --force-recreate pilot   # the entrypoint reads the fi
 ## Readiness detail and metrics
 
 Besides the API and the dashboard, the pilot's public port (the one Caddy routes) answers only
-`/healthz`, a bare `/readyz` (`{"ready":true|false}`, 200 or 503) and 404 for `/metrics`. The per-check readiness and
-`/metrics` (release id, cross-tenant totals) answer only on the operator listener, port 9325 on the
-pilot container's own loopback. Read them on the host with `exec`, which is right here: `run` would
+`/healthz`, a bare `/readyz` (`{"ready":true|false}`, 200 or 503) and 404 for `/metrics`. The
+per-check readiness and `/metrics` (release id, cross-tenant totals) answer only on the operator
+listener, port 9325 on the pilot container's own loopback. Read them on the host with `exec`, which is right here: `run` would
 start a second container with a loopback of its own, and neither read needs the database URL.
 
 ```sh
