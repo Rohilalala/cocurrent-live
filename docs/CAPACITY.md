@@ -8,62 +8,84 @@ The shipped entry point (`apps/server/dist/pilot-serve-cli.js`, in the image `in
 Measurement sources: client-side latency of every request (send to parsed body, by route template), the server's own `/metrics` scraped every 5 s from its operator listener (pool gauges, request histograms, room gauges), read-only `pg_stat_activity`, `pg_locks`, `pg_stat_statements` (with planning time), `pg_stat_database` and `pg_stat_wal`, `docker stats` for both containers, host load average, the driver's own event-loop delay, and the macOS power log. Room verification, the runner and its queue are not exercised: the staging shape serves without verification (`COCURRENT_COLLAB_VERIFICATION=off`), so `/readyz` is 503 by design and the verification gauges stay at zero.
 
 ## Rerun on a real host
-Seed once, from a machine that reaches the target's database (an SSH tunnel to staging's private PostgreSQL), after the server has started and migrated it. The seed only adds rows; it never resets anything. It writes nothing unless `COCURRENT_LOAD_CONFIRM_DATABASE` names the database the URL points at, and it refuses a database that already holds organizations that are not synthetic unless `COCURRENT_LOAD_ALLOW_REAL_TENANTS=1` is given as well. The credential file is reserved (created 0600, exclusively) before the first query, so an existing file stops the seed before it touches the database. Every synthetic username starts with `cc023:`, which the product cannot create (usernames are `[a-z0-9._-]`), and every synthetic organization's name starts with it and was created by such a user.
+Every command below is one action, named by `COCURRENT_LOAD_ACTION` (`seed`, `load` or `cleanup`). Any `COCURRENT_LOAD_*` variable that action does not read, such as a cleanup URL left set from an earlier command, makes it refuse with nothing done. Unset, with no `COCURRENT_LOAD_*` variable at all, nothing runs and the command says so.
+
+Seed and cleanup first print the cluster they reached: host, port, database name and `pg_control_system().system_identifier`. They then refuse unless `COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER` equals that identifier. Database names cannot tell deployments apart, because staging, the product stack and every rehearsal call theirs `cocurrent`. So run the command once without the identifier, read it from the output (that run writes nothing), and run again with it.
+
+Seed once, from a machine that reaches the target's database (an SSH tunnel to staging's private PostgreSQL), after the server has started and migrated it. The seed only adds rows; it never resets anything. It refuses a database that already holds organizations that are not synthetic (see "Seeding beside real tenants" below). The credential file is reserved (created 0600, exclusively) before the first query, so an existing file stops the seed before it touches the database. Every synthetic username starts with `cc023:`, which the product cannot create (usernames are `[a-z0-9._-]`), and every synthetic organization's name starts with it and was created by such a user.
 
 ```sh
 export PATH="$HOME/.nvm/versions/node/v24.20.0/bin:$PATH"
 corepack pnpm install --frozen-lockfile && corepack pnpm build
-COCURRENT_LOAD_SEED_DATABASE_URL=postgresql://… COCURRENT_LOAD_CONFIRM_DATABASE=<database name> \
-  COCURRENT_LOAD_ALLOW_REAL_TENANTS=1 COCURRENT_LOAD_CREDENTIAL_FILE=/abs/cc023-fixture.json \
-  COCURRENT_LOAD_TENANTS=64 corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
+COCURRENT_LOAD_ACTION=seed COCURRENT_LOAD_SEED_DATABASE_URL=postgresql://… \
+  COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER=<printed by the first run> \
+  COCURRENT_LOAD_CREDENTIAL_FILE=/abs/cc023-fixture.json COCURRENT_LOAD_TENANTS=64 \
+  corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
 ```
 
-Then the one command, from the load machine, parameterised by origin, metrics origin and credential file. `/metrics` is served only by the operator listener (`COCURRENT_OPERATOR_PORT`; the public port answers 404), which must never be published or proxied. The run stops at once if the first scrape fails or carries no pool gauge, and fails if any later scrape does:
+**Seeding beside real tenants (a shared database such as staging).** Add `COCURRENT_LOAD_ALLOW_REAL_TENANTS=1` to that command, and only after reading the identifier it printed: this is the case where every later step has to tell synthetic tenants from real ones. The cleanup below then defaults to retiring them in place.
+
+Then the one command, from the load machine, parameterised by origin, credential file and exactly one metrics source. `/metrics` is served only by the operator listener (`COCURRENT_OPERATOR_PORT`; the public port answers 404), which must never be published or proxied. `COCURRENT_LOAD_METRICS_ORIGIN` fetches it where the listener is reachable (the laptop rehearsal publishes it on loopback). `COCURRENT_LOAD_METRICS_COMMAND` runs a shell command per scrape that prints it and exits 0. The run stops at once if the first scrape fails or carries no pool gauge, and fails if any later scrape does:
 
 ```sh
-COCURRENT_LOAD_ORIGIN=https://staging.example COCURRENT_LOAD_METRICS_ORIGIN=http://127.0.0.1:19325 \
+COCURRENT_LOAD_ACTION=load COCURRENT_LOAD_ORIGIN=https://staging.example \
+  COCURRENT_LOAD_METRICS_COMMAND='ssh <staging host> ~/cc023-metrics' \
   COCURRENT_LOAD_CREDENTIAL_FILE=/abs/cc023-fixture.json \
   corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
 ```
 
-**Reaching the operator listener from the load machine (supported, not yet rehearsed).** Carry it over SSH and publish nothing. Where the operator port is bound to the host's loopback, an SSH tunnel is enough: `ssh -N -L 19325:127.0.0.1:<operator port> <host>`. On staging it answers only on the pilot container's own loopback, with no published port (docs/STAGING.md "Readiness detail and metrics"), so forward each connection through `docker compose exec` on the host, with the staging inputs exported as for the other `$c exec` commands there, and tunnel to that forwarder. This changes no staging file and opens nothing on `edge`; each scrape starts one `exec`, well inside the driver's 10 s scrape bound.
+**Reading staging's metrics (supported, not yet rehearsed).** On staging the operator listener answers only on the pilot container's own loopback, with no published port (docs/STAGING.md "Readiness detail and metrics"). Read it the way that document does, one `docker compose exec` per scrape, over SSH. Nothing listens on any TCP port, nothing is published, and no staging file changes. Install this on the host as `~/cc023-metrics` (mode 0700), with the staging inputs exported as for the other `$c exec` commands there:
 
 ```sh
-# On the staging host: a pipe into the container's loopback, and a loopback-only listener for it.
-cat > ~/cc-operator-pipe <<'PIPE'
 #!/bin/sh
-exec docker compose -p cocurrent-staging -f /path/to/compose.staging.yaml exec -T pilot \
-  node -e 'const s = require("net").connect(9325, "127.0.0.1"); process.stdin.pipe(s); s.pipe(process.stdout)'
-PIPE
-chmod 700 ~/cc-operator-pipe
-socat TCP-LISTEN:19325,bind=127.0.0.1,reuseaddr,fork EXEC:"$HOME/cc-operator-pipe"
-# On the load machine:
-ssh -N -L 19325:127.0.0.1:19325 <staging host>
+cd /path/to/staging && exec docker compose -p cocurrent-staging -f compose.staging.yaml exec -T pilot \
+  node -e 'fetch("http://127.0.0.1:9325/metrics").then(async (r) => { if (!r.ok) process.exit(1); process.stdout.write(await r.text()); })'
 ```
 
-Afterwards clean up the synthetic tenants, or they stay forever: 320 participants left joined to open rooms, whose heartbeat-age and absent-participant metrics then grow without end. The cleanup works on every `cc023:` tenant in one transaction, or changes nothing, and refuses if a real user is a member of a marked company or project, or a marked user belongs to an unmarked one. It has two modes:
+Each scrape is one SSH session plus one `exec`. SSH connection sharing (`ControlMaster`/`ControlPersist`) keeps that well inside the driver's 10 s scrape bound.
+
+Afterwards clean up the synthetic tenants, or they stay forever: 320 participants left joined to open rooms, whose heartbeat-age and absent-participant metrics then grow without end. The cleanup works on every `cc023:` tenant in one transaction, or changes nothing. It first locks the marked organizations, projects and users (`FOR UPDATE`, which conflicts with the key-share lock any new membership, device or project referencing them takes). It then refuses if a real user is a member of a marked company or project, or a marked user belongs to an unmarked one. That lock means no one can be added to a marked tenant between that check and the change. It has two modes:
 
 - **SOFT, the default whenever the database holds any real organization.** It deletes nothing and sends no trigger statement. It ends the marked participations, closes the marked rooms, revokes the devices, disables the users and renames the organizations `cc023:retired:…`. The synthetic participants then no longer count in the room gauges (active participants of open rooms), and their credentials are refused. The report lists what was changed and every marked row left behind, per table.
-- **HARD, deleting every marked row so each table is back at its count from before the seed.** It runs by default only where no real organization exists (the rehearsal). Beside real tenants it runs only with `COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1` and the database named a second time in `COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE`. Before deleting it prints the organizations, users and rows per table it will remove. It refuses if any real row points at a marked one (every foreign key is checked, not only memberships). Four tables refuse `DELETE` by trigger (approved specification revisions, proposals, reference documents and check profiles), so HARD disables each of those triggers only around its own `DELETE` inside the transaction. That transaction's lock keeps every other session out until the triggers are on again, and it gives up rather than wait more than 5 s for a lock.
+- **HARD, deleting every marked row so each table is back at its count from before the seed.** It runs by default only where no real organization exists (the rehearsal). Beside real tenants it needs:
+  - `COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1`;
+  - the system identifier a second time, in `COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_SYSTEM_IDENTIFIER`;
+  - the plan's hash, in `COCURRENT_LOAD_CLEANUP_HARD_DELETE_PLAN`. By default HARD only prints its plan and stops, changing nothing. The plan lists the organizations, users and rows per table it would remove, the system identifier, and a hash of all of that. The delete runs only with that hash, so it can only follow a plan the operator has seen. A plan that changed in between (more rows, another tenant) prints again instead.
 
-Measured once, on a throwaway database (PostgreSQL limited to 1 CPU, busy laptop): HARD cleanup of 64 tenants after a 30 s-step ladder took about 0.6 s. That run had 11,320 rows: 1,581 snapshots, 2,541 events, 320 participants. Its longest statement took 138 ms. A full run admits about 9,300 snapshots, roughly six times as many, which is still far inside the pool's 15 s `statement_timeout`, so the cleanup has no timeout exemption. Both modes print a JSON report: mode, organizations, users, rows deleted or changed and left behind per table, the longest statement, and the room stores (`collab/<room>` under `COCURRENT_PILOT_DATA_DIR`) holding the uploaded blobs. Those are files the database cannot remove: delete them on the host.
+  It refuses if any real row points at a marked one (every foreign key is checked, not only memberships), or if a real user's operator action is filed under a marked company. Such a row is a real operator's audit record, and deleting the company would delete it.
+
+  Four tables refuse `DELETE` by trigger: approved specification revisions, proposals, reference documents and check profiles. HARD disables each of those triggers only around its own `DELETE` inside the transaction. `ALTER TABLE … DISABLE TRIGGER` takes a SHARE ROW EXCLUSIVE lock, held until COMMIT. Reads of those tables are never blocked, and every write to them waits until the transaction has committed with the triggers on again, so nothing is ever written unguarded.
+
+Both modes bound their locks for live traffic: 3 s per lock wait (`lock_timeout`), 4 s per statement (`statement_timeout`), and 10 s for the whole transaction, checked before every statement. Past any of these it rolls everything back. Several waits therefore cannot add up past the live pool's 15 s statement timeout.
+
+Measured once, on a throwaway database (PostgreSQL limited to 1 CPU, busy laptop): HARD cleanup of 64 tenants after a 30 s-step ladder took about 0.6 s. That run had 11,320 rows: 1,581 snapshots, 2,541 events, 320 participants. Its longest statement took 138 ms. A full run admits about 9,300 snapshots, roughly six times as many, which still fits those bounds. Both modes print a JSON report: mode, system identifier, plan hash, organizations, users, rows deleted or changed and left behind per table, the longest statement, and the room stores (`collab/<room>` under `COCURRENT_PILOT_DATA_DIR`) holding the uploaded blobs. Those are files the database cannot remove: delete them on the host.
 
 ```sh
-COCURRENT_LOAD_CLEANUP_DATABASE_URL=postgresql://… COCURRENT_LOAD_CONFIRM_DATABASE=<database name> \
+COCURRENT_LOAD_ACTION=cleanup COCURRENT_LOAD_CLEANUP_DATABASE_URL=postgresql://… \
+  COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER=<printed> \
   corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
 ```
 
-`apps/server/test/pilot-load-fixture.integration.ts` (CI) covers both modes. HARD after a load's writes returns every table to its row count from before the seed. SOFT beside a real tenant sends no `DELETE` and no trigger statement (every statement is recorded), keeps the triggers enabled before and after, and takes the participant out of the operator `/metrics` room gauges. HARD beside a real tenant is refused without the flag and the second name. A real row pointing at a marked user stops it. The laptop rehearsal (no real organizations: HARD) checks the row counts after every full load.
+`apps/server/test/pilot-load-fixture.integration.ts` (CI) covers both modes:
+- HARD after a load's writes returns every table to its row count from before the seed.
+- SOFT beside a real tenant sends no `DELETE` and no trigger statement (every statement is recorded), keeps the triggers enabled before and after, and takes the participant out of the operator `/metrics` room gauges.
+- HARD beside a real tenant is refused without the flag and the second identifier, and dry-runs without the plan hash.
+- Real rows pointing at marked ones, and real operators' actions filed under a marked company, stop it.
+- A synthetic user in a real company, a held lock and a membership being added mid-cleanup all stop both modes within their bounds.
+- HARD beside an ACTIVE real tenant leaves every one of its rows in place, compared by row content. That tenant has rooms, participants, snapshots, events, activity, notes, devices, rate limits, settings and their history, an operator action, a draft, a thread, a team, a web session, a pairing, a lead appointment and an access request.
 
-The load fails on a cross-tenant item in any page or context read, a duplicated event, an admitted save a room member never received after the drain, a failed metrics scrape, or a stable phase in which more than 0.5 % of requests failed (refused saves included). Refused saves are printed (`CC-023 REFUSED SAVES`) and recorded per step in `result.json`. Latency targets are reported, never asserted.
+The laptop rehearsal (no real organizations: HARD) checks the row counts after every full load.
+
+The load fails on a cross-tenant item in any page or context read, a duplicated event, an admitted save a room member never received after the drain, or a failed metrics scrape. It also fails on a stable phase in which more than 0.5 % of requests failed (refused saves included), compared unrounded, or that sent no request at all. Refused saves are printed (`CC-023 REFUSED SAVES`) and recorded per step in `result.json`. Latency targets are reported, never asserted.
 
 Raw output goes to `$TMPDIR/cocurrent-load-<time>/` unless `COCURRENT_LOAD_OUT` names a directory: `result.json` (every summary below), `samples.jsonl` (one line per request: route, start, ms, status, code), `scrapes.jsonl`, `db.jsonl`, `journal.jsonl`. Optional: `COCURRENT_LOAD_DATABASE_URL` (read-only sampling through the same tunnel; preload `pg_stat_statements` with `track_planning` on to get statement evidence), `COCURRENT_LOAD_CONTAINER_STATS` (a JSONL file of `docker stats` lines stamped `{"t": ms, "s": …}`), `COCURRENT_LOAD_PHASES`, `COCURRENT_LOAD_STABLE_MINUTES`, `COCURRENT_LOAD_STEP_SECONDS`. The credential file holds device credentials of synthetic tenants: keep it 0600 and off shared storage. The origin is never written into the output.
 
-The laptop rehearsal that produced this document, start to teardown (image from the committed tree, both containers with the staging limits, seed, sampler, three runs, fixture cleanup and row-count check, teardown of every container, volume, network and the image it built):
+The laptop rehearsal that produced this document, start to teardown (image from the committed tree, both containers with the staging limits, seed, sampler, three runs, fixture cleanup and row-count check, then teardown). Its containers, network, volume and image all carry a label, and teardown removes only those, then checks each name is gone. `--teardown` re-runs that after an interrupted run:
 
 ```sh
 infra/capacity-rehearsal.sh /abs/raw-output-dir-outside-the-repository 3
 COCURRENT_CAPACITY_QUICK=1 infra/capacity-rehearsal.sh /abs/raw-output-dir   # smoke: 2 tenants, about 3 minutes of load, 1 run
+infra/capacity-rehearsal.sh --teardown
 ```
 
 ## Load shape
