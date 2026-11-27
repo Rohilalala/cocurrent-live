@@ -376,6 +376,10 @@ export const KNOWN_MISSES: [string, string][] = [
   ["URL-encoded, lines joined with %0A", `key=${H}%0A${L.join("%0A")}%0A${F}\n`],
   ["flattened: line breaks removed", `KEY=${H}${L.join("")}${F}\n`],
   ["wrapped at 12 columns", `${H}\n${(L.join("").match(/.{1,12}/g) ?? []).join("\n")}\n${F}\n`],
+  [
+    "wrapped at 12 columns in JSON with + and / as unicode escapes",
+    `{"k": "${H}\\n${(L.join("").match(/.{1,12}/g) ?? []).map((l) => escapeKey(l, "\\u002F", "\\u002B")).join("\\n")}\\n${F}\\n"}\n`,
+  ],
 ];
 
 /** Known false positives (docs/SECURITY.md): text that is not a key but blocks, pinned the same way. */
