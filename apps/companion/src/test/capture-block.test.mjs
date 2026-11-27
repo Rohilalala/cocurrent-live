@@ -140,7 +140,7 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false } = {}) {
   const beats = [];
   let sequence = 0;
   // A block the server recorded itself (blob_refused, snapshot_refused): an admission clears it.
@@ -177,7 +177,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       if (refuseSnapshots) return invalid();
       const manifest = JSON.parse(init.body);
       sequence = manifest.sequence;
-      held.block = null;
+      if (!sticky) held.block = null;
       return reply({ status: 'accepted', sequence, manifestHash: manifest.manifestHash, replayed: false });
     }
     if (route.includes('/events')) {
@@ -396,5 +396,33 @@ test('a block the server holds and the companion does not: logged once, and the 
       message: 'the server refused an earlier upload; save any change to send a fresh capture',
     }]);
     assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === undefined));
+  } finally { await c.companion.stop(); }
+});
+
+test('a server block that does not clear is sent for once, not on every heartbeat', async () => {
+  const c = await started({ sticky: true });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    const accepted = c.server.accepted();
+    c.server.held.block = 'snapshot_refused';
+    await waitFor(() => c.server.accepted() > accepted, 'the current state is sent again');
+    const resent = c.server.accepted();
+    const seen = c.server.beats.length;
+    await waitFor(() => c.server.beats.length > seen + 5, 'later heartbeats');
+    assert.equal(c.server.accepted(), resent, 'sent once');
+    assert.equal(c.logs.filter((l) => l.event === 'server_block').length, 1);
+  } finally { await c.companion.stop(); }
+});
+
+test('a block the companion reports itself is never taken for a server-held one', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.blockedAs() === 'binary', 'blocked');
+    c.server.held.block = 'binary'; // the server answers with the block this companion reported
+    const seen = c.server.beats.length;
+    await waitFor(() => c.server.beats.length > seen + 5, 'later heartbeats');
+    assert.deepEqual(c.logs.filter((l) => l.event === 'server_block'), []);
   } finally { await c.companion.stop(); }
 });
