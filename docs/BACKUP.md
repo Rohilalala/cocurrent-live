@@ -388,6 +388,14 @@ reconciliation run outside one transaction (no rehearsal check makes its last st
 open), and `mac --verify` without its tag-format check (equivalent: a refused key or an empty or
 malformed tag already fails the comparison).
 
+Third round, after the delta review, 2026-11-27: 7 mutants, each alone; all 7 make the rehearsal
+fail: reconciliation without `-1`; `backup` accepting a copy that still carries the mark; `restore`
+loading a mark the set carries; the audit rows written outside the reconciliation's transaction;
+`mac --verify` comparing only the tag file's first line; the undone-reset list logged before the
+hold decision; a failing `docker` listing read as an empty project. Both survivors of the second
+round are now caught: the transaction check exists, and a tag followed by a junk line makes the
+format check of `mac --verify` matter.
+
 Measured 2026-11-27 on Docker Desktop (linux/arm64), rehearsal data (59 tables, 5 referenced files,
 `database.dump` about 200 KB): backup 9 s with the pilot stopped 7-9 s; restore 21-24 s from
 the command to the stack serving; the whole rehearsal, with its seven restores, about 5 minutes. Against the proposed targets that is
