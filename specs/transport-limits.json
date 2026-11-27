@@ -1,4 +1,15 @@
 {
-  "$comment": "Companion transport limits read by both sides (docs/SNAPSHOTS.md). The server's snapshot route refuses a body over maxManifestBytes with 413 before its handler runs; the companion measures the serialized manifest first and never sends a larger one, reporting overlay_cap_exceeded on the heartbeat instead.",
-  "maxManifestBytes": 1048576
+  "$comment": "Companion transport limits read by both sides (docs/SNAPSHOTS.md). The server's snapshot route refuses a body over maxManifestBytes with 413 before its handler runs; the companion measures the serialized manifest first and never sends a larger one, reporting overlay_cap_exceeded on the heartbeat instead. recordedRefusals: the refusal reasons (first error detail) the server records as blob_refused / snapshot_refused, and the only ones the companion reports as those codes; any other 4xx (staleness, sequence, a proxy's 408/413/429) is not a capture block.",
+  "maxManifestBytes": 1048576,
+  "recordedRefusals": {
+    "blob": ["BLOB_DIGEST_MISMATCH", "BLOB_CREDENTIAL_REFUSED"],
+    "snapshot": [
+      "SNAPSHOT_SCHEMA_INVALID",
+      "SNAPSHOT_NOT_CANONICAL",
+      "SNAPSHOT_PATH_REFUSED",
+      "MANIFEST_HASH_MISMATCH",
+      "OVERLAY_TOO_LARGE",
+      "BLOB_MISSING"
+    ]
+  }
 }

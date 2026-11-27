@@ -184,10 +184,17 @@ export async function readiness(
         offerer === null ? [] : scopeDifference(checkpoint.files, offerer.files, scope),
     };
   }
-  // A blocked capture means that side's latest admitted snapshot is not what its laptop holds.
+  // A blocked capture, or a reported head that is not the latest admitted snapshot (the delivered
+  // check), means that side's latest admitted snapshot is not what its laptop holds.
   const blocked = await db.query(
-    "SELECT 1 FROM collab_participants WHERE id = ANY($1::uuid[]) AND capture_blocked IS NOT NULL",
-    [[row.from_participant_id, receiverId]],
+    `SELECT 1 FROM collab_participants p
+      WHERE p.id = ANY($1::uuid[])
+        AND (p.capture_blocked IS NOT NULL
+             OR (p.capture_head IS NOT NULL AND p.capture_head IS DISTINCT FROM (
+                   SELECT s.capture_digest FROM session_snapshots s
+                    WHERE s.project_id = $2 AND s.session_id = 'pt.' || p.id::text
+                    ORDER BY s.sequence DESC LIMIT 1)))`,
+    [[row.from_participant_id, receiverId], room.project_id],
   );
   if (blocked.rows.length > 0) {
     return { availability: "available_not_ready", missingPaths: [], differingPaths: [] };

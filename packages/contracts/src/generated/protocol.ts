@@ -582,7 +582,7 @@ export type ResultAck =
       error: Error;
     };
 /**
- * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture; a persistent capture failure (baseline_mismatch, overlay_cap_exceeded, or overlay_incomplete on two captures in a row); or an upload the server refused with a 4xx (blob_refused, snapshot_refused). A code only, never a path, a file name or content.
+ * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture; a persistent capture failure (baseline_mismatch, overlay_cap_exceeded, or overlay_incomplete on two captures in a row); an upload the server refused for its content (blob_refused, snapshot_refused); or, shown by the server only, not_delivered: the companion's reported captureHead is not the latest admitted snapshot and no more specific reason is held. A code only, never a path, a file name or content.
  *
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "CaptureBlockedReason".
@@ -598,7 +598,8 @@ export type CaptureBlockedReason =
   | "snapshot_refused"
   | "baseline_mismatch"
   | "overlay_cap_exceeded"
-  | "overlay_incomplete";
+  | "overlay_incomplete"
+  | "not_delivered";
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Result_handoff_accept".
@@ -1808,7 +1809,8 @@ export interface RoomState {
         | "snapshot_refused"
         | "baseline_mismatch"
         | "overlay_cap_exceeded"
-        | "overlay_incomplete";
+        | "overlay_incomplete"
+        | "not_delivered";
     };
     contribution?: {
       state: "required";
@@ -2392,7 +2394,12 @@ export interface Heartbeat {
     | "snapshot_refused"
     | "baseline_mismatch"
     | "overlay_cap_exceeded"
-    | "overlay_incomplete";
+    | "overlay_incomplete"
+    | "not_delivered";
+  /**
+   * The content digest (captureDigest) of the capture the companion considers the participant's state, sent or not, or undetermined when it could not determine the saved state. While it differs from the latest admitted snapshot's digest the participant is excluded as capture_blocked. Absent: the participant is judged by the other rules only (an older companion).
+   */
+  captureHead?: string;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

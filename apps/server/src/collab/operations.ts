@@ -206,12 +206,23 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
             .send(invalidInput(operation, requestId, validation.issues));
         }
 
+        // Older connectors validate against the schema they shipped with (no captureBlocked, no
+        // capture_blocked reason). Until a client sends `cocurrent-features: capture-blocked`, its
+        // answers keep that shape: the field is left out and the exclusion reads no_snapshot. The
+        // selection itself never depends on this.
+        const announced = String(req.headers["cocurrent-features"] ?? "")
+          .split(",")
+          .map((f) => f.trim())
+          .includes("capture-blocked");
         let outcome: OperationOutcome<unknown>;
         try {
           outcome = await handler(deps, actor, body as OperationInput);
         } catch (cause) {
           if (cause instanceof CollabRefusal) {
-            return send(reply, operation, requestId, cause.code, cause.message, cause.details);
+            const details = announced
+              ? cause.details
+              : cause.details.map((d) => d.replaceAll("capture_blocked", "no_snapshot"));
+            return send(reply, operation, requestId, cause.code, cause.message, details);
           }
           if (cause instanceof RequestIdReused) {
             return send(reply, operation, requestId, "REQUEST_ID_REUSED", cause.message);
@@ -239,12 +250,7 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           );
           return send(reply, operation, requestId, "INTERNAL", "internal error");
         }
-        // Older connectors validate against the schema they shipped with (no captureBlocked, no
-        // capture_blocked reason). Until a client sends `cocurrent-features: capture-blocked`, its
-        // status keeps that shape: the field is left out and the exclusion reads no_snapshot. The
-        // selection itself never depends on this.
-        const features = String(req.headers["cocurrent-features"] ?? "").split(",");
-        if (operation === "status" && !features.map((f) => f.trim()).includes("capture-blocked")) {
+        if (operation === "status" && !announced) {
           const data = outcome.data as DataStatus;
           for (const p of data.room?.participants ?? []) delete p.companion?.captureBlocked;
           for (const x of data.verification?.candidate?.excluded ?? []) {
@@ -253,6 +259,7 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           // The same wording where the exclusion is restated as text.
           for (const p of data.participants) {
             if (p.reason === "capture_blocked") p.reason = "no_snapshot";
+            p.reason = p.reason.replace("retained while capture-blocked, superseded", "superseded");
           }
           for (const r of data.verification?.reasons ?? []) {
             r.detail = r.detail.replace(/: capture_blocked$/, ": no_snapshot");

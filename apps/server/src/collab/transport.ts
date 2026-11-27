@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
+  captureDigest,
   describeIssues,
   findCredentials,
   isTransportExcludedPath,
@@ -121,14 +122,8 @@ const ended = (state: string) => state === "finished" || state === "left";
  */
 const SERVER_BLOCKS = "('blob_refused', 'snapshot_refused')";
 const SERVER_CODES = new Set(["blob_refused", "snapshot_refused"]);
-const RECORDED_SNAPSHOT_REFUSALS = new Set([
-  "SNAPSHOT_SCHEMA_INVALID",
-  "SNAPSHOT_NOT_CANONICAL",
-  "SNAPSHOT_PATH_REFUSED",
-  "MANIFEST_HASH_MISMATCH",
-  "OVERLAY_TOO_LARGE",
-  "BLOB_MISSING",
-]);
+/** specs/transport-limits.json: the companion reports exactly these as snapshot_refused. */
+const RECORDED_SNAPSHOT_REFUSALS = new Set(transportLimits.recordedRefusals.snapshot);
 /**
  * `sequence`: the refused manifest's, when it has one. A refused resend of a manifest no newer than
  * one already admitted says nothing about the current source, so it records nothing. The highest
@@ -245,7 +240,7 @@ export async function admitSnapshot(
     specRevision: number;
     intentRevision: number;
     manifestHash: string;
-    files: { path: string; operation: string; sha256: string | null; size: number }[];
+    files: { path: string; operation: string; sha256: string | null; size: number; mode: string }[];
   };
   try {
     assertCanonicalManifest(manifest as never);
@@ -353,6 +348,7 @@ export async function admitSnapshot(
       );
     }
     const dir = roomBlobDir(blobRoot, room.project_id);
+    const delivered = captureDigest(m);
     const blobs = await verifyBlobs(manifest as never, dir);
     if (blobs.length > 0) {
       throw refuse(
@@ -365,8 +361,8 @@ export async function admitSnapshot(
     await db.query(
       `INSERT INTO session_snapshots
          (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
-          spec_revision, intent_revision, manifest, blobs_dir)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+          spec_revision, intent_revision, manifest, blobs_dir, capture_digest)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)`,
       [
         room.project_id,
         sessionId,
@@ -378,14 +374,17 @@ export async function admitSnapshot(
         m.intentRevision,
         JSON.stringify(manifest),
         dir,
+        delivered,
       ],
     );
-    // An older manifest admitted late (a pending upload re-sent) never clears a newer refusal.
+    // An older manifest admitted late (a pending upload re-sent) never clears a newer refusal; one
+    // that is the companion's reported head proves the participant delivered, whatever its number.
     await db.query(
       `UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = NULL
         WHERE id = $1 AND capture_blocked IN ${SERVER_BLOCKS}
-          AND (capture_blocked_sequence IS NULL OR capture_blocked_sequence < $2)`,
-      [participant.id, String(m.sequence)],
+          AND (capture_blocked_sequence IS NULL OR capture_blocked_sequence < $2
+               OR capture_head = $3)`,
+      [participant.id, String(m.sequence), delivered],
     );
     await appendEvent(db, room.id, {
       type: "snapshot.accepted",
@@ -552,18 +551,32 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       const body: unknown = req.body;
       const shape = validateDef("Heartbeat", body);
       if (!shape.ok) throw invalid("not a valid heartbeat", describeIssues(shape.issues, 5));
-      const beat = body as { projectId: string; sessionId: string; captureBlocked?: string };
+      const beat = body as {
+        projectId: string;
+        sessionId: string;
+        captureBlocked?: string;
+        captureHead?: string;
+      };
       const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
         throw notFound("no such participant in a room of this project");
       }
       if (ended(participant.state)) throw finishedRefusal();
       // The state is re-checked in the write: a release or leave can commit after the read above.
-      const res = await pool.query<{ observed_at: Date; capture_blocked: string | null }>(
-        `UPDATE collab_participants SET last_heartbeat_at = now()
+      // The reported head is restated like presence (a heartbeat without it clears it); selection
+      // compares it with the latest admitted snapshot each time it runs, so it needs no lock.
+      const res = await pool.query<{
+        observed_at: Date;
+        capture_blocked: string | null;
+        snapshot_digest: string | null;
+      }>(
+        `UPDATE collab_participants p SET last_heartbeat_at = now(), capture_head = $2
           WHERE id = $1 AND state NOT IN ('finished', 'left')
-         RETURNING last_heartbeat_at AS observed_at, capture_blocked`,
-        [participant.id],
+         RETURNING last_heartbeat_at AS observed_at, capture_blocked,
+                   (SELECT s.capture_digest FROM session_snapshots s
+                     WHERE s.project_id = $3 AND s.session_id = $4
+                     ORDER BY s.sequence DESC LIMIT 1) AS snapshot_digest`,
+        [participant.id, beat.captureHead ?? null, room.project_id, beat.sessionId],
       );
       const row = res.rows[0];
       if (row === undefined) throw finishedRefusal();
@@ -605,6 +618,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           // The block the server holds now, so a companion can see one it does not (a refusal
           // the server recorded for an upload whose source the person has since undone).
           ...(held !== null && { captureBlocked: held }),
+          // The digest of the latest admitted snapshot, for the companion to compare with its head.
+          snapshotDigest: row.snapshot_digest,
         },
       });
     });

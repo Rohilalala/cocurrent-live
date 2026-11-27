@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 import {
+  CAPTURE_UNDETERMINED,
   canonicalHash,
   candidateDigest,
   checkProfileDigest,
@@ -105,6 +106,9 @@ interface ParticipantFacts {
   readonly lastHeartbeatAt: Date | null;
   /** The reason the companion last reported its capture refused (heartbeat), or null. */
   readonly captureBlocked: CaptureBlockedReason | null;
+  /** The captureDigest the companion last reported as its state (or undetermined); null from an
+   * older companion, which the delivered check then leaves to the other rules. */
+  readonly captureHead: string | null;
   readonly intentRevision: number | null;
   /** The approved revision the effective intent was resolved against. */
   readonly intentSpecRevision: number | null;
@@ -115,6 +119,8 @@ interface ParticipantFacts {
     readonly attemptId: string | null;
     readonly epochId: string;
     readonly baseCommit: string;
+    /** captureDigest of the snapshot; null for a row admitted before migration 0020. */
+    readonly digest: string | null;
   } | null;
   /** Every scope this contributor handed away, as recorded (history; never rewritten). */
   readonly transfers: readonly TransferFact[];
@@ -126,6 +132,7 @@ interface ParticipantFacts {
     readonly baseCommit: string;
     readonly specRevision: number;
     readonly intentRevision: number;
+    readonly digest: string | null;
   } | null;
 }
 
@@ -198,6 +205,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     last_heartbeat_at: Date | null;
     age_ms: string | null;
     capture_blocked: CaptureBlockedReason | null;
+    capture_head: string | null;
     intent_revision: number | null;
     intent_spec_revision: number | null;
     final_sequence: string | null;
@@ -207,14 +215,16 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     withdrawals: { paths: string[] }[] | null;
     f_epoch: string | null;
     f_base: string | null;
+    f_digest: string | null;
     sequence: string | null;
     manifest_hash: string | null;
     epoch_id: string | null;
     base_commit: string | null;
     spec_revision: number | null;
     s_intent: number | null;
+    s_digest: string | null;
   }>(
-    `SELECT p.id, p.member_id, p.state, p.last_heartbeat_at, p.capture_blocked,
+    `SELECT p.id, p.member_id, p.state, p.last_heartbeat_at, p.capture_blocked, p.capture_head,
             (SELECT e.seq FROM collab_events e
               WHERE e.room_id = p.room_id AND e.type = 'participant.joined'
                 AND e.subject_ref = 'participant:pt.' || p.id::text)::text AS joined_seq,
@@ -222,9 +232,9 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
             c.transfers, c.withdrawals,
-            f.epoch_id AS f_epoch, f.base_commit AS f_base,
+            f.epoch_id AS f_epoch, f.base_commit AS f_base, f.capture_digest AS f_digest,
             s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
-            s.intent_revision AS s_intent
+            s.intent_revision AS s_intent, s.capture_digest AS s_digest
        FROM collab_participants p
        LEFT JOIN collab_intents i ON i.participant_id = p.id
        LEFT JOIN collab_contributions c ON c.participant_id = p.id
@@ -232,7 +242,8 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
               ON f.project_id = c.project_id AND f.session_id = c.session_id
              AND f.sequence = c.final_sequence
        LEFT JOIN LATERAL (
-            SELECT sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision
+            SELECT sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision,
+                   capture_digest
               FROM session_snapshots
              WHERE project_id = $2 AND session_id = 'pt.' || p.id::text
              ORDER BY sequence DESC LIMIT 1) s ON true
@@ -249,6 +260,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
     captureBlocked: r.capture_blocked,
+    captureHead: r.capture_head,
     intentRevision: r.intent_revision,
     intentSpecRevision: r.intent_spec_revision,
     retained:
@@ -260,6 +272,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             attemptId: r.final_attempt_id,
             epochId: String(r.f_epoch),
             baseCommit: String(r.f_base),
+            digest: r.f_digest,
           },
     transfers: r.transfers ?? [],
     withdrawn: (r.withdrawals ?? []).flatMap((w) => w.paths),
@@ -273,6 +286,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             baseCommit: String(r.base_commit),
             specRevision: Number(r.spec_revision),
             intentRevision: Number(r.s_intent),
+            digest: r.s_digest,
           },
   }));
   return facts;
@@ -327,6 +341,19 @@ type TransferLedger = ReturnType<typeof transferLedger>;
 const isRequired = (p: ParticipantFacts) => p.retained !== null || p.state !== "left";
 
 /**
+ * The delivered check (owner decision 2026-11-28), a backstop under every block rule that does not
+ * depend on ordering: a participant whose companion reports a head that is not the digest of the
+ * snapshot selection would use (retained, else latest), is undetermined, or has no snapshot, has
+ * not delivered its state. No head (an older companion) leaves it to the other rules.
+ */
+const undelivered = ({ captureHead, retained, latest }: ParticipantFacts) =>
+  captureHead !== null &&
+  (captureHead === CAPTURE_UNDETERMINED || captureHead !== (retained ?? latest)?.digest);
+
+/** Excluded as capture_blocked: a block it holds, or a head the server does not hold. */
+const blocked = (p: ParticipantFacts) => p.captureBlocked !== null || undelivered(p);
+
+/**
  * Required, available and excluded contributions, computed now (PLAN §7.10).
  *
  * Required: every participant, in any activity state (M4 has no incorporation, transfer or
@@ -363,13 +390,16 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   // stays recorded); completeness rests on that later participation's own fresh capture, through
   // the ordinary checks below. Nothing else, and no other member, clears it.
   // A participation with no join event has no order: it fails closed (never supersedes, never is).
-  const superseded = ({ retained, captureBlocked, joinedSeq, memberId }: ParticipantFacts) =>
-    retained !== null &&
-    captureBlocked !== null &&
-    joinedSeq !== null &&
+  const superseded = (p: ParticipantFacts) =>
+    p.retained !== null &&
+    blocked(p) &&
+    p.joinedSeq !== null &&
     facts.some(
       (q) =>
-        q.memberId === memberId && q.joinedSeq !== null && q.joinedSeq > joinedSeq && isRequired(q),
+        q.memberId === p.memberId &&
+        q.joinedSeq !== null &&
+        q.joinedSeq > (p.joinedSeq as number) &&
+        isRequired(q),
     );
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
@@ -380,7 +410,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     if (p.retained !== null) {
       // Left or released while blocked: the retained snapshot is one the laptop had moved past, and
       // no heartbeat can clear it any more, so it stays excluded (and required).
-      if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
+      if (blocked(p)) exclude(p.sessionId, "capture_blocked");
       else if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
         included.push(
           await viewOf(
@@ -413,7 +443,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     else if (p.intentSpecRevision !== room.spec_revision) exclude(p.sessionId, "stale_context");
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
     // The laptop moved on and its capture never reached us: the admitted snapshot is not its source.
-    else if (p.captureBlocked !== null) exclude(p.sessionId, "capture_blocked");
+    else if (blocked(p)) exclude(p.sessionId, "capture_blocked");
     else {
       included.push(
         await viewOf(
@@ -1423,8 +1453,10 @@ export async function roomVerificationView(
         presence: presenceOf(p.heartbeatAgeMs),
         lastHeartbeatAt: p.lastHeartbeatAt === null ? null : p.lastHeartbeatAt.toISOString(),
         // Only while the block still counts: not for a superseded or unrequired leaver.
-        ...(p.captureBlocked !== null &&
-          fresh.required.includes(p.sessionId) && { captureBlocked: p.captureBlocked }),
+        ...(blocked(p) &&
+          fresh.required.includes(p.sessionId) && {
+            captureBlocked: p.captureBlocked ?? "not_delivered",
+          }),
       },
     ]),
   );

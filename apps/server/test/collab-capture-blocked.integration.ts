@@ -8,7 +8,9 @@ import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
+  CAPTURE_UNDETERMINED,
   candidateDigest,
+  captureDigest,
   signManifest,
   validateOperationResult,
   type CheckProfile,
@@ -82,6 +84,10 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 
 const state = (s: Record<string, any>) => s.verification.state as string;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const excludedOf = (s: Record<string, any>) => s.verification.candidate?.excluded ?? [];
+const shownAs = (s: Record<string, any>, pt: string) =>
+  s.room.participants.find((p: Record<string, any>) => p.sessionId === pt)?.companion
+    .captureBlocked;
 /** One manifest upsert entry. */
 const file = (path: string, size = 1) => ({
   path,
@@ -703,10 +709,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       }
 
       // Nowhere in the older shape: not in the participant rows, the exclusions or the reasons.
-      expect([
+      expect([label, /capture.?blocked|not_delivered/i.test(JSON.stringify(old.json))]).toEqual([
         label,
-        /capture_?blocked/i.test(JSON.stringify(old.json).replaceAll("capture-blocked", "")),
-      ]).toEqual([label, false]);
+        false,
+      ]);
       expect([label, shown(old.json.data)]).toEqual([label, 0]);
       expect([label, shown(now.json.data)]).toEqual([label, blockedPt === null ? 0 : 1]);
     }
@@ -1404,5 +1410,291 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       expect(state(s)).toBe("incomplete");
       expect(s.verification.required).toEqual(expect.arrayContaining([a.pt, pt2, b.pt]));
     }
+  });
+
+  // ---- the delivered check: the companion's captureHead against the latest admitted snapshot ----
+  // These tests send heads by hand and never rely on the block flag's clearing rules, the
+  // supersede rule, serial uploads or refused sequences: they would pass with those removed.
+
+  /** The signed manifest `sequence` of `pt` holding `content` at `path`. */
+  const contentManifest = (
+    ws: string,
+    pt: string,
+    sequence: number,
+    path: string,
+    content: string,
+  ) =>
+    signManifest({
+      protocolVersion: "0.2.0",
+      projectId: ws,
+      sessionId: pt,
+      epochId: EPOCH,
+      baseCommit: pins.baseCommit,
+      sequence,
+      specRevision: 1,
+      intentRevision: 1,
+      files: [
+        {
+          path,
+          operation: "upsert",
+          sha256: sha(content),
+          size: Buffer.byteLength(content),
+          mode: "100644",
+        },
+      ],
+    } as never);
+  const headOf = (ws: string, pt: string, path: string, content: string) =>
+    captureDigest(contentManifest(ws, pt, 1, path, content));
+
+  test("a head equal to the latest admitted snapshot excludes nothing, and the answer carries the server's digest", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    const head = headOf(r.ws, a.pt, a.path, a.content);
+    const answer = await heartbeat(r.ws, a.device, a.pt, { captureHead: head });
+    expect([answer.status, answer.json.data?.snapshotDigest]).toEqual([200, head]);
+    const s = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect([state(s), excludedOf(s), shownAs(s, a.pt)]).toEqual(["complete_passed", [], undefined]);
+  });
+
+  test("a head reported before its snapshot is admitted excludes until the admission, with no further heartbeat", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    const next = "export const next = 2;\n";
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureHead: headOf(r.ws, a.pt, a.path, next) }))
+        .status,
+    ).toBe(200);
+    const during = await r.settledIn(b.device);
+    expect([state(during), excludedOf(during), shownAs(during, a.pt)]).toEqual([
+      "incomplete",
+      [{ sessionId: a.pt, reason: "capture_blocked" }],
+      "not_delivered",
+    ]);
+    await finishRefusedEverywhere(r, a, b.device);
+    // The snapshot it describes arrives: compared at selection time, nothing else is needed.
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, next)).status).toBe(200);
+    const after = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect([state(after), shownAs(after, a.pt)]).toEqual(["complete_passed", undefined]);
+  });
+
+  test("an older manifest admitted late after a newer capture: the head alone keeps the room incomplete (stale manifest)", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // The laptop holds manifest 3's content; manifest 2 (older content) is admitted late. No block
+    // flag is involved at all.
+    const three = "export const three = 3;\n";
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureHead: headOf(r.ws, a.pt, a.path, three) }))
+        .status,
+    ).toBe(200);
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, "export const two = 2;\n")).status).toBe(
+      200,
+    );
+    expect(await blockOf(a.pt)).toBeNull();
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+    expect(state(await r.settledIn(b.device))).toBe("incomplete");
+    await finishRefusedEverywhere(r, a, b.device);
+    expect((await upload(r.ws, a.device, a.pt, 3, a.path, three)).status).toBe(200);
+    expect(
+      state(
+        await until(
+          () => r.settledIn(b.device),
+          (x) => state(x) === "complete_passed",
+        ),
+      ),
+    ).toBe("complete_passed");
+  });
+
+  test("a heartbeat-set block cleared by an older admission: the reported head still holds the room (D3)", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // Capture 6's blob was refused (no sequence); the companion's head is capture 6.
+    const six = "export const six = 6;\n";
+    const head = headOf(r.ws, a.pt, a.path, six);
+    expect(
+      (
+        await call(
+          server.origin,
+          a.device,
+          "PUT",
+          `/rooms/${r.ws}/blobs/${sha(six)}`,
+          Buffer.from("tampered\n"),
+        )
+      ).status,
+    ).toBe(400);
+    // An older manifest admitted late clears the flag; the restated flag is cleared by another.
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, "two();\n")).status).toBe(200);
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureBlocked: "blob_refused", captureHead: head }))
+        .status,
+    ).toBe(200);
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    expect((await upload(r.ws, a.device, a.pt, 3, a.path, "three();\n")).status).toBe(200);
+    expect(await blockOf(a.pt)).toBeNull();
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+    const s = await r.settledIn(b.device);
+    expect([state(s), excludedOf(s), shownAs(s, a.pt)]).toEqual([
+      "incomplete",
+      [{ sessionId: a.pt, reason: "capture_blocked" }],
+      "not_delivered",
+    ]);
+    await finishRefusedEverywhere(r, a, b.device);
+  });
+
+  test("an undetermined head excludes; a leaver is judged by the head it last reported; no head keeps the old rules", async () => {
+    const r = await populatedRoom(3);
+    const [a, b, c] = r.people as [Person, Person, Person];
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureHead: CAPTURE_UNDETERMINED })).status,
+    ).toBe(200);
+    const s1 = await r.settledIn(b.device);
+    expect(excludedOf(s1)).toEqual([{ sessionId: a.pt, reason: "capture_blocked" }]);
+    // A participant that leaves with a head its retained snapshot is not stays excluded.
+    expect(
+      (
+        await heartbeat(r.ws, c.device, c.pt, {
+          captureHead: headOf(r.ws, c.pt, c.path, "moved on;\n"),
+        })
+      ).status,
+    ).toBe(200);
+    await leave(c, "task.api");
+    expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
+    const s2 = await r.settledIn(b.device);
+    expect([state(s2), excludedOf(s2)]).toEqual([
+      "incomplete",
+      [{ sessionId: c.pt, reason: "capture_blocked" }],
+    ]);
+    expect(s2.verification.required).toContain(c.pt);
+    // Its rejoin with a fresh, delivered capture supersedes it, as for a blocked leaver.
+    const pt2 = await rejoin(r, c.device);
+    await deliver(r, c.device, pt2, c.path);
+    const s3 = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(s3.verification.required).not.toContain(c.pt);
+  });
+
+  test("a recorded refusal clears on an admission equal to the reported head, whatever its sequence (store reset)", async () => {
+    const r = await populatedRoom(1);
+    const [a] = r.people as [Person];
+    // Refused at sequence 9; a fresh companion store then reserves from the server's floor (2).
+    const missing = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      manifestOf(r.ws, a.pt, 9, a.path),
+    );
+    expect(missing.json.error?.details?.[0]).toBe("BLOB_MISSING");
+    const fresh = "fresh();\n";
+    // An admission that is not the reported head leaves it.
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureHead: headOf(r.ws, a.pt, a.path, fresh) }))
+        .status,
+    ).toBe(200);
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, "other();\n")).status).toBe(200);
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    expect((await upload(r.ws, a.device, a.pt, 3, a.path, fresh)).status).toBe(200);
+    expect(await blockOf(a.pt)).toBeNull();
+  });
+
+  test("a sequence is kept only beside a recorded refusal, and only raised (D2)", async () => {
+    const r = await populatedRoom(1);
+    const [a] = r.people as [Person];
+    const row = async () =>
+      (
+        await pool.query<{ capture_blocked: string | null; seq: string | null }>(
+          "SELECT capture_blocked, capture_blocked_sequence::text AS seq FROM collab_participants WHERE id = $1",
+          [a.pt.slice(3)],
+        )
+      ).rows[0];
+    const missing = (sequence: number, tag: string) =>
+      call(
+        server.origin,
+        a.device,
+        "POST",
+        `/rooms/${r.ws}/snapshots`,
+        contentManifest(r.ws, a.pt, sequence, a.path, `missing-${tag};\n`),
+      );
+    const tamper = () =>
+      call(
+        server.origin,
+        a.device,
+        "PUT",
+        `/rooms/${r.ws}/blobs/${sha("zz")}`,
+        Buffer.from("not zz"),
+      );
+    await tamper();
+    expect(await row()).toEqual({ capture_blocked: "blob_refused", seq: null });
+    await missing(4, "a");
+    expect(await row()).toEqual({ capture_blocked: "snapshot_refused", seq: "4" });
+    await tamper();
+    expect(await row()).toEqual({ capture_blocked: "blob_refused", seq: "4" });
+    await missing(3, "b");
+    expect(await row()).toEqual({ capture_blocked: "snapshot_refused", seq: "4" });
+    const check = (sql: string) =>
+      pool.query(sql, [a.pt.slice(3)]).then(
+        () => "ok",
+        (e: { code?: string }) => e.code,
+      );
+    expect([
+      await check(
+        "UPDATE collab_participants SET capture_blocked = 'binary', capture_blocked_sequence = 5 WHERE id = $1",
+      ),
+      await check(
+        "UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = 5 WHERE id = $1",
+      ),
+      await check(
+        "UPDATE collab_participants SET capture_blocked = 'blob_refused', capture_blocked_sequence = 5 WHERE id = $1",
+      ),
+      await check(
+        "UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = NULL WHERE id = $1",
+      ),
+    ]).toEqual(["23514", "23514", "ok", "ok"]);
+  });
+
+  test("an older connector sees neither not_delivered nor the new term in finish's refusal", async () => {
+    const legacy = uatStatusValidator();
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    expect(
+      (
+        await heartbeat(r.ws, a.device, a.pt, {
+          captureHead: headOf(r.ws, a.pt, a.path, "later;\n"),
+        })
+      ).status,
+    ).toBe(200);
+    await verification.settle(r.id);
+    const old = await statusRaw(b.device, false);
+    expect([
+      legacy(old.json),
+      /capture_?blocked|not_delivered/i.test(JSON.stringify(old.json)),
+    ]).toEqual([true, false]);
+    const now = await statusRaw(b.device, true);
+    expect(shownAs(now.json.data, a.pt)).toBe("not_delivered");
+    const fin = await operation(server.origin, b.device, "finish", {
+      candidateId: now.json.data.verification.candidate.attemptId,
+    });
+    expect(fin.status).toBe(409);
+    expect(JSON.stringify(fin.json)).not.toMatch(/capture_?blocked|not_delivered/i);
   });
 });
