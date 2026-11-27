@@ -772,13 +772,6 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       () => r.settledIn(b.device),
       (x) => state(x) === "complete_passed",
     );
-    const blockOf = async (pt: string) =>
-      (
-        await pool.query<{ capture_blocked: string | null }>(
-          "SELECT capture_blocked FROM collab_participants WHERE id = $1",
-          [pt.slice(3)],
-        )
-      ).rows[0]?.capture_blocked;
     // A client without the capture gate uploads a credential: refused, and recorded.
     const leaked = Buffer.from(`token=ghp_${randomBytes(18).toString("hex")}\n`);
     const refused = await call(
@@ -931,5 +924,208 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       [x.pt.slice(3)],
     );
     expect(row.rows[0]?.capture_blocked).toBeNull();
+  });
+
+  const blockOf = async (pt: string) =>
+    (
+      await pool.query<{ capture_blocked: string | null }>(
+        "SELECT capture_blocked FROM collab_participants WHERE id = $1",
+        [pt.slice(3)],
+      )
+    ).rows[0]?.capture_blocked ?? null;
+  const roomLockWaiters = async () =>
+    (
+      await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+      )
+    ).rows[0]?.n ?? 0;
+  /** A signed manifest of `pt` in `ws` at `sequence` holding one upsert of `path`. */
+  const manifestOf = (ws: string, pt: string, sequence: number, path: string) =>
+    signManifest({
+      protocolVersion: "0.2.0",
+      projectId: ws,
+      sessionId: pt,
+      epochId: EPOCH,
+      baseCommit: pins.baseCommit,
+      sequence,
+      specRevision: 1,
+      intentRevision: 1,
+      files: [{ path, operation: "upsert", sha256: "1".repeat(64), size: 1, mode: "100644" }],
+    } as never);
+
+  test("a manifest over the body limit is recorded as snapshot_refused; other pre-handler refusals are not", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // The server may answer 413 and close the connection while a large body is still being
+    // written; the client then sees a reset instead of the status.
+    const post = (body: string, headers: Record<string, string>) =>
+      fetch(`${server.origin}/pilot/v1/rooms/${r.ws}/snapshots`, {
+        method: "POST",
+        headers,
+        body,
+      }).then(
+        (res) => res.status,
+        () => 413,
+      );
+    const auth = { authorization: `Bearer ${a.device.secret}` };
+    const json = { ...auth, "content-type": "application/json" };
+    const huge = JSON.stringify({ sessionId: a.pt, padding: "x".repeat(1_048_576) });
+    for (const [label, body, headers, want] of [
+      ["unsupported media type", "{}", { ...auth, "content-type": "application/xml" }, 415],
+      ["a text body", "{}", { ...auth, "content-type": "text/plain" }, 400],
+      ["a byte body", "{}", { ...auth, "content-type": "application/octet-stream" }, 400],
+      ["unparseable JSON", "{", json, 400],
+      ["an empty JSON body", "", json, 400],
+      ["no credential", huge, { "content-type": "application/json" }, 413],
+      ["a wrong credential", huge, { ...json, authorization: "Bearer nope" }, 413],
+    ] as const) {
+      expect([label, await post(body, headers)]).toEqual([label, want]);
+    }
+    expect(await blockOf(a.pt)).toBeNull();
+    // A client that does not measure its manifest: refused before the handler, still recorded.
+    expect(await post(huge, json)).toBe(413);
+    expect(
+      await until(
+        () => blockOf(a.pt),
+        (v) => v !== null,
+      ),
+    ).toBe("snapshot_refused");
+    // The heartbeat answer tells the companion which block the server holds.
+    const answer = await heartbeat(r.ws, a.device, a.pt);
+    expect(answer.json.data?.captureBlocked).toBe("snapshot_refused");
+    const after = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "incomplete",
+    );
+    expect(after.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+  });
+
+  test("a refused manifest of the device's older participation records nothing on its new one", async () => {
+    const r = await populatedRoom(1);
+    const [a] = r.people as [Person];
+    await leave(a, "task.api");
+    const pt2 = await rejoin(r, a.device);
+    const late = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      manifestOf(r.ws, a.pt, 2, ".npmrc"),
+    );
+    expect(late.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
+    expect([await blockOf(a.pt), await blockOf(pt2)]).toEqual([null, null]);
+    // The new participation's own refused manifest is recorded.
+    const own = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      manifestOf(r.ws, pt2, 1, ".npmrc"),
+    );
+    expect(own.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
+    expect(await blockOf(pt2)).toBe("snapshot_refused");
+  });
+
+  test("a refused resend no newer than the latest admitted manifest records nothing", async () => {
+    const r = await populatedRoom(1);
+    const [a] = r.people as [Person];
+    const saved = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, "two();\n"]]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    for (const sequence of [1, 2]) {
+      const res = await call(
+        server.origin,
+        a.device,
+        "POST",
+        `/rooms/${r.ws}/snapshots`,
+        manifestOf(r.ws, a.pt, sequence, ".npmrc"),
+      );
+      expect([sequence, res.json.error?.details?.[0], await blockOf(a.pt)]).toEqual([
+        sequence,
+        "SNAPSHOT_PATH_REFUSED",
+        null,
+      ]);
+    }
+    const newer = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      manifestOf(r.ws, a.pt, 3, ".npmrc"),
+    );
+    expect(newer.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+  });
+
+  test("a plain heartbeat never waits on the room lock; one that changes the block does", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      // Answered while the room row is held: presence is written exactly as without the signal.
+      expect((await heartbeat(r.ws, x.device, x.pt)).status).toBe(200);
+      const changing = heartbeat(r.ws, x.device, x.pt, { captureBlocked: "binary" });
+      expect(await until(roomLockWaiters, (n) => n > 0)).toBe(1);
+      await holder.query("COMMIT");
+      expect((await changing).status).toBe(200);
+    } finally {
+      holder.release();
+    }
+    expect(await blockOf(x.pt)).toBe("binary");
+  });
+
+  test("an admission clears only a block the server recorded, never one the companion reports", async () => {
+    const r = await populatedRoom(1);
+    const [a] = r.people as [Person];
+    expect(
+      (await heartbeat(r.ws, a.device, a.pt, { captureBlocked: "credential_content" })).status,
+    ).toBe(200);
+    const saved = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, "two();\n"]]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+    expect(await blockOf(a.pt)).toBe("credential_content");
+  });
+
+  test("a participation with no participant.joined event never supersedes and is never superseded", async () => {
+    const dropJoin = (r: { id: string }, pt: string) =>
+      pool.query(
+        "DELETE FROM collab_events WHERE room_id = $1 AND type = 'participant.joined' AND subject_ref = $2",
+        [r.id, `participant:${pt}`],
+      );
+    // An older clean leaver and a newer blocked leaver: the newer one's event is missing.
+    {
+      const r = await populatedRoom(2);
+      const [a, b] = r.people as [Person, Person];
+      await leave(a, "task.api");
+      const pt2 = await rejoin(r, a.device);
+      await deliver(r, a.device, pt2, a.path, { captureBlocked: "credential_content" });
+      await leave({ ...a, pt: pt2 }, "task.api");
+      await dropJoin(r, pt2);
+      expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+      const s = await r.settledIn(b.device);
+      expect(state(s)).toBe("incomplete");
+      expect(s.verification.candidate.excluded).toEqual([
+        { sessionId: pt2, reason: "capture_blocked" },
+      ]);
+    }
+    // A blocked leaver and the same member's later clean participation whose event is missing.
+    {
+      const { r, a, b } = await blockedLeaver();
+      const pt2 = await rejoin(r, a.device);
+      await deliver(r, a.device, pt2, a.path);
+      await dropJoin(r, pt2);
+      expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+      const s = await r.settledIn(b.device);
+      expect(state(s)).toBe("incomplete");
+      expect(s.verification.required).toEqual(expect.arrayContaining([a.pt, pt2, b.pt]));
+    }
   });
 });

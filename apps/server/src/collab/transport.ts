@@ -9,6 +9,7 @@ import {
   findCredentials,
   isTransportExcludedPath,
   manifestHash,
+  transportLimits,
   validateDef,
   validateSnapshot,
   type EventPage as WireEventPage,
@@ -42,7 +43,8 @@ import type { CollabVerification } from "./verification.js";
 export const MAX_BLOB_BYTES = 1_048_576;
 /** docs/SNAPSHOTS.md: the included changed bytes of one overlay. */
 export const MAX_OVERLAY_BYTES = 20 * 1_048_576;
-const MAX_MANIFEST_BODY = 1_048_576;
+/** specs/transport-limits.json: the companion never sends a larger manifest. */
+const MAX_MANIFEST_BODY = transportLimits.maxManifestBytes;
 const MAX_EVENT_PAGE = 200;
 const SHA256 = /^[a-f0-9]{64}$/;
 /** The protocol's registry id; a room selector outside it (a NUL byte, say) never reaches SQL. */
@@ -116,6 +118,7 @@ const ended = (state: string) => state === "finished" || state === "left";
  * snapshot clears these two reasons; a heartbeat never sets or clears them.
  */
 const SERVER_BLOCKS = "('blob_refused', 'snapshot_refused')";
+const SERVER_CODES = new Set(["blob_refused", "snapshot_refused"]);
 const RECORDED_SNAPSHOT_REFUSALS = new Set([
   "SNAPSHOT_SCHEMA_INVALID",
   "SNAPSHOT_NOT_CANONICAL",
@@ -124,14 +127,51 @@ const RECORDED_SNAPSHOT_REFUSALS = new Set([
   "OVERLAY_TOO_LARGE",
   "BLOB_MISSING",
 ]);
-async function recordRefusal(pool: Pool, roomId: string, participantId: string, reason: string) {
-  await withRoomLock(pool, roomId, (db) =>
+/**
+ * `sequence`: the refused manifest's, when it has one. A refused resend of a manifest no newer than
+ * one already admitted says nothing about the current source, so it records nothing.
+ */
+async function recordRefusal(
+  pool: Pool,
+  room: RoomRow,
+  participantId: string,
+  reason: string,
+  sequence: number | null = null,
+) {
+  await withRoomLock(pool, room.id, (db) =>
     db.query(
       `UPDATE collab_participants SET capture_blocked = $2
-        WHERE id = $1 AND state NOT IN ('finished', 'left')`,
-      [participantId, reason],
+        WHERE id = $1 AND state NOT IN ('finished', 'left')
+          AND ($3::bigint IS NULL OR NOT EXISTS (
+                SELECT 1 FROM session_snapshots
+                 WHERE project_id = $4 AND session_id = $5 AND sequence >= $3))`,
+      [participantId, reason, sequence, room.project_id, wireId.participant(participantId)],
     ),
   );
+}
+
+/**
+ * A refused manifest becomes `snapshot_refused` on the device's active participation. Only a JSON
+ * object is a manifest upload at all (text or bytes sent to this route record nothing). One that
+ * names another participation (a late upload of an older one of this device) records nothing; one
+ * that names none (malformed, or `null` when the body was over the limit and never parsed) is the
+ * device's current upload.
+ */
+async function recordSnapshotRefusal(
+  pool: Pool,
+  actor: DeviceActor,
+  roomId: string,
+  manifest: unknown,
+) {
+  if (manifest !== null && Object.getPrototypeOf(manifest) !== Object.prototype) return;
+  const at = await roomParticipant(pool, actor, roomId).catch(() => null);
+  if (at === null) return;
+  const m = (manifest ?? {}) as { sessionId?: unknown; sequence?: unknown };
+  if (typeof m.sessionId === "string" && m.sessionId !== wireId.participant(at.participant.id)) {
+    return;
+  }
+  const sequence = Number.isSafeInteger(m.sequence) ? (m.sequence as number) : null;
+  await recordRefusal(pool, at.room, at.participant.id, "snapshot_refused", sequence);
 }
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
@@ -391,7 +431,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         const { participant, room } = await roomParticipant(pool, actor, roomId, false, true);
         if (ended(participant.state)) throw finishedRefusal();
         if (createHash("sha256").update(body).digest("hex") !== sha256) {
-          await recordRefusal(pool, room.id, participant.id, "blob_refused");
+          await recordRefusal(pool, room, participant.id, "blob_refused");
           throw refuse(
             "INVALID_INPUT",
             "BLOB_DIGEST_MISMATCH",
@@ -401,7 +441,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         // R12, defence in depth behind the companion's capture gate: never store a credential.
         const credential = findCredentials(body).find((f) => f.block);
         if (credential !== undefined) {
-          await recordRefusal(pool, room.id, participant.id, "blob_refused");
+          await recordRefusal(pool, room, participant.id, "blob_refused");
           throw refuse(
             "INVALID_INPUT",
             "BLOB_CREDENTIAL_REFUSED",
@@ -416,7 +456,21 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
 
     scope.post<{ Params: { roomId: string } }>(
       "/rooms/:roomId/snapshots",
-      { bodyLimit: MAX_MANIFEST_BODY },
+      {
+        bodyLimit: MAX_MANIFEST_BODY,
+        // Over the body limit Fastify refuses before the handler; an older companion that does not
+        // measure its manifest is still recorded. Every other pre-handler refusal (media type,
+        // unparseable JSON, no credential) says nothing about the source and records nothing.
+        onError: async (req, _reply, error) => {
+          if (error.code !== "FST_ERR_CTP_BODY_TOO_LARGE") return;
+          // Params are not parsed yet when the body is refused; the room is in the path.
+          const roomId = /\/rooms\/([^/?]+)\/snapshots/.exec(req.url)?.[1];
+          const actor = await requireDevice(pool, req).catch(() => null);
+          if (actor !== null && roomId !== undefined) {
+            await recordSnapshotRefusal(pool, actor, decodeURIComponent(roomId), null);
+          }
+        },
+      },
       async (req, reply) => {
         const actor = await requireDevice(pool, req);
         const admitted = await admitSnapshot(
@@ -430,9 +484,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             cause instanceof PilotError &&
             RECORDED_SNAPSHOT_REFUSALS.has(cause.details[0] ?? "")
           ) {
-            const at = await roomParticipant(pool, actor, req.params.roomId).catch(() => null);
-            if (at !== null)
-              await recordRefusal(pool, at.room.id, at.participant.id, "snapshot_refused");
+            await recordSnapshotRefusal(pool, actor, req.params.roomId, req.body);
           }
           throw cause;
         });
@@ -504,28 +556,44 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       }
       if (ended(participant.state)) throw finishedRefusal();
       // The state is re-checked in the write: a release or leave can commit after the read above.
+      const res = await pool.query<{ observed_at: Date; capture_blocked: string | null }>(
+        `UPDATE collab_participants SET last_heartbeat_at = now()
+          WHERE id = $1 AND state NOT IN ('finished', 'left')
+         RETURNING last_heartbeat_at AS observed_at, capture_blocked`,
+        [participant.id],
+      );
+      const row = res.rows[0];
+      if (row === undefined) throw finishedRefusal();
       // Every heartbeat restates whether the latest capture was refused; one without the field (an
       // older companion, or a capture that reached the server) clears it, except a refused upload
-      // the server recorded itself. Under the room lock, as it changes which snapshot selection
-      // may use; the state guard refuses a participant that ended, even while this waited.
-      const res = await withRoomLock(pool, room.id, (db) =>
-        db.query<{ observed_at: Date }>(
-          `UPDATE collab_participants SET last_heartbeat_at = now(),
-                  capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}
-                                           OR $2 IN ${SERVER_BLOCKS} THEN capture_blocked ELSE $2 END
-            WHERE id = $1 AND state NOT IN ('finished', 'left')
-           RETURNING last_heartbeat_at AS observed_at`,
-          [participant.id, beat.captureBlocked ?? null],
-        ),
-      );
-      if (res.rows[0] === undefined) throw finishedRefusal();
+      // the server recorded itself. Only a CHANGE takes the room lock, as it changes which snapshot
+      // selection may use; its state guard refuses a participant that ended while it waited.
+      const wanted = beat.captureBlocked ?? null;
+      let held = row.capture_blocked;
+      if (wanted !== held && !SERVER_CODES.has(held ?? "") && !SERVER_CODES.has(wanted ?? "")) {
+        const set = await withRoomLock(pool, room.id, (db) =>
+          db.query<{ capture_blocked: string | null }>(
+            `UPDATE collab_participants
+                SET capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}
+                                           THEN capture_blocked ELSE $2 END
+              WHERE id = $1 AND state NOT IN ('finished', 'left')
+             RETURNING capture_blocked`,
+            [participant.id, wanted],
+          ),
+        );
+        if (set.rows[0] === undefined) throw finishedRefusal();
+        held = set.rows[0].capture_blocked;
+      }
       deps.verification?.poke(room.id, "heartbeat");
       return reply.code(200).send({
         ok: true,
         data: {
-          observedAt: res.rows[0]?.observed_at.toISOString(),
+          observedAt: row.observed_at.toISOString(),
           presence: "observed",
           meaning: "the server received this heartbeat; it does not show that an agent is running",
+          // The block the server holds now, so a companion can see one it does not (a refusal
+          // the server recorded for an upload whose source the person has since undone).
+          ...(held !== null && { captureBlocked: held }),
         },
       });
     });

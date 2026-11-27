@@ -97,8 +97,9 @@ interface ParticipantFacts {
   readonly sessionId: string;
   /** The membership: the same person in this project across participations (rejoins). */
   readonly memberId: string;
-  /** Sequence of its participant.joined event: join order without the database clock. */
-  readonly joinedSeq: number;
+  /** Sequence of its participant.joined event: join order without the database clock; null when
+   * the event is missing, and such a participation never supersedes nor is superseded. */
+  readonly joinedSeq: number | null;
   readonly state: string;
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
@@ -243,7 +244,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     participantId: r.id,
     sessionId: wireId.participant(r.id),
     memberId: r.member_id,
-    joinedSeq: r.joined_seq === null ? 0 : toSeq(r.joined_seq),
+    joinedSeq: r.joined_seq === null ? null : toSeq(r.joined_seq),
     state: r.state,
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
@@ -361,10 +362,15 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   // SAME member has a later participation that is itself required. It then stops counting (history
   // stays recorded); completeness rests on that later participation's own fresh capture, through
   // the ordinary checks below. Nothing else, and no other member, clears it.
-  const superseded = (p: ParticipantFacts) =>
-    p.retained !== null &&
-    p.captureBlocked !== null &&
-    facts.some((q) => q.memberId === p.memberId && q.joinedSeq > p.joinedSeq && isRequired(q));
+  // A participation with no join event has no order: it fails closed (never supersedes, never is).
+  const superseded = ({ retained, captureBlocked, joinedSeq, memberId }: ParticipantFacts) =>
+    retained !== null &&
+    captureBlocked !== null &&
+    joinedSeq !== null &&
+    facts.some(
+      (q) =>
+        q.memberId === memberId && q.joinedSeq !== null && q.joinedSeq > joinedSeq && isRequired(q),
+    );
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
   const exclude = (sessionId: string, reason: ExclusionReason) =>

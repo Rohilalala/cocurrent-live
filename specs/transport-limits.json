@@ -1,0 +1,4 @@
+{
+  "$comment": "Companion transport limits read by both sides (docs/SNAPSHOTS.md). The server's snapshot route refuses a body over maxManifestBytes with 413 before its handler runs; the companion measures the serialized manifest first and never sends a larger one, reporting overlay_cap_exceeded on the heartbeat instead.",
+  "maxManifestBytes": 1048576
+}
