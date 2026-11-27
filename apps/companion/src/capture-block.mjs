@@ -5,7 +5,8 @@
 //
 // The rule. Blocks at once: unsupported source (the capture's own reason, e.g. credential_content),
 // HEAD no longer descending from the baseline, an overlay over the byte cap, and a blob or snapshot
-// the server refused with a 4xx. Blocks on the second capture in a row: an undetermined state
+// the server refused for its content (specs/transport-limits.json recordedRefusals; the caller
+// decides). Blocks on the second capture in a row: an undetermined state
 // (refusals only, e.g. an unreadable file), since one may be a file caught mid-save. Never blocks
 // or clears: network failures and 5xx (the upload stays pending) and errors that say nothing about
 // the source. Clears only when the server accepts a capture made after the block, or when a
@@ -48,7 +49,7 @@ export function createCaptureBlock(onChange = () => {}) {
     accepted(sequence) {
       if (clearAt !== null && sequence >= clearAt) { set(null); clearAt = null; }
     },
-    /** The server answered an upload with a 4xx: `blob_refused` or `snapshot_refused`. */
+    /** The server refused an upload for its content: `blob_refused` or `snapshot_refused`. */
     serverRefused(code) { block(code); },
   };
 }

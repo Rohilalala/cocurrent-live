@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
+import {
+  candidateDigest,
+  captureDigest,
+  signManifest,
+  type CheckProfile,
+} from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import {
@@ -69,6 +74,11 @@ const vstate = (s: Record<string, any>) => s.verification.state as string;
 const sizeOf = (m: { files: { path: string; size: number }[] }, path: string) =>
   m.files.find((f) => f.path === path)?.size;
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+/** The sha-256 of `src/a.ts` in an admitted manifest. */
+const shasIn = (row: { manifest: { files: { path: string }[] } } | undefined) =>
+  (row?.manifest.files as { path: string; sha256?: string }[] | undefined)?.find(
+    (f) => f.path === "src/a.ts",
+  )?.sha256;
 
 interface Wire {
   beats: { at: number; body: Record<string, any>; status: number }[];
@@ -82,6 +92,13 @@ interface Wire {
   holdSnapshots: boolean;
   /** A 413 reaches the companion as a connection reset, as behind some proxies. */
   resetAfter413: boolean;
+  /** The next manifest upload is admitted but its answer is lost (a network failure after it). */
+  loseNextAnswer: boolean;
+  /** Set: the next manifest upload never arrives; its sequence joins `dropped` for good. */
+  dropNext: boolean;
+  dropped: Set<number>;
+  /** The body of every manifest upload, by sequence (to deliver one late, as a proxy might). */
+  bodies: Map<number, string>;
 }
 
 describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", () => {
@@ -170,6 +187,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       corrupt: new Set(),
       holdSnapshots: false,
       resetAfter413: false,
+      loseNextAnswer: false,
+      dropNext: false,
+      dropped: new Set(),
+      bodies: new Map(),
     };
     const logs: Record<string, any>[] = [];
     const fetchImpl = async (url: string, init: Record<string, any>) => {
@@ -191,9 +212,20 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         init.method === "POST" && u.endsWith("/snapshots")
           ? (JSON.parse(String(init.body)) as { sequence: number }).sequence
           : undefined;
-      if (sequence !== undefined && wire.holdSnapshots) {
+      if (sequence !== undefined) wire.bodies.set(sequence, String(init.body));
+      if (sequence !== undefined && wire.dropNext) {
+        wire.dropNext = false;
+        wire.dropped.add(sequence);
+      }
+      if (sequence !== undefined && (wire.holdSnapshots || wire.dropped.has(sequence))) {
         wire.uploads.push({ kind: "held", status: -1, sequence });
         throw new Error("simulated network failure");
+      }
+      if (sequence !== undefined && wire.loseNextAnswer) {
+        wire.loseNextAnswer = false;
+        const res = await fetch(url, { ...init, body });
+        wire.uploads.push({ kind: "lost", status: res.status, sequence });
+        throw new Error("simulated network failure after the request");
       }
       if (init.method === "POST" && u.endsWith("/snapshots") && wire.fail5xxNextSnapshot) {
         wire.fail5xxNextSnapshot = false;
@@ -225,18 +257,22 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       aPt,
       (await call(server.origin, a, "GET", `/rooms/${room.ws}/snapshots/latest`)).json.data,
     );
-    const companion = await runCompanion({
-      origin: server.origin,
-      credential: a.secret,
-      roomId: room.ws,
-      worktree: realpathSync(wt),
-      stateDir,
-      heartbeatMs: 1_000,
-      pollMs: 300,
-      fetchImpl,
-      log: (event: string, fields: Record<string, unknown>) => logs.push({ event, ...fields }),
-    });
-    companions.push(companion);
+    const start = async () => {
+      const started = await runCompanion({
+        origin: server.origin,
+        credential: a.secret,
+        roomId: room.ws,
+        worktree: realpathSync(wt),
+        stateDir,
+        heartbeatMs: 1_000,
+        pollMs: 300,
+        fetchImpl,
+        log: (event: string, fields: Record<string, unknown>) => logs.push({ event, ...fields }),
+      });
+      companions.push(started);
+      return started;
+    };
+    let companion = await start();
     const latestA = async () =>
       (
         await pool.query<{
@@ -249,7 +285,27 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         )
       ).rows[0];
     const write = (path: string, content: string) => writeFileSync(join(wt, path), content);
-    return { room, a, b, aPt, bPt, wt, stateDir, wire, logs, companion, latestA, write };
+    const restart = async () => {
+      await companion.stop();
+      companion = await start();
+    };
+    return {
+      room,
+      a,
+      b,
+      aPt,
+      bPt,
+      wt,
+      stateDir,
+      wire,
+      logs,
+      get companion() {
+        return companion;
+      },
+      restart,
+      latestA,
+      write,
+    };
   }
   type Room = Awaited<ReturnType<typeof companionRoom>>;
   /** Wait until A's latest admitted manifest satisfies `ok`. */
@@ -380,7 +436,8 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
     expect(vstate(await passed(r))).toBe("complete_passed");
     const before = (await r.latestA())?.sequence;
-    r.wire.corruptNextBlob = true;
+    // Refused every time, so the companion's own re-send of that capture (not_delivered) fails too.
+    r.wire.corrupt.add(sha("export const a = 2;\n"));
     r.write("src/a.ts", "export const a = 2;\n");
     expect(
       await until(
@@ -506,5 +563,186 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       "abandoned",
     );
     store.close();
+  }, 180_000);
+
+  // ---- the delivered check with the real companion ----
+  // Each case keeps the companion from delivering (uploads held, or an old manifest injected by
+  // hand), so none relies on supersede, serial uploads or refused sequences.
+
+  /** The captureHead of a worktree whose only change from the baseline is `src/a.ts`. */
+  const headWith = (content: string) =>
+    captureDigest({
+      epochId: EPOCH,
+      baseCommit: pins.baseCommit,
+      files: [{ path: "src/a.ts", operation: "upsert", sha256: sha(content), mode: "100644" }],
+    });
+  const digestOf = async (pt: string) =>
+    (
+      await pool.query<{ head: string | null; digest: string | null }>(
+        `SELECT p.capture_head AS head,
+                (SELECT s.capture_digest FROM session_snapshots s
+                  WHERE s.session_id = 'pt.' || p.id::text ORDER BY s.sequence DESC LIMIT 1) AS digest
+           FROM collab_participants p WHERE p.id = $1`,
+        [pt.slice(3)],
+      )
+    ).rows[0] ?? { head: null, digest: null };
+  /** Every attempt the room has: none of them can be finished on. */
+  const finishRefused = async (r: Room) => {
+    const s = await statusOf(r.room.id, r.b);
+    const ids = [
+      s.verification.candidate?.attemptId,
+      ...s.verification.history.map((h: { attemptId: string }) => h.attemptId),
+    ].filter((x): x is string => typeof x === "string");
+    for (const candidateId of ids) {
+      for (const who of [r.a, r.b]) {
+        const fin = await operation(server.origin, who, "finish", { candidateId });
+        expect([candidateId, fin.status]).not.toEqual([candidateId, 200]);
+      }
+    }
+    return s;
+  };
+  const warmed = async (label: string) => {
+    const r = await companionRoom(label);
+    r.write("src/a.ts", "export const a = 1;\n");
+    await admitted(r, (m) => sizeOf(m, "src/a.ts") === 20);
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    return r;
+  };
+
+  test("an older upload delivered late after a newer blob refusal: incomplete at once, finish refused (P4, Q4b)", async () => {
+    const r = await warmed("late");
+    r.wire.dropNext = true;
+    r.write("src/a.ts", "export const a = 5;\n");
+    const five = await until(
+      async () => [...r.wire.dropped][0],
+      (v) => v !== undefined,
+    );
+    const six = "export const a = 6; // later\n";
+    r.wire.corrupt.add(sha(six));
+    r.write("src/a.ts", six);
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith(six),
+    );
+    // The dropped request is delivered late, by hand: admitted, and the blob refusal it outlives
+    // carried no sequence, so the block flag is cleared.
+    const late = await fetch(`${server.origin}/pilot/v1/rooms/${r.room.ws}/snapshots`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${r.a.secret}`, "content-type": "application/json" },
+      body: r.wire.bodies.get(five as number),
+    });
+    expect(late.status).toBe(200);
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    const s = await finishRefused(r);
+    expect(vstate(s)).toBe("incomplete");
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: r.aPt, reason: "capture_blocked" },
+    ]);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("undo to the last accepted source after a lost answer: incomplete until the laptop's state is delivered", async () => {
+    const r = await warmed("undo");
+    r.wire.loseNextAnswer = true;
+    r.write("src/a.ts", "export const a = 5;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 5;\n"));
+    r.wire.holdSnapshots = true;
+    r.write("src/a.ts", "export const a = 1;\n");
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith("export const a = 1;\n"),
+    );
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await finishRefused(r))).toBe("incomplete");
+    r.wire.holdSnapshots = false;
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    await r.companion.stop();
+  }, 180_000);
+
+  test("a lost answer, an oversized capture, then a revert: never passes on the lost upload (X13)", async () => {
+    const r = await warmed("x13");
+    r.wire.loseNextAnswer = true;
+    r.write("src/a.ts", "export const a = 5;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 5;\n"));
+    r.wire.holdSnapshots = true;
+    // Deleting the generated tree: GEN_FILES tracked deletions, a manifest over the limit.
+    rmSync(join(r.wt, "gen"), { recursive: true, force: true });
+    expect(
+      await until(
+        () => blockOf(r.aPt),
+        (v) => v === "overlay_cap_exceeded",
+        60_000,
+      ),
+    ).toBe("overlay_cap_exceeded");
+    // The person undoes everything since the capture it saw accepted.
+    execFileSync("git", ["checkout", "--", "gen"], { cwd: r.wt, env: gitEnv(r.wt) });
+    r.write("src/a.ts", "export const a = 1;\n");
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith("export const a = 1;\n"),
+      60_000,
+    );
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await finishRefused(r))).toBe("incomplete");
+    r.wire.holdSnapshots = false;
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    await r.companion.stop();
+  }, 240_000);
+
+  test("normal use: a head the server lacks never outlives its upload, and none remains at rest", async () => {
+    const r = await companionRoom("normal");
+    const runs: number[] = [];
+    let since: number | null = null;
+    const sampler = { on: true };
+    const sampling = (async () => {
+      while (sampler.on) {
+        const { head, digest } = await digestOf(r.aPt);
+        const mismatch = head !== null && head !== digest;
+        if (mismatch && since === null) since = Date.now();
+        if (!mismatch && since !== null) {
+          runs.push(Date.now() - since);
+          since = null;
+        }
+        await sleep(20);
+      }
+    })();
+    r.write("src/a.ts", "export const a = 1;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
+    for (let i = 0; i < 30; i += 1) r.write("src/a.ts", `export const a = ${String(100 + i)};\n`);
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 129;\n"));
+    r.write("src/c.ts", "c();\n");
+    rmSync(join(r.wt, "src/c.ts"));
+    r.write("src/c.ts", "c();\n");
+    await sleep(800);
+    rmSync(join(r.wt, "src/b.ts"));
+    await sleep(800);
+    r.write("src/b.ts", "export const b = 0;\n");
+    await sleep(800);
+    r.wire.fail5xxNextSnapshot = true;
+    r.write("src/a.ts", "export const a = 7;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 7;\n"));
+    r.wire.failNextBlob = true;
+    r.write("src/a.ts", "export const a = 8;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 8;\n"));
+    await r.restart();
+    r.write("src/a.ts", "export const a = 9;\n");
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 9;\n"));
+    // Back to the last accepted source (an unchanged capture), then at rest.
+    r.write("src/a.ts", "export const a = 9;\n");
+    await sleep(2_500);
+    sampler.on = false;
+    await sampling;
+    const atRest = await digestOf(r.aPt);
+    await r.companion.stop();
+    expect(atRest.head).toBe(atRest.digest);
+    expect(since).toBeNull();
+    // Heartbeat 1 s, poll 0.3 s: a mismatch lasts only while an upload is pending.
+    expect(runs.filter((ms) => ms > 1_500)).toEqual([]);
+    expect(await blockOf(r.aPt)).toBeNull();
   }, 180_000);
 });

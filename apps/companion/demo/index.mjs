@@ -270,7 +270,9 @@ export async function startDemoCapture({
         const refusal = new PublishRefusal(
           overlay.refusals.length ? 'overlay_incomplete' : 'overlay_ineligible',
           'capture is not eligible for a wire snapshot',
-          { unsupported: overlay.unsupported, refusals: overlay.refusals },
+          // files and baseCommit name the supported entries, so the companion can tell the server
+          // what this unsendable state is (its captureHead) without uploading anything.
+          { unsupported: overlay.unsupported, refusals: overlay.refusals, files: overlay.files, baseCommit: overlay.baseCommit },
         );
         await report(request.reason, refusal);
         return { published: false, reason: refusal.code };

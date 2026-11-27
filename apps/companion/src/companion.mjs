@@ -8,6 +8,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+// The one definition of a capture's content identity, shared with the server (build contracts first).
+import { CAPTURE_UNDETERMINED, captureDigest } from '../../../packages/contracts/dist/capture.js';
 import { startDemoCapture } from '../demo/index.mjs';
 import { createCaptureBlock } from './capture-block.mjs';
 import { openTransportStore } from './store.mjs';
@@ -25,10 +27,13 @@ export class CompanionRefusal extends Error {
 
 const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-// The server refuses a larger snapshot body before reading it (the same file it reads).
-const { maxManifestBytes } = JSON.parse(
+// The server refuses a larger snapshot body before reading it, and records only these refusals as
+// blob_refused / snapshot_refused (the same file it reads).
+const { maxManifestBytes, recordedRefusals } = JSON.parse(
   readFileSync(new URL('../../../specs/transport-limits.json', import.meta.url), 'utf8'),
 );
+const RECORDED_BLOB = new Set(recordedRefusals.blob);
+const RECORDED_SNAPSHOT = new Set(recordedRefusals.snapshot);
 /** Over the server's snapshot body limit, measured as the server does: bytes of the sent JSON. */
 export const oversized = (manifest) => Buffer.byteLength(JSON.stringify(manifest)) > maxManifestBytes;
 
@@ -39,12 +44,11 @@ export const oversized = (manifest) => Buffer.byteLength(JSON.stringify(manifest
  */
 const declaredRevision = (latest) => latest.intentSpecRevision ?? latest.specRevision;
 
-/** Same saved source at the same pins as `previous`, so there is nothing new to send. */
+/** Same saved source (captureDigest) at the same revisions as `previous`: nothing new to send. */
 function unchangedFrom(previous, manifest) {
   return previous !== null
-    && JSON.stringify(previous.files) === JSON.stringify(manifest.files)
-    && ['epochId', 'baseCommit', 'specRevision', 'intentRevision']
-      .every((key) => previous[key] === manifest[key]);
+    && captureDigest(previous) === captureDigest(manifest)
+    && ['specRevision', 'intentRevision'].every((key) => previous[key] === manifest[key]);
 }
 
 /**
@@ -111,6 +115,13 @@ export async function runCompanion({
   // it equals the last accepted manifest, once per such block.
   let resend = false;
   let resendFor = null;
+  // The delivered check: the digest of the latest capture, sent or not (CAPTURE_UNDETERMINED when
+  // the state could not be determined), reported on every heartbeat as captureHead.
+  let head = null;
+  let reportedHead = null;
+  // A head the server has not been told yet goes out at once, after the capture's upload attempt
+  // (an accepted upload already matches it, so normal saves cost no extra heartbeat).
+  const announce = () => { if (head !== reportedHead) heartbeatNow?.(); };
   const block = createCaptureBlock(() => heartbeatNow?.());
   const done = Promise.withResolvers();
 
@@ -126,14 +137,14 @@ export async function runCompanion({
         const put = await transport.putBlob(roomId, entry.sha256, bytes);
         if (put.status >= 500) return 'unreachable';
         if (put.status !== 200) {
-          block.serverRefused('blob_refused');
+          if (RECORDED_BLOB.has(refusalReason(put))) block.serverRefused('blob_refused');
           return refused(manifest, put);
         }
       }
       const answer = await transport.postSnapshot(roomId, manifest);
       if (answer.status >= 500) return 'unreachable';
       if (answer.status !== 200) {
-        block.serverRefused('snapshot_refused');
+        if (RECORDED_SNAPSHOT.has(refusalReason(answer))) block.serverRefused('snapshot_refused');
         return refused(manifest, answer);
       }
       store.settle(manifest.sequence, 'accepted', answer.body.data);
@@ -148,7 +159,7 @@ export async function runCompanion({
         manifestHash: manifest.manifestHash,
         replayed: answer.body.data.replayed,
       });
-      return 'settled';
+      return 'accepted';
     } catch (error) {
       if (error instanceof TransportUnavailable) {
         counters.unreachable += 1;
@@ -184,16 +195,18 @@ export async function runCompanion({
    * are superseded: only the newest state is worth delivering (a capture also supersedes them).
    */
   const reconcile = () => serially(async () => {
-    const newest = store.pending().at(-1);
+    const pending = store.pending();
+    // Left by a companion that did not measure its manifest: the server would refuse it unread.
+    // Dropped before anything is superseded, so an older sendable one is still delivered.
+    while (pending.length > 0 && oversized(pending.at(-1).manifest)) {
+      const { sequence, manifest } = pending.pop();
+      store.settle(sequence, 'abandoned', { reason: 'manifest_too_large' });
+      block.refused({ code: 'overlay_cap_exceeded' });
+      log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
+    }
+    const newest = pending.at(-1);
     if (newest === undefined) return;
     store.supersede(newest.sequence);
-    // Left by a companion that did not measure its manifest: the server would refuse it unread.
-    if (oversized(newest.manifest)) {
-      store.settle(newest.sequence, 'abandoned', { reason: 'manifest_too_large' });
-      block.refused({ code: 'overlay_cap_exceeded' });
-      log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: newest.manifest.files.length });
-      return;
-    }
     await send(newest.manifest, blobsDirOf());
   });
 
@@ -211,6 +224,15 @@ export async function runCompanion({
       return store.reserve(latest.sequence ?? 0);
     },
     onSnapshot: ({ manifest, blobsDir }) => serially(async () => {
+      head = captureDigest(manifest);
+      // Never sent, and decided before superseding: an older pending manifest is still delivered.
+      if (oversized(manifest)) {
+        store.abandon(manifest.sequence);
+        block.refused({ code: 'overlay_cap_exceeded' });
+        log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
+        announce();
+        return;
+      }
       // An older manifest still pending is never sent after this one. It may have been admitted
       // unseen (a lost answer), so the last accepted manifest no longer says what the server holds.
       const superseded = store.supersede(manifest.sequence);
@@ -219,24 +241,27 @@ export async function runCompanion({
         store.abandon(manifest.sequence);
         block.unchanged();
         counters.unchanged += 1;
+        announce();
         return;
       }
       resend = false;
-      if (oversized(manifest)) {
-        store.abandon(manifest.sequence);
-        block.refused({ code: 'overlay_cap_exceeded' });
-        log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
-        return;
-      }
       block.captured(manifest.sequence);
       store.prepare(manifest.sequence, manifest);
       counters.sent += 1;
       log('snapshot_prepared', { sequence: manifest.sequence, manifestHash: manifest.manifestHash, files: manifest.files.length });
-      await send(manifest, blobsDir);
+      if ((await send(manifest, blobsDir)) !== 'accepted') announce();
     }),
     // A credential refusal names its reason, signature id, path and line, never any token byte.
     onError: ({ reason, error }) => {
       block.refused(error);
+      // Undetermined state, or source the wire cannot carry (its digest equals no sendable
+      // capture's). Errors that say nothing about the source leave the head as it was.
+      if (error?.refusals?.length > 0 || ['baseline_mismatch', 'overlay_cap_exceeded'].includes(error?.code)) {
+        head = CAPTURE_UNDETERMINED;
+      } else if (error?.unsupported?.length > 0 && Array.isArray(error.files)) {
+        head = captureDigest({ epochId: binding.epochId, baseCommit: error.baseCommit, files: error.files, unsupported: error.unsupported });
+      }
+      announce();
       const found = error?.unsupported?.find((u) => u.reason === 'credential_content');
       log('capture_error', {
         reason,
@@ -248,6 +273,8 @@ export async function runCompanion({
 
   async function beat() {
     try {
+      const reported = head;
+      reportedHead = reported;
       const answer = await transport.heartbeat({
         projectId: roomId,
         sessionId: binding.sessionId,
@@ -256,21 +283,31 @@ export async function runCompanion({
         intentRevision: binding.intentRevision,
         lastSnapshotSequence: store.lastAccepted()?.sequence ?? 0,
         ...(block.reason !== null && { captureBlocked: block.reason }),
+        ...(reported !== null && { captureHead: reported }),
       });
       if (answer.status === 200) {
         counters.heartbeats += 1;
         log('heartbeat', { observedAt: answer.body.data.observedAt });
         // The server holds a block this companion does not: it refused an earlier upload whose
-        // source has since been undone, so nothing new would be sent. Send the current state once.
+        // source has since been undone, so nothing new would be sent. Or the server's latest
+        // snapshot is not the reported head and no upload of it is pending (a lost or superseded
+        // upload, an unchanged capture of a state the server never got). Either way the current
+        // state is sent once per (block) or (head, server digest).
         const held = answer.body.data.captureBlocked;
-        if (held !== undefined && block.reason === null) {
-          if (resendFor !== held) {
-            resendFor = held;
-            resend = true;
-            log('server_block', { captureBlocked: held, message: 'the server refused an earlier upload; save any change to send a fresh capture' });
-            capture?.recapture();
-          }
-        } else resendFor = null;
+        const serverDigest = answer.body.data.snapshotDigest ?? null;
+        // An undetermined state has nothing to send (and a recapture would count as a second one).
+        const undelivered = reported !== null && reported !== CAPTURE_UNDETERMINED && reported !== serverDigest
+          && !store.pending().some((p) => captureDigest(p.manifest) === reported);
+        const why = held !== undefined && block.reason === null ? `block:${held}`
+          : undelivered ? `head:${reported}:${String(serverDigest)}` : null;
+        if (why === null) resendFor = null;
+        else if (resendFor !== why) {
+          resendFor = why;
+          resend = true;
+          if (why.startsWith('block:')) log('server_block', { captureBlocked: held, message: 'the server refused an earlier upload; save any change to send a fresh capture' });
+          else log('not_delivered', { message: 'the server does not hold the latest capture; sending it again' });
+          capture?.recapture();
+        }
       } else {
         // The code only: a refusal's details may name a property. Never retried without
         // captureBlocked, which would let the server treat a stale snapshot as current again.
