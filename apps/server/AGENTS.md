@@ -73,9 +73,13 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   shipped entry point. Seed with `COCURRENT_LOAD_SEED_DATABASE_URL` + `COCURRENT_LOAD_CONFIRM_DATABASE`
   (the target's name) + `COCURRENT_LOAD_CREDENTIAL_FILE` (adds `cc023:` tenants to a migrated
   database, never resets it), load with `COCURRENT_LOAD_ORIGIN` + `COCURRENT_LOAD_METRICS_ORIGIN`
-  (the operator listener) + the same file, remove with `COCURRENT_LOAD_CLEANUP_DATABASE_URL` +
-  `COCURRENT_LOAD_CONFIRM_DATABASE`. The harness files typecheck through `tsconfig.test.json`
-  (`typecheck` runs it); the rest of `test/` is not typechecked. Laptop rehearsal:
+  (the operator listener) + the same file, clean up with `COCURRENT_LOAD_CLEANUP_DATABASE_URL` +
+  `COCURRENT_LOAD_CONFIRM_DATABASE`: it deletes (HARD) only where no real organization exists, or
+  with `COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1` plus the name again in
+  `COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE`; otherwise it retires them in place (SOFT,
+  no DELETE, no trigger change). Never point HARD at a shared database without reading its plan.
+  The harness files typecheck through `tsconfig.test.json` (`typecheck` runs it); the rest of
+  `test/` is not typechecked. Laptop rehearsal:
   `infra/capacity-rehearsal.sh <raw dir>` (`COCURRENT_CAPACITY_QUICK=1` for a smoke). Results and
   method: docs/CAPACITY.md.
 
