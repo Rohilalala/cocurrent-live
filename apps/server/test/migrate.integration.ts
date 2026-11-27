@@ -327,6 +327,18 @@ describe.runIf(DATABASE_URL !== "")("append-only history enforcement", () => {
     expect(res.rows[0]?.n).toBe("0");
   });
 
+  it("runs a migration without the pool's 15 s statement bound", async () => {
+    // Raises only when the bound is lifted, so this probe is rolled back and the ledger untouched.
+    const dir = fixture([
+      ...shipped(),
+      {
+        filename: `${nextVersion()}_unbounded.sql`,
+        sql: "DO $$ BEGIN IF current_setting('statement_timeout') = '0' THEN RAISE EXCEPTION 'unbounded'; END IF; END $$;",
+      },
+    ]);
+    await expect(migrate(pool, dir)).rejects.toThrow(/unbounded/);
+  });
+
   it("still accepts a genuine later append", async () => {
     // Numbered past the shipped head, so appending a real migration never
     // collides with this fixture.

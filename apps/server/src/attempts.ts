@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { canonicalHash } from "@cocurrent/contracts";
 import type { BoundaryProblem } from "@cocurrent/contracts";
+import { rollback } from "./pool.js";
 
 /**
  * Persistent server-assigned attempt ordering.
@@ -323,6 +324,7 @@ export async function allocateWithin(
   }
 
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
 
@@ -426,7 +428,7 @@ export async function allocateWithin(
     await client.query("COMMIT");
     return { ok: true, attempt, replayed: false };
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
 
     // A concurrent redelivery committed first. Its attempt is the answer.
     if (
@@ -451,7 +453,7 @@ export async function allocateWithin(
     }
     throw err;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

@@ -6,6 +6,7 @@ import type { DeviceActor } from "../pilot/auth.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
 import { toSeq, withRoomLock } from "./rooms.js";
+import { rollback } from "../pool.js";
 
 /**
  * Participants: one device's binding to one room (docs/mcp-collaboration/PLAN.md §5, §8.2).
@@ -357,16 +358,17 @@ async function performJoin(
 /** Run `read` in one REPEATABLE READ READ ONLY transaction: one consistency point per answer. */
 export async function inSnapshot<T>(pool: Pool, read: (db: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const result = await read(client);
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

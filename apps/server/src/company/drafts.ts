@@ -30,6 +30,7 @@ import {
 import { can, type Access, type Action } from "./access.js";
 import { projectAccess, specError } from "./routes.js";
 import { knowledgeStatus } from "./knowledge.js";
+import { rollback } from "../pool.js";
 
 /**
  * Drafts (docs/company-dashboard/SPEC.md §4): an editable copy of the active approved revision
@@ -258,6 +259,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
     title?: string,
   ) {
     const client = await pool.connect();
+    let broken: Error | undefined;
     try {
       await client.query("BEGIN");
       const row = await readDraft(client, access.projectId, draftId, true);
@@ -282,10 +284,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         ...saved.rows[0],
       });
     } catch (cause) {
-      await client.query("ROLLBACK").catch(() => undefined);
+      broken = await rollback(client);
       throw specError(cause);
     } finally {
-      client.release();
+      client.release(broken);
     }
   }
 
@@ -501,6 +503,7 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
       rejectUnknown(body, ["version"]);
       const version = versionOf(access, body);
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         const row = await readDraft(client, access.projectId, req.params.draftId, true);
@@ -522,10 +525,10 @@ export function registerDraftRoutes(app: FastifyInstance, deps: PilotDeps): void
         await client.query("COMMIT");
         return ok(reply, proposal);
       } catch (cause) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw specError(cause);
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );

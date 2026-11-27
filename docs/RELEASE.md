@@ -74,7 +74,8 @@ promotion pull request and archive them with the private release records.
 - [ ] Back up database and blobs (CC-015) before migrating staging.
 - [ ] Deploy the same artifact. Migrate (`pnpm migrate`, or pilot-serve's startup migration);
       expect `schema version` equal to the last line of `docs/release/MIGRATIONS.sha256`.
-- [ ] Smoke: `GET /healthz` 200; `GET /readyz` 200 with `migrations` "schema at <version>"; sign
+- [ ] Smoke: `GET /healthz` 200; the operator listener's `GET /readyz` (CC-016,
+      `COCURRENT_OPERATOR_PORT`, never the public port) 200 with `migrations` "schema at <version>"; sign
       in; open an existing project; publish and read a note; run one verification if the runner is
       deployed.
 - [ ] Decide and record the rollback route for this release (below) before production.
