@@ -67,14 +67,17 @@ touches 0001-0004, and an applied file is never edited.
 `pilot-serve-cli.js` and `demo-cli.js` both migrate on start, so this step is
 only needed to migrate without starting a server.
 
-Upgrading past `0020_capture_blocked.sql`: deploy the server first, then the
-companions and connectors. Older connectors keep working against the new
-server: they validate `status` against the schema they shipped with, so the
+Upgrading past `0020_capture_blocked.sql`: deploy the server first, then upgrade
+every companion, then the connectors. A room with an older companion (one that
+sends no `captureHead`) is protected only by the older, weaker rules: with the
+uat companion a room can pass, and finish can succeed, on older work after a
+refusal. Only a current companion is covered by the delivered check. Older
+connectors keep working against the new server: they validate `status` against the schema they shipped with, so the
 server leaves out `companion.captureBlocked` and reports a `capture_blocked`
 exclusion as `no_snapshot` (still excluded, still incomplete) unless the
 request carries `cocurrent-features: capture-blocked`, which new connectors
 send. The other order breaks: an older server refuses a heartbeat that carries
-`captureBlocked` (an unknown field); the companion logs `heartbeat_refused` and
+`captureBlocked` or `captureHead` (unknown fields); the companion logs `heartbeat_refused` and
 keeps the field, so its participant reads as absent until the server is
 upgraded. The migration is forward-only; its manual rollback is written in the
 file.

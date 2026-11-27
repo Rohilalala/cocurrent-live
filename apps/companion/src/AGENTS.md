@@ -32,8 +32,22 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   admitted after a newer one was refused would clear the server's record of that refusal and the
   room could pass on source the laptop moved past. A capture made while an older manifest was still
   pending is sent even when it equals the last accepted manifest, since the superseded upload may
-  have been admitted with its answer lost. Uploads run one at a time (`serially`), so an older
-  upload never lands after a newer capture's refusal.
+  have been admitted with its answer lost. Uploads run one at a time (`serially`), so this process
+  never sends an older upload after a newer capture's refusal; a request already on the wire, or one
+  a proxy delivers after the client gave up, can still land after it. Only the delivered check
+  below covers that. An oversized capture is decided before anything is superseded (here and in
+  reconcile), so it never throws away an older pending manifest.
+- The delivered check (owner decision 2026-11-28), the backstop under every rule here: every
+  heartbeat carries `captureHead`, the `captureDigest` (packages/contracts `capture.ts`, imported from
+  its `dist/`, so the contracts package must be built) of the latest capture, sent or not: an
+  oversized manifest, an unsupported state (the supported entries plus the unsupported paths and
+  reasons, so it equals no sendable capture), or `undetermined` when the state could not be
+  determined (refusals, baseline moved, overlay over the cap). Errors that say nothing about the
+  source leave it as it was. A head that changed goes out at once after the capture's upload
+  attempt unless that upload was accepted. The answer's `snapshotDigest` is the server's latest
+  admitted snapshot: when it is not the head, the head is not `undetermined` and no pending manifest
+  has that digest, the current state is captured and sent once per (head, server digest) pair
+  (logged `not_delivered`). The same digest decides "equal to the last accepted manifest".
 - The room pins and the intent revision come from `snapshots/latest`, re-read before each sequence
   is reserved, never from local configuration. A capture declares `intentSpecRevision`, the revision
   the participant's effective intent was resolved against, NEVER the room's latest: polling pins is
@@ -45,7 +59,10 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
 - `captureBlocked` (src/capture-block.mjs, rule in its header): while the latest capture did not reach
   the server every heartbeat carries that reason CODE, never a path, name or content. At once for
   unsupported source (`credential_content`, `binary`, ...), `baseline_mismatch`, `overlay_cap_exceeded`
-  and a 4xx on a blob or snapshot (`blob_refused`, `snapshot_refused`); `overlay_incomplete` only on the
+  and a refusal of a blob or snapshot for its content (`blob_refused`, `snapshot_refused`: only the
+  reasons in specs/transport-limits.json `recordedRefusals`, the list the server records; staleness,
+  sequence and intent-revision refusals and a proxy's 408/413/429 are not blocks, and the head
+  covers them); `overlay_incomplete` only on the
   second refusals-only capture in a row; never for network failures or 5xx. Only the server's
   acceptance of a capture made after the block, or a capture equal to the last accepted manifest,
   clears it. The state is in memory, but the start-up capture runs (and refuses) before the first
