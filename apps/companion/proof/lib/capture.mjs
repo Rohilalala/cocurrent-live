@@ -103,7 +103,6 @@ const KEY_DECODE = KEY.decode.map(([pattern, to]) => [new RegExp(pattern, 'gm'),
 const KEY_ARMOR = new RegExp(KEY.armorLine, 'gm');
 const KEY_STOP = new RegExp(KEY.stop);
 const KEY_RUN = new RegExp(KEY.run, 'g');
-const KEY_HEX = new RegExp(KEY.hex);
 const KEY_TAIL = new RegExp(KEY.tail);
 
 /** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
@@ -115,7 +114,7 @@ function keyMaterialAfter(text, from, prefixes) {
   const stop = window.search(KEY_STOP);
   const body = stop < 0 ? window : window.slice(0, stop);
   let count = 0;
-  for (const run of body.match(KEY_RUN) ?? []) if (!KEY_HEX.test(run)) count += run.length; // hex is a digest
+  for (const run of body.match(KEY_RUN) ?? []) count += run.length;
   // The short last line of a wrapped key, right before its END line, counts too.
   if (window[stop] === '-') count += body.match(KEY_TAIL)?.[0].length ?? 0;
   return count >= KEY.min;
