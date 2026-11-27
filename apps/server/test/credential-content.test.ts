@@ -432,7 +432,8 @@ describe("findCredentials", () => {
   });
 
   test("a base64 PEM blocks with a line break at any point of its prefix, at each byte alignment", () => {
-    const key = KEY_LAYOUTS.find(([l]) => l === "PEM")?.[1] ?? "";
+    // No END line: its base64 holds the same fixed halves, which would hide a missing prefilter.
+    const key = `${armor("PRIVATE KEY")}\n${[0, 1, 2, 3, 4, 5].map((n) => chars(`split ${String(n)}`, 64, BASE64)).join("\n")}\n`;
     // The fixed part ends 14, 16 and 17 characters into the stream for 0, 1 and 2 leading bytes.
     for (const [lead, end] of [
       ["", 14],
