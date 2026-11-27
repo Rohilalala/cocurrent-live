@@ -19,6 +19,7 @@ import {
   parseAudience,
   requirePublish,
   resolveProjectActor,
+  sessionNotes,
 } from "./project-routes.js";
 import {
   type PilotDeps,
@@ -499,6 +500,7 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
 
       const client = await pool.connect();
       let broken: Error | undefined;
+      let answer: Record<string, unknown>;
       try {
         await client.query("BEGIN");
         const locked = await client.query<{
@@ -585,17 +587,22 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
         if (proposal === undefined || written === undefined) {
           throw new PilotError("INTERNAL", "internal error");
         }
-        return ok(reply, {
+        answer = {
           proposal: proposalPayload(proposal, await loadReviews(pool, proposalId)),
           note: notePayload(written),
           contextRevision,
-        });
+        };
       } catch (err) {
         broken = await rollback(client);
         throw err;
       } finally {
         client.release(broken);
       }
+      // After the pooled client is back: the count opens its own snapshot.
+      return ok(reply, {
+        ...answer,
+        sessionNotes: await sessionNotes(pool, deps.config, projectId),
+      });
     },
   );
 }

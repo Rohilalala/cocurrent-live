@@ -123,6 +123,19 @@ describe("context delta", () => {
     expect(Object.keys(delta.removed[0] ?? {})).toEqual(["key", "kind", "digest"]);
   });
 
+  it("names a note left out for space as left out, never as no longer authorized", () => {
+    const before = snapshot(1, "backend", [
+      ["old", "note", "an older note"],
+      ["gone", "note", "a retired note"],
+    ]);
+    const after = { ...snapshot(2, "backend", []), omitted: ["note:old"] };
+    const delta = diffSnapshots(before, after);
+    expect(delta.leftOut.map((item) => item.key)).toEqual(["note:old"]);
+    expect(delta.removed.map((item) => item.key)).toEqual(["note:gone"]);
+    // State written before `omitted` existed reads every disappearance as a removal.
+    expect(diffSnapshots(before, snapshot(2, "backend", [])).leftOut).toEqual([]);
+  });
+
   it("treats a re-imported node with new provenance as unchanged when its body is unchanged", () => {
     /* sourceRef would differ across revisions; logical identity must not. */
     const before = snapshot(1, "backend", [["node-a", "knowledge", "same"]]);

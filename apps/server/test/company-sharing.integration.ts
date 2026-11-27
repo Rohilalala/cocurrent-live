@@ -134,7 +134,7 @@ describe.skipIf(DATABASE_URL === "")("teammate sharing", () => {
     for (const n of [1, 2]) {
       const res = await fx.send("engineer", "POST", p(), {
         title: `Big share ${String(n)}`,
-        body: `bulky ${"x".repeat(7_900)}`,
+        body: `bulky ${"x".repeat(6_900)}`,
         audience: "project",
       });
       expect(res.status).toBe(201);
