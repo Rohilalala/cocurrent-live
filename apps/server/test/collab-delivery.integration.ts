@@ -3299,7 +3299,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     await publish("oversize-2", `oversize ${"m".repeat(6_900)}`);
     // The newest note cannot fit, so selection stops there: every note is counted, none is cut.
     const counted =
-      /Left out for space: all \d+ notes; not even the newest fits what this context leaves \(no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard\./;
+      /Left out for space: all \d+ notes; not even the newest fits what this context leaves \(no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones\./;
     const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
     expect(run.code, run.stderr).toBe(0);
     const out = must(parse(run.stdout));

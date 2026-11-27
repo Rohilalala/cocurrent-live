@@ -84,7 +84,7 @@ export function Shared({ projectId }: { projectId: string }) {
                     {audienceText(s.audience).toLowerCase()}.
                   </span>
                 </span>
-                {load.data.canRetire === true && (
+                {load.data.canRetire === true && s.authority !== "engineer" && (
                   <button
                     className="btn-line caps"
                     aria-label={`Retire ${s.title}`}

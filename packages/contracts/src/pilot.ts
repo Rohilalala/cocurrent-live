@@ -829,19 +829,6 @@ export interface PilotNoteResult {
 }
 
 /**
- * Result of `POST /pilot/v1/projects/:projectId/notes/:noteId/retire` (PM or Product Admin). A
- * retired note no longer reaches sessions or the note lists; its row is kept. Retiring it again
- * answers with the first retirement and moves nothing.
- */
-export interface PilotRetireNoteResult {
-  readonly noteId: string;
-  readonly retiredAt: string;
-  /** The project's contextRevision after the retirement (moved once, by the first one). */
-  readonly contextRevision: number;
-  readonly sessionNotes?: PilotSessionNotes | null;
-}
-
-/**
  * When PM notes no longer all fit a member's context, the newest that fit are delivered and the
  * rest are left out for space. This is the session that receives the fewest.
  */
@@ -1079,4 +1066,6 @@ export interface PilotProposalResult {
   /** Present only on publish. */
   readonly note: PilotNote | null;
   readonly contextRevision: number;
+  /** On publish: null while every PM note reaches every session. Absent from older servers. */
+  readonly sessionNotes?: PilotSessionNotes | null;
 }

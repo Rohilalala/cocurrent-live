@@ -395,7 +395,7 @@ async function inSnapshot<T>(
  * Measured on each member's project bundle outside a room, where approved records take room too,
  * and on every paired device's bundle inside its room, as `stableContext` selects it.
  *
- * ponytail: one build per member and device on every call, as the session listing does; cache
+ * ponytail: one build per member and per room session on every call, as the session listing does; cache
  * by contextRevision only if a measurement says it matters.
  */
 export async function sessionNotes(
@@ -422,10 +422,13 @@ async function countSessionNotes(
       "SELECT id, task_role FROM pilot_memberships WHERE project_id = $1",
       [projectId],
     );
+    // Only devices in a room need their own build; the others read their member's bundle.
     const devices = await db.query<{ device_id: string; member_id: string }>(
       `SELECT d.id AS device_id, m.id AS member_id
          FROM pilot_devices d
          JOIN pilot_memberships m ON m.user_id = d.user_id AND m.project_id = d.project_id
+         JOIN collab_participants p ON p.device_id = d.id AND p.state NOT IN ('finished', 'left')
+         JOIN collab_rooms r ON r.id = p.room_id AND r.pilot_project_id = d.project_id
         WHERE d.project_id = $1 AND d.revoked_at IS NULL`,
       [projectId],
     );
@@ -1386,6 +1389,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
     const client = await pool.connect();
     let broken: Error | undefined;
+    let answer: Record<string, unknown>;
     try {
       await client.query("BEGIN");
       const noteId = randomUUID();
@@ -1422,66 +1426,79 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const saved = await pool.query<NoteRow>(`${NOTE_SELECT} AND n.id = $2`, [projectId, noteId]);
       const row = saved.rows[0];
       if (row === undefined) throw new PilotError("INTERNAL", "internal error");
-      return ok(
-        reply,
-        {
-          note: notePayload(row),
-          contextRevision,
-          actor: { userId: actor.userId, username: actor.username, authority },
-          sessionNotes: await sessionNotes(pool, deps.config, projectId),
-        },
-        201,
-      );
+      answer = {
+        note: notePayload(row),
+        contextRevision,
+        actor: { userId: actor.userId, username: actor.username, authority },
+      };
     } catch (err) {
       broken = await rollback(client);
       throw err;
     } finally {
       client.release(broken);
     }
+    // After the pooled client is back: the count opens its own snapshot.
+    return ok(
+      reply,
+      { ...answer, sessionNotes: await sessionNotes(pool, deps.config, projectId) },
+      201,
+    );
   });
 
   // Retire a note (owner decision 2026-11-26): it stops reaching sessions and leaves the lists;
-  // the row stays for audit. PM or Product Admin only, as for publishing. Retiring a retired note
-  // answers as the first retirement did and moves nothing.
+  // the row stays for audit. A person's act in the browser, never an agent session's: a PM of
+  // the project retires a PM's or an admin's note they can see, another PM's included. An
+  // engineer's share is not retired here, and a note the PM cannot see is not found. Retiring a
+  // retired note answers as the first retirement did and moves nothing.
   app.post<{ Params: { projectId: string; noteId: string } }>(
     "/projects/:projectId/notes/:noteId/retire",
     async (req, reply) => {
       const projectId = requireUuid(req.params.projectId, "projectId");
       const noteId = requireUuid(req.params.noteId, "noteId");
-      const actor = await resolveProjectActor(deps, req, projectId, "either", true);
-      requirePublish(actor);
+      const actor = await resolveProjectActor(deps, req, projectId, "browser", true);
+      rejectUnknown(bodyObject(req), []);
+      if (actor.access.membership?.authority !== "pm") {
+        throw forbidden("only a PM of this project retires notes");
+      }
+      // The note list's visibility, for this PM.
+      const visible = `n.id = $1 AND n.project_id = $2
+        AND (n.audience_kind = 'project'
+             OR (n.audience_kind = 'roles' AND $3 = ANY (n.audience_role_keys))
+             OR ${teamShareVisible("$4::uuid")})`;
+      const seen = [noteId, projectId, actor.access.membership.taskRole, actor.userId];
       const client = await pool.connect();
       let broken: Error | undefined;
       let retired: { retiredAt: Date; contextRevision: number; first: boolean };
       try {
         await client.query("BEGIN");
-        const res = await client.query<{ retired_at: Date }>(
-          `UPDATE pilot_notes SET retired_at = now(), retired_by = $3
-            WHERE id = $1 AND project_id = $2 AND retired_at IS NULL
-            RETURNING retired_at`,
-          [noteId, projectId, actor.userId],
+        const found = await client.query<{ author_authority: string; retired_at: Date | null }>(
+          `SELECT n.author_authority, n.retired_at FROM pilot_notes n WHERE ${visible} FOR UPDATE`,
+          seen,
         );
-        const fresh = res.rows[0];
-        if (fresh !== undefined) {
+        const note = found.rows[0];
+        if (note === undefined) throw notFound("no such note in this project");
+        if (note.author_authority === "engineer") {
+          throw forbidden("an engineer's share is not retired here; only PM and admin notes are");
+        }
+        if (note.retired_at === null) {
+          const res = await client.query<{ retired_at: Date }>(
+            `UPDATE pilot_notes SET retired_at = now(), retired_by = $2 WHERE id = $1
+              RETURNING retired_at`,
+            [noteId, actor.userId],
+          );
           retired = {
-            retiredAt: fresh.retired_at,
+            retiredAt: res.rows[0]?.retired_at ?? new Date(),
             contextRevision: await bumpRevision(client, projectId),
             first: true,
           };
         } else {
-          const before = await client.query<{ retired_at: Date | null; context_revision: number }>(
-            `SELECT n.retired_at, p.context_revision
-               FROM pilot_notes n JOIN pilot_projects p ON p.id = n.project_id
-              WHERE n.id = $1 AND n.project_id = $2`,
-            [noteId, projectId],
+          const project = await client.query<{ context_revision: number }>(
+            "SELECT context_revision FROM pilot_projects WHERE id = $1",
+            [projectId],
           );
-          const row = before.rows[0];
-          if (row?.retired_at === null || row?.retired_at === undefined) {
-            throw notFound("no such note in this project");
-          }
           retired = {
-            retiredAt: row.retired_at,
-            contextRevision: row.context_revision,
+            retiredAt: note.retired_at,
+            contextRevision: project.rows[0]?.context_revision ?? 0,
             first: false,
           };
         }
@@ -1496,8 +1513,8 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
         await recordActivity(pool, {
           projectId,
           action: "note.retired",
-          actorKind: actor.kind,
-          actorId: actor.kind === "device" ? (actor.deviceId ?? actor.userId) : actor.userId,
+          actorKind: "user",
+          actorId: actor.userId,
           actorLabel: actor.username,
           subjectRef: `note:${noteId}`,
           detail: { contextRevision: retired.contextRevision },

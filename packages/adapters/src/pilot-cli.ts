@@ -47,7 +47,6 @@ import {
   listNotes,
   listProposals,
   publishNote,
-  retireNote,
   sessionNotesLines,
   shareFile,
   submitProposal,
@@ -2031,8 +2030,6 @@ async function main(): Promise<number> {
       return commandShare(argv);
     case "publish":
       return commandPublish(argv);
-    case "retire-note":
-      return commandRetireNote(argv);
     case "publish-knowledge":
       return commandPublishKnowledge(argv);
     case "propose":
@@ -2335,22 +2332,6 @@ async function commandPublish(argv: readonly string[]): Promise<number> {
   out("");
   out("--- stored body, as returned by the server ---");
   out(result.note.body);
-  return EXIT_OK;
-}
-
-/** `retire-note <noteId>` — retire a note (PM/Admin): sessions stop receiving it. */
-async function commandRetireNote(argv: readonly string[]): Promise<number> {
-  const noteId = argv[1];
-  if (noteId === undefined || noteId.startsWith("--")) {
-    err("usage: cocurrent-pilot retire-note <noteId>   (ids: cocurrent-pilot notes)");
-    return EXIT_ERROR;
-  }
-  const { binding, http } = loadBound(flag(argv, "workspace") ?? process.cwd());
-  const result = await retireNote(http, binding.projectId, noteId);
-  out(`Retired note ${result.noteId}`);
-  out(`  retiredAt       ${result.retiredAt}`);
-  out(`  contextRevision ${String(result.contextRevision)}`);
-  for (const line of sessionNotesLines(result)) out(line);
   return EXIT_OK;
 }
 
@@ -2809,7 +2790,6 @@ Write  (the server enforces authority; PM/Admin where required)
   publish "<body>" --title "<t>" [--with project|<roles>]     a NOTE, not the graph
   publish-knowledge <draft.json> --replace                    REPLACES the whole graph
   publish --body-file <path> --title "<t>"     exact bytes, never retyped
-  retire-note <noteId>                         a note stops reaching sessions (PMs)
   upload <path>                                raw bytes; stays private until shared
   share <fileId> --with project|<roles>
   share note "<body>" --title "<t>" [--with project|team]   a note for teammates, not approved context

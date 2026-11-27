@@ -21,6 +21,7 @@ import {
   ROOT,
   call,
   fixtureRoom,
+  approvePadded,
   intentFor,
   member,
   operation,
@@ -57,9 +58,18 @@ const loadBody = (n: number) => `note-${String(n)}-start ${"p".repeat(610)} note
 const stable = (t: string) => t.slice(t.indexOf("\n---\n"));
 const countLine = (left: number, of: number) =>
   left === of
-    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`
-    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
+    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.`
+    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.`;
 
+/** A role note's rendered length with an empty body (heading lines and spacing). */
+const overhead = (role: string, title: string) =>
+  `### ${title}\n- source: note:${randomUUID()}\n- authority: pm\n- included because: shared with task role ${role}\n\n\n\n`
+    .length;
+/** Whether a delivery's pilot section shows any notes. */
+const notesShown = (dd: SessionDelivery) =>
+  dd.stable.renderedContext
+    .slice(0, dd.stable.renderedContext.indexOf("\n\n# Approved task context"))
+    .includes("## Shared by teammates");
 /** A room delivery's collaboration section, and the notes count line's numbers. */
 const CORE_END = "Contests against your claims arrive as update notices.";
 const collabOf = (text: string) => text.slice(text.indexOf(CORE_END));
@@ -437,13 +447,13 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       });
       expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
     }
-    // Enough teammate text that, in this room, fewer notes reach the reader than outside any room.
-    const steps = [1, 2, 3, 4, 5].map((n) => `RB-step-${String(n)} ${"s".repeat(100)}`);
+    // Teammate text inside the fixed message reserve, so it is listed in full whatever the notes do.
+    const steps = [1, 2, 3].map((n) => `RB-step-${String(n)} ${"s".repeat(60)}`);
     for (const title of steps) {
       const r = await operation(server.origin, writer, "plan", { action: "upsert", title });
       expect(r.status, JSON.stringify(r.json)).toBe(200);
     }
-    const bodies = [1, 2, 3, 4, 5].map((n) => `RB-question-${String(n)} ${"q".repeat(300)}`);
+    const bodies = [1, 2, 3].map((n) => `RB-question-${String(n)} ${"q".repeat(200)}`);
     for (const body of bodies) {
       const r = await operation(server.origin, writer, "message", {
         action: "send",
@@ -506,16 +516,45 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       [reader.id, sessionKeyFor(session)],
     );
     expect(row.rows[0]?.prepared_bundle_hash).toBe(after.stable.sections.pilot.bundleHash);
-    // The PM is told about this room session, which receives fewer notes than anyone outside one.
-    const inRoom = mine.bundle.items.filter((i) => i.kind === "note").length;
-    const outside = (await current(eng)).bundle.items.filter((i) => i.kind === "note").length;
-    expect(inRoom).toBeGreaterThan(0);
-    expect(inRoom).toBeLessThan(outside);
-    const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
-    expect(list.json.data.sessionNotes).toEqual({ delivered: inRoom, total: (first?.of ?? 0) + 3 });
+    // Teammates' messages alone never move the notes a session is shown, nor their hash.
+    const pilotHash = after.stable.sections.pilot.bundleHash;
+    for (let n = 1; n <= 12; n += 1) {
+      const r = await operation(server.origin, writer, "message", {
+        action: "send",
+        to: { kind: "participant", participantId: after.binding.participantId },
+        kind: "question",
+        body: `RB-more-${String(n)} ${"m".repeat(35 * n)}`,
+      });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      const moved = await delivery(reader);
+      expect([n, moved.stable.sections.pilot.bundleHash]).toEqual([n, pilotHash]);
+      expect(moved.stable.renderedContext.length).toBeLessThanOrEqual(10_000 - 1_800 + 200);
+    }
+    expect((await current(reader)).receipt.bundleHash).toBe(pilotHash);
+
+    expect(mine.bundle.items.filter((i) => i.kind === "note").length).toBeGreaterThan(0);
   }, 90_000);
 
-  test("(retire) a PM retires a note: it leaves delivery, the omitted count and the lists; once; PMs only; this project only", async () => {
+  /** A signed-in browser for `username` (fixture password): POST through the dashboard's path. */
+  const browser = async (username: string) => {
+    const login = await fetch(`${server.origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { origin: server.origin, "content-type": "application/json" },
+      body: JSON.stringify({ username, password: "correct horse battery staple" }),
+    });
+    expect(login.status, await login.clone().text()).toBe(200);
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    return async (path: string, body: unknown = {}) => {
+      const res = await fetch(`${server.origin}/pilot/v1${path}`, {
+        method: "POST",
+        headers: { cookie, origin: server.origin, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, any> };
+    };
+  };
+
+  test("(retire) a PM retires a note in the browser: it leaves delivery, the omitted count and the lists; once; never an engineer's share, a note they cannot see, a device or another project", async () => {
     const notes = (await call(server.origin, pm, "GET", `/projects/${fx.project}/notes`)).json
       .data as { id: string; title: string }[];
     const idOf = (n: number) =>
@@ -529,27 +568,13 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       ).rows[0]?.context_revision;
     const before = counted((await delivery(reader)).stable.renderedContext);
     const rev0 = await revision();
+    const asPm = await browser(`notes-pm-${pm.userId.slice(0, 6)}`);
+    const retire = (id: string, body: unknown = {}) =>
+      asPm(`/projects/${fx.project}/notes/${id}/retire`, body);
 
-    // An old note that was left out: the count drops on both sides, through the CLI.
-    const cli = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-      (resolve) => {
-        const proc = spawn(process.execPath, [CLI, "retire-note", idOf(1)], {
-          cwd: workspaces.get(pm) as string,
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            HOME: process.env["HOME"] ?? "",
-            COCURRENT_PILOT_HOME: home,
-          },
-        });
-        let out = "";
-        let err = "";
-        proc.stdout.on("data", (c: Buffer) => (out += c.toString("utf8")));
-        proc.stderr.on("data", (c: Buffer) => (err += c.toString("utf8")));
-        proc.on("close", (code) => resolve({ code, stdout: out, stderr: err }));
-      },
-    );
-    expect([cli.code, cli.stderr]).toEqual([0, ""]);
-    expect(cli.stdout).toContain(`Retired note ${idOf(1)}`);
+    // An old note that was left out: the count drops on both sides.
+    const first = await retire(idOf(1));
+    expect(first.status, JSON.stringify(first.json)).toBe(200);
     expect(await revision()).toBe((rev0 ?? 0) + 1);
     const once = await delivery(reader);
     expect(counted(once.stable.renderedContext)).toEqual({
@@ -559,22 +584,27 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(
       (await current(reader)).bundle.omittedOptionalItems.map((o) => (o as { id?: string }).id),
     ).not.toContain(idOf(1));
+    // Recorded once, as the PM's act.
+    const activity = await pool.query<{ action: string; actor_id: string }>(
+      "SELECT action, actor_id FROM pilot_activity WHERE project_id = $1 AND subject_ref = $2",
+      [fx.project, `note:${idOf(1)}`],
+    );
+    expect(activity.rows.filter((r) => r.action === "note.retired")).toEqual([
+      { action: "note.retired", actor_id: pm.userId },
+    ]);
 
-    // Again, through the MCP tool: the same answer, nothing moves.
-    const again = await bridgeTool(pm, "cocurrent_pilot_retire_note", { noteId: idOf(1) });
-    expect(again.isError, again.text).toBe(false);
-    expect(again.text).toContain(`contextRevision ${String((rev0 ?? 0) + 1)}`);
+    // Again: the same answer, nothing moves, nothing more is recorded.
+    const again = await retire(idOf(1));
+    expect(again.json.data).toMatchObject({
+      noteId: idOf(1),
+      retiredAt: first.json.data.retiredAt,
+      contextRevision: (rev0 ?? 0) + 1,
+    });
     expect(await revision()).toBe((rev0 ?? 0) + 1);
 
-    // A delivered note, as the dashboard retires it: it leaves the delivered text.
+    // A delivered note: it leaves the delivered text.
     expect(once.stable.renderedContext).toContain(loadBody(15));
-    const direct = await call(
-      server.origin,
-      pm,
-      "POST",
-      `/projects/${fx.project}/notes/${idOf(15)}/retire`,
-      {},
-    );
+    const direct = await retire(idOf(15));
     expect(direct.status, JSON.stringify(direct.json)).toBe(200);
     expect(direct.json.data).toMatchObject({ noteId: idOf(15), contextRevision: (rev0 ?? 0) + 2 });
     const twice = await delivery(reader);
@@ -597,6 +627,55 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       (await call(server.origin, eng, "GET", `/projects/${fx.project}/shares`)).json.data.canRetire,
     ).toBeUndefined();
 
+    // Another PM's note in this project: allowed.
+    const pm2 = await member(pool, fx.project, "backend", "notes-pm-two");
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      pm2.userId,
+    ]);
+    const theirsHere = await call(server.origin, pm2, "POST", `/projects/${fx.project}/notes`, {
+      title: "Second PM note",
+      body: "from the other PM",
+      audience: { kind: "project" },
+    });
+    expect((await retire(theirsHere.json.data.note.id as string)).status).toBe(200);
+
+    // Refused, and nothing moves: a device credential (an agent session), even the PM's own;
+    // an unknown field; an engineer's share; a note this PM cannot see; an engineer in the browser.
+    const share = await call(server.origin, eng, "POST", `/projects/${fx.project}/shares`, {
+      title: "Engineer tip",
+      body: "a teammate's share",
+      audience: "project",
+    });
+    expect(share.status, JSON.stringify(share.json)).toBe(201);
+    const atRevision = await revision();
+    const byDevice = await call(
+      server.origin,
+      pm,
+      "POST",
+      `/projects/${fx.project}/notes/${idOf(14)}/retire`,
+      {},
+    );
+    expect([byDevice.status, byDevice.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
+    const extra = await retire(idOf(14), { approved: true });
+    expect([extra.status, extra.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
+    const shareRefused = await retire(share.json.data.id as string);
+    expect([shareRefused.status, shareRefused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
+    const unseen = notes.find((x) => x.title === "Frontend only");
+    expect(unseen).toBeUndefined(); // a backend PM does not list the frontend-only note
+    const frontendOnly = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_notes WHERE project_id = $1 AND title = 'Frontend only'",
+      [fx.project],
+    );
+    const hidden = await retire(frontendOnly.rows[0]?.id as string);
+    expect([hidden.status, hidden.json.error?.code]).toEqual([404, "NOT_FOUND"]);
+    const asEngineer = await browser(`notes-eng-${eng.userId.slice(0, 6)}`);
+    const engineerRefused = await asEngineer(
+      `/projects/${fx.project}/notes/${idOf(14)}/retire`,
+      {},
+    );
+    expect([engineerRefused.status, engineerRefused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
+    expect(await revision()).toBe(atRevision);
+
     // A note too long to ever reach a session is refused when it is published, not accepted.
     const tooLong = await call(server.origin, pm, "POST", `/projects/${fx.project}/notes`, {
       title: "Too long",
@@ -604,17 +683,6 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       audience: { kind: "project" },
     });
     expect([tooLong.status, tooLong.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
-
-    // PMs only: an engineer is refused and nothing moves.
-    const refused = await call(
-      server.origin,
-      eng,
-      "POST",
-      `/projects/${fx.project}/notes/${idOf(14)}/retire`,
-      {},
-    );
-    expect([refused.status, refused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
-    expect(await revision()).toBe((rev0 ?? 0) + 2);
 
     // This project only: another project's note is not found here, and this PM cannot reach it there.
     const pmB = await member(pool, fx.otherProject, "backend", "notes-pm-b");
@@ -628,21 +696,9 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     });
     expect(theirs.status).toBe(201);
     const theirId = theirs.json.data.note.id as string;
-    const here = await call(
-      server.origin,
-      pm,
-      "POST",
-      `/projects/${fx.project}/notes/${theirId}/retire`,
-      {},
-    );
+    const here = await retire(theirId);
     expect([here.status, here.json.error?.code]).toEqual([404, "NOT_FOUND"]);
-    const there = await call(
-      server.origin,
-      pm,
-      "POST",
-      `/projects/${fx.otherProject}/notes/${theirId}/retire`,
-      {},
-    );
+    const there = await asPm(`/projects/${fx.otherProject}/notes/${theirId}/retire`, {});
     expect(there.status).toBeGreaterThanOrEqual(403);
     const live = await pool.query<{ retired_at: Date | null }>(
       "SELECT retired_at FROM pilot_notes WHERE id = $1",
@@ -650,6 +706,171 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     );
     expect(live.rows[0]?.retired_at).toBeNull();
   }, 90_000);
+
+  test("(room cap) a room's notes get exactly what its stable text leaves after the message reserve", async () => {
+    // DELIVERY_TEXT_BUDGET 10,000, DELIVERY_RESERVE 1,800 and MESSAGE_RESERVE 1,800 (delivery.ts).
+    // Both task roles have the same length, so both members' stable text is the same length.
+    const room = await fixtureRoom(pool, fx.project);
+    const exact = await member(pool, fx.project, "capexact", "notes-capexact");
+    const over = await member(pool, fx.project, "capabove", "notes-capabove");
+    for (const [d, name] of [
+      [exact, "capexact"],
+      [over, "capabove"],
+    ] as const) {
+      bind(d, name);
+      expect(
+        (await operation(server.origin, d, "project.join", { projectId: room.ws })).status,
+      ).toBe(200);
+      const defined = await operation(server.origin, d, "define", {
+        intent: intentFor("task.ui", [`src/${name}.ts`]),
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    }
+    const d = await delivery(exact);
+    const text = d.stable.renderedContext;
+    const pilotText = text.slice(0, text.indexOf("\n\n# Approved task context"));
+    const required = pilotText.includes("## Shared by teammates")
+      ? pilotText.slice(0, pilotText.indexOf("## Shared by teammates"))
+      : pilotText;
+    const stableLength =
+      required.length + (text.indexOf(CORE_END) + CORE_END.length - pilotText.length);
+    const room0 = 10_000 - 1_800 - stableLength - 2 - 1_800;
+    // PM notes this member reads (the count line counts no engineer's share), plus the new one.
+    const total = (counted(text)?.of ?? 0) + 1;
+    const reserve =
+      Math.max(
+        countLine(total, total).length,
+        countLine(total - 1, total).length + String(total).length - String(total - 1).length,
+      ) + 2;
+    const heading = "## Shared by teammates, not approved context\n\n".length;
+    const fill = (role: string, title: string, extra: number) =>
+      call(server.origin, pm, "POST", `/projects/${fx.project}/notes`, {
+        title,
+        // With older notes to count, the line is reserved first; a lone note needs no line.
+        body: "c".repeat(
+          room0 - heading - (total > 1 ? reserve : 0) - overhead(role, title) + extra,
+        ),
+        audience: { kind: "roles", roleKeys: [role] },
+      });
+    expect((await fill("capexact", "Exact fit", 0)).status).toBe(201);
+    expect((await fill("capabove", "Exact fit", 1)).status).toBe(201);
+    const fits = await delivery(exact);
+    expect(fits.stable.renderedContext).toContain(
+      "- included because: shared with task role capexact",
+    );
+    const misses = await delivery(over);
+    expect(misses.stable.renderedContext).not.toContain("shared with task role capabove");
+    expect(misses.stable.renderedContext).toContain("Left out for space: all ");
+    // The PM is told about the room session that receives the fewest: none.
+    const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    expect(list.json.data.sessionNotes).toEqual({ delivered: 0, total });
+  }, 60_000);
+
+  test("(sweep) a room sized the product's way across the window up to the connector's limit: notes never change whether a hook delivers", async () => {
+    const room = await fixtureRoom(pool, fx.project);
+    const roles = ["sweepnone", "sweeptiny", "sweepmany"] as const;
+    const party: Record<string, Device> = {};
+    const intentRev: Record<string, number> = {};
+    for (const role of roles) {
+      const d = await member(pool, fx.project, role, `notes-${role}`);
+      party[role] = d;
+      bind(d, role);
+      expect(
+        (await operation(server.origin, d, "project.join", { projectId: room.ws })).status,
+      ).toBe(200);
+      const active = (
+        await pool.query<{ active: number }>(
+          "SELECT max(revision) AS active FROM collab_spec_revisions WHERE pilot_project_id = $1",
+          [fx.project],
+        )
+      ).rows[0]?.active as number;
+      await pool.query("UPDATE collab_rooms SET spec_revision = $2 WHERE id = $1", [
+        room.id,
+        active,
+      ]);
+      const defined = await operation(server.origin, d, "define", {
+        intent: { ...intentFor("task.ui", [`src/${role}.ts`]), expectedSpecRevision: active },
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+      intentRev[role] = 1;
+    }
+    const note = (role: string, title: string, body: string) =>
+      call(server.origin, pm, "POST", `/projects/${fx.project}/notes`, {
+        title,
+        body,
+        audience: { kind: "roles", roleKeys: [role] },
+      });
+    expect((await note("sweeptiny", "Tiny", "ok")).status).toBe(201);
+    for (let n = 1; n <= 15; n += 1) {
+      expect((await note("sweepmany", `Many ${String(n)}`, loadBody(100 + n))).status).toBe(201);
+    }
+    const running: Record<string, string> = {};
+    for (const role of roles) {
+      running[role] = `sw-run-${role}-${randomUUID()}`;
+      expect((await hook(party[role] as Device, "SessionStart", running[role])).code).toBe(0);
+    }
+    /** Each hook's outcome for one party: true when it delivered, false when it refused. */
+    const outcomes = async (role: string) => {
+      const d = party[role] as Device;
+      const prompt = await hook(d, "UserPromptSubmit", `sw-p-${randomUUID()}`);
+      const start = await hook(d, "SessionStart", `sw-s-${randomUUID()}`);
+      const tool = await hook(d, "PreToolUse", running[role] as string);
+      const keyed = await bridgeTool(d, "cocurrent_context", {
+        knownBundleHash: null,
+        sessionKey: sessionKeyFor(`sw-m-${randomUUID()}`),
+      });
+      for (const out of [prompt.stdout, start.stdout, tool.stdout]) {
+        if (out !== "") expect(must(parse(out)).text.length).toBeLessThanOrEqual(10_000);
+      }
+      return {
+        prompt: prompt.code === 0,
+        start: !start.stderr.includes("CONTEXT_TOO_LARGE"),
+        tool: !tool.stderr.includes("CONTEXT_TOO_LARGE"),
+        keyed: !keyed.text.includes("CONTEXT_TOO_LARGE"),
+        length: prompt.code === 0 ? must(parse(prompt.stdout)).text.length : null,
+      };
+    };
+    const seen: number[] = [];
+    let refusedAtTheTop = false;
+    // Stable text targets for the note-less party: their outputs run from about 9,700 to past 10,000.
+    for (const target of [
+      9_200, 9_260, 9_300, 9_330, 9_360, 9_390, 9_420, 9_450, 9_480, 9_520, 9_600,
+    ]) {
+      const have = (await delivery(party.sweepnone as Device)).stable.renderedContext.length;
+      const revision = await approvePadded(pool, fx.lead, fx.project, { "task.ui": target - have });
+      for (const role of roles) {
+        const changed = await operation(server.origin, party[role] as Device, "change", {
+          intent: {
+            ...intentFor("task.ui", [`src/${role}.ts`], intentRev[role]),
+            expectedSpecRevision: revision,
+          },
+        });
+        expect(changed.json.data?.requestOutcome, JSON.stringify(changed.json)).toBe("admitted");
+        intentRev[role] = (intentRev[role] ?? 0) + 1;
+      }
+      const base = await outcomes("sweepnone");
+      if (base.length !== null) seen.push(base.length);
+      if (!base.prompt) refusedAtTheTop = true;
+      for (const role of ["sweeptiny", "sweepmany"]) {
+        const noted = await outcomes(role);
+        const where = `${role} at stable ${String(target)}`;
+        // Fresh sessions read the same state as the note-less party: the same answer.
+        expect([noted.prompt, noted.start, noted.keyed], where).toEqual([
+          base.prompt,
+          base.start,
+          base.keyed,
+        ]);
+        // A long-running session's page history may differ near the limit; whatever it does,
+        // notes take no part in a refusal.
+        if (!noted.prompt || !noted.tool) {
+          expect(notesShown(await delivery(party[role] as Device)), where).toBe(false);
+        }
+      }
+    }
+    // The sweep crossed the window up to the limit, and went past it.
+    expect(seen.filter((n) => n >= 9_780 && n <= 10_000).length).toBeGreaterThanOrEqual(3);
+    expect(refusedAtTheTop).toBe(true);
+  }, 300_000);
 
   test("(refusal) approved context alone over the limit still refuses: the HTTP error, then each built hook", async () => {
     // LAST on purpose: it leaves project A's approved context too large outside a room.

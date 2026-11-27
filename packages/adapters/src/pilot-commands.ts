@@ -32,7 +32,6 @@ import type {
   PilotKnowledgeView,
   PilotNote,
   PilotNoteResult,
-  PilotRetireNoteResult,
   PilotProposal,
   PilotProposalResult,
 } from "@cocurrent/contracts";
@@ -74,25 +73,12 @@ export async function publishNote(
   });
 }
 
-/** Retire a note: it stops reaching sessions. PM/Admin only, enforced server-side. */
-export async function retireNote(
-  options: PilotHttpOptions,
-  projectId: string,
-  noteId: string,
-): Promise<PilotRetireNoteResult> {
-  return pilotRequest<PilotRetireNoteResult>(
-    options,
-    "POST",
-    `${project(projectId)}/notes/${encodeURIComponent(noteId)}/retire`,
-  );
-}
-
 /** The publish answer's word to the PM when not every note reaches sessions, else nothing. */
 export function sessionNotesLines(result: Pick<PilotNoteResult, "sessionNotes">): string[] {
   const s = result.sessionNotes;
   if (s === undefined || s === null) return [];
   return [
-    `Sessions receive ${String(s.delivered)} of ${String(s.total)} notes (the session that receives the fewest); the ${String(s.total - s.delivered)} oldest ${s.total - s.delivered === 1 ? "is" : "are"} left out for space. Retire notes no longer needed on the dashboard's Shared page or with \`cocurrent-pilot retire-note <noteId>\`.`,
+    `Sessions receive ${String(s.delivered)} of ${String(s.total)} notes (the session that receives the fewest); the ${String(s.total - s.delivered)} oldest ${s.total - s.delivered === 1 ? "is" : "are"} left out for space. A PM can retire notes on the dashboard's Shared page.`,
   ];
 }
 

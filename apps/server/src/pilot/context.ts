@@ -161,9 +161,11 @@ function describeReason(reason: PilotInclusionReason): string {
  * omitted, and every shortening or omission is reported with an authorised file
  * id so the reader can retrieve the rest.
  *
- * `cap` caps what the optional part (notes, shares, file excerpts) may fill the render to, for a
- * caller that needs the rest of the connector's budget (a room session's task context and room
- * state, collab/delivery.ts). The mandatory part is still measured against
+ * `cap` caps what the optional part (notes with their heading and count line, shares, file
+ * excerpts) may fill the render to, for a caller that needs the rest of the connector's budget (a
+ * room session, collab/delivery.ts). Nothing optional is ever placed past it: when not even the
+ * heading and the count line fit, the notes section is left out whole and only
+ * omittedOptionalItems names the notes. The mandatory part is measured against
  * PILOT_RENDER_LIMIT_CHARS alone.
  */
 export function buildContextBundle(
@@ -434,7 +436,8 @@ export function buildContextBundle(
   const limit = Math.min(cap, PILOT_RENDER_LIMIT_CHARS);
   if (noteItems.length > 0 && rendered.length + allNotes.length > limit) {
     const total = String(noteItems.length);
-    const read = "(no note is cut). Read them on the Shared page of the Cocurrent dashboard.\n\n";
+    const read =
+      "(no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.\n\n";
     const countLine = (left: number) =>
       left === noteItems.length
         ? `Left out for space: all ${total} notes; not even the newest fits what this context leaves ${read}`
@@ -455,10 +458,9 @@ export function buildContextBundle(
     const left = noteItems.filter((item) => !kept.has(item));
     notesLeftOut = left.length;
     omitted.push(...left.map(leftOut));
-    // The heading and the line are shown whenever the hard ceiling allows, even when `cap` leaves
-    // no room for a note, so a room session always reads how many were left out. Past the
-    // ceiling the whole section is dropped (shares too, below): the omissions name every note.
-    notesHeaded = rendered.length + sharesHeader.length + reserve <= PILOT_RENDER_LIMIT_CHARS;
+    // Notes are never mandatory: with less room than the heading and the line, the section is
+    // left out whole (shares too, below) and only the omissions name the notes.
+    notesHeaded = room >= 0;
     if (notesHeaded) {
       rendered +=
         sharesHeader + countLine(left.length) + includedNotes.map(knowledgeBlock).join("");
@@ -477,7 +479,8 @@ export function buildContextBundle(
       omitted.push(leftOut(item));
       continue;
     }
-    const headerCost = !notesHeaded && shareSection === "" ? sharesHeader.length : 0;
+    // The heading is added once, at the end, unless the notes already rendered it.
+    const headerCost = notesHeaded ? 0 : sharesHeader.length;
     const remaining = limit - rendered.length - shareSection.length - shareRefs.length - headerCost;
     const full = knowledgeBlock(item);
     if (full.length <= remaining) {
@@ -501,8 +504,8 @@ export function buildContextBundle(
   let fileSection = "";
 
   for (const candidate of fileCandidates) {
-    const headerCost = includedFiles.length === 0 ? fileHeader.length : 0;
-    const remaining = limit - rendered.length - fileSection.length - headerCost;
+    // The heading is added once, at the end: every candidate leaves room for it.
+    const remaining = limit - rendered.length - fileSection.length - fileHeader.length;
 
     const full = knowledgeBlock(candidate.item);
     if (full.length <= remaining) {

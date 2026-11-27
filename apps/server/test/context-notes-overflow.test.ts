@@ -23,8 +23,8 @@ const DEMO = JSON.parse(
 
 const LINE = (left: number, of: number) =>
   left === of
-    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`
-    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard.`;
+    ? `Left out for space: all ${String(of)} notes; not even the newest fits what this context leaves (no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.`
+    : `Left out for space: the ${String(left)} oldest of ${String(of)} notes (no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.`;
 
 /** A PM's project-wide note, n-th in time. */
 const pmNote = (
@@ -261,20 +261,51 @@ describe("a caller's cap for the optional part (a room session's budget)", () =>
   const capped = (cap: number, s = sources(notes, null)) =>
     buildContextBundle(s, { ...member, inRoom: true }, cap);
 
-  test("notes fill only the cap; the count line still shows when the cap leaves no room for a note", () => {
+  test("nothing about notes is mandatory under a cap: too little room leaves the whole section out, still named in the omissions", () => {
     const required = capped(0);
     expect(noteIds(required)).toEqual([]);
     expect(omittedIds(required)).toEqual(notes.map((n) => n.id));
-    expect(required.renderedContext).toContain(LINE(3, 3));
+    expect(required.renderedContext).not.toContain("## Shared by teammates");
+    expect(required.renderedContext).not.toContain("Left out for space");
 
+    // Exactly the heading and the line: the section shows, with no note in it.
+    const heading = "## Shared by teammates, not approved context\n\n";
+    const reserve = `${LINE(3, 3)}\n\n`.length;
+    const lineOnly = capped(required.renderedCharacters + heading.length + reserve);
+    expect(lineOnly.renderedContext).toContain(LINE(3, 3));
+    expect(lineOnly.renderedCharacters).toBeLessThanOrEqual(
+      required.renderedCharacters + heading.length + reserve,
+    );
+    // One character less: the section goes whole.
+    const none = capped(required.renderedCharacters + heading.length + reserve - 1);
+    expect(none.renderedContext).toBe(required.renderedContext);
+    expect(none.bundleHash).toBe(required.bundleHash);
+
+    // Room for the newest note too: it arrives, the line counts the rest.
     const all = capped(PILOT_RENDER_LIMIT_CHARS);
-    const block = all.renderedCharacters - required.renderedCharacters + `${LINE(3, 3)}\n\n`.length;
-    const oneRoom = required.renderedCharacters + Math.ceil(block / 3);
-    const one = capped(oneRoom);
+    const block = (all.renderedCharacters - required.renderedCharacters - heading.length) / 3;
+    const one = capped(required.renderedCharacters + heading.length + reserve + block);
     expect(noteIds(one)).toEqual([notes[2]?.id]);
-    expect(one.renderedCharacters).toBeLessThanOrEqual(oneRoom);
     expect(one.renderedContext).toContain(LINE(2, 3));
     expect(one.bundleHash).not.toBe(required.bundleHash);
+  });
+
+  test("every section heading is counted, so a second share or a shortened second excerpt never passes the cap", () => {
+    const extras: ContextSources = {
+      ...sources([pmNote(1, "tip one", "engineer"), pmNote(2, "s".repeat(400), "engineer")], null),
+      files: ["a", "b"].map((id) => ({
+        id: `f-${id}`,
+        filename: `${id}.md`,
+        audienceKind: "project" as const,
+        audienceRoleKeys: [],
+        sharedByAuthority: "pm" as const,
+        excerpt: id.repeat(900),
+      })),
+    };
+    const base = capped(0, extras).renderedCharacters;
+    for (let cap = base; cap <= base + 2_600; cap += 7) {
+      expect(capped(cap, extras).renderedCharacters, String(cap)).toBeLessThanOrEqual(cap);
+    }
   });
 
   test("teammates' shares and file excerpts take only what the cap leaves, as notes do", () => {

@@ -52,5 +52,9 @@ describe("the Shared page tells a PM when not every note reaches sessions (owner
       'aria-label="Retire Old setup step"',
     );
     expect(render({ ...list, shares: [share] })).not.toContain("Retire");
+    // Never on an engineer's share.
+    expect(
+      render({ ...list, shares: [{ ...share, authority: "engineer" }], canRetire: true }),
+    ).not.toContain("Retire");
   });
 });

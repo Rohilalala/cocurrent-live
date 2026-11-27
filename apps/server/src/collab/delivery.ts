@@ -97,6 +97,13 @@ export const FULL_STATE_ALL_TYPES: readonly string[] = Object.freeze([
  */
 export const DELIVERY_TEXT_BUDGET = 10_000;
 export const DELIVERY_RESERVE = 1_800;
+/**
+ * What a room session keeps for teammates' messages and plan steps before PM notes and shared
+ * excerpts are fitted (owner decision 2026-11-26): fixed, so the notes a session is shown, and
+ * the pilot bundle hash, never move with the current messages. Messages may use more when the
+ * notes leave it.
+ */
+export const MESSAGE_RESERVE = DELIVERY_RESERVE;
 
 /**
  * Stable-context bounds (M6). Mandatory context is never cut: teammate messages and plan steps are
@@ -351,10 +358,11 @@ async function recordedVerification(db: Queryable, projectId: string) {
  * `GET /context/current` both read it here, so the pilot bundle a session is shown and the one the
  * connector confirms before reporting `context.prepared` are the same selection.
  *
- * In a room the budget runs in priority order (owner decision 2026-11-26): the mandatory pilot
- * part (approved records or knowledge), the approved task context and the room state; then open
- * offers, teammate messages and plan steps, fitted as before; PM notes, then teammates' shares and
- * file excerpts, take only what is left inside `DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE`.
+ * In a room (owner decision 2026-11-26) the mandatory text is the pilot's approved records or
+ * knowledge, the approved task context and the room state. PM notes, then teammates' shares and
+ * file excerpts, take what that stable text leaves inside `DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE`
+ * after `MESSAGE_RESERVE`, so they never depend on the current messages and nothing about them is
+ * ever mandatory. Open offers, messages and plan steps then get what is left, as before.
  */
 export async function stableContext(
   db: Queryable,
@@ -390,7 +398,7 @@ export async function stableContext(
   const built = await deliveryTaskAndRoom(db, participant, room);
   const task = built.task;
   const reader = { ...contextReader, inRoom: true };
-  // The pilot part that always goes: approved records or knowledge, and the notes count line.
+  // The pilot part that always goes: approved records or knowledge, never anything about notes.
   const required = buildContextBundle(sources, reader, 0).renderedContext;
   const binding = await bindingOf(db, participant, room);
   const retained = await db.query<{ session_id: string; final_sequence: string }>(
@@ -418,9 +426,15 @@ export async function stableContext(
   // Open messages and plan steps change only through writes that bump the room revision (M6).
   // They get what the mandatory context leaves inside the connector's budget (M6 correction).
   const coreText = renderRoomCore(core);
-  const mandatory = [required, taskText(task), coreText]
+  const stable = [required, taskText(task), coreText]
     .filter((text) => text !== "")
     .join("\n\n").length;
+  const pilot = buildContextBundle(
+    sources,
+    reader,
+    required.length + DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - stable - 2 - MESSAGE_RESERVE,
+  );
+  const mandatory = stable + pilot.renderedContext.length - required.length;
   // M7: open offers to or by the reader change only through handoff writes, which bump it too.
   const offers = await openOffersFor(db, room.id, participant.id);
   const fitted = fitCollaboration(
@@ -437,12 +451,11 @@ export async function stableContext(
     plan: fitted.plan,
   };
   const roomText = `${coreText}\n\n${renderCollaboration(fitted.offers, state.messages, state.plan)}`;
-  const rest = [taskText(task), roomText].filter((text) => text !== "").join("\n\n").length;
   return {
     memberRow,
     sources,
     found,
-    pilot: buildContextBundle(sources, reader, DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE - rest - 2),
+    pilot,
     task,
     room: {
       participantGeneration: generation.rows[0]?.generation ?? 1,
