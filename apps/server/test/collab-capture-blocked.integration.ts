@@ -1083,6 +1083,31 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(await blockOf(x.pt)).toBe("binary");
   });
 
+  test("a refusal recorded while a block-changing heartbeat waits on the room lock is kept", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const holder = await pool.connect();
+    let answer: Awaited<ReturnType<typeof heartbeat>>;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      const changing = heartbeat(r.ws, x.device, x.pt, { captureBlocked: "binary" });
+      expect(await until(roomLockWaiters, (n) => n > 0)).toBe(1);
+      // The server records a refused upload first (as recordRefusal does, under this lock).
+      await holder.query(
+        "UPDATE collab_participants SET capture_blocked = 'blob_refused' WHERE id = $1",
+        [x.pt.slice(3)],
+      );
+      await holder.query("COMMIT");
+      answer = await changing;
+    } finally {
+      holder.release();
+    }
+    expect([answer.status, answer.json.data?.captureBlocked]).toEqual([200, "blob_refused"]);
+    expect(await blockOf(x.pt)).toBe("blob_refused");
+  });
+
   test("an admission clears only a block the server recorded, never one the companion reports", async () => {
     const r = await populatedRoom(1);
     const [a] = r.people as [Person];
