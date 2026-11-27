@@ -514,6 +514,8 @@ test('a store left with several pending manifests sends only the newest', async 
     });
   }
   store.close();
+  // The start-up capture is refused (a binary file), so no newer capture supersedes the older one.
+  writeFileSync(path.join(fixture.worktrees.a, 'bin.dat'), Buffer.from([0, 1, 2]));
   const server = fakeServer(fixture);
   const companion = await runCompanion({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
@@ -521,6 +523,7 @@ test('a store left with several pending manifests sends only the newest', async 
   });
   try {
     await waitFor(() => server.posted.includes(2), 'the newest is sent');
+    await waitFor(() => JSON.parse(server.beats.at(-1) ?? '{}').captureBlocked === 'binary', 'the capture after it is refused');
     await new Promise((r) => setTimeout(r, 300));
     assert.deepEqual(server.posted.filter((n) => n === 1), []);
   } finally { await companion.stop(); }
