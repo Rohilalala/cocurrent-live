@@ -16,7 +16,8 @@ import { Exposition } from "./operability.js";
  *
  * The output carries step names, outcomes, status codes and durations only: never the origin,
  * the credential or a response body. What one run writes on the server: liveness and readiness
- * write nothing; the context read sets the device's `pilot_devices.last_seen_at`, upserts one
+ * write nothing; the context read sets the device's `pilot_devices.last_seen_at` (at most once a
+ * minute), upserts one
  * `pilot_context_deliveries` row per distinct bundle hash, and appends one `pilot_activity` row
  * (`context.delivered`) for the synthetic member, as any device read does.
  * ponytail: read-only journey; the save -> verify half needs a pinned synthetic room, and pins
