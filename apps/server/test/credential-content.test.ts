@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
 import { findCredentials as companionFind } from "../../companion/proof/lib/capture.mjs";
-import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
+import {
+  KEY_BOUNDARIES,
+  KEY_LAYOUTS,
+  KNOWN_FALSE_POSITIVES,
+  KNOWN_MISSES,
+  NOT_KEYS,
+} from "./support/key-layouts.js";
 
 /**
  * R12: plaintext credentials inside ordinary source. One signature file,
@@ -256,6 +262,8 @@ describe("findCredentials", () => {
       [true, KEY_LAYOUTS],
       [false, NOT_KEYS],
       [true, KEY_BOUNDARIES],
+      [false, KNOWN_MISSES],
+      [true, KNOWN_FALSE_POSITIVES],
     ] as const) {
       for (const [label, text] of table) {
         for (const find of [findCredentials, companionFind]) {
@@ -269,11 +277,10 @@ describe("findCredentials", () => {
   test("the key window ends mid-line at a character no layout uses, and not at one a layout uses", () => {
     const body = [0, 1, 2, 3].map((i) => chars(`stop ${String(i)}`, 64, BASE64)).join("\n");
     const cases: [string, boolean][] = [
-      ...[..."().;=|#>*%<&_{}[]!?@$"].map((c): [string, boolean] => [c, false]),
-      ...[":", "-", "`", ",", '"', "'", "\\", "+", "/", "\t", " "].map((c): [string, boolean] => [
-        c,
-        true,
-      ]),
+      ...[..."().;=|*%<&_{}[]!?@$"].map((c): [string, boolean] => [c, false]),
+      ...[":", "-", "`", ",", '"', "'", "\\", "+", "/", "#", ">", "\t", " "].map(
+        (c): [string, boolean] => [c, true],
+      ),
     ];
     for (const [c, want] of cases) {
       const text = `${armor("RSA PRIVATE KEY")}\nx${c}\n${body}\n`;
@@ -291,7 +298,7 @@ describe("findCredentials", () => {
       ["legacy encrypted PEM", true],
       ["PGP block with a version header", true],
       ["a parser constant", false],
-      ["47 base64 characters before the END line", false],
+      ["63 base64 characters before the END line", false],
       ["a header right before a certificate", false],
       ["a public key", false],
       ["a certificate", false],
@@ -312,6 +319,90 @@ describe("findCredentials", () => {
             ]);
           }
         }
+      }
+    }
+  });
+
+  test("a key after a certificate in one wrapped base64 stream blocks wherever its prefix falls", () => {
+    const key = KEY_LAYOUTS.find(([l]) => l === "PEM")?.[1] ?? "";
+    const end = `${"-".repeat(5)}END CERTIFICATE${"-".repeat(5)}`;
+    // Every byte alignment, and prefixes cut by a line break at each wrap width: the key sits after
+    // other base64 in the same run, so no start boundary may apply to this signature.
+    for (let extra = 0; extra < 48; extra += 1) {
+      const cert = `${armor("CERTIFICATE")}\n${chars(`cert ${String(extra)}`, 700 + extra, BASE64)}\n${end}\n`;
+      for (const width of [64, 76]) {
+        const stream = (
+          Buffer.from(cert + key)
+            .toString("base64")
+            .match(new RegExp(`.{1,${String(width)}}`, "g")) ?? []
+        ).join("\n");
+        for (const find of [findCredentials, companionFind]) {
+          const found = find(Buffer.from(stream)).filter((f) => f.block);
+          expect([extra, width, found.map((f) => f.id)]).toEqual([
+            extra,
+            width,
+            ["private_key_base64"],
+          ]);
+        }
+      }
+    }
+  });
+
+  test("private_key_base64 decodes at most 512 characters after its prefix, whitespace included", () => {
+    // Header (27) + newline + "Comment: " + c + newline + 64 body characters = 102 + c decoded bytes;
+    // the prefix and 512 more characters decode to 394 bytes, so c = 292 reaches the 64th character.
+    const body = chars("b64 limit", 64, BASE64);
+    const encoded = (c: number) =>
+      Buffer.from(
+        `${armor("PRIVATE KEY")}\nComment: ${"x ".repeat(c).slice(0, c)}\n${body}\n`,
+      ).toString("base64");
+    for (const [c, want] of [
+      [292, ["private_key_base64"]],
+      [293, []],
+    ] as const) {
+      for (const find of [findCredentials, companionFind]) {
+        const found = find(Buffer.from(`v: ${encoded(c)}\n`)).filter((f) => f.block);
+        expect([c, found.map((f) => f.id)]).toEqual([c, want]);
+      }
+    }
+    // A line break counts toward the 512: the same stream wrapped at 64 no longer reaches it.
+    const wrapped = (encoded(292).match(/.{1,64}/g) ?? []).join("\n");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`v: ${wrapped}\n`)).filter((f) => f.block)).toEqual([]);
+    }
+  });
+
+  test("private_key_base64 reads its decoded bytes as latin1, as the scan reads every file", () => {
+    // A latin1 no-break space between two runs is whitespace; as UTF-8 it would end the material.
+    const text = `${armor("PRIVATE KEY")}\n${chars("nb1", 32, BASE64)}\u00a0${chars("nb2", 40, BASE64)}\n`;
+    const value = Buffer.from(text, "latin1").toString("base64");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`v: ${value}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["private_key_base64", true],
+      ]);
+    }
+  });
+
+  test("age: AGE-SECRET-KEY-1 and exactly 58 upper-case bech32 characters, and it blocks", () => {
+    const body = chars("age bounds", 58, BECH32);
+    const swap = (c: string) => `${body.slice(0, 20)}${c}${body.slice(21)}`;
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`AGE-SECRET-KEY-1${body}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["age", true],
+      ]);
+      for (const other of [
+        body.slice(1),
+        `${body}Q`,
+        swap("1"),
+        swap("B"),
+        swap("I"),
+        swap("O"),
+        body.toLowerCase(),
+      ]) {
+        expect([other.length, find(Buffer.from(`AGE-SECRET-KEY-1${other}\n`))]).toEqual([
+          other.length,
+          [],
+        ]);
       }
     }
   });

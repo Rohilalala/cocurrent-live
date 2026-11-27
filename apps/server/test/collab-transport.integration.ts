@@ -7,7 +7,13 @@ import { signManifest } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
-import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
+import {
+  KEY_BOUNDARIES,
+  KEY_LAYOUTS,
+  KNOWN_FALSE_POSITIVES,
+  KNOWN_MISSES,
+  NOT_KEYS,
+} from "./support/key-layouts.js";
 import {
   call,
   fixtureRoom,
@@ -235,6 +241,8 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
       [400, KEY_LAYOUTS],
       [200, NOT_KEYS],
       [400, KEY_BOUNDARIES],
+      [200, KNOWN_MISSES],
+      [400, KNOWN_FALSE_POSITIVES],
     ] as const) {
       for (const [label, text] of table) {
         const bytes = Buffer.from(text);
