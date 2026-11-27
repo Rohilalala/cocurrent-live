@@ -34,6 +34,9 @@ const E = Array.from(
   (_, i) => `${chars(`e ${String(i)}`, 7, B64.slice(0, 62))}${i % 2 === 0 ? "/" : "+"}`,
 ).join("");
 /** `body` as a JSON string value with its / and + escaped as `slash` and `plus`. */
+/** 64 characters with only a / (S) or only a + (P) every 8 characters. */
+const S = E.replaceAll("+", "/");
+const P = E.replaceAll("/", "+");
 const escapeKey = (body: string, slash: string, plus: string) =>
   body.replaceAll("/", slash).replaceAll("+", plus);
 const ssh2 = (end: boolean) =>
@@ -179,8 +182,30 @@ export const KEY_LAYOUTS: [string, string][] = [
     `$k = '${H}' . PHP_EOL . 'Proc-Type: 4,ENCRYPTED' . PHP_EOL . 'DEK-Info: AES-128-CBC,${chars("iv", 32, "0123456789ABCDEF")}' . PHP_EOL . PHP_EOL .\n${L.map((l) => `    '${l}' . PHP_EOL .`).join("\n")}\n    '${F}';\n`,
   ],
   [
-    "JSON-escaped ; comment-prefixed lines",
-    `{"k": "; ${H}\\n${L.map((l) => `; ${l}`).join("\\n")}\\n; ${F}"}\n`,
+    "JSON-escaped ; comment-prefixed lines, 32 columns",
+    `{"k": "; ${H}\\n${lines("semi", 32, 6)
+      .map((l) => `; ${l}`)
+      .join("\\n")}\\n; ${F}"}\n`,
+  ],
+  [
+    "64-character body wrapped at 60 in a JS array join",
+    `const k = ['${H}', '${E.slice(0, 60)}', '${E.slice(60)}', '${F}'].join('\\n');\n`,
+  ],
+  [
+    "64-character body, a / every 8 characters, JSON \\u002F",
+    `{"k": "${H}\\n${escapeKey(S, "\\u002F", "+")}\\n${F}\\n"}\n`,
+  ],
+  [
+    "64-character body, a + every 8 characters, JSON \\u002B",
+    `{"k": "${H}\\n${escapeKey(P, "/", "\\u002B")}\\n${F}\\n"}\n`,
+  ],
+  [
+    "an armor header with a 15-character word, then parentheses",
+    `${H}\nComment: ${chars("w15", 15, B64.slice(0, 62))} (x)\n${L.join("\n")}\n${F}\n`,
+  ],
+  [
+    "one line, an armor header, 16-character parts",
+    `${H} Comment: test ${lines("p16", 16, 4).join(" ")} ${F}\n`,
   ],
   ["tab-indented C block comment", `\t/*\n\t * ${H}\n${indent("\t * ")}\n\t * ${F}\n\t */\n`],
   [
@@ -227,6 +252,10 @@ export const NOT_KEYS: [string, string][] = [
   [
     "a documentation key: 59 characters, ..., 7 characters, END",
     `${H}\n${chars("doc59", 59)}...${chars("doc7", 7)}\n${F}\n`,
+  ],
+  [
+    "a mid-line Name: is not an armor header, so its ( ends the window",
+    `${H}\nsee notes: (internal)\n${L.join("\n")}\n${F}\n`,
   ],
   ["55 characters, padding, END (a test fixture)", `${H}\n${chars("fake55", 55)}=\n${F}\n`],
   [

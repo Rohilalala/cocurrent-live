@@ -330,9 +330,16 @@ describe("findCredentials", () => {
     // other base64 in the same run, so no start boundary may apply to this signature.
     for (let extra = 0; extra < 48; extra += 1) {
       const cert = `${armor("CERTIFICATE")}\n${chars(`cert ${String(extra)}`, 700 + extra, BASE64)}\n${end}\n`;
-      for (const width of [64, 76]) {
+      // After a certificate, and after text that is no PEM at all (then the key's own prefix, cut
+      // by a line break, is the only one in the stream).
+      for (const [lead, width] of [
+        [cert, 64],
+        [cert, 76],
+        [`notes ${"n".repeat(extra)}\n`, 64],
+        [`notes ${"n".repeat(extra)}\n`, 76],
+      ] as const) {
         const stream = (
-          Buffer.from(cert + key)
+          Buffer.from(lead + key)
             .toString("base64")
             .match(new RegExp(`.{1,${String(width)}}`, "g")) ?? []
         ).join("\n");
