@@ -85,9 +85,16 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
         WHERE n.project_id = $1 AND n.retired_at IS NULL
           AND (n.audience_kind = 'project'
                OR (n.audience_kind = 'roles' AND $2 = ANY (n.audience_role_keys))
-               OR ${teamShareVisible("$3::uuid")})
+               OR ${teamShareVisible("$3::uuid")}
+               OR ($4::boolean AND n.author_authority IN ('pm', 'admin')))
         ORDER BY n.created_at DESC, n.id LIMIT 200`,
-      [access.projectId, role.rows[0]?.task_role ?? "", access.actor.userId],
+      // A PM manages every PM and admin note of the project, whatever it targets (2026-11-28).
+      [
+        access.projectId,
+        role.rows[0]?.task_role ?? "",
+        access.actor.userId,
+        access.projectRole === "pm",
+      ],
     );
     const who = await people(
       pool,
@@ -110,8 +117,9 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
       })),
       canShare: can(access, "share.write"),
       deliverToSessions: access.settings.sharing.deliverToSessions,
-      // Only a PM is told how many notes reach sessions: the count spans other roles' notes.
-      ...(access.projectRole === "pm"
+      // Only a PM in the browser is told how many notes reach sessions and offered Retire: a
+      // device (an agent session) can use neither.
+      ...(access.projectRole === "pm" && access.actor.kind === "user"
         ? {
             canRetire: true,
             sessionNotes: await sessionNotes(pool, deps.config, access.projectId),

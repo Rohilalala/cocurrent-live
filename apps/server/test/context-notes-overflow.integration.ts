@@ -230,6 +230,37 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     await pool?.end();
   });
 
+  /** A signed-in browser for `username` (fixture password): the dashboard's own path. */
+  const browser = async (username: string) => {
+    const login = await fetch(`${server.origin}/pilot/v1/auth/login`, {
+      method: "POST",
+      headers: { origin: server.origin, "content-type": "application/json" },
+      body: JSON.stringify({ username, password: "correct horse battery staple" }),
+    });
+    expect(login.status, await login.clone().text()).toBe(200);
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const send = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${server.origin}/pilot/v1${path}`, {
+        method,
+        headers: {
+          cookie,
+          origin: server.origin,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, json: (await res.json()) as Record<string, any> };
+    };
+    return {
+      post: (path: string, body: unknown = {}) => send("POST", path, body),
+      bare: (path: string) => send("POST", path),
+      get: (path: string) => send("GET", path),
+    };
+  };
+  /** The PM's Shared page, as the dashboard reads it. */
+  const pmShares = async () =>
+    (await browser(`notes-pm-${pm.userId.slice(0, 6)}`)).get(`/projects/${fx.project}/shares`);
+
   test("(a)(g) eleven 640-character notes: every hook and the keyed context tool deliver, and the PM is told how many reach sessions", async () => {
     expect((await publish(1)).sessionNotes).toBeNull();
     let last: Awaited<ReturnType<typeof publish>> = {};
@@ -251,8 +282,14 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
 
     // The PM is told, where the note was published and on the share list; nobody else is.
     expect(last.sessionNotes).toEqual({ delivered: kept, total: 11 });
-    const pmList = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    const pmList = await pmShares();
     expect(pmList.json.data.sessionNotes).toEqual({ delivered: kept, total: 11 });
+    // The PM's own device (an agent session) is offered neither the count nor Retire.
+    const pmDevice = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    expect([pmDevice.json.data.sessionNotes, pmDevice.json.data.canRetire]).toEqual([
+      undefined,
+      undefined,
+    ]);
     const engList = await call(server.origin, eng, "GET", `/projects/${fx.project}/shares`);
     expect(engList.status).toBe(200);
     expect(engList.json.data.sessionNotes).toBeUndefined();
@@ -406,7 +443,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(frontend.total).toBe(backend.total + 1);
     expect(frontend.delivered).toBeLessThan(backend.delivered);
     expect(res.json.data.sessionNotes).toEqual(frontend);
-    const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    const list = await pmShares();
     expect(list.json.data.sessionNotes).toEqual(frontend);
   });
 
@@ -535,26 +572,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(mine.bundle.items.filter((i) => i.kind === "note").length).toBeGreaterThan(0);
   }, 90_000);
 
-  /** A signed-in browser for `username` (fixture password): POST through the dashboard's path. */
-  const browser = async (username: string) => {
-    const login = await fetch(`${server.origin}/pilot/v1/auth/login`, {
-      method: "POST",
-      headers: { origin: server.origin, "content-type": "application/json" },
-      body: JSON.stringify({ username, password: "correct horse battery staple" }),
-    });
-    expect(login.status, await login.clone().text()).toBe(200);
-    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-    return async (path: string, body: unknown = {}) => {
-      const res = await fetch(`${server.origin}/pilot/v1${path}`, {
-        method: "POST",
-        headers: { cookie, origin: server.origin, "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      return { status: res.status, json: (await res.json()) as Record<string, any> };
-    };
-  };
-
-  test("(retire) a PM retires a note in the browser: it leaves delivery, the omitted count and the lists; once; never an engineer's share, a note they cannot see, a device or another project", async () => {
+  test("(retire) a PM retires any PM note in the browser: it leaves delivery, the omitted count and the lists; once, even concurrently; never an engineer's share, a device or another project", async () => {
     const notes = (await call(server.origin, pm, "GET", `/projects/${fx.project}/notes`)).json
       .data as { id: string; title: string }[];
     const idOf = (n: number) =>
@@ -570,7 +588,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     const rev0 = await revision();
     const asPm = await browser(`notes-pm-${pm.userId.slice(0, 6)}`);
     const retire = (id: string, body: unknown = {}) =>
-      asPm(`/projects/${fx.project}/notes/${id}/retire`, body);
+      asPm.post(`/projects/${fx.project}/notes/${id}/retire`, body);
 
     // An old note that was left out: the count drops on both sides.
     const first = await retire(idOf(1));
@@ -584,15 +602,6 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(
       (await current(reader)).bundle.omittedOptionalItems.map((o) => (o as { id?: string }).id),
     ).not.toContain(idOf(1));
-    // Recorded once, as the PM's act.
-    const activity = await pool.query<{ action: string; actor_id: string }>(
-      "SELECT action, actor_id FROM pilot_activity WHERE project_id = $1 AND subject_ref = $2",
-      [fx.project, `note:${idOf(1)}`],
-    );
-    expect(activity.rows.filter((r) => r.action === "note.retired")).toEqual([
-      { action: "note.retired", actor_id: pm.userId },
-    ]);
-
     // Again: the same answer, nothing moves, nothing more is recorded.
     const again = await retire(idOf(1));
     expect(again.json.data).toMatchObject({
@@ -601,6 +610,15 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       contextRevision: (rev0 ?? 0) + 1,
     });
     expect(await revision()).toBe((rev0 ?? 0) + 1);
+    const retiredRows = async (id: string) =>
+      (
+        await pool.query<{ actor_id: string }>(
+          `SELECT actor_id FROM pilot_activity
+            WHERE project_id = $1 AND subject_ref = $2 AND action = 'note.retired'`,
+          [fx.project, `note:${id}`],
+        )
+      ).rows;
+    expect(await retiredRows(idOf(1))).toEqual([{ actor_id: pm.userId }]);
 
     // A delivered note: it leaves the delivered text.
     expect(once.stable.renderedContext).toContain(loadBody(15));
@@ -620,7 +638,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       (await call(server.origin, eng, "GET", `/projects/${fx.project}/notes`)).json,
     );
     expect(listed).not.toContain(idOf(15));
-    const shares = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    const shares = await pmShares();
     expect(JSON.stringify(shares.json)).not.toContain(idOf(15));
     expect(shares.json.data.canRetire).toBe(true);
     expect(
@@ -639,8 +657,38 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     });
     expect((await retire(theirsHere.json.data.note.id as string)).status).toBe(200);
 
+    // A note for another role: the PM's lists show it with its target, and the PM retires it.
+    const frontendOnly = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_notes WHERE project_id = $1 AND title = 'Frontend only'",
+      [fx.project],
+    );
+    const targetedId = frontendOnly.rows[0]?.id as string;
+    const pmList = (await call(server.origin, pm, "GET", `/projects/${fx.project}/notes`)).json
+      .data as { id: string; audience: unknown }[];
+    expect(pmList.find((x) => x.id === targetedId)?.audience).toEqual({
+      kind: "roles",
+      roleKeys: ["frontend"],
+    });
+    const pmPage = (await pmShares()).json.data.shares as { id: string; audience: unknown }[];
+    expect(pmPage.find((x) => x.id === targetedId)?.audience).toEqual({
+      kind: "roles",
+      roleKeys: ["frontend"],
+    });
+    // An engineer's list is unchanged: no note for another role.
+    const engList = (await call(server.origin, eng, "GET", `/projects/${fx.project}/notes`)).json
+      .data as { id: string }[];
+    expect(engList.some((x) => x.id === targetedId)).toBe(false);
+
+    // Five concurrent retires of one note: one retirement, one revision, one activity row.
+    const raceRevision = await revision();
+    const raced = await Promise.all([1, 2, 3, 4, 5].map(() => retire(targetedId)));
+    expect(raced.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    expect(new Set(raced.map((r) => r.json.data.retiredAt)).size).toBe(1);
+    expect(await revision()).toBe((raceRevision ?? 0) + 1);
+    expect(await retiredRows(targetedId)).toEqual([{ actor_id: pm.userId }]);
+
     // Refused, and nothing moves: a device credential (an agent session), even the PM's own;
-    // an unknown field; an engineer's share; a note this PM cannot see; an engineer in the browser.
+    // an unknown field; no body; an engineer's share, team-scoped too; an engineer in the browser.
     const share = await call(server.origin, eng, "POST", `/projects/${fx.project}/shares`, {
       title: "Engineer tip",
       body: "a teammate's share",
@@ -658,18 +706,22 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect([byDevice.status, byDevice.json.error?.code]).toEqual([401, "UNAUTHENTICATED"]);
     const extra = await retire(idOf(14), { approved: true });
     expect([extra.status, extra.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
+    const bare = await asPm.bare(`/projects/${fx.project}/notes/${idOf(14)}/retire`);
+    expect([bare.status, bare.json.error?.code]).toEqual([400, "INVALID_INPUT"]);
     const shareRefused = await retire(share.json.data.id as string);
     expect([shareRefused.status, shareRefused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
-    const unseen = notes.find((x) => x.title === "Frontend only");
-    expect(unseen).toBeUndefined(); // a backend PM does not list the frontend-only note
-    const frontendOnly = await pool.query<{ id: string }>(
-      "SELECT id FROM pilot_notes WHERE project_id = $1 AND title = 'Frontend only'",
-      [fx.project],
+    // LABELLED FIXTURE: an engineer's share to a team the PM is not in (a team is a reference).
+    const teamShare = randomUUID();
+    await pool.query(
+      `INSERT INTO pilot_notes (id, project_id, title, body, audience_kind, audience_role_keys,
+                                audience_team_id, author_id, author_authority)
+       VALUES ($1, $2, 'Team tip', 'for my team', 'team', '{}', $3, $4, 'engineer')`,
+      [teamShare, fx.project, randomUUID(), eng.userId],
     );
-    const hidden = await retire(frontendOnly.rows[0]?.id as string);
-    expect([hidden.status, hidden.json.error?.code]).toEqual([404, "NOT_FOUND"]);
+    const teamRefused = await retire(teamShare);
+    expect([teamRefused.status, teamRefused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
     const asEngineer = await browser(`notes-eng-${eng.userId.slice(0, 6)}`);
-    const engineerRefused = await asEngineer(
+    const engineerRefused = await asEngineer.post(
       `/projects/${fx.project}/notes/${idOf(14)}/retire`,
       {},
     );
@@ -698,7 +750,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     const theirId = theirs.json.data.note.id as string;
     const here = await retire(theirId);
     expect([here.status, here.json.error?.code]).toEqual([404, "NOT_FOUND"]);
-    const there = await asPm(`/projects/${fx.otherProject}/notes/${theirId}/retire`, {});
+    const there = await asPm.post(`/projects/${fx.otherProject}/notes/${theirId}/retire`, {});
     expect(there.status).toBeGreaterThanOrEqual(403);
     const live = await pool.query<{ retired_at: Date | null }>(
       "SELECT retired_at FROM pilot_notes WHERE id = $1",
@@ -762,9 +814,99 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(misses.stable.renderedContext).not.toContain("shared with task role capabove");
     expect(misses.stable.renderedContext).toContain("Left out for space: all ");
     // The PM is told about the room session that receives the fewest: none.
-    const list = await call(server.origin, pm, "GET", `/projects/${fx.project}/shares`);
+    const list = await pmShares();
     expect(list.json.data.sessionNotes).toEqual({ delivered: 0, total });
+    // Open messages to that member never shrink what its notes get: the exact fit stays.
+    const fitHash = fits.stable.sections.pilot.bundleHash;
+    for (let n = 1; n <= 3; n += 1) {
+      const sent = await operation(server.origin, over, "message", {
+        action: "send",
+        to: { kind: "participant", participantId: fits.binding.participantId },
+        kind: "question",
+        body: `cap question ${String(n)}`,
+      });
+      expect(sent.status, JSON.stringify(sent.json)).toBe(200);
+      const still = await delivery(exact);
+      expect(still.stable.sections.pilot.bundleHash).toBe(fitHash);
+      expect(still.stable.renderedContext).toContain("shared with task role capexact");
+    }
   }, 60_000);
+
+  test("(PM count) every session shape is counted: another room, another declared task", async () => {
+    // Project B, where no other session leaves a note out.
+    const pmG = await member(pool, fx.otherProject, "backend", "notes-pm-g");
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      pmG.userId,
+    ]);
+    const enter = async (d: Device, room: { ws: string }, tasks: string[], path: string) => {
+      expect(
+        (await operation(server.origin, d, "project.join", { projectId: room.ws })).status,
+      ).toBe(200);
+      const defined = await operation(server.origin, d, "define", {
+        intent: { ...intentFor(tasks[0] as string, [path]), taskIds: tasks },
+      });
+      expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    };
+    for (let n = 1; n <= 40; n += 1) {
+      const r = await call(server.origin, pmG, "POST", `/projects/${fx.otherProject}/notes`, {
+        title: `G ${String(n)}`,
+        body: "g",
+        audience: { kind: "roles", roleKeys: ["groupx"] },
+      });
+      expect(r.status).toBe(201);
+    }
+    const four: Device[] = [];
+    for (let n = 0; n < 4; n += 1) {
+      four.push(await member(pool, fx.otherProject, "groupx", `notes-groupx-${String(n)}`));
+    }
+    // The count builds the first session of each shape, in device order.
+    const [c, d, a, b] = four.toSorted((x, y) => (x.id < y.id ? -1 : 1)) as [
+      Device,
+      Device,
+      Device,
+      Device,
+    ];
+    const deliveredOf = async (who: Device) => {
+      const bundle = (await call(server.origin, who, "GET", "/context/current")).json.data
+        .bundle as { items: { kind: string }[]; omittedOptionalItems: { kind: string }[] };
+      return {
+        delivered: bundle.items.filter((i) => i.kind === "note").length,
+        total:
+          bundle.items.filter((i) => i.kind === "note").length +
+          bundle.omittedOptionalItems.filter((o) => o.kind === "note").length,
+      };
+    };
+    const told = async () =>
+      (
+        await call(server.origin, pmG, "POST", `/projects/${fx.otherProject}/notes`, {
+          title: "Ping",
+          body: "p",
+          audience: { kind: "roles", roleKeys: ["nobody"] },
+        })
+      ).json.data.sessionNotes;
+
+    // One room, two declared scopes: the wider task context leaves its session fewer notes.
+    const shared = await fixtureRoom(pool, fx.otherProject);
+    await enter(c, shared, ["task.ui"], "src/group-c.ts");
+    await enter(d, shared, ["task.api", "task.ui"], "src/group-d.ts");
+    const [cc, dd] = [await deliveredOf(c), await deliveredOf(d)];
+    expect(dd.delivered).toBeLessThan(cc.delivered);
+    expect(await told()).toEqual(dd);
+
+    // Two rooms, one scope: the crowded room leaves its session fewer still.
+    const quiet = await fixtureRoom(pool, fx.otherProject);
+    const crowded = await fixtureRoom(pool, fx.otherProject);
+    await enter(a, quiet, ["task.ui"], "src/group-a.ts");
+    await enter(b, crowded, ["task.ui"], "src/group-b.ts");
+    for (let n = 0; n < 10; n += 1) {
+      const filler = await member(pool, fx.otherProject, "groupfill", `notes-fill-${String(n)}`);
+      await enter(filler, crowded, ["task.api"], `src/group-fill-${String(n)}.ts`);
+    }
+    const bb = await deliveredOf(b);
+    expect(bb.delivered).toBeLessThan((await deliveredOf(a)).delivered);
+    expect(bb.delivered).toBeLessThan(dd.delivered);
+    expect(await told()).toEqual(bb);
+  }, 120_000);
 
   test("(sweep) a room sized the product's way across the window up to the connector's limit: notes never change whether a hook delivers", async () => {
     const room = await fixtureRoom(pool, fx.project);

@@ -5,6 +5,7 @@ import type { RequirementsGraph } from "@cocurrent/context";
 import { describe, expect, test } from "vitest";
 import {
   buildContextBundle,
+  fewestNotes,
   type ContextNoteSource,
   type ContextSources,
 } from "../src/pilot/context.js";
@@ -349,5 +350,23 @@ describe("a caller's cap for the optional part (a room session's budget)", () =>
       ),
     );
     expect(wide.renderedCharacters).toBeLessThanOrEqual(PILOT_RENDER_LIMIT_CHARS);
+  });
+});
+
+describe("the PM's figure: the session that receives the fewest", () => {
+  test("fewest delivered first; among those, the one with the most notes; null when nothing is left out", () => {
+    const many = Array.from({ length: 20 }, (_, i) => pmNote(i + 1, loadBody(i + 1)));
+    const pm = new Set(many.map((n) => n.id));
+    const none = buildContextBundle(sources(many.slice(0, 1), null), member, 0);
+    const lots = buildContextBundle(sources(many, null), member, 0);
+    const some = buildContextBundle(sources(many, null), member);
+    const all = buildContextBundle(sources(many.slice(0, 2), null), member);
+    expect(fewestNotes([all], pm)).toBeNull();
+    // "0 of 1" and "0 of 20": the larger total is the one reported, whatever the order.
+    expect(fewestNotes([none, lots, some, all], pm)).toEqual({ delivered: 0, total: 20 });
+    expect(fewestNotes([lots, none, some, all], pm)).toEqual({ delivered: 0, total: 20 });
+    const kept = some.items.filter((i) => i.kind === "note").length;
+    expect(kept).toBeGreaterThan(0);
+    expect(fewestNotes([some, all], pm)).toEqual({ delivered: kept, total: 20 });
   });
 });

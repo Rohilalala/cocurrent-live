@@ -601,3 +601,28 @@ export function buildContextBundle(
     omittedOptionalItems: omitted,
   };
 }
+
+/**
+ * For the PM: of the bundles where some PM note (`pmNotes`) was left out, the one with the fewest
+ * delivered, and among those the largest total; null when every bundle carries all its notes.
+ */
+export function fewestNotes(
+  bundles: readonly PilotContextBundle[],
+  pmNotes: ReadonlySet<string>,
+): { delivered: number; total: number } | null {
+  let fewest: { delivered: number; total: number } | null = null;
+  for (const bundle of bundles) {
+    const left = bundle.omittedOptionalItems.filter((o) => pmNotes.has(o.id)).length;
+    if (left === 0) continue;
+    const delivered = bundle.items.filter((i) => pmNotes.has(i.id)).length;
+    const total = delivered + left;
+    if (
+      fewest === null ||
+      delivered < fewest.delivered ||
+      (delivered === fewest.delivered && total > fewest.total)
+    ) {
+      fewest = { delivered, total };
+    }
+  }
+  return fewest;
+}

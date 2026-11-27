@@ -12,7 +12,7 @@ import {
   type SessionDelivery,
   type SessionOutputReport,
 } from "@cocurrent/contracts";
-import { buildContextBundle } from "../pilot/context.js";
+import { type ContextSources, buildContextBundle } from "../pilot/context.js";
 import { requireDevice, type DeviceActor, type PilotConfig } from "../pilot/auth.js";
 import { PilotError, invalid, notFound, unauthenticated } from "../pilot/errors.js";
 import { loadContextSources } from "../pilot/project-routes.js";
@@ -358,16 +358,20 @@ async function recordedVerification(db: Queryable, projectId: string) {
  * `GET /context/current` both read it here, so the pilot bundle a session is shown and the one the
  * connector confirms before reporting `context.prepared` are the same selection.
  *
- * In a room (owner decision 2026-11-26) the mandatory text is the pilot's approved records or
- * knowledge, the approved task context and the room state. PM notes, then teammates' shares and
- * file excerpts, take what that stable text leaves inside `DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE`
- * after `MESSAGE_RESERVE`, so they never depend on the current messages and nothing about them is
- * ever mandatory. Open offers, messages and plan steps then get what is left, as before.
+ * In a room (owner decision 2026-11-26) the approved records or knowledge, the approved task
+ * context and the room state go first and are never cut. Open offers, teammate messages and plan
+ * steps are guaranteed `MESSAGE_RESERVE`. PM notes, then teammates' shares and file excerpts, take
+ * the rest of `DELIVERY_TEXT_BUDGET - DELIVERY_RESERVE`, measured from that stable text only, so
+ * they never depend on the current messages and nothing about them is ever mandatory. Offers,
+ * messages and steps that do not fit in what is left are listed by reference or counted as "not
+ * listed here", with the tool that reads them.
  */
 export async function stableContext(
   db: Queryable,
   config: PilotConfig,
   actor: Pick<DeviceActor, "deviceId" | "memberId" | "projectId">,
+  /** The project's sources when the caller already read them in this snapshot. */
+  preloaded?: ContextSources,
 ) {
   const member = await db.query<{ task_role: string; generation: number }>(
     "SELECT task_role, generation FROM pilot_memberships WHERE id = $1",
@@ -375,7 +379,7 @@ export async function stableContext(
   );
   const memberRow = member.rows[0];
   if (memberRow === undefined) throw unauthenticated("the device no longer identifies a member");
-  const sources = await loadContextSources(db, config, actor.projectId);
+  const sources = preloaded ?? (await loadContextSources(db, config, actor.projectId));
   const contextReader = { memberId: actor.memberId, taskRole: memberRow.task_role };
   const found = await activeParticipant(db, actor);
   // Outside a room the project bundle carries the approved records; inside one it points to the
