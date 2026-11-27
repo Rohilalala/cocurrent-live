@@ -407,7 +407,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     ]);
   });
 
-  test("a heartbeat that waited on the room lock never stamps a participant that ended meanwhile", async () => {
+  test("a heartbeat that changes the block waits on the room lock and never stamps a participant that ended meanwhile", async () => {
     const r = await populatedRoom(1);
     const [x] = r.people as [Person];
     await verification.settle(r.id); // no verification cycle may hold or wait on the room row
