@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
+  ACTION_VARIABLES,
+  chooseAction,
   eventDelivery,
   failures,
   percentile,
@@ -69,40 +71,93 @@ describe("eventDelivery", () => {
   });
 });
 
-/** A run result with one stable and one ladder step. */
-const result = (stableError: number, overrides: Partial<{ scrapes: number; missing: number }>) => ({
+/** A run result with one stable step (`failed` of `requests` failed) and one ladder step. */
+const result = (
+  failed: number,
+  requests: number,
+  overrides: Partial<{ scrapes: number; missing: number }> = {},
+) => ({
   counters: { leaks: 0, duplicateEvents: 0, scrapeFailures: overrides.scrapes ?? 0 },
   phases: [
     {
       phase: "stable",
       drain: { eventDelivery: { missing: overrides.missing ?? 0 } },
       steps: [
-        { step: "five-sessions", errorRate: stableError, refusedSaves: 3 },
-        { step: "five-sessions:cold", errorRate: 9, refusedSaves: 3 },
+        { step: "five-sessions", requests, failedRequests: failed, refusedSaves: 3 },
+        { step: "five-sessions:cold", requests: 10, failedRequests: 9, refusedSaves: 3 },
       ],
     },
     {
       phase: "ladder",
       drain: { eventDelivery: { missing: 0 } },
-      steps: [{ step: "t64x3", errorRate: 40, refusedSaves: 0 }],
+      steps: [{ step: "t64x3", requests: 10, failedRequests: 4, refusedSaves: 0 }],
     },
   ],
 });
 
 describe("failures", () => {
-  test("passes a stable phase at the limit and fails one above it", () => {
-    expect(failures(result(STABLE_ERROR_LIMIT_PCT, {}))).toEqual([]);
-    expect(failures(result(0.6, {}))).toEqual([
-      "stable five-sessions: 0.6 % of requests failed (limit 0.5 %), 3 refused saves",
+  test("passes a stable phase at the limit and fails one above it, unrounded", () => {
+    expect(STABLE_ERROR_LIMIT_PCT).toBe(0.5);
+    expect(failures(result(5, 1_000))).toEqual([]);
+    expect(failures(result(6, 1_000))).toEqual([
+      "stable five-sessions: 6 of 1000 requests failed (limit 0.5 %), 3 refused saves",
     ]);
+    // 0.501 % rounds to 0.5 at one decimal: it must still fail.
+    expect(failures(result(501, 100_000))).toHaveLength(1);
     // The run that passed with 6,379 refused saves had about 5 % errors in every step.
-    expect(failures(result(5, {}))).toHaveLength(1);
+    expect(failures(result(50, 1_000))).toHaveLength(1);
+  });
+
+  test("a stable phase that sent no request fails", () => {
+    expect(failures(result(0, 0))).toEqual([
+      "stable five-sessions: 0 of 0 requests failed (limit 0.5 %), 3 refused saves",
+    ]);
   });
 
   test("fails on a failed scrape and on an undelivered save", () => {
-    expect(failures(result(0, { scrapes: 1, missing: 2 }))).toEqual([
+    expect(failures(result(0, 100, { scrapes: 1, missing: 2 }))).toEqual([
       "1 /metrics scrapes failed: server-side evidence is incomplete",
       "stable: 2 admitted saves never delivered",
     ]);
+  });
+});
+
+describe("chooseAction", () => {
+  test("nothing runs when no CC-023 variable is set at all", () => {
+    expect(chooseAction({ PATH: "/bin" })).toEqual({ action: null, problem: null });
+  });
+
+  test("runs exactly the named action with its own variables", () => {
+    for (const action of Object.keys(ACTION_VARIABLES) as (keyof typeof ACTION_VARIABLES)[]) {
+      const own = Object.fromEntries(ACTION_VARIABLES[action].map((k) => [k, "x"]));
+      expect(chooseAction({ ...own, COCURRENT_LOAD_ACTION: action })).toEqual({
+        action,
+        problem: null,
+      });
+    }
+  });
+
+  test("refuses an unset or unknown action, and any variable of another action", () => {
+    expect(chooseAction({ COCURRENT_LOAD_SEED_DATABASE_URL: "x" }).problem).toContain(
+      "COCURRENT_LOAD_ACTION is unset",
+    );
+    expect(chooseAction({ COCURRENT_LOAD_ACTION: "seeds" }).problem).toContain('not "seeds"');
+    // The leftover cleanup URL that once seeded and then hard-deleted in one invocation.
+    const seed = chooseAction({
+      COCURRENT_LOAD_ACTION: "seed",
+      COCURRENT_LOAD_SEED_DATABASE_URL: "x",
+      COCURRENT_LOAD_CLEANUP_DATABASE_URL: "x",
+    });
+    expect(seed).toEqual({
+      action: null,
+      problem:
+        "COCURRENT_LOAD_ACTION=seed refuses COCURRENT_LOAD_CLEANUP_DATABASE_URL: not one of its own variables; nothing ran",
+    });
+    expect(
+      chooseAction({ COCURRENT_LOAD_ACTION: "cleanup", COCURRENT_LOAD_ORIGIN: "x" }).action,
+    ).toBeNull();
+    expect(
+      chooseAction({ COCURRENT_LOAD_ACTION: "load", COCURRENT_LOAD_TENANT: "8" }).action,
+    ).toBeNull();
   });
 });

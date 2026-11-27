@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { promisify } from "node:util";
 import pg from "pg";
 import { signManifest } from "@cocurrent/contracts";
 import { intentFor } from "./m4-fixture.js";
@@ -25,8 +27,10 @@ import { powerTransitions } from "./power-log.js";
  * poll). `speed` divides every interval. What this model does not cover: docs/CAPACITY.md.
  *
  * Server-side evidence comes from `/metrics` on the OPERATOR listener (`COCURRENT_OPERATOR_PORT`;
- * the public port answers 404 there). A scrape that fails or carries no pool gauge is counted,
- * the very first one aborts the run, and `failures` fails the run on any.
+ * the public port answers 404 there), fetched from its origin or printed by a command (for a
+ * container-loopback listener: `ssh host … docker compose exec …`). A scrape that fails or
+ * carries no pool gauge is counted, the very first one aborts the run, and `failures` fails the
+ * run on any.
  *
  * Load model, stated once: each loop of each session never overlaps itself (the companion's own
  * rule), so a slow server makes ticks SKIP; offered ticks, run ticks and skipped ticks are all
@@ -79,8 +83,11 @@ export interface Phase {
 
 export interface LoadOptions {
   readonly origin: string;
-  /** The operator listener's origin, the only one that serves `/metrics`. */
-  readonly metricsOrigin: string;
+  /**
+   * Where `/metrics` comes from, exactly one of: the operator listener's origin, or a shell command
+   * that prints that listener's `/metrics` body and exits 0.
+   */
+  readonly metrics: { readonly origin: string } | { readonly command: string };
   readonly fixture: LoadFixture;
   readonly phases: readonly Phase[];
   /** Raw output directory, outside the repository. */
@@ -678,13 +685,15 @@ const WAL_SQL = `SELECT wal_records::float8 AS records, wal_bytes::float8 AS byt
 const scrapeOk = (s: Run["scrapes"][number]) =>
   s.status === 200 && s.metrics.has("cocurrent_db_pool_waiting_requests");
 
+const exec = promisify(execFile);
+
 /**
  * The operator listener's /metrics every 5 s; optionally the database's activity (read-only) on
- * the same cadence. The first scrape must succeed, so a wrong origin stops the run before any load.
+ * the same cadence. The first scrape must succeed, so a wrong source stops the run before any load.
  */
 async function observe(
   run: Run,
-  metricsOrigin: string,
+  source: LoadOptions["metrics"],
   databaseUrl: string | undefined,
 ): Promise<Observer> {
   const lag = monitorEventLoopDelay({ resolution: 20 });
@@ -703,11 +712,23 @@ async function observe(
     let status = 0;
     let metrics: Metrics = new Map();
     try {
-      const res = await fetch(`${metricsOrigin}/metrics`, { signal: AbortSignal.timeout(10_000) });
-      status = res.status;
-      metrics = parseMetrics(await res.text());
+      if ("command" in source) {
+        // A command that exits 0 counts as a 200; its stdout is the body.
+        const out = await exec("/bin/sh", ["-c", source.command], {
+          timeout: 10_000,
+          maxBuffer: 64 * 2 ** 20,
+        });
+        status = 200;
+        metrics = parseMetrics(out.stdout);
+      } else {
+        const res = await fetch(`${source.origin.replace(/\/$/, "")}/metrics`, {
+          signal: AbortSignal.timeout(10_000),
+        });
+        status = res.status;
+        metrics = parseMetrics(await res.text());
+      }
     } catch {
-      // status 0: no answer within the bound.
+      // status 0: no answer within the bound, or the command failed.
     }
     const sample = { at, ms: performance.now() - t0, status, metrics };
     run.scrapes.push(sample);
@@ -742,8 +763,8 @@ async function observe(
     await client?.end().catch(() => undefined);
     lag.disable();
     throw new Error(
-      `GET ${metricsOrigin}/metrics answered ${String(run.scrapes.at(-1)?.status)} without the pool gauges: ` +
-        "point COCURRENT_LOAD_METRICS_ORIGIN at the operator listener (COCURRENT_OPERATOR_PORT)",
+      `${"command" in source ? "COCURRENT_LOAD_METRICS_COMMAND" : `GET ${source.origin}/metrics`} answered ${String(run.scrapes.at(-1)?.status)} without the pool gauges: ` +
+        "the source must be the operator listener (COCURRENT_OPERATOR_PORT)",
     );
   }
   const loop = (async () => {
@@ -1034,6 +1055,8 @@ function summarize(
     serverRequestsServedBeforeWindow: servedBefore,
     achievedRps: round(http.length / seconds),
     errorRate: round(errorRate * 100),
+    requests: http.length,
+    failedRequests: http.filter((s) => s.code !== "").length,
     refusedSaves: inWindow.filter(
       (s) => s.route === "POST /rooms/:roomId/snapshots" && s.status >= 400 && s.status < 500,
     ).length,
@@ -1088,7 +1111,8 @@ export function failures(result: {
     readonly drain: { readonly eventDelivery: { readonly missing: number } };
     readonly steps: readonly {
       readonly step: string;
-      readonly errorRate: number | null;
+      readonly requests: number;
+      readonly failedRequests: number;
       readonly refusedSaves: number;
     }[];
   }[];
@@ -1108,14 +1132,88 @@ export function failures(result: {
     if (p.phase !== "stable") continue;
     // The whole step only; its cold and warm windows are subsets of it.
     for (const s of p.steps.filter((x) => !x.step.includes(":"))) {
-      if ((s.errorRate ?? 0) > STABLE_ERROR_LIMIT_PCT) {
+      // Unrounded, and a phase that sent nothing proves nothing.
+      const pct =
+        s.requests === 0 ? Number.POSITIVE_INFINITY : (100 * s.failedRequests) / s.requests;
+      if (pct > STABLE_ERROR_LIMIT_PCT) {
         out.push(
-          `stable ${s.step}: ${String(s.errorRate)} % of requests failed (limit ${String(STABLE_ERROR_LIMIT_PCT)} %), ${String(s.refusedSaves)} refused saves`,
+          `stable ${s.step}: ${String(s.failedRequests)} of ${String(s.requests)} requests failed (limit ${String(STABLE_ERROR_LIMIT_PCT)} %), ${String(s.refusedSaves)} refused saves`,
         );
       }
     }
   }
   return out;
+}
+
+/** The variables each CC-023 action reads (pilot-load.capacity.ts); any other COCURRENT_LOAD_* refuses. */
+export const ACTION_VARIABLES = Object.freeze({
+  seed: [
+    "COCURRENT_LOAD_SEED_DATABASE_URL",
+    "COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER",
+    "COCURRENT_LOAD_CREDENTIAL_FILE",
+    "COCURRENT_LOAD_TENANTS",
+    "COCURRENT_LOAD_ALLOW_REAL_TENANTS",
+  ],
+  load: [
+    "COCURRENT_LOAD_ORIGIN",
+    "COCURRENT_LOAD_METRICS_ORIGIN",
+    "COCURRENT_LOAD_METRICS_COMMAND",
+    "COCURRENT_LOAD_CREDENTIAL_FILE",
+    "COCURRENT_LOAD_OUT",
+    "COCURRENT_LOAD_PHASES",
+    "COCURRENT_LOAD_STABLE_MINUTES",
+    "COCURRENT_LOAD_STEP_SECONDS",
+    "COCURRENT_LOAD_DATABASE_URL",
+    "COCURRENT_LOAD_CONTAINER_STATS",
+  ],
+  cleanup: [
+    "COCURRENT_LOAD_CLEANUP_DATABASE_URL",
+    "COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER",
+    "COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE",
+    "COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_SYSTEM_IDENTIFIER",
+    "COCURRENT_LOAD_CLEANUP_HARD_DELETE_PLAN",
+  ],
+});
+export type Action = keyof typeof ACTION_VARIABLES;
+
+/**
+ * Exactly one action per invocation, named by COCURRENT_LOAD_ACTION. Unset with no COCURRENT_LOAD_*
+ * variable at all: nothing runs (A46 shares the project). Anything else that is not exactly one
+ * known action with only its own variables is a refusal, so a leftover variable never runs a
+ * second action.
+ */
+export function chooseAction(env: Readonly<Record<string, string | undefined>>): {
+  action: Action | null;
+  problem: string | null;
+} {
+  const action = env["COCURRENT_LOAD_ACTION"] ?? "";
+  const given = Object.keys(env)
+    .filter((k) => k.startsWith("COCURRENT_LOAD_") && k !== "COCURRENT_LOAD_ACTION")
+    .filter((k) => env[k] !== undefined)
+    .toSorted();
+  if (action === "") {
+    return given.length === 0
+      ? { action: null, problem: null }
+      : {
+          action: null,
+          problem: `COCURRENT_LOAD_ACTION is unset but ${given.join(", ")} is set: name one of seed, load or cleanup; nothing ran`,
+        };
+  }
+  if (!Object.hasOwn(ACTION_VARIABLES, action)) {
+    return {
+      action: null,
+      problem: `COCURRENT_LOAD_ACTION must be seed, load or cleanup, not ${JSON.stringify(action)}; nothing ran`,
+    };
+  }
+  const allowed: readonly string[] = ACTION_VARIABLES[action as Action];
+  const stray = given.filter((k) => !allowed.includes(k));
+  if (stray.length > 0) {
+    return {
+      action: null,
+      problem: `COCURRENT_LOAD_ACTION=${action} refuses ${stray.join(", ")}: not one of its own variables; nothing ran`,
+    };
+  }
+  return { action: action as Action, problem: null };
 }
 
 /* ------------------------------------------------------------------- run */
@@ -1148,11 +1246,7 @@ export async function runLoad(options: LoadOptions) {
   }));
 
   // Observation starts first: a metrics origin that serves no metrics stops the run here.
-  const observer = await observe(
-    run,
-    options.metricsOrigin.replace(/\/$/, ""),
-    options.databaseUrl,
-  );
+  const observer = await observe(run, options.metrics, options.databaseUrl);
   const results: {
     phase: string;
     drain: Record<string, unknown> & { eventDelivery: ReturnType<typeof eventDelivery> };

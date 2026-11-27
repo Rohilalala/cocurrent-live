@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
 import type { Pool, QueryResultRow } from "pg";
 import {
@@ -30,16 +30,37 @@ const REAL_ORGANIZATIONS = `SELECT count(*)::int AS n FROM pilot_organizations
   WHERE NOT starts_with(name_key, $1)
      OR created_by NOT IN (SELECT id FROM pilot_users WHERE starts_with(username_key, $1))`;
 
-/** Read-only: the operator must name the database the URL points at. */
-async function confirmTarget(pool: Pool, confirmDatabase: string): Promise<string> {
-  const name = (await pool.query<{ name: string }>("SELECT current_database() AS name")).rows[0]
-    ?.name;
-  if (name === undefined || confirmDatabase !== name) {
+type Print = (line: string) => void;
+const stdout: Print = (line) => void process.stdout.write(`${line}\n`);
+
+export interface Target {
+  readonly database: string;
+  /** `pg_control_system().system_identifier`: one cluster, whatever its databases are called. */
+  readonly systemIdentifier: string;
+}
+
+/**
+ * Read-only, and first: prints which cluster the URL reaches, then refuses unless the operator
+ * confirmed that cluster's system identifier (database names repeat: staging, the product stack
+ * and every rehearsal are all `cocurrent`). A first run without it prints the identifier and stops.
+ */
+async function confirmTarget(pool: Pool, confirm: string, print: Print): Promise<Target> {
+  const row = (
+    await pool.query<{ database: string; system_identifier: string }>(
+      `SELECT current_database() AS database,
+              (SELECT system_identifier::text FROM pg_control_system()) AS system_identifier`,
+    )
+  ).rows[0];
+  const url = new URL(pool.options.connectionString ?? "postgresql://unknown");
+  print(
+    `CC-023 target: host ${url.hostname} port ${url.port || "5432"} database ${String(row?.database)} system identifier ${String(row?.system_identifier)}`,
+  );
+  if (row === undefined || confirm !== row.system_identifier) {
     throw new Error(
-      "COCURRENT_LOAD_CONFIRM_DATABASE does not name the target database; nothing was written",
+      "COCURRENT_LOAD_CONFIRM_SYSTEM_IDENTIFIER does not equal the target's system identifier (printed above); nothing was written",
     );
   }
-  return name;
+  return { database: row.database, systemIdentifier: row.system_identifier };
 }
 
 async function insertPerson(
@@ -74,9 +95,16 @@ async function insertPerson(
   return { userId, credential };
 }
 
-/** One synthetic company: project, PM (lead), five engineers, approvals, one pinned room. */
-async function seedTenant(pool: Pool, hash: string, tag: string, n: number): Promise<LoadTenant> {
-  const name = `${MARKER}${tag}:${String(n)}`;
+/**
+ * One company named `name`: project, PM (lead), five engineers, approvals, one pinned room. Marked
+ * only when `name` starts with MARKER (tests also build a real tenant with it).
+ */
+export async function seedTenant(
+  pool: Pool,
+  hash: string,
+  tag: string,
+  name: string,
+): Promise<LoadTenant> {
   const org = randomUUID();
   const project = randomUUID();
   const pmUser = randomUUID();
@@ -169,10 +197,11 @@ export interface SeedOptions {
   /** Absolute; created 0600 and never overwritten. */
   readonly credentialFile: string;
   readonly tenants: number;
-  /** Must equal the target's `current_database()`. */
-  readonly confirmDatabase: string;
+  /** Must equal the target's system identifier, which every run prints first. */
+  readonly confirmSystemIdentifier: string;
   /** Seed although the database holds organizations that are not synthetic (a shared host). */
   readonly allowRealTenants: boolean;
+  readonly print?: Print;
 }
 
 /**
@@ -183,7 +212,7 @@ export interface SeedOptions {
 export async function seedFixture(pool: Pool, options: SeedOptions): Promise<LoadFixture> {
   const fd = openSync(options.credentialFile, "wx", 0o600);
   try {
-    await confirmTarget(pool, options.confirmDatabase);
+    await confirmTarget(pool, options.confirmSystemIdentifier, options.print ?? stdout);
     const real = await pool.query<{ n: number }>(REAL_ORGANIZATIONS, [MARKER]);
     const n = real.rows[0]?.n ?? 0;
     if (n > 0 && !options.allowRealTenants) {
@@ -205,8 +234,9 @@ export async function seedFixture(pool: Pool, options: SeedOptions): Promise<Loa
     const tag = randomBytes(3).toString("hex");
     const seeded: LoadTenant[] = [];
     try {
-      for (let n = 0; n < options.tenants; n += 1)
-        seeded.push(await seedTenant(pool, hash, tag, n));
+      for (let n = 0; n < options.tenants; n += 1) {
+        seeded.push(await seedTenant(pool, hash, tag, `${MARKER}${tag}:${String(n)}`));
+      }
     } catch (err) {
       throw new Error(
         `seeding stopped after ${String(seeded.length)} tenants; the credential file is empty and the cleanup removes what was written`,
@@ -315,9 +345,9 @@ const CLEANUP: readonly (readonly [table: string, where: string])[] = [
 
 /**
  * These four refuse DELETE by trigger (approved content is immutable). A hard delete disables each
- * trigger only around its own DELETE, inside its one transaction: the ALTER holds an ACCESS
- * EXCLUSIVE lock to COMMIT, so no other session runs while a trigger is off, and a lock wait
- * longer than lock_timeout rolls everything back instead of queueing live traffic behind it.
+ * trigger only around its own DELETE, inside its one transaction. `ALTER TABLE … DISABLE TRIGGER`
+ * takes SHARE ROW EXCLUSIVE, held to COMMIT: reads of the table go on, and every write to it waits
+ * until the trigger is on again and the transaction has committed, so no write ever runs unguarded.
  */
 const IMMUTABLE: Readonly<Record<string, string>> = {
   collab_spec_revisions: "collab_spec_revisions_immutable",
@@ -370,21 +400,34 @@ const FOREIGN_KEYS = `SELECT c.conname::text AS name, c.conrelid::regclass::text
   FROM pg_constraint c JOIN pg_namespace ns ON ns.oid = c.connamespace
  WHERE c.contype = 'f' AND ns.nspname = 'public'`;
 
+/** Per statement, and for the whole transaction: its locks never outlast a live request's 15 s. */
+const BOUND = Object.freeze({ lockMs: 3_000, statementMs: 4_000, transactionMs: 10_000 });
+
 export interface CleanupOptions {
-  /** Must equal the target's `current_database()`. */
-  readonly confirmDatabase: string;
+  /** Must equal the target's system identifier, which every run prints first. */
+  readonly confirmSystemIdentifier: string;
   /** Hard-delete although real organizations exist (COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1). */
   readonly hardDeleteOnRealDatabase: boolean;
-  /** The database name again, required for that (COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE). */
-  readonly hardDeleteConfirmDatabase: string;
-  /** Where a hard delete prints what it will remove before it removes anything. */
-  readonly print?: (line: string) => void;
+  /** The system identifier again, required for that (COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_SYSTEM_IDENTIFIER). */
+  readonly hardDeleteConfirmSystemIdentifier: string;
+  /**
+   * Beside real tenants a hard delete only prints its plan and stops, unless this equals the plan
+   * hash that run printed (COCURRENT_LOAD_CLEANUP_HARD_DELETE_PLAN).
+   */
+  readonly hardDeletePlan: string;
+  readonly print?: Print;
 }
 
 export interface CleanupReport {
   readonly database: string;
-  /** hard: every marked row deleted. soft: retired in place, the default beside real tenants. */
-  readonly mode: "hard" | "soft";
+  readonly systemIdentifier: string;
+  /**
+   * hard: every marked row deleted. soft: retired in place, the default beside real tenants.
+   * plan: a hard delete beside real tenants that printed its plan and changed nothing.
+   */
+  readonly mode: "hard" | "soft" | "plan";
+  /** The hash of the printed plan; a hard delete beside real tenants needs it back. */
+  readonly planHash: string;
   readonly realOrganizations: number;
   readonly organizations: number;
   readonly users: number;
@@ -403,15 +446,24 @@ export interface CleanupReport {
 /**
  * Removes or retires every marked tenant, in one transaction, or changes nothing. HARD (delete)
  * when the database holds no real organization (a rehearsal), or when the operator asks for it by
- * flag and names the database twice; it prints its plan first and refuses if any real row points
- * at a marked one. SOFT (retire in place) otherwise. Both refuse tenants mixed with real users.
+ * flag, confirms the cluster twice and returns the hash of the plan a first run printed; it refuses
+ * if any real row points at a marked one or a real operator's action is filed under one. SOFT
+ * (retire in place) otherwise. Both refuse tenants mixed with real users, and both lock the marked
+ * organizations, projects and users first, so no one can join one between the check and the change.
  */
 export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promise<CleanupReport> {
-  const print = options.print ?? ((line: string) => void process.stdout.write(`${line}\n`));
+  const print = options.print ?? stdout;
+  const target = await confirmTarget(pool, options.confirmSystemIdentifier, print);
   const client = await pool.connect();
   let broken: Error | undefined;
   let slowest = 0;
+  const deadline = performance.now() + BOUND.transactionMs;
   const q = async <Row extends QueryResultRow>(text: string, values?: unknown[]) => {
+    if (performance.now() > deadline) {
+      throw new Error(
+        `the cleanup passed its ${String(BOUND.transactionMs / 1000)} s bound; everything was rolled back`,
+      );
+    }
     const t0 = performance.now();
     const res = await client.query<Row>(text, values);
     slowest = Math.max(slowest, performance.now() - t0);
@@ -422,8 +474,9 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     0;
   try {
     await q("BEGIN");
-    const database = await confirmTarget(pool, options.confirmDatabase);
-    await q("SET LOCAL lock_timeout = '5s'");
+    const database = target.database;
+    await q(`SET LOCAL lock_timeout = '${String(BOUND.lockMs)}ms'`);
+    await q(`SET LOCAL statement_timeout = '${String(BOUND.statementMs)}ms'`);
     for (const [name, select] of [
       ["cc023_users", `SELECT id FROM pilot_users WHERE starts_with(username_key, '${MARKER}')`],
       [
@@ -439,6 +492,15 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
       ["cc023_devices", `SELECT id FROM pilot_devices WHERE project_id IN ${P}`],
     ]) {
       await q(`CREATE TEMP TABLE ${String(name)} ON COMMIT DROP AS ${String(select)}`);
+    }
+    // FOR UPDATE conflicts with the KEY SHARE lock every new row referencing these takes, so no
+    // membership, device or project can be added to a marked tenant until this commits.
+    for (const set of [
+      `pilot_organizations WHERE id IN ${O}`,
+      `pilot_projects WHERE id IN ${P}`,
+      `pilot_users WHERE id IN ${U}`,
+    ]) {
+      await q(`SELECT 1 FROM ${set} FOR UPDATE`);
     }
     // Exactly the marked tenants: any real user inside one, or a synthetic user outside, refuses all.
     const mixed = await q<Record<string, number>>(
@@ -462,9 +524,9 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     }
     const real = (await q<{ n: number }>(REAL_ORGANIZATIONS, [MARKER])).rows[0]?.n ?? 0;
     const hard = real === 0 || options.hardDeleteOnRealDatabase;
-    if (real > 0 && hard && options.hardDeleteConfirmDatabase !== database) {
+    if (real > 0 && hard && options.hardDeleteConfirmSystemIdentifier !== target.systemIdentifier) {
       throw new Error(
-        "a hard delete beside real tenants needs COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE to name the target database too; nothing was changed",
+        "a hard delete beside real tenants needs COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_SYSTEM_IDENTIFIER to equal the system identifier too; nothing was changed",
       );
     }
     const orgs = await q<{ name: string }>(
@@ -481,6 +543,7 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     }
     const base = {
       database,
+      systemIdentifier: target.systemIdentifier,
       realOrganizations: real,
       organizations: orgs.rows.length,
       users: users.rows.length,
@@ -493,21 +556,27 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
       return {
         ...base,
         mode: "soft",
+        planHash: "",
         deleted: {},
         retired,
         leftBehind: marked,
         slowestStatementMs: Math.round(slowest),
       };
     }
+    const plan = {
+      systemIdentifier: target.systemIdentifier,
+      organizations: orgs.rows.map((r) => r.name),
+      users: users.rows.map((r) => r.username),
+      rows: marked,
+    };
+    const planHash = createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16);
     print(
-      `CC-023 cleanup plan: HARD DELETE in ${database} (${String(real)} real organizations present)`,
+      `CC-023 cleanup plan ${planHash}: HARD DELETE in ${database}, system identifier ${target.systemIdentifier} (${String(real)} real organizations present)`,
     );
     print(
-      `  organizations (${String(orgs.rows.length)}): ${orgs.rows.map((r) => r.name).join(", ")}`,
+      `  organizations (${String(plan.organizations.length)}): ${plan.organizations.join(", ")}`,
     );
-    print(
-      `  users (${String(users.rows.length)}): ${users.rows.map((r) => r.username).join(", ")}`,
-    );
+    print(`  users (${String(plan.users.length)}): ${plan.users.join(", ")}`);
     print(`  rows: ${JSON.stringify(marked)}`);
     // A real row that points at a marked one would lose its target: refuse before any DELETE.
     const where = new Map(CLEANUP);
@@ -526,10 +595,31 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
       );
       if (n > 0) pointing[`${fk.child} ${fk.name}`] = n;
     }
+    // A real operator's audit row filed under a marked organization would be deleted with it.
+    const audited = await count(
+      "pilot_operator_actions",
+      `organization_id IN ${O} AND (actor_user_id NOT IN ${U} OR target_user_id NOT IN ${U})`,
+    );
+    if (audited > 0) pointing["pilot_operator_actions by or on a real user"] = audited;
     if (Object.keys(pointing).length > 0) {
       throw new Error(
         `refusing: real rows point at marked tenants (${JSON.stringify(pointing)}); nothing was deleted`,
       );
+    }
+    if (real > 0 && options.hardDeletePlan !== planHash) {
+      print(
+        `  dry run: nothing was changed. To delete exactly this, run again with COCURRENT_LOAD_CLEANUP_HARD_DELETE_PLAN=${planHash}`,
+      );
+      await q("ROLLBACK");
+      return {
+        ...base,
+        mode: "plan",
+        planHash,
+        deleted: {},
+        retired: {},
+        leftBehind: marked,
+        slowestStatementMs: Math.round(slowest),
+      };
     }
     const deleted: Record<string, number> = {};
     for (const [table, condition] of CLEANUP) {
@@ -542,6 +632,7 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     return {
       ...base,
       mode: "hard",
+      planHash,
       deleted,
       retired: {},
       leftBehind: {},
