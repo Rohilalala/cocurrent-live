@@ -70,10 +70,14 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
   detection". Tests: `… vitest run --project integration test/operability.integration.ts
   test/pool.integration.ts` and `… --project unit test/operability.test.ts test/probe-cli.test.ts`.
 - CC-023 (`test/pilot-load.capacity.ts`, `test:capacity` beside A46): the HTTP load driver for the
-  shipped entry point. Seed with `COCURRENT_LOAD_SEED_DATABASE_URL` + `COCURRENT_LOAD_CREDENTIAL_FILE`
-  (adds synthetic tenants to a migrated database, never resets it), load with `COCURRENT_LOAD_ORIGIN`
-  + the same file. Laptop rehearsal: `infra/capacity-rehearsal.sh <raw dir>`. Results and method:
-  docs/CAPACITY.md.
+  shipped entry point. Seed with `COCURRENT_LOAD_SEED_DATABASE_URL` + `COCURRENT_LOAD_CONFIRM_DATABASE`
+  (the target's name) + `COCURRENT_LOAD_CREDENTIAL_FILE` (adds `cc023:` tenants to a migrated
+  database, never resets it), load with `COCURRENT_LOAD_ORIGIN` + `COCURRENT_LOAD_METRICS_ORIGIN`
+  (the operator listener) + the same file, remove with `COCURRENT_LOAD_CLEANUP_DATABASE_URL` +
+  `COCURRENT_LOAD_CONFIRM_DATABASE`. The harness files typecheck through `tsconfig.test.json`
+  (`typecheck` runs it); the rest of `test/` is not typechecked. Laptop rehearsal:
+  `infra/capacity-rehearsal.sh <raw dir>` (`COCURRENT_CAPACITY_QUICK=1` for a smoke). Results and
+  method: docs/CAPACITY.md.
 
 # Landmines
 - Never return ok:true from an unimplemented operation. CAPABILITY_MISSING is the honest
@@ -138,4 +142,4 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 
 # Last updated
-2026-11-26
+2026-11-27

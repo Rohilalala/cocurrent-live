@@ -33,8 +33,12 @@ pure PowerShell and never asks for a WSL shell.
 
 `capacity-rehearsal.sh <absolute raw dir outside the repository> [runs]` (CC-023) builds the
 pilot image from the committed tree and runs the CC-023 load (docs/CAPACITY.md) against it
-with the product stack's limits, a new database per run, then removes everything it made
-(containers `cc023-capacity-*`, ports 14823/15823 unless overridden).
+with the product stack's limits, a new database per run, the fixture cleanup and a row-count check
+after each load, then removes everything it made (containers `cc023-capacity-*` with their
+volumes, network `cc023-capacity-net`, image `cc023-capacity:local` only while it is the one it
+built; it refuses to start if any exists). Ports 14823 (pilot), 15823 (PostgreSQL) and 16823 (the
+operator listener, for `/metrics`), all on 127.0.0.1, unless overridden. `COCURRENT_CAPACITY_QUICK=1`
+is a smoke: 2 tenants, about 3 minutes of load, 1 run.
 
 `alert-rules.yaml` (CC-016) is a Prometheus rule file with the operations runbook's proposed
 thresholds. Nothing loads it yet; every `cocurrent_*` name in it must be a metric the server or
@@ -83,4 +87,4 @@ startup detail.
   directory; staging-rehearsal.sh extracts the archive first.
 
 # Last updated
-2026-11-26
+2026-11-27
