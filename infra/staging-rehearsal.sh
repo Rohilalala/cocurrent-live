@@ -6,7 +6,8 @@
 # Builds the pilot image from the COMMITTED tree (git archive HEAD extracted to a temporary
 # directory, so no untracked or ignored file can enter the build context), runs the staging stack under its own Compose project on
 # loopback-only ports, migrates, bootstraps a throwaway admin, checks health and sign-in over
-# TLS against Caddy's local CA, then removes every container, network, volume, image and
+# TLS against Caddy's local CA, reads readiness detail and metrics from the operator listener
+# inside the pilot container only, then removes every container, network, volume, image and
 # temporary secret it created. One PASS/FAIL line per check; exits with the number of failed
 # checks, or 2 if setup itself failed.
 #
@@ -122,6 +123,7 @@ trap finish EXIT
 
 sha=$(git rev-parse HEAD)
 git diff --quiet HEAD || echo "note: uncommitted changes are NOT in the image; it is $sha"
+export COCURRENT_RELEASE_ID="rehearsal-${sha:0:12}"
 # Extracted, not piped: a tar context on stdin bypasses .dockerignore (measured: evidence/ and
 # reports/ entered the image that way), while a directory context honours it.
 mkdir "$tmp/context"
@@ -228,16 +230,86 @@ case "$redirect" in
   *) fail "plain http redirect: $redirect" ;;
 esac
 
-# shellcheck disable=SC2016 # Tcl/JavaScript source, expanded by expect/node
-if [ "$(status "$base/readyz")" = 503 ] && node -e '
-  const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-  const c = Object.fromEntries(r.checks.map((x) => [x.name, x]));
-  const ok = c.database?.ok && c.migrations?.ok && c.migrations.detail === `schema at ${process.argv[2]}`;
-  process.exit(ok && c.verification?.ok === false && r.ready === false ? 0 : 1);
-' "$tmp/body" "$expected"; then
-  pass "GET /readyz: database and schema $expected ready; 503 only because verification is off (D07)"
+# The public port promises liveness and a bare readiness flag; staging is never ready while
+# verification is off (D07). Per-check detail and /metrics exist only on the operator listener.
+if [ "$(status "$base/readyz")" = 503 ] && [ "$(cat "$tmp/body")" = '{"ready":false}' ]; then
+  pass "GET /readyz through Caddy: 503 with only {\"ready\":false}, no per-check detail"
 else
-  fail "GET /readyz: $(cat "$tmp/body")"
+  fail "GET /readyz through Caddy: $(cat "$tmp/body")"
+fi
+
+if [ "$(status "$base/metrics")" = 404 ] && grep -qF '"NOT_FOUND"' "$tmp/body"; then
+  pass "GET /metrics through Caddy: the pilot's own 404"
+else
+  fail "GET /metrics through Caddy answered: $(head -c 200 "$tmp/body")"
+fi
+
+# What the running pilot was given, not what the file says: unset must fail below, not here.
+operator_port=$("${compose[@]}" exec -T pilot printenv COCURRENT_OPERATOR_PORT 2>/dev/null || true)
+# A peer on the edge network that is not Caddy: the public port must promise it no more than
+# Caddy does, and the operator port (loopback inside the container) must refuse it.
+# shellcheck disable=SC2016 # JavaScript source
+edge=$(docker run --rm --network "${project}_edge" --label "com.docker.compose.project=$project" \
+  "$COCURRENT_IMAGE" node -e '
+  const get = (path) => fetch(`http://pilot:4325${path}`);
+  const connect = (port) =>
+    new Promise((done) => {
+      const s = require("node:net").connect(port, "pilot", () => (s.destroy(), done("open")));
+      s.on("error", (e) => done(e.code));
+      s.setTimeout(3000, () => (s.destroy(), done("timeout")));
+    });
+  (async () => {
+    const metrics = await get("/metrics");
+    const ready = await get("/readyz");
+    console.log(metrics.status, ready.status, await ready.text(), await connect(Number(process.argv[1])));
+  })();
+' "$operator_port" || true)
+read -r edge_metrics edge_ready edge_ready_body edge_operator <<<"$edge"
+if [ "$edge_metrics" = 404 ] && [ "$edge_ready" = 503 ] && [ "$edge_ready_body" = '{"ready":false}' ]; then
+  pass "a peer on the edge network gets /metrics 404 and a bare /readyz 503 straight from the pilot's public port"
+else
+  fail "the pilot's public port from the edge network: /metrics [$edge_metrics], /readyz [$edge_ready $edge_ready_body]"
+fi
+pilot_id=$("${compose[@]}" ps -q pilot)
+if [ -n "$operator_port" ] && [ -n "$pilot_id" ] &&
+  [ -z "$(docker port "$pilot_id" "$operator_port/tcp" 2>/dev/null)" ] && [ "$edge_operator" = ECONNREFUSED ]; then
+  pass "operator port $operator_port is not published and refuses a peer on the edge network"
+else
+  fail "operator port [$operator_port]: published or reachable from the edge network ($edge_operator)"
+fi
+
+# exec, not run: the listener is on THIS container's loopback, and reading it needs no database URL.
+# shellcheck disable=SC2016 # JavaScript source
+operator_get() { # <path>: prints the status, then the body
+  "${compose[@]}" exec -T pilot node -e '
+    fetch(`http://127.0.0.1:${process.argv[1]}${process.argv[2]}`).then(async (r) =>
+      process.stdout.write(`${r.status}\n${await r.text()}`),
+    );
+  ' "$operator_port" "$1" 2>/dev/null || true
+}
+readyz=$(operator_get /readyz)
+# shellcheck disable=SC2016 # JavaScript source
+if [ "$(head -1 <<<"$readyz")" = 503 ] && tail -n +2 <<<"$readyz" | node -e '
+  const r = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const c = Object.fromEntries(r.checks.map((x) => [x.name, x]));
+  const ok = c.config?.ok && c.database?.ok && c.migrations?.ok && c.migrations.detail === `schema at ${process.argv[1]}`;
+  const off = c.verification?.ok === false && c.verification.detail === "off (COCURRENT_COLLAB_VERIFICATION=off)";
+  const names = Object.keys(c).join() === "config,database,migrations,verification";
+  process.exit(ok && off && names && r.ready === false ? 0 : 1);
+' "$expected" 2>/dev/null; then
+  pass "operator /readyz (exec in the pilot): 503; config, database and schema $expected ok, verification off, nothing else"
+else
+  fail "operator /readyz: $(tr '\n' ' ' <<<"$readyz")"
+fi
+
+metrics=$(operator_get /metrics)
+if [ "$(head -1 <<<"$metrics")" = 200 ] &&
+  grep -qxF "cocurrent_build_info{release=\"$COCURRENT_RELEASE_ID\",verification=\"off\"} 1" <<<"$metrics" &&
+  grep -qxF 'cocurrent_ready 0' <<<"$metrics" &&
+  grep -qxF 'cocurrent_readiness_check{check="verification"} 0' <<<"$metrics"; then
+  pass "operator /metrics (exec in the pilot): cocurrent_build_info release $COCURRENT_RELEASE_ID, verification=\"off\"; cocurrent_ready 0"
+else
+  fail "operator /metrics: [$(head -1 <<<"$metrics")] $(grep -E '^cocurrent_(build_info|ready)[{ ]' <<<"$metrics" | tr '\n' ' ')"
 fi
 
 if [ "$(status "$base/")" = 200 ] && grep -qi '<html' "$tmp/body"; then
@@ -326,7 +398,6 @@ else
 fi
 
 postgres_id=$("${compose[@]}" ps -q postgres)
-pilot_id=$("${compose[@]}" ps -q pilot)
 if [ -n "$postgres_id" ] && [ -n "$pilot_id" ] &&
   [ -z "$(docker port "$postgres_id")" ] && [ -z "$(docker port "$pilot_id")" ] &&
   [ "$(docker network inspect "${project}_data" --format '{{.Internal}}')" = true ] &&

@@ -115,10 +115,17 @@ services:
       # The runner boundary is a separate worker (decision D07) that does not exist yet, and
       # this image has no container runtime. Rooms report setup_required; /readyz answers 503.
       COCURRENT_COLLAB_VERIFICATION: "off"
+      # CC-016: /metrics and the per-check /readyz answer only on this second listener. Loopback
+      # inside the container, so only `docker compose exec` reaches it: no published port, no
+      # Caddy route, and 0.0.0.0 would open it to every peer on `edge` (docs/STAGING.md).
+      COCURRENT_OPERATOR_PORT: "9325"
+      COCURRENT_OPERATOR_HOST: 127.0.0.1
+      # Names the release in cocurrent_build_info and every log line; empty reads "unset".
+      COCURRENT_RELEASE_ID: ${COCURRENT_RELEASE_ID:-}
     secrets:
       - postgres_password
     # No `ports`: reachable only through Caddy. A published port would let a peer other than
-    # Caddy reach the process directly.
+    # Caddy reach the process directly; the operator port above is never published either.
     volumes:
       - uploads:/var/lib/cocurrent/pilot
     healthcheck:
