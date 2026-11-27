@@ -35,6 +35,10 @@ key_hex="" work="" lock="" failed="" # globals: need_key fills key_hex, restore'
 TAB=$'\t' NL=$'\n'
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 STAMP='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z'
+# The archive-index entries of a restore's UNRECONCILED mark: anything in schema cocurrent_restore
+# (type words, then that schema), the schema itself, the event trigger, and their COMMENT and ACL
+# entries. Anchored on the type and schema columns, so a public object of that name is kept.
+MARK_TOC='^[0-9]+; [0-9]+ [0-9]+ (([A-Z]+ )+cocurrent_restore |((COMMENT|ACL) - )?SCHEMA (- )?cocurrent_restore |(COMMENT - )?EVENT TRIGGER (- )?cocurrent_unreconciled_restore )'
 # True ("t") while a database still carries any part of a restore's UNRECONCILED mark.
 MARKED="SELECT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore')
              OR EXISTS (SELECT FROM pg_namespace WHERE nspname = 'cocurrent_restore')"
@@ -139,7 +143,7 @@ backup() {
   local parent=${1:?usage: infra/backup.sh backup <parent-directory>}
   [ -d "$parent" ] || die "no such directory: $parent"
   umask 077
-  local set_dir partial pilot image started paused schema captured captured_epoch cluster
+  local set_dir partial pilot image started paused schema captured captured_epoch cluster marked
   set_dir="$parent/$COMPOSE_PROJECT_NAME-$(date -u +%Y%m%dT%H%M%SZ)"
   partial="$set_dir.partial"
   [ ! -e "$set_dir" ] && [ ! -e "$partial" ] || die "$set_dir already exists"
@@ -147,7 +151,9 @@ backup() {
   pilot=$(compose ps -q pilot)
   [ -n "$pilot" ] || die "the pilot of $COMPOSE_PROJECT_NAME is not running"
   # An unreconciled or hand-opened restore is no recovery point: its dump would carry the mark.
-  [ "$(psql_ -At -c "$MARKED")" = f ] || die "REFUSED: $COMPOSE_PROJECT_NAME still carries a restore's UNRECONCILED mark (event trigger cocurrent_unreconciled_restore or schema cocurrent_restore, even disabled): reconcile it, or drop both (docs/BACKUP.md), before backing it up; nothing was done" 4
+  marked=$(psql_ -At -c "$MARKED") ||
+    die "FAILED: cannot reach the database of $COMPOSE_PROJECT_NAME; nothing was done" 1
+  [ "$marked" = f ] || die "REFUSED: $COMPOSE_PROJECT_NAME still carries a restore's UNRECONCILED mark (event trigger cocurrent_unreconciled_restore or schema cocurrent_restore, even disabled): reconcile it, or drop both (docs/BACKUP.md), before backing it up; nothing was done" 4
   image=$(docker inspect --format '{{.Image}}' "$pilot")
   mkdir "$partial"
   started=$(date +%s)
@@ -346,6 +352,12 @@ reconcile() {
     -c "DROP SCHEMA cocurrent_restore CASCADE"
 }
 
+# objects: the archive index on stdin as sorted "<type> <schema> <name>" lines, without data entries
+# (TABLE DATA, SEQUENCE SET), privileges (restore uses --no-privileges), comments or owners.
+objects() {
+  grep -Ev '^;' | sed -E 's/^[0-9]+; [0-9]+ [0-9]+ //; s/ [^ ]+$//' | grep -Ev '^(TABLE DATA|SEQUENCE SET|ACL) ' | sort
+}
+
 # undone_resets <records>: `<username>: <id>` of every user whose operator password reset in the
 # records the restored copy does not hold. The restore undoes it: the old password signs in again.
 # Read-only; the records reach the database only as COPY data.
@@ -433,7 +445,8 @@ restore() {
         die "REFUSED: $records was exported $age s ago, more than $max_age s; export again, or pass --accept-stale-records=<reason> (logged); nothing was created" 4
       [[ "$stale" =~ ^[A-Za-z0-9\ ._,:-]{1,200}$ ]] ||
         die "--accept-stale-records takes a reason of letters, digits, spaces and . _ , : -" 2
-      override="OVERRIDE stale revocation records $records (export $seq, $age s old) accepted by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER}) for $COMPOSE_PROJECT_NAME: $stale"
+      # One line: a control character in $USER, $SUDO_USER or the path would split the audit row.
+      override=$(printf '%s' "OVERRIDE stale revocation records $records (export $seq, $age s old) accepted by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER}) for $COMPOSE_PROJECT_NAME: $stale" | tr -d '[:cntrl:]')
     fi
     # The audit trail of this restore (an override, passwords it undoes), beside the records.
     log="$(dirname "$records")/restore.log"
@@ -470,8 +483,8 @@ restore() {
   #    passes event_triggers=off), so an ordinary start of the pilot exits on this copy until
   #    reconcile drops the mark. A database superuser who sets event_triggers=off on purpose
   #    bypasses it. It is made in the empty database before the load, so restored rows never exist
-  #    without it, in its own schema, which no dump holds (backup excludes it), so nothing loaded
-  #    can collide with it.
+  #    without it, in its own schema; backup refuses a database that carries it, and the load below
+  #    leaves out any copy a set carries, so nothing loaded can collide with it.
   failed="FAILED: nothing was restored into $COMPOSE_PROJECT_NAME; remove what was created with docker compose down -v, then restore again"
   compose up -d --wait postgres
   psql_ <<'SQL' || die "FAILED: the UNRECONCILED mark could not be made in $COMPOSE_PROJECT_NAME"
@@ -485,12 +498,19 @@ SQL
   failed="FAILED: $COMPOSE_PROJECT_NAME holds an incomplete, unreconciled restore and stays closed: its database refuses the pilot (UNRECONCILED). Remove it with docker compose down -v, then restore again"
   # A mark the set may carry (an older set, or backup's refusal bypassed) is never loaded: it would
   # collide with this one. The load list is the set's own authenticated archive index without it.
-  grep -v -e ' EVENT TRIGGER - cocurrent_unreconciled_restore ' -e ' cocurrent_restore ' \
-    "$work/archive-index.txt" | pg sh -c 'cat >/tmp/load.list'
+  grep -Ev "$MARK_TOC" "$work/archive-index.txt" >"$work/load.list"
+  pg sh -c 'cat >/tmp/load.list' <"$work/load.list"
   pg pg_restore -U cocurrent -d cocurrent --exit-on-error -L /tmp/load.list \
     --single-transaction --no-owner --no-privileges <"$work/database.dump"
   fingerprint | diff -q "$work/tables.txt" - >/dev/null ||
     die "FAILED: the restored tables differ from the backup's row counts and digests"
+  # tables.txt checks rows only: every other object of the set's index (index, constraint, trigger,
+  # function, sequence, view ...) must exist too. Both sides listed the same way, without data,
+  # privileges, owners or the mark.
+  # shellcheck disable=SC2016 # expanded by the container's shell
+  [ "$(grep -Ev "$MARK_TOC" "$work/archive-index.txt" | objects)" = "$(pg sh -c 'pg_dump -U cocurrent -d cocurrent -Fc --schema-only | pg_restore -l' |
+    grep -Ev "$MARK_TOC" | objects)" ] ||
+    die "FAILED: the restored database lacks an object of the set (an index, constraint, trigger, function, sequence or view)"
   echo "restore: database restored; $(wc -l <"$work/tables.txt" | tr -d ' ') tables match the backup's row counts and content digests"
 
   # 3. The image must ship exactly the migrations the backup applied: starting it must not
@@ -538,7 +558,7 @@ $resets"
   fi
   # The audit trail: in the database with the reconciliation, in restore.log once it succeeded.
   local audit="$override"
-  [ -z "$resets" ] || audit+="${audit:+$NL}ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})"
+  [ -z "$resets" ] || audit+="${audit:+$NL}$(printf '%s' "ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})" | tr -d '[:cntrl:]')"
   echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
   reconcile "$work/records.tsv" "$audit" | sed 's/^/  reconciled /'
   # shellcheck disable=SC2001 # a prefix on every line
@@ -553,16 +573,20 @@ $resets"
 
 # mac <file> | mac --verify <file> <tag file>: the off-host HMAC of a file (purpose `offhost`, never
 # valid for a set or records), so the encrypted copy is authenticated before it is decrypted
-# (docs/BACKUP.md). --verify exits 0 only for a tag file of exactly one line of 64 hex digits that
-# matches.
+# (docs/BACKUP.md). --verify exits 0 only for a tag file of exactly 64 hex digits, with or without
+# one trailing newline, that matches.
 mac() {
   if [ "${1:-}" = --verify ]; then
     [ -n "${3:-}" ] || die "usage: infra/backup.sh mac --verify <file> <tag file>" 2
     [ -f "$2" ] || die "REFUSED: $2 is not a file; do not decrypt anything" 4
     need_key "$(dirname "$2")"
-    # 64 hex digits, with or without one trailing newline, and nothing else.
-    { [ -f "$3" ] && [ "$(wc -c <"$3" | tr -d ' ')" -le 65 ] && [[ "$(cat "$3")" =~ ^[0123456789abcdef]{64}$ ]] &&
-      [ "$(hmac offhost <"$2")" = "$(cat "$3")" ]; } ||
+    # Exactly 64 hex digits, with or without one trailing newline: byte for byte one of those two
+    # forms (a NUL, which $(cat) would drop, or anything else fails).
+    local tag=""
+    [ ! -f "$3" ] || tag=$(cat "$3")
+    { [[ "$tag" =~ ^[0123456789abcdef]{64}$ ]] &&
+      { cmp -s "$3" <(printf '%s' "$tag") || cmp -s "$3" <(printf '%s\n' "$tag"); } &&
+      [ "$(hmac offhost <"$2")" = "$tag" ]; } ||
       die "REFUSED: $3 is not exactly the 64-hex-digit tag of $2; do not decrypt it" 4
     echo "authentic: $2"
     return

@@ -205,6 +205,11 @@ ADMIN_PASSWORD_FILE="$tmp/work/admin_password" expect -c '
 compose up -d --wait
 client seed
 completed=1 # setup done; from here every problem is a counted FAIL
+# LABELLED FIXTURE: public objects named like the restore's mark (an index and a foreign key named
+# exactly cocurrent_restore, on a table whose name contains it); restore must keep all three.
+sql "CREATE TABLE cocurrent_restore_names (user_id uuid,
+       CONSTRAINT cocurrent_restore FOREIGN KEY (user_id) REFERENCES pilot_users (id));
+     CREATE INDEX cocurrent_restore ON cocurrent_restore_names (user_id)" >/dev/null
 
 # Authentic records that predate the backup, for the refusal checks at the end.
 early=$(infra/backup.sh revocations "$tmp/records-early" | sed -n 's/^revocations \(.*\): sequence.*/\1/p')
@@ -280,15 +285,16 @@ fi
 : >"$tmp/offhost/empty.hmac"
 { cat "$enc.hmac" && echo junk; } >"$tmp/offhost/junk.hmac"
 printf %s "$(cat "$enc.hmac")" >"$tmp/offhost/bare.hmac"
+{ cat "$tmp/offhost/bare.hmac" && printf '\0'; } >"$tmp/offhost/nul.hmac"
 mkdir "$tmp/offhost/dir.hmac"
 verify() { local code=0; infra/backup.sh mac --verify "$@" >/dev/null 2>&1 || code=$?; echo "$code"; }
 if [ "$(verify "$tmp/offhost/tampered.enc" "$enc.hmac")$(verify "$enc" "$tmp/offhost/empty.hmac")" = 44 ] &&
-  [ "$(verify "$enc" "$tmp/offhost/junk.hmac")$(verify "$enc" "$tmp/offhost/dir.hmac")" = 44 ] &&
+  [ "$(verify "$enc" "$tmp/offhost/junk.hmac")$(verify "$enc" "$tmp/offhost/dir.hmac")$(verify "$enc" "$tmp/offhost/nul.hmac")" = 444 ] &&
   [ "$(COCURRENT_BACKUP_KEY_FILE="$tmp/keys/absent.key" verify "$enc" "$enc.hmac")" = 4 ] &&
   [ "$(verify "$enc" "$tmp/offhost/bare.hmac")" = 0 ]; then
-  pass "mac --verify refuses (exit 4) one byte added, an empty tag, a tag plus a junk line, a directory and no key; it accepts the tag without its newline"
+  pass "mac --verify refuses (exit 4) one byte added, an empty tag, a tag plus a junk line, a tag plus a NUL, a directory and no key; it accepts the tag without its newline"
 else
-  fail "mac --verify: a wrong answer for one of the tampered, empty, junk, directory, keyless or bare-tag cases"
+  fail "mac --verify: a wrong answer for one of the tampered, empty, junk, NUL, directory, keyless or bare-tag cases"
 fi
 
 # --- the disaster: the stack and both of its volumes are gone
@@ -359,8 +365,8 @@ if [ "$code" = 4 ] && grep -q "^REFUSED: .*still carries a restore's UNRECONCILE
 else
   fail "backup of a copy with a disabled mark: exit $code, $(cat "$tmp/refusal")"
 fi
-# shellcheck disable=SC2016 # a literal $MARKED: the refusal's line in backup.sh
-mkdir "$tmp/unguarded" && sed '/-c "\$MARKED"/d' infra/backup.sh >"$tmp/unguarded/backup.sh"
+# shellcheck disable=SC2016 # a literal $marked: the refusal's line in backup.sh
+mkdir "$tmp/unguarded" && sed '/\[ "\$marked" = f \] ||/d' infra/backup.sh >"$tmp/unguarded/backup.sh"
 gen2=$(bash "$tmp/unguarded/backup.sh" backup "$tmp/backups" 2>&1 | sed -n 's/^backup //p')
 compose down -v >/dev/null 2>&1
 code=0
@@ -428,7 +434,7 @@ cp "$records" "$records.hmac" "$tmp/race-records/"
 swapper=$!
 restore_started=$(date +%s)
 reason="rehearsal: export made stale on purpose"
-if (umask 022 && COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$race" "$race_records" --confirm \
+if (umask 022 && USER=$'rehearsal\nsplit' COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$race" "$race_records" --confirm \
   "--accept-stale-records=$reason" --accept-undone-resets) 2>&1 | tee "$tmp/restore.out"; then
   restore_took=$(($(date +%s) - restore_started))
   pass "the held target removed with down -v and restored again with records: revocations re-applied, serving in $restore_took s"
@@ -447,8 +453,9 @@ log="$tmp/race-records/restore.log"
 # shellcheck disable=SC2012 # only the mode column is read
 if grep -q "OVERRIDE stale revocation records .* (uid $(id -u) $(id -un)) for $dst: $reason" "$log" &&
   [ "$(ls -ln "$log" | cut -c1-10)" = -rw------- ] &&
-  [ "$(sql "SELECT count(*) FROM cocurrent_restore_overrides WHERE detail LIKE '%$reason'")" = 1 ]; then
-  pass "the override is in restore.log (mode 0600, with the real uid) and in the restored database"
+  [ "$(sql "SELECT count(*) FROM cocurrent_restore_overrides WHERE detail LIKE '%$reason'")" = 1 ] &&
+  [ "$(sql "SELECT count(*) FROM cocurrent_restore_overrides")" = 2 ] && grep -q "accepted by rehearsalsplit (uid" "$log"; then
+  pass "the override is in restore.log (mode 0600, with the real uid) and in the restored database, one row each despite a newline in \$USER"
 else
   fail "override audit: $(cat "$log" 2>&1)"
 fi
@@ -495,6 +502,24 @@ else
   fail "device credentials over TLS"
 fi
 client check
+if [ "$(sql "SELECT (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'cocurrent_restore')
+             + (SELECT count(*) FROM pg_constraint WHERE conname = 'cocurrent_restore')
+             + (SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'cocurrent_restore_names')")" = 3 ]; then
+  pass "public objects named like the mark (index and foreign key cocurrent_restore, table cocurrent_restore_names) are restored"
+else
+  fail "a public object named like the mark was not restored"
+fi
+# A database backup cannot reach is "cannot reach", exit 1, not "still marked".
+mkdir "$tmp/shim-exec" && printf '#!/bin/sh\ncase " $* " in *" exec "*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v docker)" \
+  >"$tmp/shim-exec/docker" && chmod 700 "$tmp/shim-exec/docker"
+code=0
+PATH="$tmp/shim-exec:$PATH" infra/backup.sh backup "$tmp/backups" >/dev/null 2>"$tmp/refusal" || code=$?
+if [ "$code" = 1 ] && grep -q "^FAILED: cannot reach the database of $dst" "$tmp/refusal" &&
+  [ "$(docker inspect --format '{{.State.Health.Status}}' "$(compose ps -q pilot)")" = healthy ]; then
+  pass "backup of a stack whose database it cannot reach fails as such (exit 1) and leaves the pilot running"
+else
+  fail "backup with an unreachable database: exit $code, $(cat "$tmp/refusal")"
+fi
 bob=$(state users.bob.id)
 for check in "pilot_team_members WHERE user_id = '$bob':bob's team placement" \
   "pilot_team_managers WHERE user_id = '$bob':bob's appointment as team manager" \
