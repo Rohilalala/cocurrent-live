@@ -1451,6 +1451,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const actor = await resolveProjectActor(deps, req, projectId, "either", true);
       requirePublish(actor);
       const client = await pool.connect();
+      let broken: Error | undefined;
       let retired: { retiredAt: Date; contextRevision: number; first: boolean };
       try {
         await client.query("BEGIN");
@@ -1486,10 +1487,10 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
         }
         await client.query("COMMIT");
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
       if (retired.first) {
         await recordActivity(pool, {
