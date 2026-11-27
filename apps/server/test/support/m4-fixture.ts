@@ -65,7 +65,12 @@ async function user(pool: Pool, name: string, hash: string): Promise<string> {
   return id;
 }
 
-async function device(pool: Pool, project: string, userId: string, name: string): Promise<Device> {
+export async function device(
+  pool: Pool,
+  project: string,
+  userId: string,
+  name: string,
+): Promise<Device> {
   const id = randomUUID();
   const secret = randomBytes(32).toString("hex");
   await pool.query(
@@ -159,6 +164,106 @@ export async function proposeAddedTask(
     throw new Error(`additive update not approvable: ${proposal.diagnostics.join("; ")}`);
   }
   return { proposalId: proposal.proposalId, proposalDigest: proposal.proposalDigest };
+}
+
+/**
+ * LABELLED FIXTURE: grow ONE room's approved task context through a REAL approval. The room's
+ * pinned graph, with `pads` characters added to (or, when negative, taken from) those tasks'
+ * descriptions, is approved as the project's next revision while the room is set aside as closed,
+ * so nothing else in it moves and no event is appended. The room and its intents are then pinned
+ * to that revision with one room revision bump, as if the room had been opened there. Budget
+ * tests size mandatory context with it: since 2026-11-26 notes yield for space, so they can no
+ * longer fill a room session to the connector's limit. Returns the new revision.
+ *
+ * What it skips, on purpose: the product's close (it writes `state` directly, with no PM and no
+ * "no active participant" check), the advance of this room by the approval (no `spec.approved` or
+ * `context.stale` event here), and each participant's `change` (the intents are re-pinned by SQL,
+ * so no intent revision moves and sessions read as bound, never context-stale). A room sized the
+ * product's way (approve, then `change`) is in test/context-notes-overflow.integration.ts.
+ */
+export async function padApproved(
+  pool: Pool,
+  lead: string,
+  project: string,
+  roomId: string,
+  pads: Readonly<Record<string, number>>,
+): Promise<number> {
+  const at = await pool.query<{ pinned: number; active: number }>(
+    `SELECT r.spec_revision AS pinned,
+            (SELECT max(revision) FROM collab_spec_revisions WHERE pilot_project_id = $2) AS active
+       FROM collab_rooms r WHERE r.id = $1`,
+    [roomId, project],
+  );
+  const { pinned, active } = at.rows[0] ?? { pinned: 0, active: 0 };
+  const graph = structuredClone((await readApprovedSpec(pool, project, pinned)).graph) as Record<
+    string,
+    any
+  >;
+  graph.baseRevision = active;
+  for (const [taskId, pad] of Object.entries(pads)) {
+    const task = (graph.nodes as Record<string, any>[]).find((n) => n.id === taskId);
+    if (task === undefined) throw new Error(`the pinned graph has no ${taskId}`);
+    task.description =
+      pad >= 0 ? task.description + "p".repeat(pad) : task.description.slice(0, pad);
+  }
+  await pool.query("UPDATE collab_rooms SET state = 'closed' WHERE id = $1", [roomId]);
+  const proposal = await proposeSpec(
+    pool,
+    { kind: "user", userId: lead },
+    { pilotProjectId: project, graph: graph as never, sourceManifest: accountSourceManifest() },
+  );
+  if (!proposal.approvable)
+    throw new Error(`padding not approvable: ${proposal.diagnostics.join("; ")}`);
+  const revision = await approveProposal(pool, lead, project, proposal, active);
+  await pool.query(
+    "UPDATE collab_rooms SET state = 'open', spec_revision = $2, revision = revision + 1 WHERE id = $1",
+    [roomId, revision],
+  );
+  await pool.query(
+    `UPDATE collab_intents SET spec_revision = $2
+      WHERE participant_id IN (SELECT id FROM collab_participants WHERE room_id = $1)`,
+    [roomId, revision],
+  );
+  return revision;
+}
+
+/**
+ * The project's active graph with `pads` characters added to (or taken from) those tasks'
+ * descriptions, approved as its next revision through the REAL M2 transaction, which advances
+ * every open room (spec.approved and context.stale): the product's own path. Participants then
+ * re-declare with `change`. Returns the new revision.
+ */
+export async function approvePadded(
+  pool: Pool,
+  lead: string,
+  project: string,
+  pads: Readonly<Record<string, number>>,
+): Promise<number> {
+  const at = await pool.query<{ active: number }>(
+    "SELECT max(revision) AS active FROM collab_spec_revisions WHERE pilot_project_id = $1",
+    [project],
+  );
+  const active = at.rows[0]?.active ?? 0;
+  const graph = structuredClone((await readApprovedSpec(pool, project, active)).graph) as Record<
+    string,
+    any
+  >;
+  graph.baseRevision = active;
+  for (const [taskId, pad] of Object.entries(pads)) {
+    const task = (graph.nodes as Record<string, any>[]).find((n) => n.id === taskId);
+    if (task === undefined) throw new Error(`the active graph has no ${taskId}`);
+    task.description =
+      pad >= 0 ? task.description + "p".repeat(pad) : task.description.slice(0, pad);
+  }
+  const proposal = await proposeSpec(
+    pool,
+    { kind: "user", userId: lead },
+    { pilotProjectId: project, graph: graph as never, sourceManifest: accountSourceManifest() },
+  );
+  if (!proposal.approvable) {
+    throw new Error(`padding not approvable: ${proposal.diagnostics.join("; ")}`);
+  }
+  return approveProposal(pool, lead, project, proposal, active);
 }
 
 /** Approve a proposal as the designated fixture lead through the REAL M2 transaction. */

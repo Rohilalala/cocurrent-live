@@ -73,6 +73,15 @@ export async function publishNote(
   });
 }
 
+/** The publish answer's word to the PM when not every note reaches sessions, else nothing. */
+export function sessionNotesLines(result: Pick<PilotNoteResult, "sessionNotes">): string[] {
+  const s = result.sessionNotes;
+  if (s === undefined || s === null) return [];
+  return [
+    `Sessions receive ${String(s.delivered)} of ${String(s.total)} notes (the session that receives the fewest); the ${String(s.total - s.delivered)} oldest ${s.total - s.delivered === 1 ? "is" : "are"} left out for space. A PM can retire notes on the dashboard's Shared page.`,
+  ];
+}
+
 export async function listFiles(
   options: PilotHttpOptions,
   projectId: string,

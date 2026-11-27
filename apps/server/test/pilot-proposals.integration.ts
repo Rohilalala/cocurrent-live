@@ -371,6 +371,8 @@ describe.skipIf(DATABASE_URL === "")("pilot proposals", () => {
     expect(p.reviewerUsername).toBe(pmName);
     // The publication advanced the project by exactly one.
     expect(resulting).toBe(revision + 1);
+    // The PM is told how many notes reach sessions here too: every one, with so few notes.
+    expect(data(published)).toHaveProperty("sessionNotes", null);
     expect(await currentRevision()).toBe(resulting);
 
     // The note is real and readable through the notes route.

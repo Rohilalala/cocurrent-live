@@ -242,6 +242,7 @@ const DID: Record<string, string> = {
   "thread.opened": "started a thread",
   "share.published": "shared a note",
   "note.published": "published a note",
+  "note.retired": "retired a note",
   "room.opened": "opened a room",
   "room.closed": "closed a room",
   "room.participant_released": "released an absent session from a room",

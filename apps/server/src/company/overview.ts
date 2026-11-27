@@ -18,6 +18,7 @@ const SHOWN = [
   "thread.opened",
   "share.published",
   "note.published",
+  "note.retired",
   "room.opened",
   "room.closed",
   "room.participant_released",

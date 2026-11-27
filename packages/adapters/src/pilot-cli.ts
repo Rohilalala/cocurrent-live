@@ -47,6 +47,7 @@ import {
   listNotes,
   listProposals,
   publishNote,
+  sessionNotesLines,
   shareFile,
   submitProposal,
   uploadFile,
@@ -109,13 +110,17 @@ function flag(argv: readonly string[], name: string): string | undefined {
 /** Fingerprint a delivered bundle for later comparison. Identity and digests only. */
 function snapshotOf(context: {
   receipt: { bundleHash: string; contextRevision: number; taskRole: string };
-  bundle: { items: readonly { id: string; kind: string; body: string }[] } | null;
+  bundle: {
+    items: readonly { id: string; kind: string; body: string }[];
+    omittedOptionalItems: readonly { id: string; kind: string }[];
+  } | null;
 }): PilotSnapshot {
   return {
     bundleHash: context.receipt.bundleHash,
     contextRevision: context.receipt.contextRevision,
     taskRole: context.receipt.taskRole,
     items: fingerprintItems(context.bundle?.items ?? []),
+    omitted: (context.bundle?.omittedOptionalItems ?? []).map((o) => `${o.kind}:${o.id}`),
     capturedAt: new Date().toISOString(),
   };
 }
@@ -2323,6 +2328,7 @@ async function commandPublish(argv: readonly string[]): Promise<number> {
   out(`  actor           ${result.actor.username} (${result.actor.authority})`);
   out(`  audience        ${JSON.stringify(result.note.audience)}`);
   out(`  contextRevision ${String(result.contextRevision)}`);
+  for (const line of sessionNotesLines(result)) out(line);
   out("");
   out("--- stored body, as returned by the server ---");
   out(result.note.body);
@@ -2464,6 +2470,14 @@ async function commandChanges(argv: readonly string[]): Promise<number> {
     out(`removed ${String(delta.removed.length)}`);
     for (const item of delta.removed)
       out(`  - ${item.kind} item no longer in this member's authorized context`);
+    if (delta.leftOut.length > 0) {
+      out(`left out for space ${String(delta.leftOut.length)}`);
+      for (const item of delta.leftOut) {
+        out(
+          `  - ${item.kind} item left out for space; read it on the Shared page of the dashboard`,
+        );
+      }
+    }
   }
 
   /*

@@ -97,6 +97,16 @@ function matchRole(
   return roleKeys.includes(taskRole) ? roleRule(taskRole) : null;
 }
 
+/** A note left out of the render, named so the reader can find it. */
+const leftOut = (item: PilotContextItem): PilotOmittedItem => ({
+  id: item.id,
+  kind: "note",
+  title: item.title,
+  sourceRef: item.sourceRef,
+  reason: "render_budget",
+  fileId: null,
+});
+
 function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -135,9 +145,13 @@ function describeReason(reason: PilotInclusionReason): string {
 /**
  * Build the bundle.
  *
- * Approved records, knowledge, relationships and PM or admin notes are MANDATORY: they are never
- * shortened and never dropped. If they alone exceed the render budget the call fails with
- * CONTEXT_TOO_LARGE rather than delivering a quietly incomplete context.
+ * Approved records, knowledge and relationships are MANDATORY: they are never shortened and never
+ * dropped. If they alone exceed the render budget the call fails with CONTEXT_TOO_LARGE rather
+ * than delivering a quietly incomplete context.
+ *
+ * PM and admin notes never make a context refuse (owner decision 2026-11-26): the newest that fit
+ * are delivered whole, in their usual order, under one line that counts the rest and says where to
+ * read them; the rest are reported in omittedOptionalItems. A note is never cut.
  *
  * An engineer's share (company dashboard, D7) is OPTIONAL: whole when it fits in what is left,
  * otherwise named with where to read it, and reported in omittedOptionalItems. A teammate can
@@ -146,10 +160,18 @@ function describeReason(reason: PilotInclusionReason): string {
  * File excerpts are OPTIONAL: they may be shortened with an explicit marker or
  * omitted, and every shortening or omission is reported with an authorised file
  * id so the reader can retrieve the rest.
+ *
+ * `cap` caps what the optional part (notes with their heading and count line, shares, file
+ * excerpts) may fill the render to, for a caller that needs the rest of the connector's budget (a
+ * room session, collab/delivery.ts). Nothing optional is ever placed past it: when not even the
+ * heading and the count line fit, the notes section is left out whole and only
+ * omittedOptionalItems names the notes. The mandatory part is measured against
+ * PILOT_RENDER_LIMIT_CHARS alone.
  */
 export function buildContextBundle(
   sources: ContextSources,
   member: ContextMember,
+  cap = PILOT_RENDER_LIMIT_CHARS,
 ): PilotContextBundle {
   const { taskRole } = member;
   const items: PilotContextItem[] = [];
@@ -382,13 +404,9 @@ export function buildContextBundle(
   }
   // D7's label, kept to one line: it shares the connector budget with room notices.
   const sharesHeader = `## Shared by teammates, not approved context\n\n`;
-  if (noteItems.length > 0) {
-    rendered += sharesHeader;
-    for (const item of noteItems) rendered += knowledgeBlock(item);
-  }
 
   if (rendered.length > PILOT_RENDER_LIMIT_CHARS) {
-    const biggest = [...approvedItems, ...knowledgeItems, ...noteItems]
+    const biggest = [...approvedItems, ...knowledgeItems]
       .toSorted((a, b) => b.body.length - a.body.length)
       .slice(0, 3)
       .map((i) => `${i.sourceRef} (${String(i.body.length)} characters)`);
@@ -397,7 +415,7 @@ export function buildContextBundle(
       "the required context for this member exceeds the context budget",
       [
         `rendered ${String(rendered.length)} characters against a limit of ${String(PILOT_RENDER_LIMIT_CHARS)}`,
-        `${String(approvedItems.length)} approved records, ${String(knowledgeItems.length)} knowledge items, ${String(noteItems.length)} notes`,
+        `${String(approvedItems.length)} approved records, ${String(knowledgeItems.length)} knowledge items`,
         ...(biggest.length === 0 ? [] : [`largest: ${biggest.join("; ")}`]),
         approved === null
           ? "reduce a node body, or narrow roleKeys so fewer items select for this role"
@@ -408,39 +426,76 @@ export function buildContextBundle(
 
   const omitted: PilotOmittedItem[] = [];
 
+  // PM and admin notes: all of them when they fit. Otherwise strictly newest first, each whole,
+  // stopping at the first that does not fit, so the ones left out are always the oldest; the
+  // heading and the count line are reserved first, sized for their longest wording.
+  let includedNotes = noteItems;
+  let notesHeaded = noteItems.length > 0;
+  let notesLeftOut = 0;
+  const allNotes = sharesHeader + noteItems.map(knowledgeBlock).join("");
+  const limit = Math.min(cap, PILOT_RENDER_LIMIT_CHARS);
+  if (noteItems.length > 0 && rendered.length + allNotes.length > limit) {
+    const total = String(noteItems.length);
+    const read =
+      "(no note is cut). Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones.\n\n";
+    const countLine = (left: number) =>
+      left === noteItems.length
+        ? `Left out for space: all ${total} notes; not even the newest fits what this context leaves ${read}`
+        : `Left out for space: the ${String(left)} oldest of ${total} notes ${read}`;
+    const reserve = Math.max(
+      countLine(noteItems.length).length,
+      countLine(noteItems.length - 1).length + total.length - String(noteItems.length - 1).length,
+    );
+    let room = limit - rendered.length - sharesHeader.length - reserve;
+    const kept = new Set<PilotContextItem>();
+    for (const item of noteItems.toReversed()) {
+      const cost = knowledgeBlock(item).length;
+      if (cost > room) break;
+      kept.add(item);
+      room -= cost;
+    }
+    includedNotes = noteItems.filter((item) => kept.has(item));
+    const left = noteItems.filter((item) => !kept.has(item));
+    notesLeftOut = left.length;
+    omitted.push(...left.map(leftOut));
+    // Notes are never mandatory: with less room than the heading and the line, the section is
+    // left out whole (shares too, below) and only the omissions name the notes.
+    notesHeaded = room >= 0;
+    if (notesHeaded) {
+      rendered +=
+        sharesHeader + countLine(left.length) + includedNotes.map(knowledgeBlock).join("");
+    }
+  } else if (notesHeaded) {
+    rendered += allNotes;
+  }
+
   // Optional teammate shares: whole when they fit, otherwise named with where to read them.
   const includedShares: PilotContextItem[] = [];
   let shareSection = "";
   let shareRefs = "";
   for (const item of shareItems) {
-    const headerCost = noteItems.length === 0 && shareSection === "" ? sharesHeader.length : 0;
-    const remaining =
-      PILOT_RENDER_LIMIT_CHARS -
-      rendered.length -
-      shareSection.length -
-      shareRefs.length -
-      headerCost;
+    // PM notes left out with no room for their count line: no share takes the section either.
+    if (notesLeftOut > 0 && !notesHeaded) {
+      omitted.push(leftOut(item));
+      continue;
+    }
+    // The heading is added once, at the end, unless the notes already rendered it.
+    const headerCost = notesHeaded ? 0 : sharesHeader.length;
+    const remaining = limit - rendered.length - shareSection.length - shareRefs.length - headerCost;
     const full = knowledgeBlock(item);
     if (full.length <= remaining) {
       includedShares.push(item);
       shareSection += full;
       continue;
     }
-    omitted.push({
-      id: item.id,
-      kind: "note",
-      title: item.title,
-      sourceRef: item.sourceRef,
-      reason: "render_budget",
-      fileId: null,
-    });
+    omitted.push(leftOut(item));
     const ref = `- ${item.title} (${item.sourceRef}): not included for space; read it with \`cocurrent-pilot notes\`\n`;
     // The newline that closes the list is counted too; a reference that cannot fit is only listed
     // in omittedOptionalItems.
     if (ref.length + 1 <= remaining) shareRefs += ref;
   }
   if (shareSection !== "" || shareRefs !== "") {
-    if (noteItems.length === 0) rendered += sharesHeader;
+    if (!notesHeaded) rendered += sharesHeader;
     rendered += shareSection + (shareRefs === "" ? "" : `${shareRefs}\n`);
   }
 
@@ -449,8 +504,8 @@ export function buildContextBundle(
   let fileSection = "";
 
   for (const candidate of fileCandidates) {
-    const headerCost = includedFiles.length === 0 ? fileHeader.length : 0;
-    const remaining = PILOT_RENDER_LIMIT_CHARS - rendered.length - fileSection.length - headerCost;
+    // The heading is added once, at the end: every candidate leaves room for it.
+    const remaining = limit - rendered.length - fileSection.length - fileHeader.length;
 
     const full = knowledgeBlock(candidate.item);
     if (full.length <= remaining) {
@@ -500,7 +555,7 @@ export function buildContextBundle(
     ...referenceItems,
     ...knowledgeItems,
     ...edgeItems,
-    ...noteItems,
+    ...includedNotes,
     ...includedShares,
     ...includedFiles,
   );
@@ -545,4 +600,29 @@ export function buildContextBundle(
     renderedCharacters: rendered.length,
     omittedOptionalItems: omitted,
   };
+}
+
+/**
+ * For the PM: of the bundles where some PM note (`pmNotes`) was left out, the one with the fewest
+ * delivered, and among those the largest total; null when every bundle carries all its notes.
+ */
+export function fewestNotes(
+  bundles: readonly PilotContextBundle[],
+  pmNotes: ReadonlySet<string>,
+): { delivered: number; total: number } | null {
+  let fewest: { delivered: number; total: number } | null = null;
+  for (const bundle of bundles) {
+    const left = bundle.omittedOptionalItems.filter((o) => pmNotes.has(o.id)).length;
+    if (left === 0) continue;
+    const delivered = bundle.items.filter((i) => pmNotes.has(i.id)).length;
+    const total = delivered + left;
+    if (
+      fewest === null ||
+      delivered < fewest.delivered ||
+      (delivered === fewest.delivered && total > fewest.total)
+    ) {
+      fewest = { delivered, total };
+    }
+  }
+  return fewest;
 }
