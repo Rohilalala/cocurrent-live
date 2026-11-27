@@ -206,8 +206,9 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     if (route.includes('/blobs/')) {
       if (!refuseBlobs) return reply({ stored: 'written' });
-      const refusal = { code: 'INVALID_INPUT', message: 'refused', details: ['BLOB_CREDENTIAL_REFUSED'] };
-      return new Response(JSON.stringify({ ok: false, error: refusal }), { status: 400 });
+      const { status = 400, reason = 'BLOB_CREDENTIAL_REFUSED' } = refuseBlobs === true ? {} : refuseBlobs;
+      const refusal = { code: 'INVALID_INPUT', message: 'refused', details: reason ? [reason] : [] };
+      return new Response(JSON.stringify({ ok: false, error: refusal }), { status });
     }
     if (route.endsWith('/snapshots')) {
       if (refuseSnapshots) {
@@ -600,16 +601,20 @@ test('the heartbeat reports the head of every capture: delivered, unsendable or 
 });
 
 test('only a content refusal the server records is reported as a block; staleness and a proxy 4xx are not', async () => {
-  for (const [status, reason, expected] of [
-    [409, 'STALE_SPEC_REVISION', undefined], [409, 'SEQUENCE_STALE', undefined], [409, 'STALE_INTENT_REVISION', undefined],
-    [413, null, undefined], [408, null, undefined], [429, null, undefined], [400, 'BLOB_MISSING', 'snapshot_refused'],
+  for (const [option, status, reason, expected] of [
+    ['refuseSnapshots', 409, 'STALE_SPEC_REVISION', undefined], ['refuseSnapshots', 409, 'SEQUENCE_STALE', undefined],
+    ['refuseSnapshots', 409, 'STALE_INTENT_REVISION', undefined], ['refuseSnapshots', 413, null, undefined],
+    ['refuseSnapshots', 408, null, undefined], ['refuseSnapshots', 429, null, undefined],
+    ['refuseSnapshots', 400, 'BLOB_MISSING', 'snapshot_refused'],
+    ['refuseBlobs', 413, null, undefined], ['refuseBlobs', 429, null, undefined],
+    ['refuseBlobs', 400, 'BLOB_DIGEST_MISMATCH', 'blob_refused'],
   ]) {
-    const c = await started({ refuseSnapshots: { status, reason } });
+    const c = await started({ [option]: { status, reason } });
     try {
-      await waitFor(() => c.logs.some((l) => l.event === 'snapshot_refused'), `${String(status)}: refused`);
+      await waitFor(() => c.logs.some((l) => l.event === 'snapshot_refused'), `${option} ${String(status)}: refused`);
       const seen = c.server.beats.length;
       await waitFor(() => c.server.beats.length > seen + 2, 'heartbeats after it');
-      assert.equal(c.blockedAs(), expected, `${String(status)} ${String(reason)}`);
+      assert.equal(c.blockedAs(), expected, `${option} ${String(status)} ${String(reason)}`);
       // Not delivered, whatever the flag: the head says so.
       assert.match(headOf(c), /^[a-f0-9]{64}$/);
     } finally { await c.companion.stop(); }
@@ -701,4 +706,18 @@ test('a store whose newest pending manifest is oversized still delivers the olde
     await waitFor(() => server.posted.includes(older), 'the older manifest is sent');
     assert.ok(!server.posted.includes(newer));
   } finally { await companion.stop(); }
+});
+
+test('a save whose upload is accepted costs no extra heartbeat', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  try {
+    await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+    await new Promise((r) => setTimeout(r, 300));
+    const beats = c.server.beats.length;
+    const accepted = c.server.accepted();
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.accepted() > accepted, 'the save is accepted');
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(c.server.beats.length, beats);
+  } finally { await c.companion.stop(); }
 });
