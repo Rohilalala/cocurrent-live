@@ -6,7 +6,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b --noEmit false --emitDeclarationOnly",
+    "typecheck": "tsc -b --noEmit false --emitDeclarationOnly && tsc -p tsconfig.test.json",
     "start": "node dist/index.js",
     "migrate": "node dist/migrate-cli.js",
     "test": "vitest run --project unit",

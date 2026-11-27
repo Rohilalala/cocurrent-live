@@ -19,10 +19,14 @@ import { powerTransitions } from "./power-log.js";
  * packages/adapters/src/pilot-cli.ts): heartbeat every 15 s; event poll every 5 s with a receipt
  * when the cursor moved; a save (snapshots/latest, every overlay blob, the manifest) every 30 s on
  * average plus a burst of every session of a room every 5 min; a hook delivery every 5 s (the
- * PreToolUse checkpoint) with its session-output report when something was delivered, a
- * `session.active` event every 12th delivery and a /context/current read when the pilot bundle
- * changed. Per room one PM device publishes a note every 5 min and reads the room view every 30 s.
- * `speed` divides every interval.
+ * PreToolUse checkpoint) with its session-output report and a `session.active` event when
+ * something was written, and a /context/current read when the pilot bundle changed. Per room one
+ * PM device publishes a note every 5 min and reads the room view every 15 s (the dashboard's live
+ * poll). `speed` divides every interval. What this model does not cover: docs/CAPACITY.md.
+ *
+ * Server-side evidence comes from `/metrics` on the OPERATOR listener (`COCURRENT_OPERATOR_PORT`;
+ * the public port answers 404 there). A scrape that fails or carries no pool gauge is counted,
+ * the very first one aborts the run, and `failures` fails the run on any.
  *
  * Load model, stated once: each loop of each session never overlaps itself (the companion's own
  * rule), so a slow server makes ticks SKIP; offered ticks, run ticks and skipped ticks are all
@@ -75,6 +79,8 @@ export interface Phase {
 
 export interface LoadOptions {
   readonly origin: string;
+  /** The operator listener's origin, the only one that serves `/metrics`. */
+  readonly metricsOrigin: string;
   readonly fixture: LoadFixture;
   readonly phases: readonly Phase[];
   /** Raw output directory, outside the repository. */
@@ -90,6 +96,8 @@ export const TARGETS = Object.freeze({ contextP95Ms: 1_000, saveP95Ms: 3_000 });
 const CONTEXT_ROUTES = ["GET /collab/context", "GET /context/current"];
 /** A step this far past the targets is overload; the ladder stops after it. */
 const OVERLOAD = Object.freeze({ p95Ms: 5_000, errorRate: 0.1 });
+/** The stable phase fails above this share of failed requests, in percent (docs/CAPACITY.md). */
+export const STABLE_ERROR_LIMIT_PCT = 0.5;
 
 const BASE = Object.freeze({
   heartbeatMs: 15_000,
@@ -98,8 +106,7 @@ const BASE = Object.freeze({
   saveMs: 30_000,
   burstMs: 300_000,
   publishMs: 300_000,
-  viewMs: 30_000,
-  promptEvery: 12,
+  viewMs: 15_000,
 });
 const TIMEOUT = Object.freeze({ companion: 30_000, delivery: 5_000, report: 2_000 });
 const FILE_BYTES = 3_000;
@@ -193,6 +200,7 @@ class Run {
     leaks: 0,
     refusedSaves: 0,
     replayedSaves: 0,
+    scrapeFailures: 0,
   };
   constructor(
     readonly origin: string,
@@ -266,7 +274,8 @@ class Session {
   eventCursor = 0;
   reported = 0;
   deliveryCursor = 0;
-  deliveries = 0;
+  /** The delivery vector of the last written delivery, as JSON. */
+  vector = "";
   fence = 0;
   pilotHash: string | null = null;
   started = false;
@@ -486,7 +495,7 @@ class Session {
     this.run.composite("save", at, performance.now() - t0, true);
   }
 
-  /** One hook delivery (PreToolUse checkpoint; every 12th is a prompt) and its reports. */
+  /** One hook delivery (PreToolUse checkpoint) and its reports. */
   async hook(): Promise<void> {
     const query = this.started
       ? `afterSeq=${String(this.deliveryCursor)}`
@@ -501,8 +510,11 @@ class Session {
     );
     if (res.status !== 200) return;
     const d = res.json.data;
-    const fresh = !this.started || (d.page.items as unknown[]).length > 0;
+    // The shipped hook writes on new events or a moved delivery vector (session-store.ts).
+    const vector = JSON.stringify(d.vector);
+    const fresh = !this.started || (d.page.items as unknown[]).length > 0 || vector !== this.vector;
     if (fresh) {
+      this.vector = vector;
       this.fence += 1;
       const report = await this.run.request(
         "POST /collab/session-outputs",
@@ -538,8 +550,8 @@ class Session {
       }
     }
     this.pilotHash = pilotHash;
-    this.deliveries += 1;
-    if (!this.started || this.deliveries % BASE.promptEvery === 0) {
+    // The shipped hook reports activity after every delivery it wrote (pilot-cli.ts).
+    if (fresh) {
       await this.run.request(
         "POST /sessions/events",
         "POST",
@@ -606,7 +618,6 @@ class Publisher {
 
 /** Start every loop of the given tenants at `speed`; returns a stop. Starts are spread over one interval. */
 function startLoops(
-  run: Run,
   tenants: readonly { sessions: Session[]; publisher: Publisher }[],
   speed: number,
 ): () => void {
@@ -652,7 +663,7 @@ interface Observer {
 const ACTIVITY_SQL = `SELECT coalesce(state, 'none') || '/' || coalesce(wait_event_type || ':' || wait_event, '-') AS k, count(*)::int AS n
   FROM pg_stat_activity WHERE application_name = 'cocurrent-server' GROUP BY 1`;
 const STATEMENTS_SQL = `SELECT queryid::text AS id, left(regexp_replace(query, '\\s+', ' ', 'g'), 240) AS query,
-       calls::float8 AS calls, total_exec_time AS total_ms, max_exec_time AS max_ms, rows::float8 AS rows,
+       calls::float8 AS calls, plans::float8 AS plans, total_exec_time AS total_ms, max_exec_time AS max_ms, rows::float8 AS rows,
        shared_blks_read::float8 AS blks_read, total_plan_time AS plan_ms
   FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())`;
 
@@ -663,8 +674,19 @@ const DATABASE_SQL = `SELECT xact_commit::float8 AS commits, xact_rollback::floa
 const WAL_SQL = `SELECT wal_records::float8 AS records, wal_bytes::float8 AS bytes, wal_fpi::float8 AS fpi,
        wal_write::float8 AS writes, wal_sync::float8 AS syncs FROM pg_stat_wal`;
 
-/** /metrics every 5 s; optionally the database's activity (read-only) on the same cadence. */
-async function observe(run: Run, databaseUrl: string | undefined): Promise<Observer> {
+/** A scrape counts only when it answered 200 with the pool gauges the bottleneck analysis reads. */
+const scrapeOk = (s: Run["scrapes"][number]) =>
+  s.status === 200 && s.metrics.has("cocurrent_db_pool_waiting_requests");
+
+/**
+ * The operator listener's /metrics every 5 s; optionally the database's activity (read-only) on
+ * the same cadence. The first scrape must succeed, so a wrong origin stops the run before any load.
+ */
+async function observe(
+  run: Run,
+  metricsOrigin: string,
+  databaseUrl: string | undefined,
+): Promise<Observer> {
   const lag = monitorEventLoopDelay({ resolution: 20 });
   lag.enable();
   let client: pg.Client | null = null;
@@ -675,19 +697,24 @@ async function observe(run: Run, databaseUrl: string | undefined): Promise<Obser
     await client.connect();
   }
   const state = { stopped: false };
-  const scrape = async () => {
+  const scrape = async (): Promise<void> => {
     const at = Date.now();
     const t0 = performance.now();
     let status = 0;
     let metrics: Metrics = new Map();
     try {
-      const res = await fetch(`${run.origin}/metrics`, { signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(`${metricsOrigin}/metrics`, { signal: AbortSignal.timeout(10_000) });
       status = res.status;
       metrics = parseMetrics(await res.text());
     } catch {
       // status 0: no answer within the bound.
     }
-    run.scrapes.push({ at, ms: performance.now() - t0, status, metrics });
+    const sample = { at, ms: performance.now() - t0, status, metrics };
+    run.scrapes.push(sample);
+    if (!scrapeOk(sample)) {
+      run.counters.scrapeFailures += 1;
+      run.journal({ event: "scrape-failed", status });
+    }
     run.loads.push({
       at,
       load1: loadavg()[0] ?? Number.NaN,
@@ -710,7 +737,17 @@ async function observe(run: Run, databaseUrl: string | undefined): Promise<Obser
       }
     }
   };
+  await scrape();
+  if (run.counters.scrapeFailures > 0) {
+    await client?.end().catch(() => undefined);
+    lag.disable();
+    throw new Error(
+      `GET ${metricsOrigin}/metrics answered ${String(run.scrapes.at(-1)?.status)} without the pool gauges: ` +
+        "point COCURRENT_LOAD_METRICS_ORIGIN at the operator listener (COCURRENT_OPERATOR_PORT)",
+    );
+  }
   const loop = (async () => {
+    await sleep(SCRAPE_MS);
     while (!state.stopped) {
       const next = Date.now() + SCRAPE_MS;
       await scrape();
@@ -807,7 +844,7 @@ function gaugeSummary(scrapes: Run["scrapes"]) {
   };
   return {
     scrapes: scrapes.length,
-    scrapeFailures: scrapes.filter((s) => s.status !== 200).length,
+    scrapeFailures: scrapes.filter((s) => !scrapeOk(s)).length,
     scrapeP95Ms: round(
       percentile(
         scrapes.map((s) => s.ms),
@@ -877,6 +914,7 @@ function statementDiff(
     id: string;
     query: string;
     calls: number;
+    plans: number;
     total_ms: number;
     max_ms: number;
     rows: number;
@@ -890,6 +928,7 @@ function statementDiff(
       return {
         query: r.query,
         calls: r.calls - (b?.calls ?? 0),
+        plans: r.plans - (b?.plans ?? 0),
         totalMs: r.total_ms - (b?.total_ms ?? 0),
         rows: r.rows - (b?.rows ?? 0),
         blksRead: r.blks_read - (b?.blks_read ?? 0),
@@ -903,6 +942,7 @@ function statementDiff(
     totalExecMs: round(total),
     totalPlanMs: round(diffs.reduce((a, d) => a + d.planMs, 0)),
     calls: diffs.reduce((a, d) => a + d.calls, 0),
+    plans: diffs.reduce((a, d) => a + d.plans, 0),
     database: counterDiff(b0.database, a0.database),
     wal: counterDiff(b0.wal, a0.wal),
     top: diffs
@@ -919,7 +959,12 @@ function statementDiff(
 }
 
 /** Event delivery: k-th admission of a participant paired with each observer's k-th receipt. */
-function eventDelivery(run: Run, observers: readonly Session[], from: number, to: number) {
+export function eventDelivery(
+  run: Pick<Run, "admits" | "receipts">,
+  observers: readonly Pick<Session, "sessionId" | "tenant">[],
+  from: number,
+  to: number,
+) {
   const delays: number[] = [];
   let missing = 0;
   let unattributed = 0;
@@ -989,6 +1034,9 @@ function summarize(
     serverRequestsServedBeforeWindow: servedBefore,
     achievedRps: round(http.length / seconds),
     errorRate: round(errorRate * 100),
+    refusedSaves: inWindow.filter(
+      (s) => s.route === "POST /rooms/:roomId/snapshots" && s.status >= 400 && s.status < 500,
+    ).length,
     targets: {
       contextP95Ms: contextP95,
       contextMet: contextP95 <= TARGETS.contextP95Ms,
@@ -1023,6 +1071,53 @@ function summarize(
   };
 }
 
+/**
+ * What fails a run at any load: a cross-tenant item, a duplicated event, an admitted save a room
+ * member never received, a failed scrape (missing server-side evidence), or a stable phase with
+ * more than STABLE_ERROR_LIMIT_PCT of its requests failed (refused saves included). Latency
+ * targets are reported, never asserted.
+ */
+export function failures(result: {
+  readonly counters: {
+    readonly leaks: number;
+    readonly duplicateEvents: number;
+    readonly scrapeFailures: number;
+  };
+  readonly phases: readonly {
+    readonly phase: string;
+    readonly drain: { readonly eventDelivery: { readonly missing: number } };
+    readonly steps: readonly {
+      readonly step: string;
+      readonly errorRate: number | null;
+      readonly refusedSaves: number;
+    }[];
+  }[];
+}): string[] {
+  const { leaks, duplicateEvents, scrapeFailures } = result.counters;
+  const out: string[] = [];
+  if (leaks > 0) out.push(`${String(leaks)} page or context reads carried another tenant`);
+  if (duplicateEvents > 0) out.push(`${String(duplicateEvents)} events were delivered twice`);
+  if (scrapeFailures > 0) {
+    out.push(
+      `${String(scrapeFailures)} /metrics scrapes failed: server-side evidence is incomplete`,
+    );
+  }
+  for (const p of result.phases) {
+    const missing = p.drain.eventDelivery.missing;
+    if (missing > 0) out.push(`${p.phase}: ${String(missing)} admitted saves never delivered`);
+    if (p.phase !== "stable") continue;
+    // The whole step only; its cold and warm windows are subsets of it.
+    for (const s of p.steps.filter((x) => !x.step.includes(":"))) {
+      if ((s.errorRate ?? 0) > STABLE_ERROR_LIMIT_PCT) {
+        out.push(
+          `stable ${s.step}: ${String(s.errorRate)} % of requests failed (limit ${String(STABLE_ERROR_LIMIT_PCT)} %), ${String(s.refusedSaves)} refused saves`,
+        );
+      }
+    }
+  }
+  return out;
+}
+
 /* ------------------------------------------------------------------- run */
 
 interface Measured {
@@ -1052,21 +1147,30 @@ export async function runLoad(options: LoadOptions) {
     publisher: new Publisher(run, tenant),
   }));
 
-  // Setup over the same routes, a few tenants at a time; its requests are recorded but not in any window.
-  const setupStarted = Date.now();
-  for (let i = 0; i < tenants.length; i += 8) {
-    await Promise.all(
-      tenants.slice(i, i + 8).map(async (t) => {
-        await t.publisher.setup();
-        for (const s of t.sessions) await s.setup();
-      }),
-    );
-  }
-  run.journal({ phase: "setup", ms: Date.now() - setupStarted, tenants: tenants.length });
-
-  const observer = await observe(run, options.databaseUrl);
-  const results: Record<string, unknown>[] = [];
+  // Observation starts first: a metrics origin that serves no metrics stops the run here.
+  const observer = await observe(
+    run,
+    options.metricsOrigin.replace(/\/$/, ""),
+    options.databaseUrl,
+  );
+  const results: {
+    phase: string;
+    drain: Record<string, unknown> & { eventDelivery: ReturnType<typeof eventDelivery> };
+    steps: ReturnType<typeof summarize>[];
+  }[] = [];
   try {
+    // Setup over the same routes, a few tenants at a time; its requests are recorded but not in any window.
+    const setupStarted = Date.now();
+    for (let i = 0; i < tenants.length; i += 8) {
+      await Promise.all(
+        tenants.slice(i, i + 8).map(async (t) => {
+          await t.publisher.setup();
+          for (const s of t.sessions) await s.setup();
+        }),
+      );
+    }
+    run.journal({ phase: "setup", ms: Date.now() - setupStarted, tenants: tenants.length });
+
     for (const phase of options.phases) {
       const steps: Measured[] = [];
       let active: typeof tenants = [];
@@ -1080,7 +1184,7 @@ export async function runLoad(options: LoadOptions) {
           tenants: step.tenants,
           speed: step.speed,
         });
-        const stop = startLoops(run, active, step.speed);
+        const stop = startLoops(active, step.speed);
         await sleep(step.warmupMs);
         const from = Date.now();
         const before = await observer.statements();
@@ -1177,6 +1281,7 @@ export async function runLoad(options: LoadOptions) {
       initialNotes: INITIAL_NOTES,
       targets: TARGETS,
       overload: OVERLOAD,
+      stableErrorLimitPct: STABLE_ERROR_LIMIT_PCT,
     },
     driverHost: {
       platform: process.platform,

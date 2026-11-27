@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false
+  },
+  "include": [
+    "test/pilot-load.capacity.ts",
+    "test/pilot-load.test.ts",
+    "test/pilot-load-fixture.integration.ts",
+    "test/support/pilot-load.ts",
+    "test/support/pilot-load-fixture.ts"
+  ]
+}
