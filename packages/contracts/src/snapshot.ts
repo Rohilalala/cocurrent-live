@@ -114,24 +114,44 @@ function isSensitivePath(path: string): boolean {
 
 const CREDENTIAL_SIGNATURES = credentialSignatures.signatures.map((s) => ({
   ...s,
-  regex: new RegExp(`${credentialSignatures.startBoundary}(?:${s.pattern})`, "g"),
+  regex: new RegExp(
+    s.base64Of === undefined ? `${credentialSignatures.startBoundary}(?:${s.pattern})` : s.pattern,
+    "g",
+  ),
 }));
 const TOKEN_BYTE = new RegExp(credentialSignatures.tokenByte);
 const PLACEHOLDER_BODY = new RegExp(credentialSignatures.placeholderBody);
 const KEY = credentialSignatures.keyMaterial;
-const KEY_ESCAPE = new RegExp(KEY.escape, "g");
+const KEY_DECODE = KEY.decode.map(([pattern, to]) => [new RegExp(pattern, "gm"), to] as const);
 const KEY_ARMOR = new RegExp(KEY.armorLine, "gm");
 const KEY_STOP = new RegExp(KEY.stop);
 const KEY_RUN = new RegExp(KEY.run, "g");
+const KEY_TAIL = new RegExp(KEY.tail);
 
 /** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
 function keyMaterialAfter(text: string, from: number, prefixes: string[]): boolean {
   let window = text.slice(from, from + KEY.window);
   for (const p of prefixes) if (window.includes(p)) window = window.slice(0, window.indexOf(p)); // next header
-  window = window.replace(KEY_ESCAPE, "\n").replace(KEY_ARMOR, "");
+  for (const [pattern, to] of KEY_DECODE) window = window.replace(pattern, to);
+  window = window.replace(KEY_ARMOR, "");
   const stop = window.search(KEY_STOP);
-  const runs = (stop < 0 ? window : window.slice(0, stop)).match(KEY_RUN) ?? [];
-  return runs.join("").length >= KEY.min;
+  const body = stop < 0 ? window : window.slice(0, stop);
+  let count = 0;
+  for (const run of body.match(KEY_RUN) ?? []) count += run.length;
+  // The short last line of a wrapped key, right before its END line, counts too.
+  if (window.charAt(stop) === "-") count += body.match(KEY_TAIL)?.[0].length ?? 0;
+  return count >= KEY.min;
+}
+
+/** Base64 whose decoded bytes hold a header of signature `id` with key material (spec `base64Of`). */
+function decodesToKey(encoded: string, id: string): boolean {
+  const target = CREDENTIAL_SIGNATURES.find((s) => s.id === id);
+  if (target === undefined) return false;
+  const text = Buffer.from(encoded, "base64").toString("latin1"); // whitespace is skipped
+  const header = new RegExp(target.pattern).exec(text);
+  return (
+    header !== null && keyMaterialAfter(text, header.index + header[0].length, target.prefixes)
+  );
 }
 
 /** A signature match: which signature, where. Nothing derived from the matched value. */
@@ -140,8 +160,8 @@ export interface CredentialFinding {
   block: boolean;
   /** Byte offset into the scanned buffer (into its NUL-free view for a UTF-16/32 finding). */
   offset: number;
-  /** 1-based line of `offset`; 0 when found only in the NUL-free view (line unknown). */
-  line: number;
+  /** 1-based line of `offset`; null when found only in the NUL-free view (line unknown). */
+  line: number | null;
 }
 
 /**
@@ -155,23 +175,26 @@ export function findCredentials(bytes: Buffer): CredentialFinding[] {
   const raw = bytes.toString("latin1");
   const found: CredentialFinding[] = [];
   // UTF-16/32 text interleaves NUL bytes: a NUL-free view finds an ASCII token in it too. That view
-  // only adds signatures the raw view did not find, and its line numbers are unknown (0).
+  // only adds signatures the raw view did not find, and its line numbers are unknown (null).
   for (const text of raw.includes("\0") ? [raw, raw.replaceAll("\0", "")] : [raw]) {
     const seen = new Set(found.map((f) => f.id));
-    for (const { id, block, prefixes, regex, keyMaterial } of CREDENTIAL_SIGNATURES) {
+    for (const { id, block, prefixes, regex, keyMaterial, base64Of } of CREDENTIAL_SIGNATURES) {
       if (seen.has(id) || !prefixes.some((p) => text.includes(p))) continue;
       let line = 1;
       let counted = 0;
       for (const m of text.matchAll(regex)) {
         const end = m.index + m[0].length;
-        if (end < text.length && TOKEN_BYTE.test(text.charAt(end))) continue;
+        if (base64Of === undefined && end < text.length && TOKEN_BYTE.test(text.charAt(end))) {
+          continue;
+        }
         const body = m.slice(1).find((g) => g !== undefined) ?? m[0];
         if (body.includes("EXAMPLE") || new Set(body).size <= 3 || PLACEHOLDER_BODY.test(body)) {
           continue;
         }
         if (keyMaterial === true && !keyMaterialAfter(text, end, prefixes)) continue;
+        if (base64Of !== undefined && !decodesToKey(m[0], base64Of)) continue;
         for (; counted < m.index; counted += 1) if (text.charCodeAt(counted) === 10) line += 1;
-        found.push({ id, block, offset: m.index, line: text === raw ? line : 0 });
+        found.push({ id, block, offset: m.index, line: text === raw ? line : null });
       }
     }
   }

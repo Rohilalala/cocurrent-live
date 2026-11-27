@@ -193,13 +193,13 @@ here until a dispatch names the accepted source baseline and file ownership.
 | `buildSnapshot({ projectId, sessionId, epochId, sequence, specRevision, intentRevision, overlay })` | wire `Snapshot`, or throws `overlay_ineligible` |
 | `canonicalJson(value)` / `compareCodePoints(a, b)` / `sha256Hex(buffer)` | canonicalization primitives |
 | `isSafeRepoPath(p)` | repo-relative POSIX path validation |
-| `findCredentials(buffer)` | `[{ id, block, offset, line }]` per `specs/credential-signatures.json`; nothing derived from the value |
+| `findCredentials(buffer)` | `[{ id, block, offset, line }]` per `specs/credential-signatures.json` (`line` is `null` when unknown); nothing derived from the value |
 | `DEFAULT_LIMITS`, `EXCLUDED_REASONS`, `UNSUPPORTED_REASONS`, `REFUSAL_REASONS`, `LIMITATION_REASONS` | policy tables |
 | errors | `BaselineMismatchError` (`baseline_mismatch`), `OverlayCapError` (`overlay_cap_exceeded`), `IneligibleOverlayError` (`overlay_ineligible`, carrying `unsupported[]` and `refusals[]`) |
 
 `files[]` entries are `{ path, operation: 'upsert'|'delete', sha256: hex|null, size, mode: '100644'|'100755' }`.
 `excluded`/`unsupported`/`refusals` entries are `{ path, reason }`; a `credential_content` entry also carries
-`signature` (the signature id) and `line`. Assert on `error.code`, never class
+`signature` (the signature id) and `line` (`null` when unknown). Assert on `error.code`, never class
 identity: a named import of a newer export breaks when a regression is replayed against an older revision.
 
 **Local versus server authority.** Everything above is a LOCAL observation.
