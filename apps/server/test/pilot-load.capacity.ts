@@ -39,9 +39,14 @@ import {
  *    pg_stat_activity, locks and pg_stat_statements), COCURRENT_LOAD_CONTAINER_STATS (a JSONL
  *    `docker stats` file, infra/capacity-rehearsal.sh).
  *
- * 3. CLEANUP (removes every `cc023:` tenant and everything it owns, in one transaction):
+ * 3. CLEANUP of every `cc023:` tenant, in one transaction:
  *      COCURRENT_LOAD_CLEANUP_DATABASE_URL=postgresql://… COCURRENT_LOAD_CONFIRM_DATABASE=<its name> \
  *      corepack pnpm --filter @cocurrent/server test:capacity test/pilot-load.capacity.ts
+ *    With no real organization in the database it deletes them (HARD). Beside real tenants it
+ *    retires them in place (SOFT: rooms closed, participations ended, devices revoked, users
+ *    disabled, organizations renamed `cc023:retired:`), unless
+ *    COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1 and
+ *    COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE=<its name again> ask for HARD there.
  *
  * The load fails on what must hold at any load (`failures`: tenant isolation of every page read,
  * no duplicated event, no admitted save a room member never received after the drain, no failed
@@ -83,11 +88,16 @@ describe.skipIf(SEED_DATABASE_URL === "" || CREDENTIAL_FILE === "")("CC-023 load
 });
 
 describe.skipIf(CLEANUP_DATABASE_URL === "")("CC-023 load fixture cleanup", () => {
-  test("removes every synthetic tenant and everything it owns", async () => {
+  test("removes the synthetic tenants, or retires them in place beside real ones", async () => {
     const pool = createPool(CLEANUP_DATABASE_URL);
     if (pool === null) throw new Error("no database");
     try {
-      const report = await cleanupFixture(pool, CONFIRM_DATABASE);
+      const report = await cleanupFixture(pool, {
+        confirmDatabase: CONFIRM_DATABASE,
+        hardDeleteOnRealDatabase:
+          env["COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE"] === "1",
+        hardDeleteConfirmDatabase: env["COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE"] ?? "",
+      });
       process.stdout.write(`CC-023 cleanup: ${JSON.stringify(report)}\n`);
     } finally {
       await pool.end();

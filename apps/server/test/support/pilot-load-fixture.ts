@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { closeSync, openSync, rmSync, writeSync } from "node:fs";
-import type { Pool } from "pg";
+import type { Pool, QueryResultRow } from "pg";
 import {
   approveCheckProfile,
   approveSpecProposal,
@@ -25,6 +25,10 @@ import type { LoadFixture, LoadTenant } from "./pilot-load.js";
  */
 export const MARKER = "cc023:";
 const SESSIONS_PER_TENANT = 5;
+/** Organizations that are not synthetic: unmarked, or marked by name but created by a real user. */
+const REAL_ORGANIZATIONS = `SELECT count(*)::int AS n FROM pilot_organizations
+  WHERE NOT starts_with(name_key, $1)
+     OR created_by NOT IN (SELECT id FROM pilot_users WHERE starts_with(username_key, $1))`;
 
 /** Read-only: the operator must name the database the URL points at. */
 async function confirmTarget(pool: Pool, confirmDatabase: string): Promise<string> {
@@ -180,12 +184,7 @@ export async function seedFixture(pool: Pool, options: SeedOptions): Promise<Loa
   const fd = openSync(options.credentialFile, "wx", 0o600);
   try {
     await confirmTarget(pool, options.confirmDatabase);
-    const real = await pool.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM pilot_organizations
-        WHERE NOT starts_with(name_key, $1)
-           OR created_by NOT IN (SELECT id FROM pilot_users WHERE starts_with(username_key, $1))`,
-      [MARKER],
-    );
+    const real = await pool.query<{ n: number }>(REAL_ORGANIZATIONS, [MARKER]);
     const n = real.rows[0]?.n ?? 0;
     if (n > 0 && !options.allowRealTenants) {
       throw new Error(
@@ -240,7 +239,11 @@ const D = "(SELECT id FROM cc023_devices)";
 const SCOPES = `(SELECT id FROM cc023_orgs UNION SELECT id FROM cc023_projects UNION SELECT id FROM cc023_users
   UNION SELECT id FROM pilot_teams WHERE organization_id IN ${O})`;
 
-/** Every table a tenant's rows live in, children before parents (no foreign key cascades). */
+/**
+ * Every table a tenant's rows live in, children before parents (no foreign key cascades). A row
+ * belongs to a tenant through its own room, project, organization, device or user; a real row that
+ * merely points at a marked one is not on this list, so a hard delete refuses instead.
+ */
 const CLEANUP: readonly (readonly [table: string, where: string])[] = [
   ["collab_acks", `participant_id IN ${PT} OR device_id IN ${D}`],
   ["collab_transport_receipts", `participant_id IN ${PT}`],
@@ -297,16 +300,13 @@ const CLEANUP: readonly (readonly [table: string, where: string])[] = [
   ["collab_spec_documents", `pilot_project_id IN ${P}`],
   ["collab_check_profiles", `pilot_project_id IN ${P}`],
   ["pilot_membership_records", `project_id IN ${P}`],
-  ["pilot_settings", `scope_id IN ${SCOPES} OR updated_by IN ${U}`],
-  ["pilot_settings_history", `scope_id IN ${SCOPES} OR changed_by IN ${U}`],
+  ["pilot_settings", `scope_id IN ${SCOPES}`],
+  ["pilot_settings_history", `scope_id IN ${SCOPES}`],
   ["pilot_projects", `id IN ${P}`],
   ["pilot_team_members", `organization_id IN ${O}`],
   ["pilot_team_managers", `organization_id IN ${O}`],
   ["pilot_teams", `organization_id IN ${O}`],
-  [
-    "pilot_operator_actions",
-    `organization_id IN ${O} OR actor_user_id IN ${U} OR target_user_id IN ${U}`,
-  ],
+  ["pilot_operator_actions", `organization_id IN ${O}`],
   ["pilot_company_members", `organization_id IN ${O}`],
   ["pilot_organizations", `id IN ${O}`],
   ["pilot_sessions", `user_id IN ${U}`],
@@ -314,7 +314,7 @@ const CLEANUP: readonly (readonly [table: string, where: string])[] = [
 ];
 
 /**
- * These four refuse DELETE by trigger (approved content is immutable). The cleanup disables each
+ * These four refuse DELETE by trigger (approved content is immutable). A hard delete disables each
  * trigger only around its own DELETE, inside its one transaction: the ALTER holds an ACCESS
  * EXCLUSIVE lock to COMMIT, so no other session runs while a trigger is off, and a lock wait
  * longer than lock_timeout rolls everything back instead of queueing live traffic behind it.
@@ -326,24 +326,104 @@ const IMMUTABLE: Readonly<Record<string, string>> = {
   collab_check_profiles: "collab_check_profiles_immutable",
 };
 
+const RETIRED = `${MARKER}retired:`;
+
+/**
+ * A soft cleanup retires the marked tenants in place: nothing is deleted and no trigger changes.
+ * Ended participations in closed rooms drop out of the room gauges (operability.ts counts active
+ * participants of open rooms); revoked devices and disabled users can no longer authenticate.
+ */
+const RETIRE: readonly (readonly [table: string, sql: string])[] = [
+  [
+    "collab_participants",
+    `UPDATE collab_participants SET state = 'left', ended_at = now()
+      WHERE room_id IN ${R} AND state IN ('active', 'paused')`,
+  ],
+  [
+    "collab_rooms",
+    `UPDATE collab_rooms SET state = 'closed', revision = revision + 1 WHERE id IN ${R} AND state = 'open'`,
+  ],
+  [
+    "pilot_devices",
+    `UPDATE pilot_devices SET revoked_at = now() WHERE id IN ${D} AND revoked_at IS NULL`,
+  ],
+  [
+    "pilot_users",
+    `UPDATE pilot_users SET disabled_at = now() WHERE id IN ${U} AND disabled_at IS NULL`,
+  ],
+  [
+    "pilot_organizations",
+    `UPDATE pilot_organizations
+        SET name = '${RETIRED}' || substr(name, ${String(MARKER.length + 1)}),
+            name_key = lower('${RETIRED}' || substr(name, ${String(MARKER.length + 1)}))
+      WHERE id IN ${O} AND NOT starts_with(name_key, '${RETIRED}')`,
+  ],
+];
+
+/** Every foreign key, with its columns in order, to find real rows that point at marked ones. */
+const FOREIGN_KEYS = `SELECT c.conname::text AS name, c.conrelid::regclass::text AS child,
+       c.confrelid::regclass::text AS parent,
+       ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(n, i)
+               JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.n ORDER BY k.i) AS cols,
+       ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(n, i)
+               JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.n ORDER BY k.i) AS pcols
+  FROM pg_constraint c JOIN pg_namespace ns ON ns.oid = c.connamespace
+ WHERE c.contype = 'f' AND ns.nspname = 'public'`;
+
+export interface CleanupOptions {
+  /** Must equal the target's `current_database()`. */
+  readonly confirmDatabase: string;
+  /** Hard-delete although real organizations exist (COCURRENT_LOAD_CLEANUP_HARD_DELETE_ON_REAL_DATABASE=1). */
+  readonly hardDeleteOnRealDatabase: boolean;
+  /** The database name again, required for that (COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE). */
+  readonly hardDeleteConfirmDatabase: string;
+  /** Where a hard delete prints what it will remove before it removes anything. */
+  readonly print?: (line: string) => void;
+}
+
 export interface CleanupReport {
   readonly database: string;
+  /** hard: every marked row deleted. soft: retired in place, the default beside real tenants. */
+  readonly mode: "hard" | "soft";
+  readonly realOrganizations: number;
   readonly organizations: number;
   readonly users: number;
   /** Room stores under the pilot's data directory (`collab/<room>`): files the database cannot remove. */
   readonly roomDirectories: readonly string[];
-  /** Rows deleted per table, in deletion order. */
+  /** hard: rows deleted per table, in deletion order. */
   readonly deleted: Readonly<Record<string, number>>;
+  /** soft: rows changed per table (participations ended, rooms closed, devices revoked, users disabled, organizations renamed). */
+  readonly retired: Readonly<Record<string, number>>;
+  /** soft: the marked tenants' rows still in each table. */
+  readonly leftBehind: Readonly<Record<string, number>>;
+  /** The longest single statement, against the pool's 15 s statement_timeout. */
+  readonly slowestStatementMs: number;
 }
 
-/** Removes every marked tenant and everything it owns, in one transaction, or nothing. */
-export async function cleanupFixture(pool: Pool, confirmDatabase: string): Promise<CleanupReport> {
+/**
+ * Removes or retires every marked tenant, in one transaction, or changes nothing. HARD (delete)
+ * when the database holds no real organization (a rehearsal), or when the operator asks for it by
+ * flag and names the database twice; it prints its plan first and refuses if any real row points
+ * at a marked one. SOFT (retire in place) otherwise. Both refuse tenants mixed with real users.
+ */
+export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promise<CleanupReport> {
+  const print = options.print ?? ((line: string) => void process.stdout.write(`${line}\n`));
   const client = await pool.connect();
   let broken: Error | undefined;
+  let slowest = 0;
+  const q = async <Row extends QueryResultRow>(text: string, values?: unknown[]) => {
+    const t0 = performance.now();
+    const res = await client.query<Row>(text, values);
+    slowest = Math.max(slowest, performance.now() - t0);
+    return res;
+  };
+  const count = async (table: string, where: string) =>
+    (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`)).rows[0]?.n ??
+    0;
   try {
-    await client.query("BEGIN");
-    const database = await confirmTarget(pool, confirmDatabase);
-    await client.query("SET LOCAL lock_timeout = '5s'");
+    await q("BEGIN");
+    const database = await confirmTarget(pool, options.confirmDatabase);
+    await q("SET LOCAL lock_timeout = '5s'");
     for (const [name, select] of [
       ["cc023_users", `SELECT id FROM pilot_users WHERE starts_with(username_key, '${MARKER}')`],
       [
@@ -358,10 +438,10 @@ export async function cleanupFixture(pool: Pool, confirmDatabase: string): Promi
       ["cc023_participants", `SELECT id FROM collab_participants WHERE room_id IN ${R}`],
       ["cc023_devices", `SELECT id FROM pilot_devices WHERE project_id IN ${P}`],
     ]) {
-      await client.query(`CREATE TEMP TABLE ${String(name)} ON COMMIT DROP AS ${String(select)}`);
+      await q(`CREATE TEMP TABLE ${String(name)} ON COMMIT DROP AS ${String(select)}`);
     }
     // Exactly the marked tenants: any real user inside one, or a synthetic user outside, refuses all.
-    const mixed = await client.query<Record<string, number>>(
+    const mixed = await q<Record<string, number>>(
       `SELECT
          (SELECT count(*)::int FROM pilot_company_members
            WHERE organization_id IN ${O} AND user_id NOT IN ${U}) AS real_company_members,
@@ -377,29 +457,95 @@ export async function cleanupFixture(pool: Pool, confirmDatabase: string): Promi
     const found = Object.entries(mixed.rows[0] ?? {}).filter(([, n]) => n > 0);
     if (found.length > 0) {
       throw new Error(
-        `refusing: the marked tenants are mixed with real ones (${JSON.stringify(Object.fromEntries(found))}); nothing was deleted`,
+        `refusing: the marked tenants are mixed with real ones (${JSON.stringify(Object.fromEntries(found))}); nothing was changed`,
       );
     }
-    const counts = await client.query<{ orgs: number; users: number }>(
-      `SELECT (SELECT count(*)::int FROM cc023_orgs) AS orgs, (SELECT count(*)::int FROM cc023_users) AS users`,
-    );
-    const rooms = await client.query<{ ws: string }>("SELECT ws FROM cc023_rooms ORDER BY ws");
-    const deleted: Record<string, number> = {};
-    for (const [table, where] of CLEANUP) {
-      const trigger = IMMUTABLE[table];
-      if (trigger !== undefined)
-        await client.query(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
-      deleted[table] = (await client.query(`DELETE FROM ${table} WHERE ${where}`)).rowCount ?? 0;
-      if (trigger !== undefined)
-        await client.query(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
+    const real = (await q<{ n: number }>(REAL_ORGANIZATIONS, [MARKER])).rows[0]?.n ?? 0;
+    const hard = real === 0 || options.hardDeleteOnRealDatabase;
+    if (real > 0 && hard && options.hardDeleteConfirmDatabase !== database) {
+      throw new Error(
+        "a hard delete beside real tenants needs COCURRENT_LOAD_CLEANUP_HARD_DELETE_CONFIRM_DATABASE to name the target database too; nothing was changed",
+      );
     }
-    await client.query("COMMIT");
-    return {
+    const orgs = await q<{ name: string }>(
+      `SELECT name FROM pilot_organizations WHERE id IN ${O} ORDER BY name_key`,
+    );
+    const users = await q<{ username: string }>(
+      `SELECT username FROM pilot_users WHERE id IN ${U} ORDER BY username_key`,
+    );
+    const rooms = await q<{ ws: string }>("SELECT ws FROM cc023_rooms ORDER BY ws");
+    const marked: Record<string, number> = {};
+    for (const [table, where] of CLEANUP) {
+      const n = await count(table, where);
+      if (n > 0) marked[table] = n;
+    }
+    const base = {
       database,
-      organizations: counts.rows[0]?.orgs ?? 0,
-      users: counts.rows[0]?.users ?? 0,
+      realOrganizations: real,
+      organizations: orgs.rows.length,
+      users: users.rows.length,
       roomDirectories: rooms.rows.map((r) => `collab/${r.ws}`),
+    };
+    if (!hard) {
+      const retired: Record<string, number> = {};
+      for (const [table, sql] of RETIRE) retired[table] = (await q(sql)).rowCount ?? 0;
+      await q("COMMIT");
+      return {
+        ...base,
+        mode: "soft",
+        deleted: {},
+        retired,
+        leftBehind: marked,
+        slowestStatementMs: Math.round(slowest),
+      };
+    }
+    print(
+      `CC-023 cleanup plan: HARD DELETE in ${database} (${String(real)} real organizations present)`,
+    );
+    print(
+      `  organizations (${String(orgs.rows.length)}): ${orgs.rows.map((r) => r.name).join(", ")}`,
+    );
+    print(
+      `  users (${String(users.rows.length)}): ${users.rows.map((r) => r.username).join(", ")}`,
+    );
+    print(`  rows: ${JSON.stringify(marked)}`);
+    // A real row that points at a marked one would lose its target: refuse before any DELETE.
+    const where = new Map(CLEANUP);
+    const pointing: Record<string, number> = {};
+    for (const fk of (
+      await q<{ name: string; child: string; parent: string; cols: string[]; pcols: string[] }>(
+        FOREIGN_KEYS,
+      )
+    ).rows) {
+      const parentWhere = where.get(fk.parent);
+      if (parentWhere === undefined) continue;
+      const n = await count(
+        fk.child,
+        `NOT coalesce((${where.get(fk.child) ?? "false"}), false)
+           AND (${fk.cols.join(", ")}) IN (SELECT ${fk.pcols.join(", ")} FROM ${fk.parent} WHERE ${parentWhere})`,
+      );
+      if (n > 0) pointing[`${fk.child} ${fk.name}`] = n;
+    }
+    if (Object.keys(pointing).length > 0) {
+      throw new Error(
+        `refusing: real rows point at marked tenants (${JSON.stringify(pointing)}); nothing was deleted`,
+      );
+    }
+    const deleted: Record<string, number> = {};
+    for (const [table, condition] of CLEANUP) {
+      const trigger = IMMUTABLE[table];
+      if (trigger !== undefined) await q(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
+      deleted[table] = (await q(`DELETE FROM ${table} WHERE ${condition}`)).rowCount ?? 0;
+      if (trigger !== undefined) await q(`ALTER TABLE ${table} ENABLE TRIGGER ${trigger}`);
+    }
+    await q("COMMIT");
+    return {
+      ...base,
+      mode: "hard",
       deleted,
+      retired: {},
+      leftBehind: {},
+      slowestStatementMs: Math.round(slowest),
     };
   } catch (err) {
     broken = await rollback(client);
