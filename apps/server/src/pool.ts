@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import pg from "pg";
 import type { Pool, PoolClient } from "pg";
 
@@ -6,6 +7,51 @@ import type { Pool, PoolClient } from "pg";
  * (operability.ts counts and logs it).
  */
 export const CONNECTION_LOST = "cocurrent:connection-lost";
+
+/**
+ * Emitted on the pool once per connection that holds STATEMENT_NAME_CAP named statements and
+ * meets one more new text, which then runs unnamed (operability.ts counts and logs it).
+ */
+export const STATEMENT_NAMES_FULL = "cocurrent:statement-names-full";
+
+/**
+ * Most distinct named statements one connection keeps. The server's own SQL is a few hundred
+ * texts (docs/OPERATIONS.md); this bounds the backend's memory if a text is ever built without
+ * a bound.
+ */
+export const STATEMENT_NAME_CAP = 1000;
+
+/**
+ * Every parameterised statement on this client runs as a NAMED prepared statement, so PostgreSQL
+ * parses and plans it once per connection instead of on every call (CC-035: planning cost about
+ * three times execution, docs/CAPACITY.md). Only a string with values is named: pg already sends
+ * those through the extended protocol, which takes one statement per string, so naming changes
+ * nothing but plan reuse. Parameterless strings (BEGIN, SET LOCAL, migrations, several statements
+ * in one string) keep the simple protocol. The name is a hash of the text. pg forgets a name whose
+ * Parse failed, so an erroring statement is parsed again next time, not poisoned.
+ */
+function nameStatements(pool: Pool, client: PoolClient): void {
+  const names = new Map<string, string>();
+  let full = false;
+  const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+  (client as { query: unknown }).query = (...args: unknown[]) => {
+    const [text, values] = args;
+    if (typeof text !== "string" || !Array.isArray(values) || values.length === 0) {
+      return query(...args);
+    }
+    let name = names.get(text);
+    if (name === undefined && names.size < STATEMENT_NAME_CAP) {
+      name = `cc_${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
+      names.set(text, name);
+    }
+    if (name === undefined) {
+      if (!full) pool.emit(STATEMENT_NAMES_FULL);
+      full = true;
+      return query(...args);
+    }
+    return query({ name, text }, ...args.slice(1));
+  };
+}
 
 /**
  * ROLLBACK, answering its error when it failed. Pass that to `release()`: a session whose
@@ -47,6 +93,7 @@ export function createPool(databaseUrl: string | null): Pool | null {
   // still rejects, the pool discards it on release, and readiness reports the outage.
   pool.on("error", () => undefined);
   pool.on("connect", (client) => {
+    nameStatements(pool, client);
     // A dead connection can raise more than one 'error'; report it once.
     let reported = false;
     client.on("error", (err) => {

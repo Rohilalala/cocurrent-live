@@ -10,7 +10,7 @@ import type {
 } from "fastify";
 import type { Pool, QueryConfig } from "pg";
 import { PRESENCE_WINDOWS, type ExclusionReason } from "./collab/verification.js";
-import { CONNECTION_LOST } from "./pool.js";
+import { CONNECTION_LOST, STATEMENT_NAMES_FULL } from "./pool.js";
 import { READINESS_DEADLINE_MS, type ReadinessCheck } from "./readiness.js";
 import { SERVICE_STATES, describeError, type ServiceState } from "./service.js";
 
@@ -249,6 +249,10 @@ export function createOperability(
       count("cocurrent_db_connections_lost_total", {});
       app.log.warn({ err }, "database connection lost");
     });
+    (o.pool as unknown as EventEmitter).on(STATEMENT_NAMES_FULL, () => {
+      count("cocurrent_db_statement_names_full_total", {});
+      app.log.warn("a database connection reached its named-statement cap; new texts run unnamed");
+    });
 
     app.addHook("onRequest", async (req, reply) => {
       reply.header(REQUEST_ID_HEADER, req.id);
@@ -375,11 +379,13 @@ export function createOperability(
         "Public listener responses by route template, method, status, error code.",
       cocurrent_scheduler_events_total: "Verification scheduler events by event and run status.",
       cocurrent_db_connections_lost_total: "Database connections lost, idle or checked out.",
+      cocurrent_db_statement_names_full_total:
+        "Database connections that reached the named-statement cap (pool.ts).",
     };
     for (const [name, help] of Object.entries(families)) {
       out.family(name, "counter", help);
       const samples = [...counters.values()].filter((c) => c.name === name);
-      if (samples.length === 0 && name === "cocurrent_db_connections_lost_total") {
+      if (samples.length === 0 && name.startsWith("cocurrent_db_")) {
         out.sample(name, {}, 0);
       }
       for (const c of samples) out.sample(name, c.labels, c.value);
