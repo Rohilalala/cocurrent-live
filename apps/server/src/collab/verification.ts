@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 import {
@@ -40,7 +42,7 @@ import {
 } from "../demo-runtime.js";
 import { acquireProjectOwnership, type ProjectOwnership } from "../ownership.js";
 import type { DeviceActor } from "../pilot/auth.js";
-import { ServiceScheduler } from "../service.js";
+import { ServiceScheduler, type ServiceState } from "../service.js";
 import { appendEvent } from "./events.js";
 import { runLedgered } from "./ledger.js";
 import {
@@ -925,6 +927,11 @@ interface RoomEntry {
  */
 export class CollabVerification {
   private readonly rooms = new Map<string, Promise<RoomEntry | null>>();
+  /**
+   * Each room's latest scheduler. One that lost ownership stays here, stopped for good, until a
+   * fresh one replaces it, so the loss stays visible (`states`).
+   */
+  private readonly schedulers = new Map<string, ServiceScheduler>();
   /** ponytail: one runner job on the host at a time; a pool of lanes if rooms queue up. */
   private lane: Promise<unknown> = Promise.resolve();
   private closed = false;
@@ -933,6 +940,11 @@ export class CollabVerification {
 
   runnerReady(): boolean {
     return this.o.runner !== undefined && this.o.runnerConfig !== undefined;
+  }
+
+  /** Every room's scheduler state, for readiness and metrics (CC-016). */
+  states(): ServiceState[] {
+    return [...this.schedulers.values()].map((s) => s.currentState().state);
   }
 
   /** New source was admitted for `sessionId` at `sequence`. */
@@ -972,6 +984,8 @@ export class CollabVerification {
       const e = await pending;
       await e?.scheduler.shutdown({ abortInFlight: true });
     }
+    // A room that lost ownership may still be unwinding a run: no container outlives close().
+    for (const scheduler of this.schedulers.values()) await scheduler.settle();
   }
 
   private entry(roomId: string): Promise<RoomEntry | null> {
@@ -989,11 +1003,23 @@ export class CollabVerification {
 
   private async create(roomId: string): Promise<RoomEntry | null> {
     if (this.closed) return null;
+    // A scheduler that lost ownership stopped for good; its last cycle unwinds before a fresh one
+    // can start, so this process never runs two for one room.
+    const lost = this.schedulers.get(roomId);
+    await lost?.settle();
     const room = await freshRoom(this.o.pool, roomId);
+    // A room that lost ownership and has closed since is forgotten, not owned again.
+    if (lost !== undefined && room.state !== "open") {
+      this.schedulers.delete(roomId);
+      this.rooms.delete(roomId);
+      return null;
+    }
     if (room.epoch_id === null) {
       this.rooms.delete(roomId);
       return null;
     }
+    // No ownership is taken once close() has begun.
+    if (this.closed) return null;
     const acquired = await acquireProjectOwnership(this.o.databaseUrl, room.project_id);
     if (!acquired.ok) {
       this.o.onEvent?.("ownership_refused", { roomId: room.project_id });
@@ -1028,7 +1054,13 @@ export class CollabVerification {
         runner === undefined || config === undefined
           ? undefined
           : (input) =>
-              this.run(runner, config, input, holder.scheduler?.currentJobSignal()) as never,
+              this.run(
+                runner,
+                config,
+                input,
+                holder.scheduler?.currentJobSignal(),
+                holder.scheduler?.signal,
+              ) as never,
     });
     const scheduler = new ServiceScheduler({
       runtime,
@@ -1040,7 +1072,34 @@ export class CollabVerification {
         : { onEvent: (event, payload) => this.o.onEvent?.(event, { roomId, ...payload }) }),
     });
     holder.scheduler = scheduler;
+    this.schedulers.set(roomId, scheduler);
+    // Ownership lost (CC-016): drop the entry, so a backoff timer or the room's next touch,
+    // whichever comes first, acquires the lock again with a fresh scheduler. The advisory lock
+    // decides between processes.
+    acquired.ownership.events.once("lost", () => {
+      this.rooms.delete(roomId);
+      this.reacquire(roomId, scheduler, 0);
+    });
     return { runtime, scheduler, ownership: acquired.ownership };
+  }
+
+  /**
+   * Try to own a room that lost ownership again, without waiting for a touch: 1 s doubling to a
+   * 60 s cap, with jitter. Stops once a fresh scheduler replaced `dead`, the room is forgotten
+   * (closed) or this verifier closes. entry() shares one pending create with any touch.
+   */
+  private reacquire(roomId: string, dead: ServiceScheduler, attempt: number): void {
+    const delay = Math.min(60_000, 1_000 * 2 ** attempt) * (0.5 + Math.random());
+    setTimeout(() => {
+      if (this.closed || this.schedulers.get(roomId) !== dead) return;
+      void this.entry(roomId).then((e) => {
+        // Owned again: resume whatever is pending, as at startup.
+        e?.scheduler.request("reacquired");
+        if (!this.closed && this.schedulers.get(roomId) === dead) {
+          this.reacquire(roomId, dead, attempt + 1);
+        }
+      });
+    }, delay).unref();
   }
 
   /**
@@ -1053,6 +1112,8 @@ export class CollabVerification {
     config: CollabRunnerConfig,
     input: { job: RunnerJob; attemptId: string; snapshots: readonly unknown[]; profile: unknown },
     signal: AbortSignal | undefined,
+    /** The scheduler's lifecycle: aborted by shutdown or ownership loss. */
+    lifecycle: AbortSignal | undefined,
   ): Promise<DemoRunnerResult> {
     const setup = (setupReason: string): DemoRunnerResult => ({
       candidateDigest: candidateDigest(input.job),
@@ -1069,6 +1130,10 @@ export class CollabVerification {
     if (!(await commitExists(config.baselineRepository, input.job.baseCommit))) {
       return setup("the room's baseline commit is not in the operator baseline repository");
     }
+    // Every run gets its own private directory, removed when the run ends however it ends: a
+    // cancelled run leaves an exclusive candidate directory behind, and the attempt's next run
+    // must not find it (CC-016).
+    const privateRoot = join(config.privateRoot, `${input.attemptId}-${randomUUID()}`);
     const turn = this.lane.then(() =>
       runner({
         job: input.job,
@@ -1076,7 +1141,7 @@ export class CollabVerification {
         snapshots: input.snapshots as never,
         profile: input.profile as Record<string, unknown>,
         baselineRepository: config.baselineRepository,
-        privateRoot: join(config.privateRoot, input.attemptId),
+        privateRoot,
         trustedRoot: config.trustedRoot,
         trustedInventory: config.trustedInventory,
         imageRef: config.imageRef,
@@ -1084,12 +1149,22 @@ export class CollabVerification {
       }),
     );
     this.lane = turn.catch(() => undefined);
-    const result = (await turn) as DemoRunnerResult;
-    // A run this process aborted because it is shutting down is not the candidate's result:
-    // stored, it would make the attempt terminal and the next owner would never run it (A37).
-    // Thrown instead, the scheduler ends quietly and the dispatch stays pending for the restart.
-    if (this.closed && result.status === "cancelled") {
-      throw new Error("the run was cancelled by shutdown; the dispatch stays pending");
+    let result: DemoRunnerResult;
+    try {
+      result = (await turn) as DemoRunnerResult;
+    } finally {
+      // Best effort: a directory that cannot be removed never collides (unique) and never
+      // decides the result.
+      await rm(privateRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+    // A run this process aborted because it is shutting down or lost ownership (CC-016) is not
+    // the candidate's result: stored, it would make the attempt terminal and the next owner would
+    // never run it (A37). Thrown instead, the scheduler ends quietly and the dispatch stays pending
+    // for the restart or the room's next owner.
+    if ((this.closed || lifecycle?.aborted === true) && result.status === "cancelled") {
+      throw new Error(
+        "the run was cancelled by shutdown or ownership loss; the dispatch stays pending",
+      );
     }
     return result;
   }

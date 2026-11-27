@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { rollback } from "../pool.js";
 
 /**
  * Run `mutate` in one transaction that holds the room row FOR UPDATE until commit.
@@ -13,6 +14,7 @@ export async function withRoomLock<T>(
   mutate: (db: PoolClient) => Promise<T>,
 ): Promise<T> {
   const client = await pool.connect();
+  let broken: Error | undefined;
   try {
     await client.query("BEGIN");
     const room = await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [
@@ -23,10 +25,10 @@ export async function withRoomLock<T>(
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    await client.query("ROLLBACK").catch(() => undefined);
+    broken = await rollback(client);
     throw cause;
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

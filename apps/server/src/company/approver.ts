@@ -5,6 +5,7 @@ import { invalid, notFound } from "../pilot/errors.js";
 import { bodyObject, ok, rejectUnknown, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can } from "./access.js";
 import { callerAccess, people, projectAccess, type Person } from "./routes.js";
+import { rollback } from "../pool.js";
 
 /**
  * The designated approver (docs/company-dashboard/SPEC.md D3, closing HD-A): one per project,
@@ -112,6 +113,7 @@ export function registerApproverRoutes(app: FastifyInstance, deps: PilotDeps): v
       const target = body.userId === null ? null : requireUuid(body.userId, "userId");
 
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         await client.query("SELECT 1 FROM pilot_projects WHERE id = $1 FOR UPDATE", [
@@ -150,10 +152,10 @@ export function registerApproverRoutes(app: FastifyInstance, deps: PilotDeps): v
         }
         await client.query("COMMIT");
       } catch (cause) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw cause;
       } finally {
-        client.release();
+        client.release(broken);
       }
       return ok(reply, await approverView(pool, access.projectId));
     },

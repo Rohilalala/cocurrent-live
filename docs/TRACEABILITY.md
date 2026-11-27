@@ -47,7 +47,7 @@ Not started: CC-011–013, CC-015–017, CC-020, CC-022–023, CC-025–035, CC-
 | R15 Upgrade recovery | #26 | Backup and restore (CC-015) |
 | R16 Detect failures | #24 (`/readyz`) | Metrics, alerts (CC-016) |
 | R17 Data boundaries | #13, #20, #23 | Retention decisions, deletion/export (CC-021 follow-up) |
-| R18 Capacity | — | Target-host measurement (CC-023) |
+| R18 Capacity | Laptop baseline and rerunnable harness (CC-023, docs/CAPACITY.md) | Target-host run of the same command; owner decision on targets or reduced limits |
 | R19 Accessibility | — | CC-031 |
 | R20 Paid limits | — | CC-025–029 (conditional) |
 | R21 Customer can self-serve | #22, #25 | User validation (CC-020, CC-033) |

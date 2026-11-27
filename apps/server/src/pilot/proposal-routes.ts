@@ -29,6 +29,7 @@ import {
   requireString,
   requireUuid,
 } from "./routes.js";
+import { rollback } from "../pool.js";
 
 /**
  * The proposal workflow.
@@ -370,6 +371,7 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
       }
 
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         // Lock the proposal, so two concurrent reviews serialise.
@@ -452,10 +454,10 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
           contextRevision: currentRevision,
         });
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );
@@ -496,6 +498,7 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
       const audience: PilotAudience = parseAudience(note.audience);
 
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         const locked = await client.query<{
@@ -588,10 +591,10 @@ export function registerProposalRoutes(app: FastifyInstance, deps: PilotDeps): v
           contextRevision,
         });
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw err;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );

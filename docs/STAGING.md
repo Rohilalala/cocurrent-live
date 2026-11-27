@@ -33,12 +33,17 @@ What keeps staging apart from uat and production:
 | Containers | Every service drops all capabilities (PostgreSQL keeps the five its entrypoint needs to own its data and drop to `postgres`, Caddy keeps `NET_BIND_SERVICE`), runs with `no-new-privileges` and a read-only root filesystem (tmpfs for `/tmp` and PostgreSQL's socket directory) |
 | Logs | Caddy's access and error logs drop `X-Cocurrent-Pairing-Secret`; its default redaction covers only `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`. Whoever reads a poll secret can take the one-time device credential after approval |
 | Runner | None. `COCURRENT_COLLAB_VERIFICATION=off`: the separate runner worker (D07) does not exist yet, so rooms report `setup_required` and `/readyz` is 503 |
+| Operator listener | `/metrics` and the per-check `/readyz` on `COCURRENT_OPERATOR_PORT` 9325, bound to `127.0.0.1` inside the pilot container: no published port, no Caddy route, refused from the edge network. Read with `exec` (below) |
 
 **Never expose staging publicly without `COCURRENT_PILOT_TRUST_PROXY`.** Without it every request
 carries Caddy's address, so one client's failed sign-ins lock that username out for everyone.
 Anything in front of Caddy (a provider load balancer, a proxied CDN record) is unsupported until
-rehearsed: Caddy then sees that hop, and the pilot keys every client on the hop's address. Fixing
-that takes Caddy's `trusted_proxies` naming only the hop's published ranges plus
+rehearsed: Caddy then sees that hop, and the pilot keys every client on the hop's address. Behind
+a CDN that appends to `X-Forwarded-For`, `trusted_proxies` alone is worse: Caddy's `{client_ip}` is
+then the header's LEFTMOST entry, which the client wrote, so forwarding it keys each client on an
+address of its own choosing. The fix takes Caddy's `trusted_proxies` naming only the hop's
+published ranges AND `trusted_proxies_strict` (the header read right to left, skipping trusted
+hops), or the CDN's own client-address header named in `client_ip_headers`, and then
 `header_up X-Forwarded-For {client_ip}`; the pilot itself can never trust the hop, because its
 validator refuses public ranges. Keep the DNS record unproxied.
 
@@ -50,6 +55,7 @@ of these is a secret).
 | Variable | Required | Meaning |
 |---|---|---|
 | `COCURRENT_IMAGE` | yes | promoted pilot image, `<repository>@sha256:<64 hex>` |
+| `COCURRENT_RELEASE_ID` | no | release name in `cocurrent_build_info` and every log line, for example the promoted tag; 1-128 of letters, digits and `._:+@-` ([CONFIGURATION.md](CONFIGURATION.md)). Unset reads `unset` |
 | `COCURRENT_STAGING_HOSTNAME` | yes | staging's DNS name; its A record points at the host. Publish no AAAA record yet (open items) |
 | `COCURRENT_ACME_EMAIL` | yes | Let's Encrypt account contact |
 | `COCURRENT_STAGING_SECRETS_DIR` | yes | absolute directory outside the repository holding `postgres_password` |
@@ -57,8 +63,9 @@ of these is a secret).
 | `COCURRENT_STAGING_TLS_DIRECTIVE` | no | leave unset on a real host; the rehearsal sets `tls internal` |
 
 Owner inputs before provisioning: provider account and payer, region, the hostname and control of
-its DNS zone, the ACME contact, the image registry staging pulls from, a monthly cap, and two
-named operators with individual access.
+its DNS zone, the ACME contact, the image registry staging pulls from, a monthly cap, two named
+operators with individual access, and the backup key's holders, location and escrow
+([BACKUP.md](BACKUP.md)).
 
 ## Stand staging up
 
@@ -66,7 +73,7 @@ From the directory holding the two files, with the variables above exported:
 
 ```sh
 (
-  set -eu
+  set -euC   # -C: refuse to overwrite an existing password (rotation: below)
   dir="${COCURRENT_STAGING_SECRETS_DIR:?export the inputs first}"
   install -d -m 700 "$dir"
   openssl rand -hex 24 > "$dir/postgres_password"
@@ -82,9 +89,10 @@ $c run --rm --no-deps pilot node apps/server/dist/pilot-bootstrap-cli.js   # fir
 $c up -d --wait
 ```
 
-Then the staging smoke in RELEASE.md, over `https://<hostname>`. `/readyz` answers 503 with
-`database` and `migrations` ok and `verification` off; that is expected until the runner worker
-exists, and the RELEASE.md "`/readyz` 200" item cannot pass before then.
+Then the staging smoke in RELEASE.md, over `https://<hostname>`, reading readiness from the
+operator listener (below): 503 with `config`, `database` and `migrations` ok and `verification`
+off. That is expected until the runner worker exists, and the RELEASE.md "`/readyz` 200" item
+cannot pass before then. The public `/readyz` says only `{"ready":false}`.
 
 Why 0644 inside a 0700 directory: outside swarm, a Compose file secret is a plain bind mount that
 keeps the host file's owner and mode. The pilot reads it as `node` (uid 1000) and its entrypoint
@@ -99,8 +107,48 @@ ownership and hides the 0600 failure, so the local rehearsal emulates the Linux 
 **A rehearsal on a real Linux host is still required before first use.**
 
 `run` goes through the image entrypoint, which turns the password file into the database URL;
-`exec` does not, so one-off commands use `run`. PostgreSQL fixes its password when the volume is
-first initialised; rotating it is `\password` inside the database first, then the file.
+`exec` does not, so one-off commands that use the database use `run`.
+
+PostgreSQL fixes its password when it first initialises `dbdata`; a new `postgres_password` alone
+does not change it, and the pilot then fails to authenticate against the existing database at its
+next start. That is why the steps above refuse to overwrite the file. To rotate deliberately,
+change the database first, then the file, then recreate the pilot (new pilot connections fail in
+between, so run the four together):
+
+```sh
+(set -euC; d="$COCURRENT_STAGING_SECRETS_DIR"; openssl rand -hex 24 > "$d/postgres_password.new"; chmod 644 "$d/postgres_password.new")
+$c exec postgres psql -U cocurrent -d cocurrent -c '\password cocurrent'   # the .new value, twice
+mv "$COCURRENT_STAGING_SECRETS_DIR/postgres_password.new" "$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
+$c up -d --wait --no-deps --force-recreate pilot   # the entrypoint reads the file only at start
+```
+
+## Readiness detail and metrics
+
+Besides the API and the dashboard, the pilot's public port (the one Caddy routes) answers only
+`/healthz`, a bare `/readyz` (`{"ready":true|false}`, 200 or 503) and 404 for `/metrics`. The
+per-check readiness and `/metrics` (release id, cross-tenant totals) answer only on the operator
+listener, port 9325 on the pilot container's own loopback. Read them on the host with `exec`, which is right here: `run` would
+start a second container with a loopback of its own, and neither read needs the database URL.
+
+```sh
+$c exec -T pilot node -e 'fetch("http://127.0.0.1:9325/readyz").then(async (r) => console.log(r.status, await r.text()))'
+$c exec -T pilot node -e 'fetch("http://127.0.0.1:9325/metrics").then(async (r) => console.log(await r.text()))'
+```
+
+Expect 503 with `verification` "off (COCURRENT_COLLAB_VERIFICATION=off)" and the other three
+checks ok, and `cocurrent_build_info{release="…",verification="off"} 1`; the alert rules read that
+label and ignore the verification check ([OPERATIONS.md](OPERATIONS.md) "Failure detection").
+Caddy's upstream health check and the pilot's Compose healthcheck use `/healthz`; route and restart
+on `/healthz`, never on `/readyz`. Staging is never ready while verification is off, so a `/readyz`
+health check would take the only upstream out and Caddy would answer 503 to everything.
+
+No scraper exists. Attaching one needs a network shared only by the pilot and the scraper
+(`internal: true`, never `edge`), a scrape job named `cocurrent-pilot` (the alert rules' scrape-down
+rule matches `up{job="cocurrent-pilot"}`), and an operator listener reachable on that network
+alone. The pilot accepts only `127.0.0.1` or `0.0.0.0` for `COCURRENT_OPERATOR_HOST`, and `0.0.0.0`
+also opens the port to every peer on `edge` (the rehearsal fails that way), so this needs either a
+server change that binds the pilot's address on the scrape network, or a scraper inside the pilot's
+network namespace. Rehearse it with the edge-refusal check kept.
 
 ## Local rehearsal
 
@@ -113,7 +161,7 @@ context and `.dockerignore` still applies), runs the staging file under the Comp
 `cocurrent-staging-rehearsal` with Caddy on `127.0.0.1:18443` and `127.0.0.1:18480`, a fresh
 random database password in a temporary directory and Caddy's internal CA for
 `staging.cocurrent.test`. It refuses to start if those ports or that project are in use or the
-edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check (20), exits
+edge subnet overlaps a Docker or host network, prints one PASS/FAIL line per check (25), exits
 with the number of failures, and removes every container, network, volume, image and temporary
 secret it made.
 
@@ -123,13 +171,14 @@ secret it made.
 | Explicit migration of an empty database to the ledger's last version | Upgrade migration of existing staging data (RELEASE.md rehearsal covers it on disposable data) |
 | Interactive first-admin bootstrap | Room verification, the runner boundary and the two-client core journey (blocked on D07) |
 | `/healthz` over TLS verified against the issuing CA, through Caddy | Native connector access: it accepts only literal loopback origins, so reaching a hostname needs either an authenticated local relay or a reviewed remote-origin change (open decision) |
-| http → https redirect, `/readyz` breakdown, dashboard served; HSTS, `nosniff`, `X-Frame-Options`, `Referrer-Policy` set and no HTTP/3 advertised | Backups and restore (CC-015), alerts (CC-016) |
+| http → https redirect, `/readyz` breakdown, dashboard served; HSTS, `nosniff`, `X-Frame-Options`, `Referrer-Policy` set and no HTTP/3 advertised | Alerts (CC-016). Backup and restore are rehearsed on this topology by `infra/backup-rehearsal.sh` ([BACKUP.md](BACKUP.md)) |
 | Cross-origin sign-in refused; same-origin sign-in sets a `Secure; HttpOnly` cookie that reads `/auth/me` | Client addresses on a real host. On Docker Desktop every client reaches Caddy from the network gateway (10.250.240.8), so the rehearsal shows "not Caddy, not the spoofed header", not distinct clients |
 | Throttle key is the client Caddy saw, not Caddy and not a spoofed `X-Forwarded-For` (fails with `TRUST_PROXY` removed); a peer on the edge network that reaches the pilot directly is keyed as itself despite a spoofed header (fails when the trust covers that peer), and its plain-http sign-in still gets a `Secure` cookie | Provider firewall, load balancer or CDN in front of Caddy |
 | Caddy's 2 MB body cap on the site's unconditional route ahead of `reverse_proxy`, read from the configuration Caddy runs (the pilot's 1 MiB limit always answers first, so from outside the cap shows only as a race) | IPv6 clients (open items) |
 | The pairing poll secret and an `Authorization` value are absent from Caddy's access and error logs (the latter would appear with `log_credentials`) | Sustained load and resource limits under load |
 | No published database or pilot port; PostgreSQL only on the internal data network; allowed origins exactly `https://<hostname>` | |
 | Each container's capability bounding set is exactly the intended one, `no-new-privileges` and a read-only root are in effect, the pilot runs as uid 1000; full teardown | |
+| Through Caddy and on the pilot's public port from the edge network, `/readyz` is only `{"ready":false}` (503) and `/metrics` the pilot's 404; the operator port is unpublished and refuses an edge-network peer; inside the pilot container its `/readyz` shows `config`, `database`, `migrations` at the ledger's last version and `verification` off, and `/metrics` has `cocurrent_build_info` with the rehearsal's release id and `verification="off"` (fails with the port published, unset or bound to `0.0.0.0`, or `/metrics` proxied by Caddy) | Scraping, rule evaluation and alert delivery: no scraper (above) |
 
 ## Landmines
 
@@ -142,7 +191,8 @@ secret it made.
   its own throttle bucket with one header (the rehearsal fails that way). The value must also be
   private and at least /8 or /32 long, or the pilot exits 2 ([CONFIGURATION.md](CONFIGURATION.md)).
 - The pilot has no published port. Operator access is `run`/`exec` on the host or the public
-  hostname; publishing a port would let a peer other than Caddy reach the process.
+  hostname; publishing a port would let a peer other than Caddy reach the process. That includes
+  the operator port 9325: never publish it, route it through Caddy or bind it to `0.0.0.0`.
 
 ## Open items
 
@@ -155,7 +205,9 @@ secret it made.
 - Pin `postgres` and `caddy` by digest as well as tag.
 - Require `COCURRENT_IMAGE` to be `<repository>@sha256:<64 hex>`. Compose checks only that it is
   set; nothing refuses a tag.
-- A load balancer or CDN in front of Caddy: unsupported until rehearsed with `trusted_proxies` and
-  `{client_ip}` (above). Caddy's default, which replaces `X-Forwarded-For` with the peer's address
-  and sets `X-Forwarded-Proto`, holds only while no `trusted_proxies` is configured; the two
+- A load balancer or CDN in front of Caddy: unsupported until rehearsed with `trusted_proxies`
+  plus `trusted_proxies_strict` (or the CDN's own header in `client_ip_headers`) and `{client_ip}`
+  (above); `trusted_proxies` alone lets each client behind an appending CDN choose its own key.
+  Caddy's default, which replaces `X-Forwarded-For` with the peer's address and sets
+  `X-Forwarded-Proto`, holds only while no `trusted_proxies` is configured; the two
   `header_up` lines that restated it (Caddy warned they were unnecessary) are gone.

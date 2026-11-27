@@ -150,7 +150,9 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | Emitter | Destination | Content | Current retention |
 |---|---|---|---|
 | Coordination API (`apps/server/src/index.ts:7`, `logger: true`) | stdout | Fastify request log: method, URL, status, duration, request id; never a body (`server.ts:53`) | Whatever the process supervisor keeps |
-| Pilot server (`pilot-serve-cli.ts:82`, `logger: false`) | stdout/stderr | Start-up lines and fatal messages only | same |
+| Pilot server (`pilot-serve-cli.ts`, `createOperability` in `operability.ts`, CC-016) | stdout (JSON lines only), stderr (start-up lines, scheduler events) | One line per request: UTC time, release id, request id, route template, method, status, duration, error code; errors as their code or name only; other messages only when a short plain phrase. Never a raw URL, query, header, body, credential, path, host name or pid (`test/operability.integration.ts`, `test/operability.test.ts`). Scheduler events: ids and states | same |
+| Pilot metrics (operator listener `GET /metrics`, `operability.ts`) | Pulled by the operator's scraper from `COCURRENT_OPERATOR_PORT` only | Host-wide counts, durations, gauges; labels are route templates, methods, statuses, error codes, check names, presence, exclusion reasons, release id. No ids | In process memory until restart; the scraper's own retention |
+| Synthetic probe (`probe-cli.ts`) | stdout | Step names, outcomes, status codes, durations, run time. Never the origin or credential | Wherever the operator writes it |
 | Product compose stack (`infra/compose.product.yaml`) | Docker json-file driver | Container stdout/stderr | **No `logging:` limits, so Docker's default keeps everything**; `docs/SECURITY.md` asks for size rotation |
 | Companion (`apps/companion/src/companion.mjs`) | stderr, one JSON line per event | Ids, sequences, reasons; no bodies or credentials (`apps/companion/src/AGENTS.md`) | Terminal or the launcher's capture |
 | Hooks (`pilot-cli.ts`) | stderr | `cocurrent: update deferred (<code>)` style lines | Native client's own transcript |
@@ -166,9 +168,9 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 
 **What this check does not cover.** Text people or agents write (notes, files, messages, threads, reference documents, spec graphs, handoff summaries) is delivered or returned **verbatim, with no secret scanning**. If someone pastes a token into a note, sessions receive it. Source admission refuses `.git`, `.env*` and similar paths (`collab/transport.ts:186`, `test/transport-exclusion.test.ts`), but saved file **contents** are not scanned. CC-004 (credential exclusion) is a separate, unmerged branch.
 
-## 7. Backups (to be built)
+## 7. Backups
 
-Nothing in the repository takes or expires a backup. `docs/OPERATIONS.md` asks for a PostgreSQL backup plus a reference-consistent blob backup before migrations, and `infra/server-readiness.md` §4 and §6a measured that a database-only dump is insufficient: `session_snapshots.blobs_dir` stores an absolute path, so the database and the blob directory must be captured and restored together, at the same absolute layout. Proposed retention is P-BKP (CC-RETENTION-001), which also requires restores to re-apply current deletion records before access. No deletion ledger exists yet to re-apply.
+`infra/backup.sh` (CC-015, [BACKUP.md](BACKUP.md)) captures the database and the whole upload volume in one pause of the pilot and restores them together, at the same absolute layout. `infra/server-readiness.md` §4 and §6a measured why: `session_snapshots.blobs_dir` stores an absolute path, so a database-only dump is insufficient. Nothing schedules a backup, ships it off the host or expires it. Proposed retention is P-BKP (CC-RETENTION-001), which also requires restores to re-apply current deletion records before access: a restore re-applies the revocation and removal marks of the current database (BACKUP.md lists which) and holds closed without them. No deletion ledger exists, so deletions (no workflow exists) and decisions taken between the last backup and a total loss leave nothing a restore could re-apply.
 
 ## 8. Gaps and owner decisions
 
@@ -184,7 +186,7 @@ Nothing in the repository takes or expires a backup. `docs/OPERATIONS.md` asks f
 | G8 | No deletion workflow: no route deletes a user, project, company, note, file, message or thread. User removal is a disable flag; membership removal is a soft mark. Several tables forbid delete by trigger | all | D2 |
 | G9 | No export workflow for a company or project | all | D2 |
 | G10 | Container logs have no size limit in the product compose file | §5 | D4 |
-| G11 | No backup job, no deletion ledger for restores to re-apply (P-BKP prerequisite) | §7 | D7 |
+| G11 | No scheduled or off-host backup and no deletion ledger for restores to re-apply (P-BKP prerequisite); `infra/backup.sh` re-applies only the current database's revocation marks | §7 | D7 |
 | G12 | Human-written context is model-visible verbatim with no secret scanning | §6 | D6 |
 | G13 | Audit tables (`pilot_activity`, `pilot_settings_history`, `pilot_operator_actions`, reviews, appointments) have no access-review or retention rule | §2 | D2, D1 (90 d compact?) |
 
@@ -196,6 +198,6 @@ Nothing in the repository takes or expires a backup. `docs/OPERATIONS.md` asks f
 | D4 | Purge cadence for expired auth rows and the Docker log size limit | Not proposed anywhere |
 | D5 | Whether the CLI cleans participant-side state on logout or leave | Not proposed |
 | D6 | Redaction of runner output and any secret scanning of human-written context | `PRIVACY-AND-CUSTOMER-HOSTED-DEPLOYMENT.md` §3: "redact known patterns, minimize retention" |
-| D7 | Adopt CC-RETENTION-001 and build the consistent DB+blob backup with a deletion ledger | P-BKP, still `PROPOSED_NOT_IMPLEMENTED` |
+| D7 | Adopt CC-RETENTION-001; choose the off-host destination and schedule for the consistent DB+blob backup (built, CC-015); build a deletion and revocation ledger kept outside the database | P-BKP, still `PROPOSED_NOT_IMPLEMENTED` |
 
 Until those decisions are made, the code keeps everything listed above, and this document is the record of that.

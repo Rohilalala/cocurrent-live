@@ -21,6 +21,7 @@ import {
   readDraft,
 } from "./drafts.js";
 import { projectAccess } from "./routes.js";
+import { rollback } from "../pool.js";
 
 /**
  * Pilot knowledge retires into the approved lineage (docs/company-dashboard/SPEC.md D7). A project
@@ -89,6 +90,7 @@ export function registerKnowledgeImport(app: FastifyInstance, deps: PilotDeps): 
       );
       rejectUnknown(req.body === undefined || req.body === null ? {} : bodyObject(req), []);
       const client = await pool.connect();
+      let broken: Error | undefined;
       try {
         await client.query("BEGIN");
         // The project row serializes imports: the "once" check and the write are one act.
@@ -225,10 +227,10 @@ export function registerKnowledgeImport(app: FastifyInstance, deps: PilotDeps): 
         const view = await draftView(pool, access, await readDraft(pool, access.projectId, id));
         return ok(reply, { ...view, dropped: { edges: dropped } }, 201);
       } catch (cause) {
-        await client.query("ROLLBACK").catch(() => undefined);
+        broken = await rollback(client);
         throw cause;
       } finally {
-        client.release();
+        client.release(broken);
       }
     },
   );
