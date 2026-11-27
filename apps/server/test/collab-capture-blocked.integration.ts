@@ -500,6 +500,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       200,
     );
     expect(await availability()).toBe("available_not_ready");
+    // And so does a reported head the server does not hold (the delivered check).
+    const later = captureDigest(contentManifest(r.ws, to.pt, 1, to.path, "not yet sent;\n"));
+    expect((await heartbeat(r.ws, to.device, to.pt, { captureHead: later })).status).toBe(200);
+    expect(await availability()).toBe("available_not_ready");
     expect((await heartbeat(r.ws, to.device, to.pt)).status).toBe(200);
     const accepted = await decide();
     expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);

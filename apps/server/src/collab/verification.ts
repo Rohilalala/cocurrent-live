@@ -5,7 +5,6 @@ import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 import {
-  CAPTURE_UNDETERMINED,
   canonicalHash,
   candidateDigest,
   checkProfileDigest,
@@ -343,12 +342,12 @@ const isRequired = (p: ParticipantFacts) => p.retained !== null || p.state !== "
 /**
  * The delivered check (owner decision 2026-11-28), a backstop under every block rule that does not
  * depend on ordering: a participant whose companion reports a head that is not the digest of the
- * snapshot selection would use (retained, else latest), is undetermined, or has no snapshot, has
- * not delivered its state. No head (an older companion) leaves it to the other rules.
+ * snapshot selection would use (retained, else latest) has not delivered its state. That covers no
+ * snapshot, a row admitted before the digest was stored, and `undetermined`, which is never a
+ * digest. No head (an older companion) leaves it to the other rules.
  */
 const undelivered = ({ captureHead, retained, latest }: ParticipantFacts) =>
-  captureHead !== null &&
-  (captureHead === CAPTURE_UNDETERMINED || captureHead !== (retained ?? latest)?.digest);
+  captureHead !== null && captureHead !== (retained ?? latest)?.digest;
 
 /** Excluded as capture_blocked: a block it holds, or a head the server does not hold. */
 const blocked = (p: ParticipantFacts) => p.captureBlocked !== null || undelivered(p);

@@ -661,3 +661,44 @@ test('a head the server does not hold, with nothing pending, is sent once per (h
     assert.equal(c.logs.filter((l) => l.event === 'not_delivered').length, 2);
   } finally { await c.companion.stop(); }
 });
+
+test('a head whose upload did not get through goes out at once, not on the next period', async () => {
+  let isDown = false;
+  const c = await started({ heartbeatMs: 60_000, down: () => isDown });
+  try {
+    await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+    isDown = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => prepared(c).length >= 2, 'the upload is pending (5xx)');
+    await waitFor(() => headOf(c) !== undefined && headOf(c) !== captureDigest(c.server.last()), 'an immediate heartbeat with the new head');
+  } finally { await c.companion.stop(); }
+});
+
+test('a store whose newest pending manifest is oversized still delivers the older one', async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  const manifestOf = (sequence, files) => ({
+    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+    baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files, manifestHash: `h${String(sequence)}`,
+  });
+  const older = store.reserve(0);
+  store.prepare(older, manifestOf(older, []));
+  const newer = store.reserve(0);
+  const many = Array.from({ length: 12_000 }, (_, i) => ({ path: `gen/old-${String(i).padStart(6, '0')}-xxxxxxxxxxxxxxxxxxxxxxxx`, operation: 'delete', sha256: null, size: 0, mode: '100644' }));
+  store.prepare(newer, manifestOf(newer, many));
+  store.close();
+  // The start-up capture is refused (a binary file), so nothing newer supersedes the older one.
+  writeFileSync(path.join(fixture.worktrees.a, 'bin.dat'), Buffer.from([0, 1, 2]));
+  const server = fakeServer(fixture);
+  const companion = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: fixture.worktrees.a, stateDir, heartbeatMs: 40, pollMs: 40, fetchImpl: server.fetchImpl,
+  });
+  try {
+    await waitFor(() => server.posted.includes(older), 'the older manifest is sent');
+    assert.ok(!server.posted.includes(newer));
+  } finally { await companion.stop(); }
+});
