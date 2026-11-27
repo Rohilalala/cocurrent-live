@@ -396,6 +396,12 @@ test('a block the server holds and the companion does not: logged once, and the 
       message: 'the server refused an earlier upload; save any change to send a fresh capture',
     }]);
     assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === undefined));
+    // Only that one capture is sent regardless: a later save of the same source is not.
+    const resent = c.server.accepted();
+    const unchanged = c.companion.state().counters.unchanged;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 1;\n');
+    await waitFor(() => c.companion.state().counters.unchanged > unchanged, 'an unchanged capture');
+    assert.equal(c.server.accepted(), resent);
   } finally { await c.companion.stop(); }
 });
 
