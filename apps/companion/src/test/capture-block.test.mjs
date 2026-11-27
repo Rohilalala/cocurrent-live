@@ -140,9 +140,11 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null } = {}) {
   const beats = [];
   let sequence = 0;
+  // A block the server recorded itself (blob_refused, snapshot_refused): an admission clears it.
+  const held = { block: null };
   const fetchImpl = async (url, init) => {
     const route = new URL(url).pathname.replace('/pilot/v1', '');
     if (route.endsWith('/snapshots/latest')) {
@@ -157,13 +159,13 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
-      return reply({ observedAt: new Date().toISOString() });
+      return reply({ observedAt: new Date().toISOString(), ...(held.block && { captureBlocked: held.block }) });
     }
     // A server that is down (5xx) or unreachable for uploads: nothing is refused.
     if (uploads === 'network' && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
       throw new TypeError('fetch failed');
     }
-    if ((uploads === 503 && route.includes('/blobs/')) || ((uploads === 503 || uploads === 'snapshot503') && route.endsWith('/snapshots'))) {
+    if ((uploads === 503 && route.includes('/blobs/')) || ((uploads === 503 || uploads === 'snapshot503' || down?.()) && route.endsWith('/snapshots'))) {
       return new Response(JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'down' } }), { status: 503 });
     }
     if (route.includes('/blobs/')) {
@@ -175,6 +177,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       if (refuseSnapshots) return invalid();
       const manifest = JSON.parse(init.body);
       sequence = manifest.sequence;
+      held.block = null;
       return reply({ status: 'accepted', sequence, manifestHash: manifest.manifestHash, replayed: false });
     }
     if (route.includes('/events')) {
@@ -182,7 +185,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     return reply({ throughSeq: 0 });
   };
-  return { beats, fetchImpl, accepted: () => sequence };
+  return { beats, fetchImpl, accepted: () => sequence, held };
 }
 
 test('the heartbeat names only the reason code, never the path or the value, and clears on recovery', async () => {
@@ -356,4 +359,42 @@ test('a change while a heartbeat is in flight is sent right after it, not on the
     release();
     await waitFor(() => c.blockedAs() === 'binary', 'a heartbeat right after the one in flight');
   } finally { release?.(); await c.companion.stop(); }
+});
+
+test('a block still standing when an older upload is admitted is restated at once', async () => {
+  let isDown = false;
+  const c = await started({ heartbeatMs: 60_000, down: () => isDown });
+  try {
+    await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+    isDown = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.logs.filter((l) => l.event === 'snapshot_prepared').length >= 2, 'the upload is pending (5xx)');
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.blockedAs() === 'binary', 'the block reached the server');
+    const before = c.server.beats.length;
+    const accepted = c.server.accepted();
+    isDown = false; // the pending upload is re-sent and admitted, which clears server-held blocks
+    await waitFor(() => c.server.accepted() > accepted, 'the pending upload is admitted');
+    await waitFor(() => c.server.beats.length > before, 'a heartbeat right after the admission');
+    assert.equal(c.blockedAs(), 'binary');
+  } finally { await c.companion.stop(); }
+});
+
+test('a block the server holds and the companion does not: logged once, and the current state is sent again', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    const accepted = c.server.accepted();
+    c.server.held.block = 'blob_refused'; // recorded for an upload whose edit was since undone
+    await waitFor(() => c.server.accepted() > accepted, 'the unchanged source is sent again');
+    assert.equal(c.server.held.block, null);
+    const seen = c.server.beats.length;
+    await waitFor(() => c.server.beats.length > seen + 3, 'later heartbeats');
+    const lines = c.logs.filter((l) => l.event === 'server_block');
+    assert.deepEqual(lines, [{
+      event: 'server_block', captureBlocked: 'blob_refused',
+      message: 'the server refused an earlier upload; save any change to send a fresh capture',
+    }]);
+    assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === undefined));
+  } finally { await c.companion.stop(); }
 });

@@ -44,7 +44,17 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   clears it. The state is in memory, but the start-up capture runs (and refuses) before the first
   heartbeat, so a restarted companion's first heartbeat already carries it.
 - A change of the block is sent at once (an extra heartbeat tick, queued behind one in flight), not
-  on the next 15 s heartbeat, so a finish or leave in between cannot keep a stale snapshot.
+  on the next 15 s heartbeat, so a finish or leave in between cannot keep a stale snapshot. A block
+  still standing after one of its uploads is admitted is restated at once too: the admission cleared
+  the server's own record, and the server ignores a reported reason while that record stands.
+- A manifest whose serialized JSON exceeds `maxManifestBytes` (specs/transport-limits.json, the
+  limit the server's snapshot route refuses before reading) is never sent: it blocks at once as
+  `overlay_cap_exceeded` (logged as `capture_error`, reason `manifest_too_large`).
+- The heartbeat answer carries the block the server holds. One the companion does not hold is a
+  refusal the server recorded for an upload whose edit was since undone, which would otherwise never
+  clear (nothing new to send): the companion logs `server_block` ("the server refused an earlier
+  upload; save any change to send a fresh capture") once for it, and sends the current state again,
+  even though it equals the last accepted manifest, which clears it.
 - Deploy the server before companions: an older server refuses a heartbeat carrying `captureBlocked`
   (unknown field). The refusal is logged as `heartbeat_refused` with its status and code only, and the
   companion never retries without the field (that would make the stale snapshot current again), so

@@ -387,6 +387,8 @@ export async function startDemoCapture({
 
   return {
     blobsDir,
+    /** Ask for one more full capture now (a reconcile), as a reconnect does. */
+    recapture() { watcher.scheduler.notifyReconnect(); },
     /**
      * Stop scheduling, close the watcher, and DRAIN whatever publication was
      * already running.

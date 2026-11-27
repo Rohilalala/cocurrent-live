@@ -25,6 +25,11 @@ export class CompanionRefusal extends Error {
 
 const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+// The server refuses a larger snapshot body before reading it (the same file it reads).
+const { maxManifestBytes } = JSON.parse(
+  readFileSync(new URL('../../../specs/transport-limits.json', import.meta.url), 'utf8'),
+);
+
 /**
  * The spec revision a capture declares: the one the participant's EFFECTIVE INTENT was resolved
  * against, never the room's latest. Reading new pins is not a refresh; after an approval the
@@ -100,6 +105,10 @@ export async function runCompanion({
   // A change of the block is sent at once, not on the next 15 s heartbeat: a finish or leave in
   // between would otherwise keep a stale snapshot.
   let heartbeatNow = null;
+  // Set when the server holds a block this companion does not: the next capture is sent even when
+  // it equals the last accepted manifest, once per such block.
+  let resend = false;
+  let resendFor = null;
   const block = createCaptureBlock(() => heartbeatNow?.());
   const done = Promise.withResolvers();
 
@@ -127,6 +136,9 @@ export async function runCompanion({
       }
       store.settle(manifest.sequence, 'accepted', answer.body.data);
       block.accepted(manifest.sequence);
+      // The admission cleared any block the server recorded, and the server dropped a reason this
+      // companion reported while that stood: restate a block that still holds at once.
+      if (block.reason !== null) heartbeatNow?.();
       counters.accepted += 1;
       if (answer.body.data.replayed) counters.replayed += 1;
       log('snapshot_accepted', {
@@ -177,10 +189,17 @@ export async function runCompanion({
       return store.reserve(latest.sequence ?? 0);
     },
     onSnapshot: async ({ manifest, blobsDir }) => {
-      if (unchangedFrom(store.lastAccepted(), manifest)) {
+      if (unchangedFrom(store.lastAccepted(), manifest) && !resend) {
         store.abandon(manifest.sequence);
         block.unchanged();
         counters.unchanged += 1;
+        return;
+      }
+      resend = false;
+      if (Buffer.byteLength(JSON.stringify(manifest)) > maxManifestBytes) {
+        store.abandon(manifest.sequence);
+        block.refused({ code: 'overlay_cap_exceeded' });
+        log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
         return;
       }
       block.captured(manifest.sequence);
@@ -215,6 +234,17 @@ export async function runCompanion({
       if (answer.status === 200) {
         counters.heartbeats += 1;
         log('heartbeat', { observedAt: answer.body.data.observedAt });
+        // The server holds a block this companion does not: it refused an earlier upload whose
+        // source has since been undone, so nothing new would be sent. Send the current state once.
+        const held = answer.body.data.captureBlocked;
+        if (held !== undefined && block.reason === null) {
+          if (resendFor !== held) {
+            resendFor = held;
+            resend = true;
+            log('server_block', { captureBlocked: held, message: 'the server refused an earlier upload; save any change to send a fresh capture' });
+            capture?.recapture();
+          }
+        } else resendFor = null;
       } else {
         // The code only: a refusal's details may name a property. Never retried without
         // captureBlocked, which would let the server treat a stale snapshot as current again.
