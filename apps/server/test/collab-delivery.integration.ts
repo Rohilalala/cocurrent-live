@@ -38,6 +38,7 @@ import {
   intentFor,
   member,
   operation,
+  padApproved,
   saveSnapshot,
   seedM4,
   startServer,
@@ -2621,8 +2622,8 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
 
   // Project B (the fixture's second project) holds no other case's data: each case below has its
   // own room and calibrates against its own measured state, alone or in the whole file. The PM,
-  // rooms and join policy are LABELLED FIXTURES, as above. Only the last of them publishes to the
-  // whole project; the others publish to a task role only their addressee holds.
+  // rooms and join policy are LABELLED FIXTURES, as above. Each grows its own room's approved task
+  // context (padApproved: a real approval pinned to that room alone, with no room event).
   let projectB: Promise<{ pm: Device; base: string }> | null = null;
   const onProjectB = () =>
     (projectB ??= (async () => {
@@ -2676,20 +2677,6 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     }
     return joined;
   };
-  /** A note by project B's PM through the real route: the pilot context revision moves. */
-  const publishB = async (
-    title: string,
-    body: string,
-    audience: Record<string, unknown> = { kind: "project" },
-  ) => {
-    const { pm: pmB } = await onProjectB();
-    const res = await fetch(`${relay.origin}/pilot/v1/projects/${fx.otherProject}/notes`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${pmB.secret}`, "content-type": "application/json" },
-      body: JSON.stringify({ title, body, audience }),
-    });
-    expect(res.status, await res.text()).toBe(201);
-  };
   /** `p`'s full-state delivery through the real route, as a new native session reads it. */
   const deliveryOf = async (p: Party, limit = 20): Promise<SessionDelivery> =>
     (
@@ -2704,27 +2691,35 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
   const CORE_END = "Contests against your claims arrive as update notices.";
   const mandatoryOf = (d: SessionDelivery) =>
     d.stable.renderedContext.indexOf(CORE_END) + CORE_END.length;
+  /** Grow the approved task context of `p`'s room by `pads` characters per task (padApproved). */
+  const growApproved = async (p: Party, pads: Record<string, number>) => {
+    const at = await pool.query<{ room_id: string }>(
+      "SELECT room_id FROM collab_participants WHERE id = $1",
+      [p.participantId],
+    );
+    await padApproved(pool, fx.lead, fx.otherProject, at.rows[0]?.room_id as string, pads);
+  };
   /**
-   * Grow `p`'s approved context with notes to its own task role (the real PM route) until a first
+   * Grow `p`'s approved task context (`task`'s description, through a real approval) until a first
    * full output whose collaboration section is `section` would be `total` characters, with the
    * connector's wrapper measured on the one-item page `page` reads (by default `p`'s full state).
+   * Notes cannot do this since they yield for space; a revision number with one more digit is
+   * corrected by the next round.
    */
   const sizeTo = async (
     p: Party,
-    role: string,
+    task: string,
     section: string,
     total: number,
     page = () => deliveryOf(p, 1),
   ) => {
-    const note = (n: number, body: string) =>
-      publishB(`${role}-${String(n)}`, body, { kind: "roles", roleKeys: [role] });
-    await note(1, "first"); // the notes heading exists from here on
-    const m1 = mandatoryOf(await deliveryOf(p));
-    await note(2, "b".repeat(100));
-    const d = await page();
-    const m2 = mandatoryOf(d);
-    const perNote = m2 - m1 - 100;
-    await note(3, "c".repeat(total - wrapperOf(d) - 2 - section.length - m2 - perNote));
+    for (let round = 0; round < 3; round += 1) {
+      const d = await page();
+      const gap = total - wrapperOf(d) - 2 - section.length - mandatoryOf(d);
+      if (gap === 0) return;
+      await growApproved(p, { [task]: gap });
+    }
+    throw new Error("sizeTo did not converge");
   };
   const createSteps = async (owner: Party, titles: readonly string[]) => {
     for (const title of titles) {
@@ -2746,7 +2741,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const asked = await sendMsg(q, owner, "PO: which step first?");
     const resolution = await resolveMsg(owner, asked.message.messageId);
     const section = `Open messages addressed to you: none.\n\n${stepsCounted(3)}`;
-    await sizeTo(q, "nearplan", section, 9_960);
+    await sizeTo(q, "task.ui", section, 9_960);
     const session = `po-${randomUUID()}`;
     const run = await hook(q, "UserPromptSubmit", session);
     expect(run.code, run.stderr).toBe(0);
@@ -2801,7 +2796,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     const notices = [...sent.map((m) => m.seq), resolution];
     const section = `${messagesCounted(5)}\n\n${stepsCounted(3)}`;
     // Six notices cannot all fit beside this context; the connector halves its page.
-    await sizeTo(q, "nearboth", section, 9_600);
+    await sizeTo(q, "task.ui", section, 9_600);
     const atLimit = (out: Output) => {
       expect(out.text.length).toBeLessThanOrEqual(10_000);
       expect(out.kind === "receipt" || out.text.includes(`${CORE_END}\n\n${section}`)).toBe(true);
@@ -2867,7 +2862,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // The same approved context alone fits: the control, with nothing addressed to it, is served.
     await sizeTo(
       control,
-      "nearover",
+      "task.ui",
       "Open messages addressed to you: none.\n\nPlan steps: none.",
       9_900,
     );
@@ -2943,7 +2938,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // The plain first output (one notice, more pending) is sized to 9,995 characters.
     await sizeTo(
       q,
-      "nearcrash",
+      "task.ui",
       section,
       9_995,
       async () =>
@@ -3063,7 +3058,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // 7. A genuinely unavoidable overflow after a crash: the approved context then grows past the
     //    limit. Refused, and nothing completes: progress and uncertainty are kept.
     expect(await crash(over, "intent-committed")).toBe("");
-    await publishB("nearcrash-4", "d".repeat(300), { kind: "roles", roleKeys: ["nearcrash"] });
+    await growApproved(q, { "task.ui": 300 });
     const refused = await hook(q, "UserPromptSubmit", over);
     expect([refused.code, refused.stdout]).toEqual([2, ""]);
     expect(refused.stderr).toContain("CONTEXT_TOO_LARGE");
@@ -3094,7 +3089,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     // SERVER still answers, and the connector's own render is what cannot fit.
     await sizeTo(
       q,
-      "sooverflow",
+      "task.ui",
       section,
       9_990,
       async () =>
@@ -3115,10 +3110,7 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(killed.c.stdout()).toBe("");
     // The intent is durable and unfinished; the next read promotes it to the uncertain mark.
     expect(local(q, crashed).pending ?? null).not.toBeNull();
-    await publishB("sooverflow-over", "d".repeat(400), {
-      kind: "roles",
-      roleKeys: ["sooverflow"],
-    });
+    await growApproved(q, { "task.ui": 400 });
     // The server itself still answers: this is a connector-side render overflow, not a refusal.
     const answered = await call(
       relay.origin,
@@ -3162,16 +3154,16 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(notice).toBeGreaterThan(safe ?? 0);
   }, 120_000);
 
-  // Last of project B: its note goes to the whole project.
+  // Last of project B: its approved filler pads both tasks of its room.
   test("M6 budget: the review's near-limit schedule: approved context at about 9,670 characters and one small question reach every prompt path, crash recovery included", async () => {
     const [p1b, p2b] = (await roomB("nl", [
       ["p1", "backend", "task.api", "src/review.ts"],
       ["p2", "frontend", "task.ui", "src/review-ui.ts"],
       ["p3", "frontend", "task.ui", "src/review-p3.ts"],
     ])) as [Party, Party, Party];
-    // The review's note, sized from P2's initial stable context.
+    // The review's approved context, sized from P2's initial stable context.
     const initial = (await deliveryOf(p2b)).stable.renderedContext.length;
-    await publishB("BOUNDARY", "n".repeat(9_200 - initial - 160));
+    await growApproved(p2b, { "task.api": 9_200 - initial, "task.ui": 9_200 - initial });
     const existing = `nl-old-${randomUUID()}`;
     const resumedSession = `nl-res-${randomUUID()}`;
     const start = await hook(p2b, "SessionStart", existing);
@@ -3297,25 +3289,28 @@ describe.skipIf(DATABASE_URL === "")("M5 session delivery with real processes", 
     expect(confirmedOf(p2b, two)).toBe(second.eventSeq);
   }, 90_000);
 
-  test("M6 correction: a genuine mandatory-context overflow is still refused, with guidance about the approved context", async () => {
-    // LAST on purpose: two 8,000-character notes make the approved project context too large.
+  test("owner decision 2026-11-26 (replaces the M6 note overflow): two 7,000-character PM notes are left out and counted, and every hook still delivers", async () => {
+    // LAST on purpose: it leaves two oversized notes in the project. They used to make the server
+    // refuse every session. The server's approved-context refusal is in
+    // test/context-notes-overflow.test.ts; the connector's own budget refusals are A71 and "ov".
     const settled = `m6-over-init-${randomUUID()}`;
     expect((await hook(p1, "SessionStart", settled)).code).toBe(0);
-    await publish("oversize-1", `oversize ${"k".repeat(7_900)}`);
-    await publish("oversize-2", `oversize ${"m".repeat(7_900)}`);
+    await publish("oversize-1", `oversize ${"k".repeat(6_900)}`);
+    await publish("oversize-2", `oversize ${"m".repeat(6_900)}`);
+    // The newest note cannot fit, so selection stops there: every note is counted, none is cut.
+    const counted =
+      /Left out for space: all \d+ notes; not even the newest fits what this context leaves \(no note is cut\)\. Read them on the Shared page of the Cocurrent dashboard, where a PM can retire old ones\./;
     const run = await hook(p1, "UserPromptSubmit", `m6-over-${randomUUID()}`);
-    expect(run.code).toBe(2);
-    expect(run.stdout).toBe("");
-    expect(run.stderr).toContain("CONTEXT_TOO_LARGE");
-    expect(run.stderr).toContain("approved context");
-    expect(run.stderr).toContain("does not fit");
-    // Hook-specific, recorded: the server refuses before anything is rendered, so SessionStart
-    // reports the refusal and exits 0, and PreToolUse defers without blocking the tool.
+    expect(run.code, run.stderr).toBe(0);
+    const out = must(parse(run.stdout));
+    expect(out.text).toMatch(counted);
+    expect(out.text).not.toContain("oversize");
+    expect(out.text.length).toBeLessThanOrEqual(10_000);
     const start = await hook(p1, "SessionStart", `m6-over-start-${randomUUID()}`);
-    expect([start.code, start.stdout]).toEqual([0, ""]);
-    expect(start.stderr).toContain("CONTEXT_TOO_LARGE");
+    expect([start.code, start.stderr]).toEqual([0, ""]);
+    expect(must(parse(start.stdout)).text).toMatch(counted);
     const tool = await hook(p1, "PreToolUse", settled);
-    expect([tool.code, tool.stdout]).toEqual([0, ""]);
-    expect(tool.stderr).toContain("update deferred (CONTEXT_TOO_LARGE)");
+    expect(tool.code, tool.stderr).toBe(0);
+    expect(must(parse(tool.stdout)).text).toMatch(counted);
   });
 });

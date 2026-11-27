@@ -309,7 +309,11 @@ export interface PilotCreateNoteRequest {
 
 export const PILOT_NOTE_LIMITS = Object.freeze({
   maxTitleChars: 200,
-  maxBodyChars: 8_000,
+  /**
+   * 7,000 since 2026-11-26 (was 8,000): with its heading, labels and the notes count line, a longer
+   * note could never fit the 8,000-character render, so it would be accepted and never delivered.
+   */
+  maxBodyChars: 7_000,
 });
 
 /** Only these three media types are accepted in this release. */
@@ -820,6 +824,19 @@ export interface PilotNoteResult {
   /** The project's contextRevision AFTER this committed mutation. */
   readonly contextRevision: number;
   readonly actor: PilotPublicationActor;
+  /** Null while every PM note reaches every member's sessions. Absent from older servers. */
+  readonly sessionNotes?: PilotSessionNotes | null;
+}
+
+/**
+ * When PM notes no longer all fit a member's context, the newest that fit are delivered and the
+ * rest are left out for space. This is the session that receives the fewest.
+ */
+export interface PilotSessionNotes {
+  /** PM notes that member's sessions receive. */
+  readonly delivered: number;
+  /** PM notes addressed to that member. */
+  readonly total: number;
 }
 
 export interface PilotFileShareResult {
@@ -1049,4 +1066,6 @@ export interface PilotProposalResult {
   /** Present only on publish. */
   readonly note: PilotNote | null;
   readonly contextRevision: number;
+  /** On publish: null while every PM note reaches every session. Absent from older servers. */
+  readonly sessionNotes?: PilotSessionNotes | null;
 }

@@ -44,7 +44,7 @@ import {
   reportSessionOutput,
   type PilotHttpOptions,
 } from "./pilot-api.js";
-import { deviceIdentity, listFiles, publishNote } from "./pilot-commands.js";
+import { deviceIdentity, listFiles, publishNote, sessionNotesLines } from "./pilot-commands.js";
 import { PILOT_MAX_INJECTED_CHARACTERS, renderDelivery } from "./pilot-hooks.js";
 import { LEASE_WAIT_MS, deliverToSession, sessionStateDir, writeAll } from "./session-store.js";
 
@@ -434,6 +434,7 @@ async function callTool(name: unknown, raw: unknown, id: unknown = null): Promis
             `actor           ${result.actor.username} (${result.actor.authority})`,
             `audience        ${JSON.stringify(result.note.audience)}`,
             `contextRevision ${String(result.contextRevision)}`,
+            ...sessionNotesLines(result),
             "",
             "--- stored body ---",
             result.note.body,

@@ -12,6 +12,7 @@ import {
   type PilotNoteAuthority,
   type PilotPublisherAuthority,
   type PilotSessionEvent,
+  type PilotSessionNotes,
   storedDocument,
   validateKnowledgeImport,
 } from "@cocurrent/contracts";
@@ -28,7 +29,7 @@ import {
 } from "./auth.js";
 import { approvedContext } from "../company/delivery.js";
 import { assertKnowledgeOpen } from "../company/knowledge.js";
-import { activeParticipant } from "../collab/participants.js";
+import { stableContext } from "../collab/delivery.js";
 import { effectiveProjectSettings } from "../company/settings.js";
 import { teamShareReaders, teamShareVisible } from "../company/sharing.js";
 import { PilotError, forbidden, invalid, notFound, unauthenticated } from "./errors.js";
@@ -38,6 +39,7 @@ import {
   type ContextNoteSource,
   type ContextSources,
   buildContextBundle,
+  fewestNotes,
 } from "./context.js";
 import {
   excerptOf,
@@ -300,7 +302,8 @@ export async function loadContextSources(
     created_at: Date;
   }>(
     `SELECT id, title, body, audience_kind, audience_role_keys, audience_team_id, author_authority, created_at
-       FROM pilot_notes WHERE project_id = $1 AND $2::boolean ORDER BY created_at, id`,
+       FROM pilot_notes WHERE project_id = $1 AND $2::boolean AND retired_at IS NULL
+      ORDER BY created_at, id`,
     [projectId, deliverShares],
   );
   const teamReaders = await teamShareReaders(pool, projectId);
@@ -385,6 +388,126 @@ async function inSnapshot<T>(
   } finally {
     client.release(broken);
   }
+}
+
+/**
+ * For a PM (owner decision 2026-11-26): when PM notes no longer all fit, how many reach the
+ * session that receives the fewest, out of how many; null while every note reaches everyone.
+ * Measured on each member's project bundle outside a room, where approved records take room too,
+ * and on every paired device's bundle inside its room, as `stableContext` selects it: once per
+ * distinct shape, and cached while nothing it depends on moves. Of the sessions with the fewest
+ * delivered, the one with the most notes is reported.
+ */
+export async function sessionNotes(
+  pool: Pool,
+  config: PilotConfig,
+  projectId: string,
+): Promise<PilotSessionNotes | null> {
+  // Advisory and read after the write committed: a failure here must never turn a saved note or a
+  // retirement into an error the client would retry (and duplicate).
+  return countSessionNotes(pool, config, projectId).catch(() => null);
+}
+
+/**
+ * The last answer per project, kept while nothing it depends on moved: the context revision, the
+ * approved revision, open rooms' revisions, memberships, paired devices and sharing settings.
+ *
+ * ponytail: per process and bounded; several server processes each keep their own, which costs a
+ * recount, never a wrong answer.
+ */
+const SESSION_NOTES = new Map<string, { key: string; value: PilotSessionNotes | null }>();
+const SESSION_NOTES_LIMIT = 64;
+
+async function countSessionNotes(
+  pool: Pool,
+  config: PilotConfig,
+  projectId: string,
+): Promise<PilotSessionNotes | null> {
+  return inSnapshot(pool, async (db) => {
+    const signature = await db.query<{ key: string }>(
+      `SELECT concat_ws('|', p.context_revision,
+         (SELECT max(revision) FROM collab_spec_revisions WHERE pilot_project_id = p.id),
+         (SELECT md5(coalesce(string_agg(r.id::text || ':' || r.revision::text, ',' ORDER BY r.id), ''))
+            FROM collab_rooms r WHERE r.pilot_project_id = p.id AND r.state = 'open'),
+         (SELECT md5(coalesce(string_agg(m.id::text || ':' || m.task_role || ':' || m.generation::text,
+                                         ',' ORDER BY m.id), ''))
+            FROM pilot_memberships m WHERE m.project_id = p.id),
+         (SELECT md5(coalesce(string_agg(d.id::text, ',' ORDER BY d.id), ''))
+            FROM pilot_devices d WHERE d.project_id = p.id AND d.revoked_at IS NULL),
+         (SELECT md5(coalesce(string_agg(s.settings::text, ',' ORDER BY s.scope), ''))
+            FROM pilot_settings s
+           WHERE (s.scope = 'project' AND s.scope_id = p.id)
+              OR (s.scope = 'company' AND s.scope_id = p.organization_id))) AS key
+         FROM pilot_projects p WHERE p.id = $1`,
+      [projectId],
+    );
+    const key = signature.rows[0]?.key ?? "";
+    const cached = SESSION_NOTES.get(projectId);
+    if (cached?.key === key) return cached.value;
+
+    const sources = await loadContextSources(db, config, projectId);
+    const pmNotes = new Set(
+      sources.notes.filter((n) => n.authorAuthority !== "engineer").map((n) => n.id),
+    );
+    // Two sessions read the same notes when their member has the same role and team notes and,
+    // in a room, the same room and declared scope (planned paths and summary are never rendered):
+    // one build per shape.
+    const teamNotes = (memberId: string) =>
+      sources.notes
+        .filter((n) => n.audienceMemberIds?.includes(memberId) === true)
+        .map((n) => n.id)
+        .join(",");
+    const members = await db.query<{ id: string; task_role: string }>(
+      "SELECT id, task_role FROM pilot_memberships WHERE project_id = $1 ORDER BY id",
+      [projectId],
+    );
+    const devices = await db.query<{ device_id: string; member_id: string; shape: string }>(
+      `SELECT d.id AS device_id, m.id AS member_id,
+              concat_ws('|', p.room_id, m.task_role, p.state, i.revision, i.spec_revision,
+                        array_to_string(i.task_ids, ','), array_to_string(i.requirement_ids, ','),
+                        array_to_string(i.contract_ids, ','),
+                        array_to_string(i.consumes_contract_ids, ',')) AS shape
+         FROM pilot_devices d
+         JOIN pilot_memberships m ON m.user_id = d.user_id AND m.project_id = d.project_id
+         JOIN collab_participants p ON p.device_id = d.id AND p.state NOT IN ('finished', 'left')
+         JOIN collab_rooms r ON r.id = p.room_id AND r.pilot_project_id = d.project_id
+         LEFT JOIN collab_intents i ON i.participant_id = p.id
+        WHERE d.project_id = $1 AND d.revoked_at IS NULL
+        ORDER BY d.id`,
+      [projectId],
+    );
+    const bundles: PilotContextBundle[] = [];
+    const seen = new Set<string>();
+    for (const m of members.rows) {
+      const shape = `${m.task_role}|${teamNotes(m.id)}`;
+      if (seen.has(shape)) continue;
+      seen.add(shape);
+      try {
+        bundles.push(buildContextBundle(sources, { memberId: m.id, taskRole: m.task_role }));
+      } catch {
+        // The approved context alone does not fit this member: refused by its own rule.
+      }
+    }
+    for (const d of devices.rows) {
+      const shape = `room|${d.shape}|${teamNotes(d.member_id)}`;
+      if (seen.has(shape)) continue;
+      seen.add(shape);
+      const actor = { deviceId: d.device_id, memberId: d.member_id, projectId };
+      try {
+        const stable = await stableContext(db, config, actor, sources);
+        if (stable.room !== null) bundles.push(stable.pilot);
+      } catch {
+        // As above: refused by the approved-context rule, not by notes.
+      }
+    }
+    const value = fewestNotes(bundles, pmNotes);
+    SESSION_NOTES.delete(projectId);
+    SESSION_NOTES.set(projectId, { key, value });
+    if (SESSION_NOTES.size > SESSION_NOTES_LIMIT) {
+      SESSION_NOTES.delete(SESSION_NOTES.keys().next().value as string);
+    }
+    return value;
+  });
 }
 
 /** Advance the project's context revision in the caller's transaction. */
@@ -659,24 +782,10 @@ function registerContextRoutes(app: FastifyInstance, deps: PilotDeps): void {
     // The role and generation are re-read inside the same snapshot as the content, so the
     // bundle is built for exactly the membership state its revision describes.
     const { bundle, generation } = await inSnapshot(pool, async (db) => {
-      const member = await db.query<{ task_role: string; generation: number }>(
-        "SELECT task_role, generation FROM pilot_memberships WHERE id = $1",
-        [device.memberId],
-      );
-      const row = member.rows[0];
-      if (row === undefined) throw unauthenticated("the device no longer identifies a member");
-      const sources = await loadContextSources(db, config, device.projectId);
-      // Built exactly as the session delivery builds it (collab/delivery.ts), so the hash a
-      // session reports as prepared is one this read can confirm, in a room or not.
-      const inRoom = (await activeParticipant(db, device)) !== null;
-      return {
-        bundle: buildContextBundle(sources, {
-          memberId: device.memberId,
-          taskRole: row.task_role,
-          ...(inRoom ? { inRoom: true } : {}),
-        }),
-        generation: row.generation,
-      };
+      // The session delivery's own selection (collab/delivery.ts), so the hash a session reports
+      // as prepared is one this read can confirm, in a room or not, notes left out or not.
+      const stable = await stableContext(db, config, device);
+      return { bundle: stable.pilot, generation: stable.memberRow.generation };
     });
 
     // Provenance for a later context.prepared event. The role and revision are part of the
@@ -1304,14 +1413,24 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const projectId = requireUuid(req.params.projectId, "projectId");
     const actor = await resolveProjectActor(deps, req, projectId, "either", false);
     const role = actor.access.membership?.taskRole ?? "";
+    // A PM in the browser manages every PM and admin note of the project, whatever it targets
+    // (2026-11-28); a device, PM or not, keeps the narrow list.
     const res = await pool.query<NoteRow>(
       `${NOTE_SELECT}
+         AND n.retired_at IS NULL
          AND (n.audience_kind = 'project'
               OR (n.audience_kind = 'roles' AND $2 = ANY (n.audience_role_keys))
               OR ${teamShareVisible("$4::uuid")}
+              OR ($5::boolean AND n.author_authority IN ('pm', 'admin'))
               OR $3::boolean)
        ORDER BY n.created_at DESC, n.id`,
-      [projectId, role, actor.isProductAdmin, actor.userId],
+      [
+        projectId,
+        role,
+        actor.isProductAdmin,
+        actor.userId,
+        actor.access.membership?.authority === "pm" && actor.kind === "user",
+      ],
     );
     return ok(reply, res.rows.map(notePayload));
   });
@@ -1328,6 +1447,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
     const client = await pool.connect();
     let broken: Error | undefined;
+    let answer: Record<string, unknown>;
     try {
       await client.query("BEGIN");
       const noteId = randomUUID();
@@ -1364,22 +1484,103 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
       const saved = await pool.query<NoteRow>(`${NOTE_SELECT} AND n.id = $2`, [projectId, noteId]);
       const row = saved.rows[0];
       if (row === undefined) throw new PilotError("INTERNAL", "internal error");
-      return ok(
-        reply,
-        {
-          note: notePayload(row),
-          contextRevision,
-          actor: { userId: actor.userId, username: actor.username, authority },
-        },
-        201,
-      );
+      answer = {
+        note: notePayload(row),
+        contextRevision,
+        actor: { userId: actor.userId, username: actor.username, authority },
+      };
     } catch (err) {
       broken = await rollback(client);
       throw err;
     } finally {
       client.release(broken);
     }
+    // After the pooled client is back: the count opens its own snapshot.
+    return ok(
+      reply,
+      { ...answer, sessionNotes: await sessionNotes(pool, deps.config, projectId) },
+      201,
+    );
   });
+
+  // Retire a note (owner decision 2026-11-26): it stops reaching sessions and leaves the lists;
+  // the row stays for audit. A person's act in the browser, never an agent session's: a PM of the
+  // project retires any PM's or admin's note in it, whatever the note targets, another PM's
+  // included (2026-11-28). An engineer's share is not retired here. Retiring a retired note
+  // answers as the first retirement did and moves nothing.
+  app.post<{ Params: { projectId: string; noteId: string } }>(
+    "/projects/:projectId/notes/:noteId/retire",
+    async (req, reply) => {
+      const projectId = requireUuid(req.params.projectId, "projectId");
+      const noteId = requireUuid(req.params.noteId, "noteId");
+      const actor = await resolveProjectActor(deps, req, projectId, "browser", true);
+      rejectUnknown(bodyObject(req), []);
+      if (actor.access.membership?.authority !== "pm") {
+        throw forbidden("only a PM of this project retires notes");
+      }
+      const client = await pool.connect();
+      let broken: Error | undefined;
+      let retired: { retiredAt: Date; contextRevision: number; first: boolean };
+      try {
+        await client.query("BEGIN");
+        const found = await client.query<{ author_authority: string; retired_at: Date | null }>(
+          `SELECT author_authority, retired_at FROM pilot_notes
+            WHERE id = $1 AND project_id = $2 FOR UPDATE`,
+          [noteId, projectId],
+        );
+        const note = found.rows[0];
+        if (note === undefined) throw notFound("no such note in this project");
+        if (note.author_authority === "engineer") {
+          throw forbidden("an engineer's share is not retired here; only PM and admin notes are");
+        }
+        if (note.retired_at === null) {
+          const res = await client.query<{ retired_at: Date }>(
+            `UPDATE pilot_notes SET retired_at = now(), retired_by = $2 WHERE id = $1
+              RETURNING retired_at`,
+            [noteId, actor.userId],
+          );
+          retired = {
+            retiredAt: res.rows[0]?.retired_at ?? new Date(),
+            contextRevision: await bumpRevision(client, projectId),
+            first: true,
+          };
+        } else {
+          const project = await client.query<{ context_revision: number }>(
+            "SELECT context_revision FROM pilot_projects WHERE id = $1",
+            [projectId],
+          );
+          retired = {
+            retiredAt: note.retired_at,
+            contextRevision: project.rows[0]?.context_revision ?? 0,
+            first: false,
+          };
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        broken = await rollback(client);
+        throw err;
+      } finally {
+        client.release(broken);
+      }
+      if (retired.first) {
+        await recordActivity(pool, {
+          projectId,
+          action: "note.retired",
+          actorKind: "user",
+          actorId: actor.userId,
+          actorLabel: actor.username,
+          subjectRef: `note:${noteId}`,
+          detail: { contextRevision: retired.contextRevision },
+        });
+      }
+      return ok(reply, {
+        noteId,
+        retiredAt: retired.retiredAt.toISOString(),
+        contextRevision: retired.contextRevision,
+        sessionNotes: await sessionNotes(pool, deps.config, projectId),
+      });
+    },
+  );
 }
 
 /* ------------------------------------------------------------------ files */
