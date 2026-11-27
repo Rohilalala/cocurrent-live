@@ -741,8 +741,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await r.companion.stop();
     expect(atRest.head).toBe(atRest.digest);
     expect(since).toBeNull();
-    // Heartbeat 1 s, poll 0.3 s: a mismatch lasts only while an upload is pending.
-    expect(runs.filter((ms) => ms > 1_500)).toEqual([]);
+    // A mismatch lasts only while an upload is pending: a failed upload is retried on the next
+    // 0.3 s poll, plus one 1 s heartbeat of slack. CI measured 1.6 s once, so the bound is 3 s;
+    // a lasting mismatch would run to the end of the test instead (`since` above).
+    expect(runs.filter((ms) => ms > 3_000)).toEqual([]);
     expect(await blockOf(r.aPt)).toBeNull();
   }, 180_000);
 });
