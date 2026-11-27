@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -80,6 +81,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 }
 
 const state = (s: Record<string, any>) => s.verification.state as string;
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 /** One manifest upsert entry. */
 const file = (path: string, size = 1) => ({
   path,
@@ -700,6 +702,11 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
         expect([label, state(old.json.data)]).toEqual([label, state(now.json.data)]);
       }
 
+      // Nowhere in the older shape: not in the participant rows, the exclusions or the reasons.
+      expect([
+        label,
+        /capture_?blocked/i.test(JSON.stringify(old.json).replaceAll("capture-blocked", "")),
+      ]).toEqual([label, false]);
       expect([label, shown(old.json.data)]).toEqual([label, 0]);
       expect([label, shown(now.json.data)]).toEqual([label, blockedPt === null ? 0 : 1]);
     }
@@ -795,9 +802,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     ]);
     // A refused snapshot is recorded the same way; a later admitted capture clears it.
     const clear = () =>
-      pool.query("UPDATE collab_participants SET capture_blocked = NULL WHERE id = $1", [
-        a.pt.slice(3),
-      ]);
+      pool.query(
+        "UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = NULL WHERE id = $1",
+        [a.pt.slice(3)],
+      );
     await clear();
     const digestLie = await call(
       server.origin,
@@ -869,8 +877,9 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     const bad = await saveSnapshot(server.origin, a.device, r.ws, pins, [[".npmrc", "x\n"]]);
     expect(bad.posted.json.error?.details?.[0]).toBe("SNAPSHOT_PATH_REFUSED");
     expect(await blockOf(a.pt)).toBe("snapshot_refused");
-    const good = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, "fixed();\n"]]);
-    expect(good.posted.status, JSON.stringify(good.posted.json)).toBe(200);
+    // Cleared by an admission of a later sequence than the refused one (2), as a companion's next is.
+    const good = await upload(r.ws, a.device, a.pt, 3, a.path, "fixed();\n");
+    expect(good.status, JSON.stringify(good.json)).toBe(200);
     expect(await blockOf(a.pt)).toBeNull();
     expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
     expect(
@@ -998,6 +1007,35 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     // The heartbeat answer tells the companion which block the server holds.
     const answer = await heartbeat(r.ws, a.device, a.pt);
     expect(answer.json.data?.captureBlocked).toBe("snapshot_refused");
+    // The same for a chunked body (no Content-Length): the route's params name the room there too.
+    const other = await populatedRoom(1);
+    const [c] = other.people as [Person];
+    const chunked = await new Promise<number>((resolve) => {
+      const req = httpRequest(
+        `${server.origin}/pilot/v1/rooms/${other.ws}/snapshots`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${c.device.secret}`,
+            "content-type": "application/json",
+            "transfer-encoding": "chunked",
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", () => resolve(413));
+      req.end(huge);
+    });
+    expect(chunked).toBe(413);
+    expect(
+      await until(
+        () => blockOf(c.pt),
+        (v) => v !== null,
+      ),
+    ).toBe("snapshot_refused");
     const after = await until(
       () => r.settledIn(b.device),
       (x) => state(x) === "incomplete",
@@ -1117,6 +1155,184 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     const saved = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, "two();\n"]]);
     expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
     expect(await blockOf(a.pt)).toBe("credential_content");
+  });
+
+  /** Upload `content` of `path` as the blob and manifest `sequence` of `pt`, as a companion does. */
+  async function upload(
+    ws: string,
+    who: Device,
+    pt: string,
+    sequence: number,
+    path: string,
+    content: string,
+  ) {
+    const put = await call(
+      server.origin,
+      who,
+      "PUT",
+      `/rooms/${ws}/blobs/${sha(content)}`,
+      Buffer.from(content),
+    );
+    expect(put.status, JSON.stringify(put.json)).toBe(200);
+    return call(
+      server.origin,
+      who,
+      "POST",
+      `/rooms/${ws}/snapshots`,
+      signManifest({
+        protocolVersion: "0.2.0",
+        projectId: ws,
+        sessionId: pt,
+        epochId: EPOCH,
+        baseCommit: pins.baseCommit,
+        sequence,
+        specRevision: 1,
+        intentRevision: 1,
+        files: [
+          {
+            path,
+            operation: "upsert",
+            sha256: sha(content),
+            size: Buffer.byteLength(content),
+            mode: "100644",
+          },
+        ],
+      } as never),
+    );
+  }
+  /** Finish is refused on every attempt the room ever had. */
+  async function finishRefusedEverywhere(
+    r: { settledIn: (who: Device) => Promise<Record<string, any>> },
+    as: Person,
+    observer: Device,
+  ) {
+    const s = await r.settledIn(observer);
+    const ids = [
+      s.verification.candidate.attemptId,
+      ...s.verification.history.map((h: { attemptId: string }) => h.attemptId),
+    ];
+    for (const candidateId of ids) {
+      const fin = await operation(server.origin, as.device, "finish", { candidateId });
+      expect([candidateId, fin.status]).toEqual([candidateId, 409]);
+    }
+  }
+
+  test("an older upload admitted after a newer blob was refused: the companion's restated block stands (V11)", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // Manifest 2 is pending in the companion; the person saves again and manifest 3's blob is refused.
+    const six = "six();\n";
+    const refused = await call(
+      server.origin,
+      a.device,
+      "PUT",
+      `/rooms/${r.ws}/blobs/${sha(six)}`,
+      Buffer.from("tampered\n"),
+    );
+    expect(refused.json.error?.details?.[0]).toBe("BLOB_DIGEST_MISMATCH");
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    // Manifest 2 arrives late. A blob refusal names no sequence, so its admission clears the record...
+    const older = await upload(r.ws, a.device, a.pt, 2, a.path, "five();\n");
+    expect([older.status, older.json.data?.replayed]).toEqual([200, false]);
+    // ...and the companion's restatement sets it again; a heartbeat without it never clears it.
+    const restated = await heartbeat(r.ws, a.device, a.pt, { captureBlocked: "blob_refused" });
+    expect([restated.status, restated.json.data?.captureBlocked]).toEqual([200, "blob_refused"]);
+    expect((await heartbeat(r.ws, a.device, a.pt)).json.data?.captureBlocked).toBe("blob_refused");
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+    const s = await r.settledIn(b.device);
+    expect(state(s)).toBe("incomplete");
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+    await finishRefusedEverywhere(r, a, b.device);
+  });
+
+  test("a snapshot refused at a known sequence: only an admission of a later sequence clears it", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // Manifest 3 is refused for its content (its blob never arrived): recorded with its sequence.
+    const missing = await call(
+      server.origin,
+      a.device,
+      "POST",
+      `/rooms/${r.ws}/snapshots`,
+      manifestOf(r.ws, a.pt, 3, a.path),
+    );
+    expect(missing.json.error?.details?.[0]).toBe("BLOB_MISSING");
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    // The older pending manifest 2 is admitted late, and another manifest 3: neither clears it.
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, "two();\n")).status).toBe(200);
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    expect((await upload(r.ws, a.device, a.pt, 3, a.path, "three();\n")).status).toBe(200);
+    expect(await blockOf(a.pt)).toBe("snapshot_refused");
+    expect((await heartbeat(r.ws, b.device, b.pt)).status).toBe(200);
+    expect(state(await r.settledIn(b.device))).toBe("incomplete");
+    await finishRefusedEverywhere(r, a, b.device);
+    // A blob refusal (no sequence) keeps the known one; manifest 4 then clears both.
+    expect(
+      (
+        await call(
+          server.origin,
+          a.device,
+          "PUT",
+          `/rooms/${r.ws}/blobs/${"0".repeat(64)}`,
+          Buffer.from("x"),
+        )
+      ).status,
+    ).toBe(400);
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    expect((await upload(r.ws, a.device, a.pt, 3, a.path, "three();\n")).json.data?.replayed).toBe(
+      true,
+    );
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    expect((await upload(r.ws, a.device, a.pt, 4, a.path, "four();\n")).status).toBe(200);
+    expect(await blockOf(a.pt)).toBeNull();
+    expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
+    expect(
+      state(
+        await until(
+          () => r.settledIn(b.device),
+          (x) => state(x) === "complete_passed",
+        ),
+      ),
+    ).toBe("complete_passed");
+  });
+
+  test("a heartbeat restates a server-recorded code only over no block, even one set while it waits", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const holder = await pool.connect();
+    let answer: Awaited<ReturnType<typeof heartbeat>>;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      const restating = heartbeat(r.ws, x.device, x.pt, { captureBlocked: "blob_refused" });
+      expect(await until(roomLockWaiters, (n) => n > 0)).toBe(1);
+      await holder.query(
+        "UPDATE collab_participants SET capture_blocked = 'binary' WHERE id = $1",
+        [x.pt.slice(3)],
+      );
+      await holder.query("COMMIT");
+      answer = await restating;
+    } finally {
+      holder.release();
+    }
+    expect([answer.status, answer.json.data?.captureBlocked]).toEqual([200, "binary"]);
+    // Over a block the companion reported, a restated server code changes nothing.
+    expect(
+      (await heartbeat(r.ws, x.device, x.pt, { captureBlocked: "snapshot_refused" })).json.data
+        ?.captureBlocked,
+    ).toBe("binary");
+    expect(await blockOf(x.pt)).toBe("binary");
   });
 
   test("a participation with no participant.joined event never supersedes and is never superseded", async () => {

@@ -115,7 +115,9 @@ const ended = (state: string) => state === "finished" || state === "left";
 /**
  * Owner decision: a refused upload is recorded as the participant's capture block by the server
  * itself, under the room lock and the same state guard as the heartbeat. Only a later admitted
- * snapshot clears these two reasons; a heartbeat never sets or clears them.
+ * snapshot clears these two reasons: one with a higher sequence than the refused manifest's, when
+ * that is known (`capture_blocked_sequence`). A heartbeat never clears them; it may restate one
+ * over no block (a companion whose refused upload an older admission cleared).
  */
 const SERVER_BLOCKS = "('blob_refused', 'snapshot_refused')";
 const SERVER_CODES = new Set(["blob_refused", "snapshot_refused"]);
@@ -129,7 +131,8 @@ const RECORDED_SNAPSHOT_REFUSALS = new Set([
 ]);
 /**
  * `sequence`: the refused manifest's, when it has one. A refused resend of a manifest no newer than
- * one already admitted says nothing about the current source, so it records nothing.
+ * one already admitted says nothing about the current source, so it records nothing. The highest
+ * refused sequence known is kept: a later refusal without one (a blob) never lowers it.
  */
 async function recordRefusal(
   pool: Pool,
@@ -140,7 +143,9 @@ async function recordRefusal(
 ) {
   await withRoomLock(pool, room.id, (db) =>
     db.query(
-      `UPDATE collab_participants SET capture_blocked = $2
+      `UPDATE collab_participants
+          SET capture_blocked = $2,
+              capture_blocked_sequence = GREATEST(capture_blocked_sequence, $3::bigint)
         WHERE id = $1 AND state NOT IN ('finished', 'left')
           AND ($3::bigint IS NULL OR NOT EXISTS (
                 SELECT 1 FROM session_snapshots
@@ -375,10 +380,12 @@ export async function admitSnapshot(
         dir,
       ],
     );
+    // An older manifest admitted late (a pending upload re-sent) never clears a newer refusal.
     await db.query(
-      `UPDATE collab_participants SET capture_blocked = NULL
-        WHERE id = $1 AND capture_blocked IN ${SERVER_BLOCKS}`,
-      [participant.id],
+      `UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = NULL
+        WHERE id = $1 AND capture_blocked IN ${SERVER_BLOCKS}
+          AND (capture_blocked_sequence IS NULL OR capture_blocked_sequence < $2)`,
+      [participant.id, String(m.sequence)],
     );
     await appendEvent(db, room.id, {
       type: "snapshot.accepted",
@@ -463,12 +470,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         // unparseable JSON, no credential) says nothing about the source and records nothing.
         onError: async (req, _reply, error) => {
           if (error.code !== "FST_ERR_CTP_BODY_TOO_LARGE") return;
-          // Params are not parsed yet when the body is refused; the room is in the path.
-          const roomId = /\/rooms\/([^/?]+)\/snapshots/.exec(req.url)?.[1];
           const actor = await requireDevice(pool, req).catch(() => null);
-          if (actor !== null && roomId !== undefined) {
-            await recordSnapshotRefusal(pool, actor, decodeURIComponent(roomId), null);
-          }
+          if (actor !== null) await recordSnapshotRefusal(pool, actor, req.params.roomId, null);
         },
       },
       async (req, reply) => {
@@ -566,19 +569,27 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       if (row === undefined) throw finishedRefusal();
       // Every heartbeat restates whether the latest capture was refused; one without the field (an
       // older companion, or a capture that reached the server) clears it, except a refused upload
-      // the server recorded itself. Only a CHANGE takes the room lock, as it changes which snapshot
-      // selection may use; its state guard refuses a participant that ended while it waited.
+      // the server recorded itself, which no heartbeat clears. A restated server code is set only
+      // over no block (an older admission cleared the server's record of a refusal it could not
+      // order). Only a CHANGE takes the room lock, as it changes which snapshot selection may use;
+      // its state guard refuses a participant that ended while it waited.
       const wanted = beat.captureBlocked ?? null;
       let held = row.capture_blocked;
-      if (wanted !== held && !SERVER_CODES.has(held ?? "") && !SERVER_CODES.has(wanted ?? "")) {
+      const restatesServerCode = SERVER_CODES.has(wanted ?? "");
+      if (
+        wanted !== held &&
+        !SERVER_CODES.has(held ?? "") &&
+        (held === null || !restatesServerCode)
+      ) {
         const set = await withRoomLock(pool, room.id, (db) =>
           db.query<{ capture_blocked: string | null }>(
             `UPDATE collab_participants
                 SET capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}
+                                             OR (capture_blocked IS NOT NULL AND $3)
                                            THEN capture_blocked ELSE $2 END
               WHERE id = $1 AND state NOT IN ('finished', 'left')
              RETURNING capture_blocked`,
-            [participant.id, wanted],
+            [participant.id, wanted, restatesServerCode],
           ),
         );
         if (set.rows[0] === undefined) throw finishedRefusal();

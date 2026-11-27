@@ -250,6 +250,13 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
           for (const x of data.verification?.candidate?.excluded ?? []) {
             if (x.reason === "capture_blocked") x.reason = "no_snapshot";
           }
+          // The same wording where the exclusion is restated as text.
+          for (const p of data.participants) {
+            if (p.reason === "capture_blocked") p.reason = "no_snapshot";
+          }
+          for (const r of data.verification?.reasons ?? []) {
+            r.detail = r.detail.replace(/: capture_blocked$/, ": no_snapshot");
+          }
         }
         return reply.code(200).send(envelope);
       },
