@@ -15,11 +15,12 @@ export const CONNECTION_LOST = "cocurrent:connection-lost";
 export const STATEMENT_NAMES_FULL = "cocurrent:statement-names-full";
 
 /**
- * Most distinct named statements one connection keeps. The server's own SQL is a few hundred
- * texts (docs/OPERATIONS.md); this bounds the backend's memory if a text is ever built without
- * a bound.
+ * Most distinct named statements one connection keeps. The server's own SQL is about 430
+ * parameterised texts; a prepared statement holds about 26 KB of backend memory (measured,
+ * docs/OPERATIONS.md), so this bounds a connection's share at about 13 MB if a text is ever built
+ * without a bound.
  */
-export const STATEMENT_NAME_CAP = 1000;
+export const STATEMENT_NAME_CAP = 500;
 
 /**
  * Every parameterised statement on this client runs as a NAMED prepared statement, so PostgreSQL
