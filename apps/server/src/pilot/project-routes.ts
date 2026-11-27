@@ -432,7 +432,8 @@ async function countSessionNotes(
          (SELECT md5(coalesce(string_agg(m.id::text || ':' || m.task_role || ':' || m.generation::text,
                                          ',' ORDER BY m.id), ''))
             FROM pilot_memberships m WHERE m.project_id = p.id),
-         (SELECT count(*) FROM pilot_devices d WHERE d.project_id = p.id AND d.revoked_at IS NULL),
+         (SELECT md5(coalesce(string_agg(d.id::text, ',' ORDER BY d.id), ''))
+            FROM pilot_devices d WHERE d.project_id = p.id AND d.revoked_at IS NULL),
          (SELECT md5(coalesce(string_agg(s.settings::text, ',' ORDER BY s.scope), ''))
             FROM pilot_settings s
            WHERE (s.scope = 'project' AND s.scope_id = p.id)
@@ -457,7 +458,7 @@ async function countSessionNotes(
         .map((n) => n.id)
         .join(",");
     const members = await db.query<{ id: string; task_role: string }>(
-      "SELECT id, task_role FROM pilot_memberships WHERE project_id = $1",
+      "SELECT id, task_role FROM pilot_memberships WHERE project_id = $1 ORDER BY id",
       [projectId],
     );
     const devices = await db.query<{ device_id: string; member_id: string; shape: string }>(
@@ -1412,7 +1413,8 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
     const projectId = requireUuid(req.params.projectId, "projectId");
     const actor = await resolveProjectActor(deps, req, projectId, "either", false);
     const role = actor.access.membership?.taskRole ?? "";
-    // A PM manages every PM and admin note of the project, whatever it targets (2026-11-28).
+    // A PM in the browser manages every PM and admin note of the project, whatever it targets
+    // (2026-11-28); a device, PM or not, keeps the narrow list.
     const res = await pool.query<NoteRow>(
       `${NOTE_SELECT}
          AND n.retired_at IS NULL
@@ -1427,7 +1429,7 @@ function registerNoteRoutes(app: FastifyInstance, deps: PilotDeps): void {
         role,
         actor.isProductAdmin,
         actor.userId,
-        actor.access.membership?.authority === "pm",
+        actor.access.membership?.authority === "pm" && actor.kind === "user",
       ],
     );
     return ok(reply, res.rows.map(notePayload));

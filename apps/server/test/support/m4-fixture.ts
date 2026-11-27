@@ -65,7 +65,12 @@ async function user(pool: Pool, name: string, hash: string): Promise<string> {
   return id;
 }
 
-async function device(pool: Pool, project: string, userId: string, name: string): Promise<Device> {
+export async function device(
+  pool: Pool,
+  project: string,
+  userId: string,
+  name: string,
+): Promise<Device> {
   const id = randomUUID();
   const secret = randomBytes(32).toString("hex");
   await pool.query(

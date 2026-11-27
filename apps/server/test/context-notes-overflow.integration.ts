@@ -20,6 +20,7 @@ import { must, parse } from "./support/hook-output.js";
 import {
   ROOT,
   call,
+  device,
   fixtureRoom,
   approvePadded,
   intentFor,
@@ -79,6 +80,11 @@ const counted = (text: string) => {
   const m = /Left out for space: the (\d+) oldest of (\d+) notes/.exec(text);
   return m === null ? null : { left: Number(m[1]), of: Number(m[2]) };
 };
+/** The note ids of a `GET /notes` answer, and of a `GET /shares` answer. */
+const noteIds = (res: { json: Record<string, any> }) =>
+  (res.json.data as { id: string }[]).map((x) => x.id);
+const shareIds = (res: { json: Record<string, any> }) =>
+  (res.json.data.shares as { id: string }[]).map((x) => x.id);
 
 describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the built hooks", () => {
   let pool: Pool;
@@ -202,6 +208,15 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
         omittedOptionalItems: { kind: string }[];
       };
     };
+  /** How many notes `who`'s session delivers, of how many it is shown. */
+  const deliveredOf = async (who: Device) => {
+    const { bundle } = await current(who);
+    const delivered = bundle.items.filter((i) => i.kind === "note").length;
+    return {
+      delivered,
+      total: delivered + bundle.omittedOptionalItems.filter((o) => o.kind === "note").length,
+    };
+  };
 
   beforeAll(async () => {
     for (const path of [CLI, BRIDGE]) {
@@ -255,6 +270,7 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       post: (path: string, body: unknown = {}) => send("POST", path, body),
       bare: (path: string) => send("POST", path),
       get: (path: string) => send("GET", path),
+      patch: (path: string, body: unknown) => send("PATCH", path, body),
     };
   };
   /** The PM's Shared page, as the dashboard reads it. */
@@ -657,14 +673,17 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     });
     expect((await retire(theirsHere.json.data.note.id as string)).status).toBe(200);
 
-    // A note for another role: the PM's lists show it with its target, and the PM retires it.
+    // A note for another role: the PM's lists in the browser show it with its target, and the PM
+    // retires it.
     const frontendOnly = await pool.query<{ id: string }>(
       "SELECT id FROM pilot_notes WHERE project_id = $1 AND title = 'Frontend only'",
       [fx.project],
     );
     const targetedId = frontendOnly.rows[0]?.id as string;
-    const pmList = (await call(server.origin, pm, "GET", `/projects/${fx.project}/notes`)).json
-      .data as { id: string; audience: unknown }[];
+    const pmList = (await asPm.get(`/projects/${fx.project}/notes`)).json.data as {
+      id: string;
+      audience: unknown;
+    }[];
     expect(pmList.find((x) => x.id === targetedId)?.audience).toEqual({
       kind: "roles",
       roleKeys: ["frontend"],
@@ -674,10 +693,22 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       kind: "roles",
       roleKeys: ["frontend"],
     });
-    // An engineer's list is unchanged: no note for another role.
-    const engList = (await call(server.origin, eng, "GET", `/projects/${fx.project}/notes`)).json
-      .data as { id: string }[];
-    expect(engList.some((x) => x.id === targetedId)).toBe(false);
+    // A device, even the PM's own, gets the narrow list on both routes, as before this change; an
+    // engineer in the browser too: no note for another role.
+    const asEngineer = await browser(`notes-eng-${eng.userId.slice(0, 6)}`);
+    const narrow = [
+      ["the PM's device", (p: string) => call(server.origin, pm, "GET", p)],
+      ["an engineer's device", (p: string) => call(server.origin, eng, "GET", p)],
+      ["an engineer in the browser", (p: string) => asEngineer.get(p)],
+    ] as const;
+    for (const [label, get] of narrow) {
+      const notesRes = await get(`/projects/${fx.project}/notes`);
+      const sharesRes = await get(`/projects/${fx.project}/shares`);
+      expect([notesRes.status, sharesRes.status], label).toEqual([200, 200]);
+      expect(noteIds(notesRes).length, label).toBeGreaterThan(0);
+      expect(noteIds(notesRes), label).not.toContain(targetedId);
+      expect(shareIds(sharesRes), label).not.toContain(targetedId);
+    }
 
     // Five concurrent retires of one note: one retirement, one revision, one activity row.
     const raceRevision = await revision();
@@ -720,7 +751,6 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     );
     const teamRefused = await retire(teamShare);
     expect([teamRefused.status, teamRefused.json.error?.code]).toEqual([403, "FORBIDDEN"]);
-    const asEngineer = await browser(`notes-eng-${eng.userId.slice(0, 6)}`);
     const engineerRefused = await asEngineer.post(
       `/projects/${fx.project}/notes/${idOf(14)}/retire`,
       {},
@@ -866,16 +896,6 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
       Device,
       Device,
     ];
-    const deliveredOf = async (who: Device) => {
-      const bundle = (await call(server.origin, who, "GET", "/context/current")).json.data
-        .bundle as { items: { kind: string }[]; omittedOptionalItems: { kind: string }[] };
-      return {
-        delivered: bundle.items.filter((i) => i.kind === "note").length,
-        total:
-          bundle.items.filter((i) => i.kind === "note").length +
-          bundle.omittedOptionalItems.filter((o) => o.kind === "note").length,
-      };
-    };
     const told = async () =>
       (
         await call(server.origin, pmG, "POST", `/projects/${fx.otherProject}/notes`, {
@@ -906,7 +926,123 @@ describe.skipIf(DATABASE_URL === "")("PM notes beyond the budget, through the bu
     expect(bb.delivered).toBeLessThan((await deliveredOf(a)).delivered);
     expect(bb.delivered).toBeLessThan(dd.delivered);
     expect(await told()).toEqual(bb);
-  }, 120_000);
+
+    // The figure is cached, and it follows, with no publish in between, a room that opens, a
+    // membership that changes, and a device revoked while another is paired.
+    const asPmG = await browser(`notes-pm-g-${pmG.userId.slice(0, 6)}`);
+    const shown = async () =>
+      (await asPmG.get(`/projects/${fx.otherProject}/shares`)).json.data.sessionNotes as unknown;
+    expect(await shown()).toEqual(bb);
+    const e = await member(pool, fx.otherProject, "groupx", "notes-groupx-e");
+    const packed: Device[] = [];
+    for (let n = 0; n < 12; n += 1) {
+      packed.push(await member(pool, fx.otherProject, "groupfill", `notes-pack-${String(n)}`));
+    }
+    expect(await shown()).toEqual(bb);
+    // A room opens and sessions already here enter it, more crowded than the last.
+    const busiest = await fixtureRoom(pool, fx.otherProject);
+    await enter(e, busiest, ["task.ui"], "src/group-e.ts");
+    for (const [n, p] of packed.entries()) {
+      await enter(p, busiest, ["task.api"], `src/group-pack-${String(n)}.ts`);
+    }
+    const ee = await deliveredOf(e);
+    expect(ee.delivered).toBeLessThan(bb.delivered);
+    expect(await shown()).toEqual(ee);
+    // A PM changes e's role, then changes it back.
+    const eMember = (
+      await pool.query<{ id: string }>(
+        "SELECT id FROM pilot_memberships WHERE project_id = $1 AND user_id = $2",
+        [fx.otherProject, e.userId],
+      )
+    ).rows[0]?.id as string;
+    for (const [taskRole, then] of [
+      ["groupnone", bb],
+      ["groupx", ee],
+    ] as const) {
+      const changed = await asPmG.patch(`/projects/${fx.otherProject}/members/${eMember}`, {
+        taskRole,
+      });
+      expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+      expect(await shown()).toEqual(then);
+    }
+    // A PM revokes e's device and e pairs another: as many devices as before, one session fewer.
+    const unrevoked = async () =>
+      (
+        await pool.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM pilot_devices WHERE project_id = $1 AND revoked_at IS NULL",
+          [fx.otherProject],
+        )
+      ).rows[0]?.n;
+    const devicesBefore = await unrevoked();
+    const revoked = await asPmG.post(`/devices/${e.id}/revoke`);
+    expect(revoked.status, JSON.stringify(revoked.json)).toBe(200);
+    // LABELLED FIXTURE: the new device is stored as pairing stores it (pairing is tested elsewhere).
+    await device(pool, fx.otherProject, e.userId, "notes-groupx-e-again");
+    expect(await unrevoked()).toBe(devicesBefore);
+    expect(await shown()).toEqual(bb);
+  }, 180_000);
+
+  test("(PM count) team notes are part of the session shape: a teamed member of the same role is counted on its own", async () => {
+    const names = ["notes-teamy-1", "notes-teamy-2"];
+    const two: Device[] = [];
+    for (const name of names) two.push(await member(pool, fx.otherProject, "teamy", name));
+    // The count builds the first member of each shape in membership order: the plain one first.
+    const order = (
+      await pool.query<{ user_id: string }>(
+        `SELECT user_id FROM pilot_memberships
+          WHERE project_id = $1 AND user_id = ANY ($2::uuid[]) ORDER BY id`,
+        [fx.otherProject, two.map((t) => t.userId)],
+      )
+    ).rows.map((r) => two.findIndex((t) => t.userId === r.user_id));
+    const [plain, teamed] = order.map((i) => two[i]) as [Device, Device];
+    // LABELLED FIXTURE: the second is a PM in a team of project B's company.
+    await pool.query("UPDATE pilot_memberships SET authority = 'pm' WHERE user_id = $1", [
+      teamed.userId,
+    ]);
+    const team = randomUUID();
+    await pool.query(
+      `INSERT INTO pilot_teams (id, organization_id, name)
+       SELECT $1, organization_id, 'Notes team' FROM pilot_projects WHERE id = $2`,
+      [team, fx.otherProject],
+    );
+    await pool.query(
+      `INSERT INTO pilot_company_members (organization_id, user_id, role)
+       SELECT organization_id, $2, 'member' FROM pilot_projects WHERE id = $1
+       ON CONFLICT DO NOTHING`,
+      [fx.otherProject, teamed.userId],
+    );
+    await pool.query(
+      `INSERT INTO pilot_team_members (team_id, organization_id, user_id)
+       SELECT $1, organization_id, $3 FROM pilot_projects WHERE id = $2`,
+      [team, fx.otherProject, teamed.userId],
+    );
+    for (let n = 1; n <= 3; n += 1) {
+      const r = await call(server.origin, teamed, "POST", `/projects/${fx.otherProject}/notes`, {
+        title: `Teamy ${String(n)}`,
+        body: "y".repeat(3_000),
+        audience: { kind: "roles", roleKeys: ["teamy"] },
+      });
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+    }
+    const brief = await call(server.origin, teamed, "POST", `/projects/${fx.otherProject}/shares`, {
+      title: "Team brief",
+      body: "t".repeat(6_000),
+      audience: "team",
+    });
+    expect(brief.status, JSON.stringify(brief.json)).toBe(201);
+
+    // Same role, another figure: the large team note takes the room of the role notes.
+    const [pp, tt] = [await deliveredOf(plain), await deliveredOf(teamed)];
+    expect(pp.delivered).toBeLessThan(pp.total);
+    expect(tt.delivered).toBeLessThanOrEqual(pp.delivered);
+    expect(tt.total).toBeGreaterThan(pp.total);
+    const asTeamed = await browser(
+      `${names[order[1] as number] as string}-${teamed.userId.slice(0, 6)}`,
+    );
+    expect(
+      (await asTeamed.get(`/projects/${fx.otherProject}/shares`)).json.data.sessionNotes,
+    ).toEqual(tt);
+  }, 60_000);
 
   test("(sweep) a room sized the product's way across the window up to the connector's limit: notes never change whether a hook delivers", async () => {
     const room = await fixtureRoom(pool, fx.project);

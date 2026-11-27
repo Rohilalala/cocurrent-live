@@ -88,12 +88,13 @@ export function registerShareRoutes(app: FastifyInstance, deps: PilotDeps): void
                OR ${teamShareVisible("$3::uuid")}
                OR ($4::boolean AND n.author_authority IN ('pm', 'admin')))
         ORDER BY n.created_at DESC, n.id LIMIT 200`,
-      // A PM manages every PM and admin note of the project, whatever it targets (2026-11-28).
+      // A PM in the browser manages every PM and admin note of the project, whatever it targets
+      // (2026-11-28); a device, PM or not, keeps the narrow list.
       [
         access.projectId,
         role.rows[0]?.task_role ?? "",
         access.actor.userId,
-        access.projectRole === "pm",
+        access.projectRole === "pm" && access.actor.kind === "user",
       ],
     );
     const who = await people(
