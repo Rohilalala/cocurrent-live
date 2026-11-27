@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { candidateDigest, type CheckProfile } from "@cocurrent/contracts";
+import { candidateDigest, signManifest, type CheckProfile } from "@cocurrent/contracts";
 import { createPool } from "../src/pool.js";
 import { CollabVerification, type RoomRunner } from "../src/collab/verification.js";
 import {
@@ -23,6 +24,8 @@ import {
 } from "./support/m4-fixture.js";
 // @ts-expect-error untyped companion module
 import { runCompanion } from "../../companion/src/companion.mjs";
+// @ts-expect-error untyped companion module
+import { openTransportStore } from "../../companion/src/store.mjs";
 
 /**
  * The capture block end to end with the REAL companion over a real worktree (reproductions from
@@ -65,13 +68,20 @@ const gitEnv = (home: string) => ({
 const vstate = (s: Record<string, any>) => s.verification.state as string;
 const sizeOf = (m: { files: { path: string; size: number }[] }, path: string) =>
   m.files.find((f) => f.path === path)?.size;
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
 interface Wire {
   beats: { at: number; body: Record<string, any>; status: number }[];
-  uploads: { kind: string; status: number }[];
+  uploads: { kind: string; status: number; sequence?: number }[];
   corruptNextBlob: boolean;
   fail5xxNextSnapshot: boolean;
   failNextBlob: boolean;
+  /** Blob digests whose bytes are altered on every upload, so the server refuses them each time. */
+  corrupt: Set<string>;
+  /** Manifest uploads fail as a network error (a blip) while set. */
+  holdSnapshots: boolean;
+  /** A 413 reaches the companion as a connection reset, as behind some proxies. */
+  resetAfter413: boolean;
 }
 
 describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", () => {
@@ -124,7 +134,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
   };
 
   /** A room with B (direct uploads) and A (the real companion over its own worktree). */
-  async function companionRoom(label: string) {
+  async function companionRoom(
+    label: string,
+    beforeStart: (stateDir: string, aPt: string, latest: Record<string, any>) => void = () => {},
+  ) {
     n += 1;
     const room = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
     const a = await member(pool, fx.project, "task.api", `cbc-a-${label}-${String(n)}`);
@@ -154,6 +167,9 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       corruptNextBlob: false,
       fail5xxNextSnapshot: false,
       failNextBlob: false,
+      corrupt: new Set(),
+      holdSnapshots: false,
+      resetAfter413: false,
     };
     const logs: Record<string, any>[] = [];
     const fetchImpl = async (url: string, init: Record<string, any>) => {
@@ -164,12 +180,20 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
           wire.failNextBlob = false;
           throw new Error("simulated network failure");
         }
-        if (wire.corruptNextBlob) {
+        if (wire.corruptNextBlob || wire.corrupt.has(u.split("/blobs/")[1] ?? "")) {
           wire.corruptNextBlob = false;
           const copy = Buffer.from(body as Uint8Array);
           copy[0] = (copy[0] ?? 0) ^ 1;
           body = new Uint8Array(copy);
         }
+      }
+      const sequence =
+        init.method === "POST" && u.endsWith("/snapshots")
+          ? (JSON.parse(String(init.body)) as { sequence: number }).sequence
+          : undefined;
+      if (sequence !== undefined && wire.holdSnapshots) {
+        wire.uploads.push({ kind: "held", status: -1, sequence });
+        throw new Error("simulated network failure");
       }
       if (init.method === "POST" && u.endsWith("/snapshots") && wire.fail5xxNextSnapshot) {
         wire.fail5xxNextSnapshot = false;
@@ -190,10 +214,17 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         wire.uploads.push({
           kind: u.endsWith("/snapshots") ? "snapshot" : "blob",
           status: res.status,
+          ...(sequence !== undefined && { sequence }),
         });
+        if (res.status === 413 && wire.resetAfter413) throw new Error("simulated reset");
       }
       return res;
     };
+    beforeStart(
+      stateDir,
+      aPt,
+      (await call(server.origin, a, "GET", `/rooms/${room.ws}/snapshots/latest`)).json.data,
+    );
     const companion = await runCompanion({
       origin: server.origin,
       credential: a.secret,
@@ -218,7 +249,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         )
       ).rows[0];
     const write = (path: string, content: string) => writeFileSync(join(wt, path), content);
-    return { room, a, b, aPt, bPt, wt, wire, logs, companion, latestA, write };
+    return { room, a, b, aPt, bPt, wt, stateDir, wire, logs, companion, latestA, write };
   }
   type Room = Awaited<ReturnType<typeof companionRoom>>;
   /** Wait until A's latest admitted manifest satisfies `ok`. */
@@ -374,5 +405,106 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
     expect(vstate(await passed(r))).toBe("complete_passed");
     await r.companion.stop();
+  }, 180_000);
+
+  test("an older upload left pending is never sent after a newer capture is refused: incomplete, finish refused (V12)", async () => {
+    const r = await companionRoom("order");
+    r.write("src/a.ts", "export const a = 1;\n");
+    await admitted(r, (m) => sizeOf(m, "src/a.ts") === 20);
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    // A network blip leaves the next manifest pending in the companion.
+    r.wire.holdSnapshots = true;
+    r.write("src/a.ts", "export const a = 5;\n");
+    const held = await until(
+      async () => r.wire.uploads.find((u) => u.kind === "held")?.sequence,
+      (v) => v !== undefined,
+    );
+    // The person saves again; that capture's blob is refused for its content, every time.
+    const six = "export const a = 6; // the later work\n";
+    r.wire.corrupt.add(sha(six));
+    r.write("src/a.ts", six);
+    expect(
+      await until(
+        () => blockOf(r.aPt),
+        (v) => v === "blob_refused",
+      ),
+    ).toBe("blob_refused");
+    // The network comes back: the older manifest was superseded and is never delivered.
+    const mark = r.wire.uploads.length;
+    r.wire.holdSnapshots = false;
+    await sleep(3_000);
+    expect(r.wire.uploads.slice(mark).filter((u) => u.sequence === held)).toEqual([]);
+    const latest = (await r.latestA())?.manifest as { files: { path: string; sha256: string }[] };
+    expect(latest.files.find((f) => f.path === "src/a.ts")?.sha256).toBe(
+      sha("export const a = 1;\n"),
+    );
+    expect(await blockOf(r.aPt)).toBe("blob_refused");
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    const s = await until(
+      () => statusOf(r.room.id, r.b),
+      (x) => vstate(x) === "incomplete",
+    );
+    expect(s.verification.candidate.excluded).toEqual([
+      { sessionId: r.aPt, reason: "capture_blocked" },
+    ]);
+    for (const candidateId of [
+      s.verification.candidate.attemptId,
+      ...s.verification.history.map((h: { attemptId: string }) => h.attemptId),
+    ]) {
+      const fin = await operation(server.origin, r.a, "finish", { candidateId });
+      expect([candidateId, fin.status]).toEqual([candidateId, 409]);
+    }
+    await r.companion.stop();
+  }, 180_000);
+
+  test("an oversized manifest an older companion left pending is dropped, never re-sent or recorded (V9)", async () => {
+    let planted = 0;
+    const r = await companionRoom("leftover", (stateDir, aPt, latest) => {
+      // What an older companion (no size check) leaves when its 413 reached fetch as a reset.
+      const store = openTransportStore(join(stateDir, "transport.sqlite"), {
+        roomId: latest.projectId,
+        sessionId: aPt,
+      });
+      planted = store.reserve(latest.sequence ?? 0);
+      const files = [];
+      for (let i = 0; i < 12_000; i += 1) {
+        const path = `gen/old-${String(i).padStart(6, "0")}-xxxxxxxxxxxxxxxxxxxxxxxx`;
+        files.push({ path, operation: "delete", sha256: null, size: 0, mode: "100644" });
+      }
+      const big = signManifest({
+        protocolVersion: "0.2.0",
+        projectId: latest.projectId,
+        sessionId: aPt,
+        epochId: EPOCH,
+        baseCommit: pins.baseCommit,
+        sequence: planted,
+        specRevision: latest.intentSpecRevision ?? latest.specRevision,
+        intentRevision: latest.intentRevision,
+        files,
+      } as never);
+      expect(Buffer.byteLength(JSON.stringify(big))).toBeGreaterThan(1_048_576);
+      store.prepare(planted, big);
+      store.close();
+    });
+    r.wire.resetAfter413 = true;
+    r.write("src/a.ts", "export const a = 1;\n");
+    await admitted(r, (m) => sizeOf(m, "src/a.ts") === 20);
+    const seen: (string | null)[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      seen.push(await blockOf(r.aPt));
+      await sleep(50);
+    }
+    await r.companion.stop();
+    expect(r.wire.uploads.filter((u) => u.sequence === planted || u.status === 413)).toEqual([]);
+    expect(seen.filter((v) => v !== null)).toEqual([]);
+    const store = openTransportStore(join(r.stateDir, "transport.sqlite"), {
+      roomId: r.room.ws,
+      sessionId: r.aPt,
+    });
+    expect(store.rows().find((row: { sequence: number }) => row.sequence === planted)?.state).toBe(
+      "abandoned",
+    );
+    store.close();
   }, 180_000);
 });

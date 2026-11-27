@@ -29,6 +29,8 @@ const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const { maxManifestBytes } = JSON.parse(
   readFileSync(new URL('../../../specs/transport-limits.json', import.meta.url), 'utf8'),
 );
+/** Over the server's snapshot body limit, measured as the server does: bytes of the sent JSON. */
+export const oversized = (manifest) => Buffer.byteLength(JSON.stringify(manifest)) > maxManifestBytes;
 
 /**
  * The spec revision a capture declares: the one the participant's EFFECTIVE INTENT was resolved
@@ -168,12 +170,32 @@ export async function runCompanion({
 
   const blobsDirOf = () => path.join(realpathSync(stateDir), 'blobs');
 
-  /** Re-send every prepared manifest the server has not answered, byte-for-byte. */
-  async function reconcile() {
-    for (const { manifest } of store.pending()) {
-      if ((await send(manifest, blobsDirOf())) === 'unreachable') return;
+  // One upload at a time (reconcile and capture), so an older manifest's admission can never land
+  // after a newer capture's refusal and clear the block that refusal recorded.
+  let uploading = Promise.resolve();
+  const serially = (task) => {
+    const run = uploading.then(task);
+    uploading = run.catch(() => {});
+    return run;
+  };
+
+  /**
+   * Re-send the newest prepared manifest the server has not answered, byte-for-byte. Older ones
+   * are superseded: only the newest state is worth delivering (a capture also supersedes them).
+   */
+  const reconcile = () => serially(async () => {
+    const newest = store.pending().at(-1);
+    if (newest === undefined) return;
+    store.supersede(newest.sequence);
+    // Left by a companion that did not measure its manifest: the server would refuse it unread.
+    if (oversized(newest.manifest)) {
+      store.settle(newest.sequence, 'abandoned', { reason: 'manifest_too_large' });
+      block.refused({ code: 'overlay_cap_exceeded' });
+      log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: newest.manifest.files.length });
+      return;
     }
-  }
+    await send(newest.manifest, blobsDirOf());
+  });
 
   // Crash recovery BEFORE any new capture: the server answers a retry with its stored outcome.
   await reconcile();
@@ -188,15 +210,19 @@ export async function runCompanion({
       binding.intentRevision = latest.intentRevision;
       return store.reserve(latest.sequence ?? 0);
     },
-    onSnapshot: async ({ manifest, blobsDir }) => {
-      if (unchangedFrom(store.lastAccepted(), manifest) && !resend) {
+    onSnapshot: ({ manifest, blobsDir }) => serially(async () => {
+      // An older manifest still pending is never sent after this one. It may have been admitted
+      // unseen (a lost answer), so the last accepted manifest no longer says what the server holds.
+      const superseded = store.supersede(manifest.sequence);
+      if (superseded > 0) log('snapshot_superseded', { sequence: manifest.sequence, superseded });
+      if (superseded === 0 && unchangedFrom(store.lastAccepted(), manifest) && !resend) {
         store.abandon(manifest.sequence);
         block.unchanged();
         counters.unchanged += 1;
         return;
       }
       resend = false;
-      if (Buffer.byteLength(JSON.stringify(manifest)) > maxManifestBytes) {
+      if (oversized(manifest)) {
         store.abandon(manifest.sequence);
         block.refused({ code: 'overlay_cap_exceeded' });
         log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
@@ -207,7 +233,7 @@ export async function runCompanion({
       counters.sent += 1;
       log('snapshot_prepared', { sequence: manifest.sequence, manifestHash: manifest.manifestHash, files: manifest.files.length });
       await send(manifest, blobsDir);
-    },
+    }),
     // A credential refusal names its reason, signature id, path and line, never any token byte.
     onError: ({ reason, error }) => {
       block.refused(error);

@@ -11,7 +11,8 @@ import { after, test } from 'node:test';
 import { UNSUPPORTED_REASONS } from '../../proof/lib/capture.mjs';
 import { createFixture, destroyFixture } from '../../proof/lib/fixture.mjs';
 import { COMPANION_REASONS, createCaptureBlock } from '../capture-block.mjs';
-import { runCompanion } from '../companion.mjs';
+import { oversized, runCompanion } from '../companion.mjs';
+import { openTransportStore } from '../store.mjs';
 
 const ineligible = (...unsupported) => Object.assign(new Error('capture is not eligible'), {
   code: 'overlay_ineligible', unsupported, refusals: [],
@@ -98,6 +99,25 @@ test('definitive failures block at once; an undetermined capture blocks only on 
   assert.equal(block.reason, 'overlay_incomplete');
 });
 
+const bytes = (m) => Buffer.byteLength(JSON.stringify(m));
+
+test('a manifest is too large by its UTF-8 bytes, strictly over the server limit', () => {
+  const { maxManifestBytes } = JSON.parse(readFileSync(new URL('../../../../specs/transport-limits.json', import.meta.url), 'utf8'));
+  const exact = { files: [], pad: '' };
+  exact.pad = 'x'.repeat(maxManifestBytes - bytes(exact));
+  assert.equal(bytes(exact), maxManifestBytes);
+  assert.equal(oversized(exact), false, 'exactly the limit is what the server still reads');
+  assert.equal(oversized({ ...exact, pad: `${exact.pad}x` }), true);
+  // Non-ASCII paths: under the limit in UTF-16 units, over it in bytes.
+  const files = [];
+  const wide = { files };
+  for (let i = 0; bytes(wide) <= maxManifestBytes; i += 1) {
+    files.push({ path: `docs/${'ü'.repeat(200)}-${String(i)}.md`, operation: 'delete', sha256: null, size: 0, mode: '100644' });
+  }
+  assert.ok(JSON.stringify(wide).length <= maxManifestBytes, 'the fixture is under the limit in UTF-16 units');
+  assert.equal(oversized(wide), true);
+});
+
 test('the wire enum, the companion reasons and the database CHECK agree', () => {
   const schema = JSON.parse(readFileSync(new URL('../../../../specs/protocol.schema.json', import.meta.url), 'utf8'));
   const wire = schema.$defs.CaptureBlockedReason.enum;
@@ -141,14 +161,18 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null } = {}) {
   const beats = [];
+  // The sequence of every manifest upload that reached the server, answered or not.
+  const posted = [];
+  let pinReads = 0;
   let sequence = 0;
   // A block the server recorded itself (blob_refused, snapshot_refused): an admission clears it.
   const held = { block: null };
   const fetchImpl = async (url, init) => {
     const route = new URL(url).pathname.replace('/pilot/v1', '');
     if (route.endsWith('/snapshots/latest')) {
+      pinReads += 1;
       return reply({
         sessionId: 'pt.one', participantState: 'active', epochId: 'epoch.demo',
         baseCommit: fixture.baseCommit, specRevision: 1, intentSpecRevision: 1, intentRevision: 1,
@@ -163,6 +187,8 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       return reply({ observedAt: new Date().toISOString(), ...(held.block && { captureBlocked: held.block }) });
     }
     // A server that is down (5xx) or unreachable for uploads: nothing is refused.
+    if (route.endsWith('/snapshots')) posted.push(JSON.parse(init.body).sequence);
+    if (route.includes('/blobs/') || route.endsWith('/snapshots')) await beforeUpload?.(route, init);
     if (uploads === 'network' && (route.includes('/blobs/') || route.endsWith('/snapshots'))) {
       throw new TypeError('fetch failed');
     }
@@ -186,7 +212,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     return reply({ throughSeq: 0 });
   };
-  return { beats, fetchImpl, accepted: () => sequence, held };
+  return { beats, posted, fetchImpl, accepted: () => sequence, held, pinReads: () => pinReads };
 }
 
 test('the heartbeat names only the reason code, never the path or the value, and clears on recovery', async () => {
@@ -432,4 +458,104 @@ test('a block the companion reports itself is never taken for a server-held one'
     await waitFor(() => c.server.beats.length > seen + 5, 'later heartbeats');
     assert.deepEqual(c.logs.filter((l) => l.event === 'server_block'), []);
   } finally { await c.companion.stop(); }
+});
+
+test('a second server-held block is sent for again once the first has cleared', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    for (const round of [1, 2]) {
+      const accepted = c.server.accepted();
+      c.server.held.block = 'blob_refused';
+      await waitFor(() => c.server.accepted() > accepted, `round ${String(round)}: the current state is sent again`);
+      const seen = c.server.beats.length;
+      await waitFor(() => c.server.beats.length > seen + 2, 'heartbeats answered without the block');
+    }
+    assert.equal(c.logs.filter((l) => l.event === 'server_block').length, 2);
+  } finally { await c.companion.stop(); }
+});
+
+test('a newer capture supersedes an older pending manifest: it is never sent again, and the newest is', async () => {
+  let isDown = false;
+  const c = await started({ down: () => isDown });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    const first = c.server.accepted();
+    const prepared = () => c.logs.filter((l) => l.event === 'snapshot_prepared');
+    isDown = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => prepared().length >= 2, 'the upload is pending (5xx)');
+    const older = prepared().at(-1).sequence;
+    // Back to the accepted source: still sent, since the superseded upload may have been admitted unseen.
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 1;\n');
+    await waitFor(() => prepared().length >= 3, 'the newest capture is prepared');
+    const newest = prepared().at(-1).sequence;
+    assert.ok(newest > older && older > first);
+    const mark = c.server.posted.length;
+    isDown = false;
+    await waitFor(() => c.server.accepted() === newest, 'the newest capture is accepted');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(c.server.posted.slice(mark).filter((n) => n === older), []);
+    assert.ok(c.logs.some((l) => l.event === 'snapshot_superseded' && l.superseded === 1));
+  } finally { await c.companion.stop(); }
+});
+
+test('a store left with several pending manifests sends only the newest', async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  for (let i = 0; i < 2; i += 1) {
+    const sequence = store.reserve(0);
+    store.prepare(sequence, {
+      protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+      baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: `h${String(sequence)}`,
+    });
+  }
+  store.close();
+  const server = fakeServer(fixture);
+  const companion = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: fixture.worktrees.a, stateDir, heartbeatMs: 40, pollMs: 40, fetchImpl: server.fetchImpl,
+  });
+  try {
+    await waitFor(() => server.posted.includes(2), 'the newest is sent');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(server.posted.filter((n) => n === 1), []);
+  } finally { await companion.stop(); }
+});
+
+test('uploads run one at a time: a newer capture waits for an older upload still in flight', async () => {
+  let isDown = false;
+  let holdNext = false;
+  let gate = null;
+  const overlapped = [];
+  const beforeUpload = async (route) => {
+    if (gate !== null) { overlapped.push(route); return; }
+    if (holdNext && route.endsWith('/snapshots')) {
+      holdNext = false;
+      await new Promise((release) => { gate = { release }; });
+    }
+  };
+  const c = await started({ down: () => isDown, beforeUpload });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    const prepared = () => c.logs.filter((l) => l.event === 'snapshot_prepared');
+    isDown = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => prepared().length >= 2, 'the upload is pending (5xx)');
+    holdNext = true;
+    isDown = false;
+    await waitFor(() => gate !== null, 'the re-sent upload is in flight');
+    const reads = c.server.pinReads();
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 3;\n');
+    await waitFor(() => c.server.pinReads() > reads, 'the newer capture reserved its number');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(overlapped, [], 'nothing was uploaded while the older upload was in flight');
+    const { release } = gate;
+    gate = null;
+    release();
+    await waitFor(() => prepared().length >= 3 && c.server.accepted() === prepared().at(-1).sequence, 'the newer capture is accepted');
+  } finally { gate?.release(); await c.companion.stop(); }
 });

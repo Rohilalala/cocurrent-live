@@ -108,6 +108,11 @@ export function openTransportStore(file, identity) {
     abandonUnprepared() {
       db.prepare("UPDATE reservations SET state = 'abandoned', updated_at = ? WHERE state = 'reserved'").run(now());
     },
+    /** A newer capture exists: prepared manifests below `sequence` are never sent again. */
+    supersede(sequence) {
+      return Number(db.prepare("UPDATE reservations SET state = 'abandoned', updated_at = ? WHERE state = 'prepared' AND sequence < ?")
+        .run(now(), sequence).changes);
+    },
     /** Prepared manifests the server has not answered, oldest first. */
     pending() {
       return db.prepare("SELECT sequence, manifest FROM reservations WHERE state = 'prepared' ORDER BY sequence")
