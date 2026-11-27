@@ -80,7 +80,8 @@ install -d -m 700 /srv/cocurrent-backups
 ./backup.sh backup /srv/cocurrent-backups
 ```
 
-It prints the set's path, table and reference counts, sizes, the duration and the pause. Take one
+It prints the set's path, table and reference counts, sizes, the duration and the pause. It refuses
+(exit 4) a stack whose database still carries a restore's UNRECONCILED mark (see Restore). Take one
 before every release migration ([RELEASE.md](RELEASE.md)) and once a day.
 
 ## The copy that leaves the host
@@ -106,8 +107,9 @@ tar -C /srv/cocurrent-backups -cf - "$set" |
     tar -x -C /srv/cocurrent-recovered
 ```
 
-`mac --verify` exits 0 only when the tag file is exactly one line of 64 hex digits and matches;
-a refused key, an empty tag or any other mismatch is exit 4 with `REFUSED`.
+`mac --verify` exits 0 only when the tag file holds exactly 64 hex digits (with or without one
+trailing newline) and matches; a refused key, a missing, empty or directory tag, a tag followed by
+anything else, or any other mismatch is exit 4 with `REFUSED`.
 
 Unpack only after the HMAC matched, and never as root: a non-root `tar` cannot create device
 files or set other owners. `backup.sh mac` reads the key the same way as every other command, and
@@ -156,7 +158,7 @@ What `restore` does, in order, and where it stops:
 | Step | Stops with |
 |---|---|
 | The key file is present, yours or root's, private, in a directory only its owner writes, and outside the set, the backup directory and the records directory; every set file is a regular file, copied to the private directory; `SHA256SUMS.hmac` authenticates `SHA256SUMS`, which lists exactly the set's files, each matching; the archive holds only files and directories inside the volume; the records file parses, is authenticated by its `.hmac`, names the stack and database cluster in `BACKUP-INFO`, was exported after the capture, is the newest export of that stack in its directory, where every export authenticates and they form one chain, and is at most 15 minutes old (or `--accept-stale-records=<reason>`); the records directory is writable (`restore.log`); no other restore holds the target's lock; the target project has no container or volume; the operator confirmed | `REFUSED`, exit 4 (2 for a bad option). Nothing was created |
-| The UNRECONCILED mark is made in the new project's empty PostgreSQL, then `pg_restore --single-transaction --exit-on-error`, then every table's count and digest compared with `tables.txt` | exit 1 |
+| The UNRECONCILED mark is made in the new project's empty PostgreSQL, then `pg_restore --single-transaction --exit-on-error` of the set's own archive index without any mark the set carries, then every table's count and digest compared with `tables.txt` | exit 1 |
 | The image's migration files must be exactly the restored ledger, so starting it neither upgrades nor refuses the copy. Otherwise use the image recorded in `BACKUP-INFO` | exit 1 |
 | `uploads.tar` listed again by the tar inside the pilot image that extracts it (links, devices, absolute or `..` paths refused), extracted into the new, empty volume, then every entry of `references.sha256` re-hashed there | exit 1 |
 | No records file: the pilot is not started | `HOLD_CLOSED`, exit 3 |
@@ -175,8 +177,12 @@ a direct `node`, has to log in, and it needs no server change or migration. It s
 and ordinary starts, **not a deliberate bypass**: the pilot's database role is the bootstrap
 superuser, so anyone who sets `event_triggers=off` on purpose (`PGOPTIONS`, `ALTER ROLE`,
 `ALTER DATABASE`, `ALTER SYSTEM`, connection options) gets past it. A non-superuser application
-role for the pilot is an open item. `backup` never dumps the `cocurrent_restore` schema, so a copy
-that was opened by hand cannot pass the mark's function on to a later restore.
+role for the pilot is an open item. `backup` refuses a database that still carries any part of the
+mark (the trigger, even disabled, or the `cocurrent_restore` schema): a copy that was opened by
+hand must be reconciled, or have both dropped, before it can be backed up. A set that carries the
+mark anyway (an older set, or that refusal bypassed) still restores: `restore` loads the set's own
+`archive-index.txt` without the event trigger and anything in `cocurrent_restore`, under its own
+new mark.
 
 From a held or failed target there is one way forward: export current records, remove the target
 and restore again, within 15 minutes of the export.
@@ -241,10 +247,12 @@ carrying its predecessor's HMAC; a pruned beginning is allowed, a gap or a dupli
 newer export lies beside it, or if it is more than 15 minutes old. Fifteen minutes is the restore
 procedure itself (export, then restore at once), far inside the RPO; anything older may miss
 decisions taken since, so export again. When the source is gone and only an older export survives,
-`--accept-stale-records=<reason>` accepts it. Only once the restore proceeds (after the target
-check and the confirmation) is the override written to stderr, to `restore.log` beside the records
-(mode 0600: the time, the export, its age, `$USER`, the real uid and account name, `SUDO_USER`
-when set, the target, the reason) and, after the load, to the restored database's `cocurrent_restore_overrides` table.
+`--accept-stale-records=<reason>` accepts it. The override goes to stderr before the
+confirmation; it is recorded in the restored database's `cocurrent_restore_overrides` table inside
+the reconciliation's transaction (so a failed reconciliation records nothing), and written to
+`restore.log` beside the records only after that transaction committed (mode 0600: the time, the
+export, its age, `$USER`, the real uid and account name, `SUDO_USER` when set, the target, the
+reason). A restore refused at the target check or the confirmation writes nothing.
 `restore` refuses to start when that directory cannot be written. `COCURRENT_RECORDS_MAX_AGE` may
 only lower the limit. A file with no records is valid and still authenticated; a missing file is
 never read as "nothing to reconcile", it holds the restore closed.
@@ -270,9 +278,10 @@ reset the restored copy does not hold happened after the backup (the match is on
 exact time). Before it re-applies anything, `restore` prints `WARNING: <n> PASSWORD RESETS UNDONE`
 with each such username and id. Without `--accept-undone-resets` it then stops with `HOLD_CLOSED`
 (exit 3), the target still marked and nothing re-applied; the way forward is the one above (remove
-the target, restore again with the flag, within 15 minutes of a fresh export). With the flag, the
-list and an `ACCEPTED <n> undone password reset(s)` line (user, uid, sudo user) go to `restore.log`
-and the acceptance to `cocurrent_restore_overrides`; then reset each listed password again
+the target, restore again with the flag, within 15 minutes of a fresh export), and writes nothing to
+`restore.log`. With the flag, the acceptance goes to `cocurrent_restore_overrides` inside the
+reconciliation's transaction, and the list and an `ACCEPTED <n> undone password reset(s)` line
+(user, uid, sudo user) to `restore.log` once it committed; then reset each listed password again
 (operator console, or `POST /pilot/v1/operator/users/<id>/password`) before people work. With
 `--accept-stale-records` the warning says the list may be incomplete: resets after the export are
 not in it.
@@ -328,8 +337,8 @@ an epoch, baseline and approved check profile (HD-B), so that is done in SQL.
 | Rehearsed | Prepared, not exercised |
 |---|---|
 | Backup of database and uploads in one pause; every referenced file re-hashed; no password in the set, searched in the dump's plain text (`pg_restore -f -`); `SHA256SUMS.hmac` equals `openssl dgst -mac HMAC` under the key | Off-host transfer and the provider's storage and access control |
-| Set encrypted under its own key and authenticated (`backup.sh mac`; `mac --verify` refuses one added byte, an empty tag and a missing key), the stack and both volumes destroyed, the copy authenticated, decrypted and unpacked as a non-root user into an empty directory | A schedule. Nothing runs the backup daily, so today's RPO is "time since the last manual backup". A host timer, for example `15 3 * * * cd /srv/cocurrent && ./backup.sh backup /srv/cocurrent-backups` with the inputs and key path in its environment, plus the 26 h stale-backup alert (CC-016) is what meets 24 h |
-| Without records the restore holds closed (exit 3) with the revoked device still unrevoked in it, the mark committed before the load (transaction order), and `docker compose up` on it fails on the UNRECONCILED mark with nothing serving; with records but undone resets not acknowledged it holds closed listing them, nothing re-applied; a copy opened by hand with only the trigger dropped, backed up again, restores cleanly | Selection and expiry: 7 daily and 4 weekly points, 30-day eligibility, verified cleanup within 5 days. Set names and `BACKUP-INFO` carry the capture time this needs |
+| Set encrypted under its own key and authenticated (`backup.sh mac`; `mac --verify` refuses one added byte, an empty tag, a tag plus a junk line, a directory and a missing key, and accepts a tag without its newline), the stack and both volumes destroyed, the copy authenticated, decrypted and unpacked as a non-root user into an empty directory | A schedule. Nothing runs the backup daily, so today's RPO is "time since the last manual backup". A host timer, for example `15 3 * * * cd /srv/cocurrent && ./backup.sh backup /srv/cocurrent-backups` with the inputs and key path in its environment, plus the 26 h stale-backup alert (CC-016) is what meets 24 h |
+| Without records the restore holds closed (exit 3) with the revoked device still unrevoked in it, the mark committed before the load (transaction order), and `docker compose up` on it fails on the UNRECONCILED mark with nothing serving; with records but undone resets not acknowledged it holds closed listing them, nothing re-applied or logged; `backup` refuses a copy opened by disabling the trigger; a set carrying the mark (refusal bypassed) restores cleanly under the restore's own mark; a reconciliation sabotaged at its last data statement exits 1 with FAILED and applies nothing (device still unrevoked, mark in place, no role) | Selection and expiry: 7 daily and 4 weekly points, 30-day eligibility, verified cleanup within 5 days. Set names and `BACKUP-INFO` carry the capture time this needs |
 | That held target removed with `down -v` and restored again with records (stale on purpose, with `--accept-stale-records`): row counts and digests, migration ledger, every referenced blob and file | Restore at production size and the operator's own time: fetching and decrypting the copy, exporting records, the smoke |
 | `/healthz` and `/readyz` (schema 0017) over TLS; a pre-backup browser session and a pre-backup device authenticate; a password set before the backup signs in | The two-client core journey and a new verification result (no runner, D07) |
 | After the backup and re-applied: a device revoked, a person removed from the company, a browser session signed out, an account disabled, a team placement and a team manager removed, the approver changed; an approved unclaimed pairing expires | Restore of the product stack (`compose.product.yaml`); same services and layout, not run |
@@ -337,7 +346,7 @@ an epoch, baseline and approved check profile (HD-B), so that is done in SQL.
 | The note written after the backup is absent: data written after the last backup is lost; a new snapshot with new blobs is admitted on the restored room | Key escrow, the two operators' access and a rotation (owner inputs above) |
 | The set's files and the records file are overwritten in place as soon as the target exists; the restore still uses its authenticated private copy, which sits in TMPDIR and is gone after every restore | Revoking every device, signing everyone out and resetting every password after a disaster restore (residual risk above) |
 | Two exports in sequence, the second carrying the first's HMAC; a failed export's `.partial` and lone `.hmac` do not block the next | The key owner check (needs a second account) and the final `compose up` failure message |
-| Refused with no container or volume created, each for its own stated reason: a truncated dump; a truncated dump with `SHA256SUMS` recomputed; a whole set sealed under another key; a set tagged by `backup.sh mac`; a sealed set whose `uploads.tar` holds a symbolic link; records with an injected SQL statement; with a psql meta-command; with a revocation dropped and a plain sha256 as their digest; an export tagged by `backup.sh mac`; authentic records with extra text in the header; of another stack; of the same project name on another cluster; of the same cluster under another project name; older than the backup; export 1 while export 2 lies beside it; export 1 while export 2 beside it fails its HMAC; an export 2 not carrying export 1's HMAC; records dated an hour ahead; an export 1000 s old under the default 900 s limit; `COCURRENT_RECORDS_MAX_AGE` raised above it (exit 2); no key file; a key its group can read; a key in a group-writable directory; a key inside the records directory; no confirmation; a read-only records directory; another restore holding the lock; an export over a lowered limit; a stale override for a restore refused at the confirmation, and for a target that already exists, neither of which is then logged | |
+| Refused with no container or volume created, each for its own stated reason: a truncated dump; a truncated dump with `SHA256SUMS` recomputed; a whole set sealed under another key; a set tagged by `backup.sh mac`; a sealed set whose `uploads.tar` holds a symbolic link; records with an injected SQL statement; with a psql meta-command; with a revocation dropped and a plain sha256 as their digest; an export tagged by `backup.sh mac`; authentic records with extra text in the header; of another stack; of the same project name on another cluster; of the same cluster under another project name; older than the backup; export 1 while export 2 lies beside it; export 1 while export 2 beside it fails its HMAC; an export 2 not carrying export 1's HMAC; records dated an hour ahead; an export 1000 s old under the default 900 s limit; `COCURRENT_RECORDS_MAX_AGE` raised above it (exit 2); no key file; a key its group can read; a key in a group-writable directory; a key inside the records directory; no confirmation; a `docker` that cannot list the target; a read-only records directory; another restore holding the lock; an export over a lowered limit; a stale override for a restore refused at the confirmation, and for a target that already exists, neither of which is then logged | |
 
 Checked by hand on 2026-11-26 before the first fixes, and not repeated by the script: a records
 file holding a SQL statement and a `\!` line ran both (the statement changed a row; the

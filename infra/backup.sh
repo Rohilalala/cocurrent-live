@@ -32,9 +32,12 @@ RECORDS_HEADER="# cocurrent revocation records v1"
 RECORDS_MAX_AGE=900
 KEY=${COCURRENT_BACKUP_KEY_FILE:-}
 key_hex="" work="" lock="" failed="" # globals: need_key fills key_hex, restore's EXIT trap reads the rest
-TAB=$'\t'
+TAB=$'\t' NL=$'\n'
 UUID='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 STAMP='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z'
+# True ("t") while a database still carries any part of a restore's UNRECONCILED mark.
+MARKED="SELECT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore')
+             OR EXISTS (SELECT FROM pg_namespace WHERE nspname = 'cocurrent_restore')"
 
 compose() { docker compose --progress quiet "$@"; }
 # Database tools run as the container's unprivileged `postgres` account, never root, and pass a
@@ -143,6 +146,8 @@ backup() {
   need_key "$parent"
   pilot=$(compose ps -q pilot)
   [ -n "$pilot" ] || die "the pilot of $COMPOSE_PROJECT_NAME is not running"
+  # An unreconciled or hand-opened restore is no recovery point: its dump would carry the mark.
+  [ "$(psql_ -At -c "$MARKED")" = f ] || die "REFUSED: $COMPOSE_PROJECT_NAME still carries a restore's UNRECONCILED mark (event trigger cocurrent_unreconciled_restore or schema cocurrent_restore, even disabled): reconcile it, or drop both (docs/BACKUP.md), before backing it up; nothing was done" 4
   image=$(docker inspect --format '{{.Image}}' "$pilot")
   mkdir "$partial"
   started=$(date +%s)
@@ -156,13 +161,12 @@ backup() {
   captured_epoch=$paused
   captured=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   cluster=$(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")
-  # The restore mark's schema is never dumped, so a copy opened by hand cannot pass it on.
-  pg pg_dump -U cocurrent -d cocurrent -Fc --exclude-schema=cocurrent_restore >"$partial/database.dump"
+  pg pg_dump -U cocurrent -d cocurrent -Fc >"$partial/database.dump"
   pg pg_restore --list <"$partial/database.dump" >"$partial/archive-index.txt"
-  fingerprint >"$partial/tables.txt"
+  fingerprint >"$partial/tables.txt" || die "FAILED: the tables could not be fingerprinted; $partial is not a backup"
   schema=$(psql_ -At -c "SELECT max(version) FROM cocurrent_migrations")
   tool tar -C "$DATA" -cf - . >"$partial/uploads.tar"
-  references >"$partial/references.sha256"
+  references >"$partial/references.sha256" || die "FAILED: the referenced files could not be listed; $partial is not a backup"
   verify_references "$partial/references.sha256" ||
     die "FAILED: the database references files the volume does not hold; $partial is not a backup"
   compose start --wait pilot
@@ -233,7 +237,7 @@ SELECT kind, a, b FROM (
   UNION ALL SELECT 'project_lead', pilot_project_id::text, lead_user_id::text FROM collab_project_leads
 ) r ORDER BY 1, 2, 3;
 SQL
-  } >"$out.partial"
+  } >"$out.partial" || die "FAILED: the revocation records could not be read; nothing was exported"
   valid_records "$out.partial" || die "FAILED: the export does not validate as revocation records"
   hmac records <"$out.partial" >"$out.hmac"
   mv "$out.partial" "$out"
@@ -281,10 +285,15 @@ latest_export() {
 # as COPY data into a temporary table; every statement is fixed text in this script. Marks are
 # copied onto rows that lack them; hard-deleted access rows absent from the current set are
 # deleted; every unclaimed device pairing expires (one could mint a credential). It never grants.
-# In the same transaction it drops the UNRECONCILED mark.
+# In the same transaction it records the audit lines $2 (one per line, COPY data too) in
+# cocurrent_restore_overrides and drops the UNRECONCILED mark.
 reconcile() {
   local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
-  tail -n +2 "$1" | psql_ -1 -At -F ': ' \
+  # The audit lines come first on stdin, escaped for COPY and ended by \., then the records.
+  { [ -z "$2" ] || sed -e 's/\\/\\\\/g' -e "s/$TAB/\\\\t/g" <<<"$2"; printf '%s\n' '\.'; tail -n +2 "$1"; } |
+    psql_ -1 -At -F ': ' \
+    -c "CREATE TEMP TABLE reconcile_audit (detail text NOT NULL)" \
+    -c "COPY reconcile_audit FROM STDIN" \
     -c "CREATE ROLE cocurrent_reconcile NOLOGIN" \
     -c "GRANT SELECT ON pilot_devices, pilot_sessions, pilot_users, pilot_membership_records,
           pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads,
@@ -328,6 +337,9 @@ reconcile() {
           WHERE state <> 'claimed' AND expires_at > now() RETURNING 1)
         SELECT 'unclaimed device pairings expired', count(*) FROM x" \
     -c "RESET ROLE" \
+    -c "CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides
+          (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL)" \
+    -c "INSERT INTO cocurrent_restore_overrides (detail) SELECT detail FROM reconcile_audit" \
     -c "DROP OWNED BY cocurrent_reconcile" \
     -c "DROP ROLE cocurrent_reconcile" \
     -c "DROP EVENT TRIGGER cocurrent_unreconciled_restore" \
@@ -346,14 +358,6 @@ undone_resets() {
             (SELECT 1 FROM pilot_operator_actions o WHERE o.action = 'password.reset'
                AND o.target_user_id = r.a AND o.created_at = r.b::timestamptz))
         ORDER BY 1"
-}
-
-# in_db <line>: the line into the restored database's cocurrent_restore_overrides (audit trail).
-in_db() {
-  psql_ -v detail="$1" <<'SQL' || die "FAILED: the audit line could not be recorded in $COMPOSE_PROJECT_NAME"
-CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL);
-INSERT INTO cocurrent_restore_overrides (detail) VALUES (:'detail');
-SQL
 }
 
 restore() {
@@ -459,7 +463,6 @@ restore() {
       read -r arg
       [ "$arg" = OPEN ] || die "REFUSED: not confirmed; nothing was created" 4
     fi
-    [ -z "$override" ] || echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $override" >>"$log"
   fi
 
   # 2. Database, into the new project's own fresh PostgreSQL, all or nothing. First the mark
@@ -480,7 +483,11 @@ END $$;
 CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON login EXECUTE FUNCTION cocurrent_restore.unreconciled();
 SQL
   failed="FAILED: $COMPOSE_PROJECT_NAME holds an incomplete, unreconciled restore and stays closed: its database refuses the pilot (UNRECONCILED). Remove it with docker compose down -v, then restore again"
-  pg pg_restore -U cocurrent -d cocurrent --exit-on-error \
+  # A mark the set may carry (an older set, or backup's refusal bypassed) is never loaded: it would
+  # collide with this one. The load list is the set's own authenticated archive index without it.
+  grep -v -e ' EVENT TRIGGER - cocurrent_unreconciled_restore ' -e ' cocurrent_restore ' \
+    "$work/archive-index.txt" | pg sh -c 'cat >/tmp/load.list'
+  pg pg_restore -U cocurrent -d cocurrent --exit-on-error -L /tmp/load.list \
     --single-transaction --no-owner --no-privileges <"$work/database.dump"
   fingerprint | diff -q "$work/tables.txt" - >/dev/null ||
     die "FAILED: the restored tables differ from the backup's row counts and digests"
@@ -501,7 +508,8 @@ SQL
   ! unsafe_archive "$work/uploads.tar" "tool tar" ||
     die "FAILED: the extracting tar sees a link, device or path outside the volume in uploads.tar"
   # shellcheck disable=SC2016 # expanded by the container's shell
-  tool sh -c 'test -z "$(ls -A "$1")" && tar -xf - -C "$1" --no-same-owner' sh "$DATA" <"$work/uploads.tar"
+  tool sh -c 'test -z "$(ls -A "$1")" && tar -xf - -C "$1" --no-same-owner' sh "$DATA" <"$work/uploads.tar" ||
+    die "FAILED: uploads.tar could not be extracted into the new, empty volume"
   verify_references "$work/references.sha256" ||
     die "FAILED: a referenced blob or uploaded file is missing or does not hash to its digest"
   echo "restore: uploads restored; $(wc -l <"$work/references.sha256" | tr -d ' ') referenced files present with matching sha256"
@@ -527,15 +535,14 @@ $resets"
       echo "  To open it: remove this target ('docker compose down -v') and restore again with --accept-undone-resets, within 15 minutes of a fresh export; then reset each listed password."
       exit 3
     fi
-    # shellcheck disable=SC2001 # a prefix on every line
-    sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) $COMPOSE_PROJECT_NAME: /" <<<"$resets" >>"$log"
-    resets="ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $resets" >>"$log"
-    in_db "$resets"
   fi
-  [ -z "$override" ] || in_db "$override"
+  # The audit trail: in the database with the reconciliation, in restore.log once it succeeded.
+  local audit="$override"
+  [ -z "$resets" ] || audit+="${audit:+$NL}ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})"
   echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
-  reconcile "$work/records.tsv" | sed 's/^/  reconciled /'
+  reconcile "$work/records.tsv" "$audit" | sed 's/^/  reconciled /'
+  # shellcheck disable=SC2001 # a prefix on every line
+  [ -z "$audit$resets" ] || sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) $COMPOSE_PROJECT_NAME: /" <<<"$resets${resets:+$NL}$audit" >>"$log"
 
   # 6. Open.
   failed="FAILED: $COMPOSE_PROJECT_NAME is restored and reconciled, but did not come up healthy and may be partly running; see docker compose ps and logs"
@@ -550,11 +557,13 @@ $resets"
 # matches.
 mac() {
   if [ "${1:-}" = --verify ]; then
-    [ -f "${2:-}" ] && [ -f "${3:-}" ] || die "usage: infra/backup.sh mac --verify <file> <tag file>" 2
+    [ -n "${3:-}" ] || die "usage: infra/backup.sh mac --verify <file> <tag file>" 2
+    [ -f "$2" ] || die "REFUSED: $2 is not a file; do not decrypt anything" 4
     need_key "$(dirname "$2")"
-    { [ "$(wc -l <"$3" | tr -d ' ')" = 1 ] && LC_ALL=C grep -Eqx '[0-9a-f]{64}' "$3" &&
+    # 64 hex digits, with or without one trailing newline, and nothing else.
+    { [ -f "$3" ] && [ "$(wc -c <"$3" | tr -d ' ')" -le 65 ] && [[ "$(cat "$3")" =~ ^[0123456789abcdef]{64}$ ]] &&
       [ "$(hmac offhost <"$2")" = "$(cat "$3")" ]; } ||
-      die "REFUSED: $2 does not match its tag $3; do not decrypt it" 4
+      die "REFUSED: $3 is not exactly the 64-hex-digit tag of $2; do not decrypt it" 4
     echo "authentic: $2"
     return
   fi
@@ -575,5 +584,5 @@ unsafe_archive() {
 
 case "${1:-}" in
   backup | revocations | restore | mac) "$@" ;;
-  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] | mac <file>" 2 ;;
+  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets] | mac <file> | mac --verify <file> <tag file>" 2 ;;
 esac

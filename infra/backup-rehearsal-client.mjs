@@ -244,7 +244,7 @@ async function seed() {
   });
   const proposal = await must(200, "POST", `${p}/drafts/${draft.draft.id}/submit`, {
     cookie: aliceCookie,
-    body: {},
+    body: { version: draft.draft.version },
   });
   await must(200, "POST", `${p}/spec/proposals/${proposal.proposalId}/approve`, {
     cookie: aliceCookie,

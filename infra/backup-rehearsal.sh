@@ -278,12 +278,17 @@ else
 fi
 { cat "$enc" && printf x; } >"$tmp/offhost/tampered.enc"
 : >"$tmp/offhost/empty.hmac"
-if ! infra/backup.sh mac --verify "$tmp/offhost/tampered.enc" "$enc.hmac" 2>/dev/null &&
-  ! infra/backup.sh mac --verify "$enc" "$tmp/offhost/empty.hmac" 2>/dev/null &&
-  ! COCURRENT_BACKUP_KEY_FILE="$tmp/keys/absent.key" infra/backup.sh mac --verify "$enc" "$enc.hmac" 2>/dev/null; then
-  pass "mac --verify refuses an off-host copy with one byte added, an empty tag and a missing key"
+{ cat "$enc.hmac" && echo junk; } >"$tmp/offhost/junk.hmac"
+printf %s "$(cat "$enc.hmac")" >"$tmp/offhost/bare.hmac"
+mkdir "$tmp/offhost/dir.hmac"
+verify() { local code=0; infra/backup.sh mac --verify "$@" >/dev/null 2>&1 || code=$?; echo "$code"; }
+if [ "$(verify "$tmp/offhost/tampered.enc" "$enc.hmac")$(verify "$enc" "$tmp/offhost/empty.hmac")" = 44 ] &&
+  [ "$(verify "$enc" "$tmp/offhost/junk.hmac")$(verify "$enc" "$tmp/offhost/dir.hmac")" = 44 ] &&
+  [ "$(COCURRENT_BACKUP_KEY_FILE="$tmp/keys/absent.key" verify "$enc" "$enc.hmac")" = 4 ] &&
+  [ "$(verify "$enc" "$tmp/offhost/bare.hmac")" = 0 ]; then
+  pass "mac --verify refuses (exit 4) one byte added, an empty tag, a tag plus a junk line, a directory and no key; it accepts the tag without its newline"
 else
-  fail "mac --verify accepted a tampered copy, an empty tag or no key"
+  fail "mac --verify: a wrong answer for one of the tampered, empty, junk, directory, keyless or bare-tag cases"
 fi
 
 # --- the disaster: the stack and both of its volumes are gone
@@ -333,6 +338,7 @@ code=0
 infra/backup.sh restore "$recovered" "$records" --confirm >"$tmp/unacked.out" 2>&1 || code=$?
 if [ "$code" = 3 ] && grep -q "HOLD_CLOSED: 2 password reset(s) would be undone" "$tmp/unacked.out" &&
   grep -q "^  carol-rehearsal (" "$tmp/unacked.out" && grep -q "^  dave-rehearsal (" "$tmp/unacked.out" &&
+  ! grep -qs "carol-rehearsal" "$tmp/records/restore.log" &&
   [ -z "$(compose ps -q pilot)" ] &&
   [ "$(sql "SELECT count(*) FROM pilot_devices WHERE name = 'bob-spare' AND revoked_at IS NULL")" = 1 ] &&
   [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ]; then
@@ -340,19 +346,59 @@ if [ "$code" = 3 ] && grep -q "HOLD_CLOSED: 2 password reset(s) would be undone"
 else
   fail "unacknowledged undone reset: exit $code, $(tail -3 "$tmp/unacked.out")"
 fi
-# Opened by hand with only the trigger dropped (the mark's function left), then backed up: that
-# second-generation set must restore cleanly, because the mark's schema is never dumped.
-sql "DROP EVENT TRIGGER cocurrent_unreconciled_restore" >/dev/null
+# Opened by DISABLING the trigger (the mark left in place): backup must refuse that copy. A set that
+# carries the mark anyway (backup's refusal bypassed, here by an unguarded copy of backup.sh) must
+# still restore cleanly, under this restore's own mark.
+sql "ALTER EVENT TRIGGER cocurrent_unreconciled_restore DISABLE" >/dev/null
 compose up -d --wait >/dev/null 2>&1 || true
-gen2=$(infra/backup.sh backup "$tmp/backups" 2>&1 | sed -n 's/^backup //p')
+code=0
+infra/backup.sh backup "$tmp/backups" >/dev/null 2>"$tmp/refusal" || code=$?
+if [ "$code" = 4 ] && grep -q "^REFUSED: .*still carries a restore's UNRECONCILED mark" "$tmp/refusal" &&
+  [ -z "$(ls -d "$tmp/backups/$dst"-* 2>/dev/null)" ]; then
+  pass "backup refuses a copy opened by disabling the mark's trigger, and writes no set"
+else
+  fail "backup of a copy with a disabled mark: exit $code, $(cat "$tmp/refusal")"
+fi
+# shellcheck disable=SC2016 # a literal $MARKED: the refusal's line in backup.sh
+mkdir "$tmp/unguarded" && sed '/-c "\$MARKED"/d' infra/backup.sh >"$tmp/unguarded/backup.sh"
+gen2=$(bash "$tmp/unguarded/backup.sh" backup "$tmp/backups" 2>&1 | sed -n 's/^backup //p')
 compose down -v >/dev/null 2>&1
 code=0
 [ -z "$gen2" ] || infra/backup.sh restore "$gen2" >/dev/null 2>&1 || code=$?
-if [ -n "$gen2" ] && [ "$code" = 3 ] &&
-  [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ]; then
-  pass "a backup of a copy opened by hand (mark function left behind) restores cleanly and is marked again"
+if [ -n "$gen2" ] && grep -q " EVENT TRIGGER - cocurrent_unreconciled_restore " "$gen2/archive-index.txt" &&
+  [ "$code" = 3 ] && [ "$(sql "SELECT evtenabled FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = O ]; then
+  pass "a set that carries a disabled mark (backup's refusal bypassed) restores cleanly, under this restore's own mark"
 else
-  fail "second-generation restore: set '$gen2', exit $code"
+  fail "restore of a set carrying the mark: set '$gen2', exit $code"
+fi
+# All or nothing. That copy, its mark dropped by hand and its pairing table made to refuse any
+# update, is backed up (no mark: accepted); bob-spare is then revoked there and exported. Restoring
+# that set with those records fails at reconcile's last data statement (the pairing expiry; the
+# final DROPs run with event triggers off and cannot be made to fail) and must apply nothing.
+sql "DROP EVENT TRIGGER cocurrent_unreconciled_restore; DROP SCHEMA cocurrent_restore CASCADE;
+  CREATE FUNCTION rehearsal_sabotage() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
+    RAISE EXCEPTION 'rehearsal: reconcile sabotaged at its last statement'; END \$\$;
+  CREATE TRIGGER rehearsal_sabotage BEFORE UPDATE ON pilot_device_pairings
+    FOR EACH STATEMENT EXECUTE FUNCTION rehearsal_sabotage();" >/dev/null
+compose up -d --wait >/dev/null 2>&1 || true
+sabotaged=$(infra/backup.sh backup "$tmp/backups" 2>&1 | sed -n 's/^backup //p')
+sql "UPDATE pilot_devices SET revoked_at = now() WHERE name = 'bob-spare'" >/dev/null
+mkdir -m 700 "$tmp/records-sabotage"
+sabotage_records=$(infra/backup.sh revocations "$tmp/records-sabotage" | sed -n 's/^revocations \(.*\): sequence.*/\1/p')
+compose down -v >/dev/null 2>&1
+code=0
+[ -z "$sabotaged" ] || infra/backup.sh restore "$sabotaged" "$sabotage_records" --confirm --accept-undone-resets \
+  >"$tmp/sabotage.out" 2>&1 || code=$?
+if [ -n "$sabotaged" ] && [ "$code" = 1 ] &&
+  grep -q "FAILED: $dst holds an incomplete, unreconciled restore" "$tmp/sabotage.out" &&
+  grep -q "rehearsal: reconcile sabotaged at its last statement" "$tmp/sabotage.out" && [ -z "$(compose ps -q pilot)" ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_devices WHERE name = 'bob-spare' AND revoked_at IS NULL")" = 1 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_namespace WHERE nspname = 'cocurrent_restore'")" = 1 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname = 'cocurrent_reconcile'")" = 0 ]; then
+  pass "a reconciliation that fails at its last statement applies nothing: exit 1, FAILED, no pilot, bob-spare unrevoked, mark and no role left"
+else
+  fail "sabotaged reconciliation: set '$sabotaged', exit $code, $(tail -4 "$tmp/sabotage.out")"
 fi
 compose down -v >/dev/null 2>&1
 
@@ -420,20 +466,16 @@ done
 base="https://$host:$https_port"
 web=(curl --silent --show-error --max-time 10 --cacert "$tmp/ca.crt" --resolve "$host:$https_port:127.0.0.1")
 status() { "${web[@]}" -o "$tmp/body" -w '%{http_code}' "$@" || true; }
-expected=$(tail -1 docs/release/MIGRATIONS.sha256 | awk '{print $2}' | cut -d_ -f1)
 
 if [ "$(status --retry 5 --retry-connrefused --retry-delay 1 "$base/healthz")" = 200 ]; then
   pass "GET /healthz 200 over TLS, through Caddy, on the restored stack"
 else
   fail "GET /healthz on the restored stack"
 fi
-# shellcheck disable=SC2016 # JavaScript source, expanded by node
-if [ "$(status "$base/readyz")" = 503 ] && node -e '
-  const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-  const c = Object.fromEntries(r.checks.map((x) => [x.name, x]));
-  process.exit(c.database?.ok && c.migrations?.detail === `schema at ${process.argv[2]}` && c.verification?.ok === false ? 0 : 1);
-' "$tmp/body" "$expected"; then
-  pass "GET /readyz: database ready at schema $expected; 503 only because verification is off (D07)"
+# The public /readyz is a bare flag; staging runs with verification off, so not ready by design (D07).
+# The schema is checked by the restore itself (the image's migrations equal the restored ledger).
+if [ "$(status "$base/readyz")" = 503 ] && [ "$(tr -d ' \n' <"$tmp/body")" = '{"ready":false}' ]; then
+  pass "GET /readyz over TLS: 503 {\"ready\":false}, as staging with verification off must answer"
 else
   fail "GET /readyz: $(cat "$tmp/body")"
 fi
@@ -566,6 +608,15 @@ mkdir "$tmp/records-keyed" && cp "$records" "$records.hmac" "$COCURRENT_BACKUP_K
 refused "a key file inside the records directory" "must not live under" \
   "$recovered" "$tmp/records-keyed/$(basename "$records")" "$tmp/records-keyed/backup.key"
 refused "a restore with records but no confirmation" "opening needs confirmation" "$recovered" "$records" --no-confirm
+# A docker that cannot list the target's containers and volumes is a refusal, never "empty".
+mkdir "$tmp/shim" && printf '#!/bin/sh\nexit 1\n' >"$tmp/shim/docker" && chmod 700 "$tmp/shim/docker"
+code=0
+PATH="$tmp/shim:$PATH" infra/backup.sh restore "$recovered" "$records" --confirm </dev/null >/dev/null 2>"$tmp/refusal" || code=$?
+if [ "$code" = 4 ] && grep -q "^REFUSED: docker could not list" "$tmp/refusal" && untouched; then
+  pass "a docker that cannot list the target is refused (docker could not list) and the target gets no container or volume"
+else
+  fail "failing docker listing: exit $code, $(cat "$tmp/refusal")"
+fi
 mkdir "$tmp/records-ro" && cp "$records" "$records.hmac" "$tmp/records-ro/" && chmod 500 "$tmp/records-ro"
 refused "records in a read-only directory (no restore log)" "restore log .* cannot be written" \
   "$recovered" "$tmp/records-ro/$(basename "$records")"

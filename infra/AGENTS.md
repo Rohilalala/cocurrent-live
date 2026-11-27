@@ -96,8 +96,9 @@ startup detail.
   (`${TMPDIR:-/tmp}/cocurrent-restore.*`), never the original directory after authenticating; it
   needs TMPDIR space for one more copy of the set. Only SIGKILL leaves that copy behind.
 - A restored database refuses every ordinary login until reconcile drops its UNRECONCILED mark (a
-  PG17 login event trigger plus schema `cocurrent_restore`, made before the load; `backup` never
-  dumps that schema). backup.sh's own `pg` passes it with `PGOPTIONS=-cevent_triggers=off`; any
+  PG17 login event trigger plus schema `cocurrent_restore`, made before the load). `backup` refuses
+  a database that still carries either (even a disabled trigger); `restore` filters both out of any
+  set's load list. backup.sh's own `pg` passes it with `PGOPTIONS=-cevent_triggers=off`; any
   other psql into a held target needs the same, and the pilot exits on it by design. A superuser
   who sets event_triggers=off on purpose bypasses it. Never drop the mark by hand except on the
   owner's decision, and then drop both (docs/BACKUP.md).
