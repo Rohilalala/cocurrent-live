@@ -314,7 +314,7 @@ today per user; there is no single "revoke everything" action.
 ## Local rehearsal
 
 ```sh
-infra/backup-rehearsal.sh     # from a checkout; about 75 s with a warm build cache
+infra/backup-rehearsal.sh     # from a checkout; about 5 minutes with a warm build cache
 ```
 
 It builds the image from `git archive HEAD` (extracted, as `staging-rehearsal.sh` does) and runs the
@@ -388,9 +388,9 @@ reconciliation run outside one transaction (no rehearsal check makes its last st
 open), and `mac --verify` without its tag-format check (equivalent: a refused key or an empty or
 malformed tag already fails the comparison).
 
-Measured 2026-11-26 on Docker Desktop (linux/arm64), rehearsal data (59 tables, 5 referenced files,
-`database.dump` about 200 KB): backup 8-9 s with the pilot stopped 7-8 s; restore 16-18 s from
-the command to the stack serving; the whole rehearsal about 75 s. Against the proposed targets that is
+Measured 2026-11-27 on Docker Desktop (linux/arm64), rehearsal data (59 tables, 5 referenced files,
+`database.dump` about 200 KB): backup 9 s with the pilot stopped 7-9 s; restore 21-24 s from
+the command to the stack serving; the whole rehearsal, with its seven restores, about 5 minutes. Against the proposed targets that is
 far inside RTO 4 h for the scripted part, and says nothing yet about size or operator time.
 
 ## Landmines

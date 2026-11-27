@@ -374,7 +374,8 @@ fi
 # All or nothing. That copy, its mark dropped by hand and its pairing table made to refuse any
 # update, is backed up (no mark: accepted); bob-spare is then revoked there and exported. Restoring
 # that set with those records fails at reconcile's last data statement (the pairing expiry; the
-# final DROPs run with event triggers off and cannot be made to fail) and must apply nothing.
+# final DROPs run with event triggers off and cannot be made to fail) and must apply nothing: not
+# even the stale override's audit row, and no restore.log line.
 sql "DROP EVENT TRIGGER cocurrent_unreconciled_restore; DROP SCHEMA cocurrent_restore CASCADE;
   CREATE FUNCTION rehearsal_sabotage() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
     RAISE EXCEPTION 'rehearsal: reconcile sabotaged at its last statement'; END \$\$;
@@ -387,16 +388,19 @@ mkdir -m 700 "$tmp/records-sabotage"
 sabotage_records=$(infra/backup.sh revocations "$tmp/records-sabotage" | sed -n 's/^revocations \(.*\): sequence.*/\1/p')
 compose down -v >/dev/null 2>&1
 code=0
-[ -z "$sabotaged" ] || infra/backup.sh restore "$sabotaged" "$sabotage_records" --confirm --accept-undone-resets \
-  >"$tmp/sabotage.out" 2>&1 || code=$?
+sleep 2
+[ -z "$sabotaged" ] || COCURRENT_RECORDS_MAX_AGE=1 infra/backup.sh restore "$sabotaged" "$sabotage_records" --confirm \
+  --accept-undone-resets "--accept-stale-records=sabotage override" >"$tmp/sabotage.out" 2>&1 || code=$?
 if [ -n "$sabotaged" ] && [ "$code" = 1 ] &&
   grep -q "FAILED: $dst holds an incomplete, unreconciled restore" "$tmp/sabotage.out" &&
   grep -q "rehearsal: reconcile sabotaged at its last statement" "$tmp/sabotage.out" && [ -z "$(compose ps -q pilot)" ] &&
   [ "$(sql "SELECT count(*) FROM pilot_devices WHERE name = 'bob-spare' AND revoked_at IS NULL")" = 1 ] &&
   [ "$(sql "SELECT count(*) FROM pg_event_trigger WHERE evtname = 'cocurrent_unreconciled_restore'")" = 1 ] &&
   [ "$(sql "SELECT count(*) FROM pg_namespace WHERE nspname = 'cocurrent_restore'")" = 1 ] &&
-  [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname = 'cocurrent_reconcile'")" = 0 ]; then
-  pass "a reconciliation that fails at its last statement applies nothing: exit 1, FAILED, no pilot, bob-spare unrevoked, mark and no role left"
+  [ "$(sql "SELECT count(*) FROM pg_roles WHERE rolname = 'cocurrent_reconcile'")" = 0 ] &&
+  [ "$(sql "SELECT count(*) FROM pg_class WHERE relname = 'cocurrent_restore_overrides'")" = 0 ] &&
+  ! grep -qs "sabotage override" "$tmp/records-sabotage/restore.log"; then
+  pass "a reconciliation that fails at its last statement applies nothing: exit 1, FAILED, no pilot, bob-spare unrevoked, mark in place, no role, no audit row or log line"
 else
   fail "sabotaged reconciliation: set '$sabotaged', exit $code, $(tail -4 "$tmp/sabotage.out")"
 fi
