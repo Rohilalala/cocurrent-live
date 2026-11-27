@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 import { describe, expect, it } from "vitest";
 import { Exposition, REQUEST_ID_HEADER, createOperability } from "../src/operability.js";
 import { PilotError } from "../src/pilot/errors.js";
-import { CONNECTION_LOST } from "../src/pool.js";
+import { CONNECTION_LOST, STATEMENT_NAMES_FULL } from "../src/pool.js";
 import { checkReadiness, type ReadinessCheck } from "../src/readiness.js";
 import type { ServiceState } from "../src/service.js";
 import { ROOT } from "./support/m4-fixture.js";
@@ -315,6 +315,16 @@ describe("CC-016 operability (offline)", () => {
     const line = b.lines().find((l) => l["msg"] === "database connection lost");
     expect(line).toMatchObject({ level: "warn", err: "57P01" });
     expect(b.raw()).not.toContain("cc016-lost-marker");
+  });
+
+  it("counts and logs a connection that reached its named-statement cap", async () => {
+    const b = build();
+    expect(await metricsOf(b)).toContain("cocurrent_db_statement_names_full_total 0");
+    b.pool.emit(STATEMENT_NAMES_FULL);
+    expect(await metricsOf(b)).toContain("cocurrent_db_statement_names_full_total 1");
+    expect(b.lines().find((l) => l["level"] === "warn")?.["msg"]).toBe(
+      "database connection reached its named-statement cap, new texts run unnamed",
+    );
   });
 
   it("answers not ready within the deadline when readiness or the database hangs", async () => {

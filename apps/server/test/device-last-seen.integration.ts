@@ -130,5 +130,23 @@ describe.skipIf(DATABASE_URL === "")(
       expect(stale.writes).toEqual([1]);
       expect(((await seenAt())?.getTime() ?? 0) - old).toBeGreaterThan(60_000);
     });
+
+    test("a device revoked while its request is in flight is not stamped after the revocation", async () => {
+      await seenAgo(3_600);
+      const before = await seenAt();
+      const { promise: gate, resolve: open } = Promise.withResolvers<void>();
+      const r = recording(gate);
+      const pending = requireDevice(r.db, req);
+      while (r.reads.answered < 1) await sleep(5);
+      await pool.query("UPDATE pilot_devices SET revoked_at = now() WHERE id = $1", [deviceId]);
+      try {
+        open();
+        await pending;
+        expect(r.writes).toEqual([0]);
+        expect(await seenAt()).toEqual(before);
+      } finally {
+        await pool.query("UPDATE pilot_devices SET revoked_at = NULL WHERE id = $1", [deviceId]);
+      }
+    });
   },
 );

@@ -251,7 +251,7 @@ export function createOperability(
     });
     (o.pool as unknown as EventEmitter).on(STATEMENT_NAMES_FULL, () => {
       count("cocurrent_db_statement_names_full_total", {});
-      app.log.warn("a database connection reached its named-statement cap; new texts run unnamed");
+      app.log.warn("database connection reached its named-statement cap, new texts run unnamed");
     });
 
     app.addHook("onRequest", async (req, reply) => {
