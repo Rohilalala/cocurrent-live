@@ -3,7 +3,13 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
 import { findCredentials as companionFind } from "../../companion/proof/lib/capture.mjs";
-import { KEY_BOUNDARIES, KEY_LAYOUTS, NOT_KEYS } from "./support/key-layouts.js";
+import {
+  KEY_BOUNDARIES,
+  KEY_LAYOUTS,
+  KNOWN_FALSE_POSITIVES,
+  KNOWN_MISSES,
+  NOT_KEYS,
+} from "./support/key-layouts.js";
 
 /**
  * R12: plaintext credentials inside ordinary source. One signature file,
@@ -34,6 +40,9 @@ const armor = (label: string) => `${"-".repeat(5)}BEGIN ${label}${"-".repeat(5)}
 const pem = (label: string) =>
   `${armor(label)}\\n${chars(`pem ${label}`, 64, BASE64)}\\n${chars(`pem2 ${label}`, 40, BASE64)}`;
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const BECH32 = "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L";
+const base64Pem = (label: string, n = 64) =>
+  Buffer.from(`${armor(label)}\n${chars(`b64 ${label}`, n, BASE64)}\n`).toString("base64");
 const slackBody = () => `${chars("slack-a", 12, "0123456789")}-${chars("slack-b", 24)}`;
 /** One random-bodied token per provider VARIANT, grouped in spec order. */
 const POSITIVES: [string, string][] = [
@@ -78,6 +87,8 @@ const POSITIVES: [string, string][] = [
   ["stripe_test", `rk_test_${chars("stripe-rk-test", 40)}`],
   ["huggingface", `hf_${chars("huggingface", 34)}`],
   ["private_key", pem("PRIVATE KEY")],
+  ["private_key_base64", base64Pem("PRIVATE KEY")],
+  ["age", `AGE-SECRET-KEY-1${chars("age", 58, BECH32)}`],
   [
     "jwt",
     `eyJ${chars("jwt-h", 30, URLSAFE)}.eyJ${chars("jwt-p", 60, URLSAFE)}.${chars("jwt-s", 43, URLSAFE)}`,
@@ -111,6 +122,10 @@ const CONTROLS = [
   `${armor("RSA PUBLIC KEY")}\n${chars("rsa pub", 64, BASE64)}\n`,
   `${armor("CERTIFICATE")}\n${chars("cert", 64, BASE64)}\n`,
   `ssh-ed25519 ${chars("ssh pub", 68, BASE64)} user@host\n`,
+  // An age identity one character short, and base64 of a header alone or of a certificate.
+  `AGE-SECRET-KEY-1${chars("age short", 57, BECH32)}\n`,
+  `tls.key: ${Buffer.from(armor("PRIVATE KEY")).toString("base64")}\n`,
+  `tls.crt: ${base64Pem("CERTIFICATE")}\n`,
 ];
 
 /** Raw-text spellings a token sits in without decoding: JSON escapes and URL-encoded bytes. */
@@ -181,6 +196,16 @@ function* adversarial(): Generator<[string, (bytes: number) => Buffer]> {
   yield [
     "private_key",
     (bytes) => fill(`${armor("PRIVATE KEY")}${" ,'\"#>:-".repeat(300)}`, bytes),
+  ];
+  // The decode list's quote joiner, an armor line of one long word, and base64 of key headers.
+  yield ["private_key", (bytes) => fill(`${armor("PRIVATE KEY")}${'" . "'.repeat(400)}`, bytes)];
+  yield [
+    "private_key",
+    (bytes) => fill(`${armor("PRIVATE KEY")}\nA: ${"x".repeat(2040)}\n`, bytes),
+  ];
+  yield [
+    "private_key_base64",
+    (bytes) => fill(Buffer.from(`${armor("PRIVATE KEY")}\n`.repeat(400)).toString("base64"), bytes),
   ];
 }
 
@@ -289,12 +314,224 @@ describe("findCredentials", () => {
       [true, KEY_LAYOUTS],
       [false, NOT_KEYS],
       [true, KEY_BOUNDARIES],
+      [false, KNOWN_MISSES],
+      [true, KNOWN_FALSE_POSITIVES],
     ] as const) {
       for (const [label, text] of table) {
         for (const find of [findCredentials, companionFind]) {
           const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
           expect([label, blocked]).toEqual([label, want]);
         }
+      }
+    }
+  });
+
+  test("the key window ends mid-line at a character no layout uses, and not at one a layout uses", () => {
+    const body = [0, 1, 2, 3].map((i) => chars(`stop ${String(i)}`, 64, BASE64)).join("\n");
+    const cases: [string, boolean][] = [
+      ...[..."().;=|*%<&_{}[]!?@$"].map((c): [string, boolean] => [c, false]),
+      ...[":", "-", "`", ",", '"', "'", "\\", "+", "/", "#", ">", "\t", " "].map(
+        (c): [string, boolean] => [c, true],
+      ),
+    ];
+    for (const [c, want] of cases) {
+      const text = `${armor("RSA PRIVATE KEY")}\nx${c}\n${body}\n`;
+      for (const find of [findCredentials, companionFind]) {
+        const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
+        expect([c, blocked]).toEqual([c, want]);
+      }
+    }
+  });
+
+  test("a base64-encoded PEM (a Secret's data:) blocks at each byte alignment, on one line or wrapped; a header alone, a certificate or a public key does not", () => {
+    const table = [...KEY_LAYOUTS, ...NOT_KEYS];
+    const cases: [string, boolean][] = [
+      ["PEM", true],
+      ["legacy encrypted PEM", true],
+      ["PGP block with a version header", true],
+      ["a parser constant", false],
+      ["63 base64 characters before the END line", false],
+      ["a header right before a certificate", false],
+      ["a public key", false],
+      ["a certificate", false],
+    ];
+    for (const [label, want] of cases) {
+      const text = table.find(([l]) => l === label)?.[1] ?? "";
+      for (const lead of ["", "{", '{"']) {
+        const b64 = Buffer.from(`${lead}${text}`).toString("base64");
+        for (const value of [b64, `|\n    ${(b64.match(/.{1,76}/g) ?? []).join("\n    ")}`]) {
+          const secret = `apiVersion: v1\nkind: Secret\ndata:\n  tls.key: ${value}\n`;
+          for (const find of [findCredentials, companionFind]) {
+            const found = find(Buffer.from(secret)).filter((f) => f.block);
+            expect([label, lead, value === b64, found.map((f) => f.id)]).toEqual([
+              label,
+              lead,
+              value === b64,
+              want ? ["private_key_base64"] : [],
+            ]);
+          }
+        }
+      }
+    }
+  });
+
+  test("a key after a certificate in one wrapped base64 stream blocks wherever its prefix falls", () => {
+    const key = KEY_LAYOUTS.find(([l]) => l === "PEM")?.[1] ?? "";
+    const end = `${"-".repeat(5)}END CERTIFICATE${"-".repeat(5)}`;
+    // Every byte alignment, and prefixes cut by a line break at each wrap width: the key sits after
+    // other base64 in the same run, so no start boundary may apply to this signature.
+    for (let extra = 0; extra < 48; extra += 1) {
+      const cert = `${armor("CERTIFICATE")}\n${chars(`cert ${String(extra)}`, 700 + extra, BASE64)}\n${end}\n`;
+      // After a certificate, and after text that is no PEM at all (then the key's own prefix, cut
+      // by a line break, is the only one in the stream).
+      for (const [lead, width] of [
+        [cert, 64],
+        [cert, 76],
+        [`notes ${"n".repeat(extra)}\n`, 64],
+        [`notes ${"n".repeat(extra)}\n`, 76],
+      ] as const) {
+        const stream = (
+          Buffer.from(lead + key)
+            .toString("base64")
+            .match(new RegExp(`.{1,${String(width)}}`, "g")) ?? []
+        ).join("\n");
+        for (const find of [findCredentials, companionFind]) {
+          const found = find(Buffer.from(stream)).filter((f) => f.block);
+          expect([extra, width, found.map((f) => f.id)]).toEqual([
+            extra,
+            width,
+            ["private_key_base64"],
+          ]);
+        }
+      }
+    }
+  });
+
+  test("private_key_base64 decodes at most 512 characters after its prefix, whitespace included", () => {
+    // Header (27) + newline + "Comment: " + c + newline + 64 body characters = 102 + c decoded bytes;
+    // the prefix and 512 more characters decode to 394 bytes, so c = 292 reaches the 64th character.
+    const body = chars("b64 limit", 64, BASE64);
+    const encoded = (c: number) =>
+      Buffer.from(
+        `${armor("PRIVATE KEY")}\nComment: ${"x ".repeat(c).slice(0, c)}\n${body}\n`,
+      ).toString("base64");
+    for (const [c, want] of [
+      [292, ["private_key_base64"]],
+      [293, []],
+    ] as const) {
+      for (const find of [findCredentials, companionFind]) {
+        const found = find(Buffer.from(`v: ${encoded(c)}\n`)).filter((f) => f.block);
+        expect([c, found.map((f) => f.id)]).toEqual([c, want]);
+      }
+    }
+    // A line break counts toward the 512: the same stream wrapped at 64 no longer reaches it.
+    const wrapped = (encoded(292).match(/.{1,64}/g) ?? []).join("\n");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`v: ${wrapped}\n`)).filter((f) => f.block)).toEqual([]);
+    }
+  });
+
+  test("a base64 PEM blocks with a line break at any point of its prefix, at each byte alignment", () => {
+    // No END line: its base64 holds the same fixed halves, which would hide a missing prefilter.
+    const key = `${armor("PRIVATE KEY")}\n${[0, 1, 2, 3, 4, 5].map((n) => chars(`split ${String(n)}`, 64, BASE64)).join("\n")}\n`;
+    // The fixed part ends 14, 16 and 17 characters into the stream for 0, 1 and 2 leading bytes.
+    for (const [lead, end] of [
+      ["", 14],
+      ["x", 16],
+      ["xy", 17],
+    ] as const) {
+      const encoded = Buffer.from(lead + key).toString("base64");
+      for (let at = 1; at < end; at += 1) {
+        const split = `${encoded.slice(0, at)}\n${encoded.slice(at)}`;
+        for (const find of [findCredentials, companionFind]) {
+          const found = find(Buffer.from(`v: ${split}\n`)).filter((f) => f.block);
+          expect([lead, at, found.map((f) => f.id)]).toEqual([lead, at, ["private_key_base64"]]);
+        }
+      }
+    }
+  });
+
+  test("decoding never changes a plain key body: a 64-character body holding decode-token letters still blocks", () => {
+    // Letters of every decode token (and of the dropped Visual Basic constants) that a base64 body
+    // can hold; a decode step that matched inside a body would drop it under the minimum of 64.
+    const tokens = [
+      "vbLf",
+      "vbCrLf",
+      "vbNewLine",
+      "PHPEOL",
+      "EnvironmentNewLine",
+      "chr10",
+      "CHAR13",
+      "br",
+      "BR",
+      "xA",
+      "x0A",
+      "u002f",
+      "u002B",
+      "u003d",
+      "nbsp",
+      "lt",
+      "amp",
+      "n",
+      "r",
+      "t",
+    ];
+    for (const token of tokens) {
+      for (const at of [0, 17, 40, 64 - token.length]) {
+        const random = chars(`body ${token} ${String(at)}`, 64, BASE64);
+        const body = `${random.slice(0, at)}${token}${random.slice(at + token.length)}`;
+        for (let width = 40; width <= 76; width += 3) {
+          const text = `${armor("PRIVATE KEY")}\n${(body.match(new RegExp(`.{1,${String(width)}}`, "g")) ?? []).join("\n")}\n${"-".repeat(5)}END PRIVATE KEY${"-".repeat(5)}\n`;
+          for (const find of [findCredentials, companionFind]) {
+            const blocked = find(Buffer.from(text)).some((f) => f.block && f.id === "private_key");
+            expect([token, at, width, blocked]).toEqual([token, at, width, true]);
+          }
+        }
+      }
+    }
+  });
+
+  test("base64 of a header and a 64-character hex digest blocks: a known false positive, since this change", () => {
+    const digest = createHash("sha256").update("z").digest("hex");
+    const value = Buffer.from(`${armor("PRIVATE KEY")}\n${digest}\n`).toString("base64");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`x: ${value}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["private_key_base64", true],
+      ]);
+    }
+  });
+
+  test("private_key_base64 reads its decoded bytes as latin1, as the scan reads every file", () => {
+    // A latin1 no-break space between two runs is whitespace; as UTF-8 it would end the material.
+    const text = `${armor("PRIVATE KEY")}\n${chars("nb1", 32, BASE64)}\u00a0${chars("nb2", 40, BASE64)}\n`;
+    const value = Buffer.from(text, "latin1").toString("base64");
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`v: ${value}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["private_key_base64", true],
+      ]);
+    }
+  });
+
+  test("age: AGE-SECRET-KEY-1 and exactly 58 upper-case bech32 characters, and it blocks", () => {
+    const body = chars("age bounds", 58, BECH32);
+    const swap = (c: string) => `${body.slice(0, 20)}${c}${body.slice(21)}`;
+    for (const find of [findCredentials, companionFind]) {
+      expect(find(Buffer.from(`AGE-SECRET-KEY-1${body}\n`)).map((f) => [f.id, f.block])).toEqual([
+        ["age", true],
+      ]);
+      for (const other of [
+        body.slice(1),
+        `${body}Q`,
+        swap("1"),
+        swap("B"),
+        swap("I"),
+        swap("O"),
+        body.toLowerCase(),
+      ]) {
+        expect([other.length, find(Buffer.from(`AGE-SECRET-KEY-1${other}\n`))]).toEqual([
+          other.length,
+          [],
+        ]);
       }
     }
   });
@@ -321,6 +558,7 @@ describe("findCredentials", () => {
   test("GitHub body bounds: classic 36, or 37 to 255 with a digit; fine-grained 22-255 _ 59-255", () => {
     const digit = (label: string, n: number) => `${chars(label, n - 1)}7`;
     const cases: [string, boolean][] = [
+      [`ghp_${digit("min", 37)}`, true],
       [`ghp_${digit("max", 255)}`, true],
       [`ghp_${digit("over", 256)}`, false],
       [`ghs_${chars("camel", 41, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")}`, false],
@@ -360,7 +598,7 @@ describe("findCredentials", () => {
       ]);
       // UTF-16 findings come from the NUL-free view: line unknown.
       expect(find(Buffer.from(`NAME=${github}\n`, "utf16le")).map((f) => [f.id, f.line])).toEqual([
-        ["github", 0],
+        ["github", null],
       ]);
     }
   });
