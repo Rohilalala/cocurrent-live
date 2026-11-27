@@ -565,6 +565,7 @@ async function roomSignals(pool: Pool): Promise<RoomSignals> {
     stale_context: 0,
     epoch_mismatch: 0,
     retained_epoch_mismatch: 0,
+    capture_blocked: 0,
   };
   for (const reason of Object.keys(exclusions) as ExclusionReason[]) {
     exclusions[reason] = row.exclusions[reason] ?? 0;

@@ -102,7 +102,7 @@ test('the wire enum, the companion reasons and the database CHECK agree', () => 
   const schema = JSON.parse(readFileSync(new URL('../../../../specs/protocol.schema.json', import.meta.url), 'utf8'));
   const wire = schema.$defs.CaptureBlockedReason.enum;
   assert.deepEqual(wire.toSorted(), [...UNSUPPORTED_REASONS, ...COMPANION_REASONS].toSorted());
-  const sql = readFileSync(new URL('../../../server/migrations/0018_capture_blocked.sql', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('../../../server/migrations/0020_capture_blocked.sql', import.meta.url), 'utf8');
   const checked = [...sql.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual(checked.toSorted(), wire.toSorted());
   for (const reason of UNSUPPORTED_REASONS) {

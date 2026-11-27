@@ -8,7 +8,8 @@
 -- Forward-only, like every migration here. Manual rollback, server stopped, after deploying a
 -- build without this column:
 --   ALTER TABLE collab_participants DROP COLUMN capture_blocked;
---   DELETE FROM cocurrent_migrations WHERE version = '0018';
+--   DROP INDEX collab_events_participant_joined;
+--   DELETE FROM cocurrent_migrations WHERE version = '0020';
 
 ALTER TABLE collab_participants ADD COLUMN capture_blocked TEXT
   CHECK (capture_blocked IN (
@@ -16,3 +17,6 @@ ALTER TABLE collab_participants ADD COLUMN capture_blocked TEXT
     'blob_refused', 'snapshot_refused', 'baseline_mismatch', 'overlay_cap_exceeded',
     'overlay_incomplete'
   ));
+
+-- Supersede orders participations by their participant.joined event (collab/verification.ts).
+CREATE INDEX collab_events_participant_joined ON collab_events (room_id, subject_ref) WHERE type = 'participant.joined';

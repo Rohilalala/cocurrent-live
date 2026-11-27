@@ -67,7 +67,7 @@ touches 0001-0004, and an applied file is never edited.
 `pilot-serve-cli.js` and `demo-cli.js` both migrate on start, so this step is
 only needed to migrate without starting a server.
 
-Upgrading past `0018_capture_blocked.sql`: deploy the server first, then the
+Upgrading past `0020_capture_blocked.sql`: deploy the server first, then the
 companions and connectors. Older connectors keep working against the new
 server: they validate `status` against the schema they shipped with, so the
 server leaves out `companion.captureBlocked` and reports a `capture_blocked`
