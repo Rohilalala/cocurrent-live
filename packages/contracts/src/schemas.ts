@@ -56,6 +56,8 @@ export const credentialSignatures = loadSpec("credential-signatures.json") as {
     armorLine: string;
     stop: string;
     run: string;
+    hex: string;
+    tail: string;
   };
   signatures: {
     id: string;

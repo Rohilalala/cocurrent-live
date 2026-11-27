@@ -126,6 +126,8 @@ const KEY_DECODE = KEY.decode.map(([pattern, to]) => [new RegExp(pattern, "gm"),
 const KEY_ARMOR = new RegExp(KEY.armorLine, "gm");
 const KEY_STOP = new RegExp(KEY.stop);
 const KEY_RUN = new RegExp(KEY.run, "g");
+const KEY_HEX = new RegExp(KEY.hex);
+const KEY_TAIL = new RegExp(KEY.tail);
 
 /** Enough key material after a key header, per spec `keyMaterial`. Linear: a bounded window. */
 function keyMaterialAfter(text: string, from: number, prefixes: string[]): boolean {
@@ -134,8 +136,12 @@ function keyMaterialAfter(text: string, from: number, prefixes: string[]): boole
   for (const [pattern, to] of KEY_DECODE) window = window.replace(pattern, to);
   window = window.replace(KEY_ARMOR, "");
   const stop = window.search(KEY_STOP);
-  const runs = (stop < 0 ? window : window.slice(0, stop)).match(KEY_RUN) ?? [];
-  return runs.join("").length >= KEY.min;
+  const body = stop < 0 ? window : window.slice(0, stop);
+  let count = 0;
+  for (const run of body.match(KEY_RUN) ?? []) if (!KEY_HEX.test(run)) count += run.length; // hex is a digest
+  // The short last line of a wrapped key, right before its END line, counts too.
+  if (window.charAt(stop) === "-") count += body.match(KEY_TAIL)?.[0].length ?? 0;
+  return count >= KEY.min;
 }
 
 /** Base64 whose decoded bytes hold a header of signature `id` with key material (spec `base64Of`). */
