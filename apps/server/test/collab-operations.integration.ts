@@ -12,11 +12,12 @@ import { migrate } from "../src/migrate.js";
 import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { requireDevice } from "../src/pilot/auth.js";
-import { declareIntent } from "../src/collab/intents.js";
+import { declareIntent, deliveryTaskAndRoom } from "../src/collab/intents.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import { readEventPage } from "../src/collab/events.js";
 import {
   DEVICE_LOCK_NAMESPACE,
+  activeParticipant,
   deviceLockKey,
   type JoinPolicy,
 } from "../src/collab/participants.js";
@@ -636,6 +637,59 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       ).toBe(2);
       const types = await eventTypesFor(roomUuid.R1, await participantOf("d1"));
       expect(types.filter((t) => t === "claim.granted")).toHaveLength(2);
+    });
+
+    test("session delivery's room state lists every member's intent revision and live claims, in order", async () => {
+      await admitBoth();
+      await joinAs("d3", room.R1);
+      // Another room's live claims must not be listed here.
+      await joinAs("d5", room.R2);
+      expect((await define("d5", { plannedPaths: ["src/producer/**"] })).body.ok).toBe(true);
+      // P1 narrows its scope: its path claim is released and must not be listed.
+      const narrowed = await change("d1", {
+        taskIds: ["task.api"],
+        plannedPaths: [],
+        contractIds: ["ctr.email"],
+        expectedIntentRevision: 1,
+      });
+      expect(narrowed.body.ok, JSON.stringify(narrowed.body)).toBe(true);
+      // The oracle: one intent read and one claims read per member, as delivery did before CC-035.
+      const members = (
+        await pool.query<{ id: string; state: string }>(
+          "SELECT id, state FROM collab_participants WHERE room_id = $1 AND state <> 'left' ORDER BY id",
+          [roomUuid.R1],
+        )
+      ).rows;
+      const expected = [];
+      for (const m of members) {
+        const row = await intentRow(m.id);
+        const claims = (await claimRows(m.id)).filter((c) => c.state !== "released");
+        expected.push({
+          sessionId: `pt.${m.id}`,
+          state: m.state,
+          intentRevision: row?.revision ?? 0,
+          intentSpecRevision: row?.spec_revision ?? null,
+          claims: claims.map((c) => ({ kind: c.kind, mode: c.mode, value: c.value })),
+        });
+      }
+      expect(members).toHaveLength(3);
+      expect(expected.map((p) => p.claims.length).toSorted()).toEqual([0, 1, 2]);
+      expect(await count("SELECT count(*) AS n FROM collab_claims WHERE state = 'released'")).toBe(
+        1,
+      );
+      expect(
+        await count(
+          "SELECT count(*) AS n FROM collab_claims WHERE room_id = $1 AND state = 'live'",
+          [roomUuid.R2],
+        ),
+      ).toBeGreaterThan(0);
+      const actor = await requireDevice(pool, {
+        headers: { authorization: `Bearer ${cred.d2}` },
+      } as never);
+      const found = await activeParticipant(pool, actor);
+      if (found === null) throw new Error("d2 is not in a room");
+      const built = await deliveryTaskAndRoom(pool, found.participant, found.room);
+      expect(built.participants).toEqual(expected);
     });
 
     test("a rejected expansion leaves every effective ownership field untouched; narrowing retries the same revision", async () => {

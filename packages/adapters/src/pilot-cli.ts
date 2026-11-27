@@ -1196,7 +1196,7 @@ function dockerHealth(): Check {
  * It creates no room, appoints no lead, approves nothing, enables no join, starts no companion
  * and invents no runner configuration, and it writes no file and no project state. It is not
  * literally side-effect free: authenticating this device makes the server stamp that device's own
- * `last_seen_at`, exactly as every other authenticated command does. That stamp is liveness data,
+ * `last_seen_at` (at most once a minute), exactly as every other authenticated command does. That stamp is liveness data,
  * not project state, and whether a diagnosis should avoid it is an open decision (HD-E); the test
  * `collab-m8-doctor.e2e.ts` asserts it is the ONLY thing that moves. What it can see is the local
  * installation, this device's pairing and what the server tells this device. It cannot certify
@@ -1479,9 +1479,9 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
   out("state on the server: no room, no lead, no approval, no join, no companion, no delivery and");
   out("no context record. One thing it does change, because it authenticates like any other");
   out(
-    "command: the server stamps this device's own last-seen time. Whether that stamp stays is an",
+    "command: the server stamps this device's own last-seen time, at most once a minute. Whether",
   );
-  out("open decision (HD-E).");
+  out("that stamp stays is an open decision (HD-E).");
   out("It cannot tell you whether the server's rooms, joins or approvals are production policy: a");
   out("server configured for tests answers exactly like one that is not.");
   return missing.length === 0 ? EXIT_OK : EXIT_ERROR;

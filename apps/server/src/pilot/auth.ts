@@ -270,6 +270,11 @@ export interface DeviceActor {
  * A credential that no longer resolves to an authorised member answers
  * UNAUTHENTICATED, not FORBIDDEN: the credential itself has ceased to identify
  * anyone this service will act for.
+ *
+ * `last_seen_at` is written at most once a minute per device (CC-035): a read
+ * then commits nothing and flushes no WAL. The authenticating read says whether
+ * the stored value is older than 60 s (or absent); only then is it updated, and
+ * that UPDATE repeats the condition so concurrent requests write it once.
  */
 export async function requireDevice(db: Db, req: FastifyRequest): Promise<DeviceActor> {
   const header = req.headers.authorization;
@@ -287,26 +292,34 @@ export async function requireDevice(db: Db, req: FastifyRequest): Promise<Device
     member_id: string;
     authority: PilotAuthority;
     task_role: string;
+    seen_stale: boolean;
   }>(
-    `UPDATE pilot_devices d
-        SET last_seen_at = now()
-       FROM pilot_projects p, pilot_users u, pilot_memberships m
+    `SELECT d.id AS device_id, d.name AS device_name,
+            p.id AS project_id, p.name AS project_name, p.context_revision,
+            u.id AS user_id, u.username,
+            m.id AS member_id, m.authority, m.task_role,
+            (d.last_seen_at IS NULL OR d.last_seen_at < now() - interval '60 seconds') AS seen_stale
+       FROM pilot_devices d, pilot_projects p, pilot_users u, pilot_memberships m
       WHERE d.credential_sha256 = $1
         AND d.revoked_at IS NULL
         AND p.id = d.project_id
         AND u.id = d.user_id
         AND u.disabled_at IS NULL
         AND m.project_id = d.project_id
-        AND m.user_id = d.user_id
-      RETURNING d.id AS device_id, d.name AS device_name,
-                p.id AS project_id, p.name AS project_name, p.context_revision,
-                u.id AS user_id, u.username,
-                m.id AS member_id, m.authority, m.task_role`,
+        AND m.user_id = d.user_id`,
     [credentialDigest(match[1])],
   );
   const row = res.rows[0];
   if (row === undefined) {
     throw unauthenticated("the device credential is revoked or no longer identifies a member");
+  }
+  if (row.seen_stale) {
+    await db.query(
+      `UPDATE pilot_devices SET last_seen_at = now()
+        WHERE id = $1 AND revoked_at IS NULL
+          AND (last_seen_at IS NULL OR last_seen_at < now() - interval '60 seconds')`,
+      [row.device_id],
+    );
   }
   return {
     kind: "device",
