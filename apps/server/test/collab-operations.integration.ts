@@ -642,6 +642,9 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
     test("session delivery's room state lists every member's intent revision and live claims, in order", async () => {
       await admitBoth();
       await joinAs("d3", room.R1);
+      // Another room's live claims must not be listed here.
+      await joinAs("d5", room.R2);
+      expect((await define("d5", { plannedPaths: ["src/producer/**"] })).body.ok).toBe(true);
       // P1 narrows its scope: its path claim is released and must not be listed.
       const narrowed = await change("d1", {
         taskIds: ["task.api"],
@@ -674,6 +677,12 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
       expect(await count("SELECT count(*) AS n FROM collab_claims WHERE state = 'released'")).toBe(
         1,
       );
+      expect(
+        await count(
+          "SELECT count(*) AS n FROM collab_claims WHERE room_id = $1 AND state = 'live'",
+          [roomUuid.R2],
+        ),
+      ).toBeGreaterThan(0);
       const actor = await requireDevice(pool, {
         headers: { authorization: `Bearer ${cred.d2}` },
       } as never);

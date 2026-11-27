@@ -1071,11 +1071,14 @@ export async function deliveryTaskAndRoom(
       WHERE p.room_id = $1 AND p.state <> 'left' ORDER BY p.id`,
     [room.id],
   );
+  // The same members by the same predicate, not an id array: an array parameter made PostgreSQL
+  // plan this statement on nearly every call.
   const claims = await db.query<{ owner: string; kind: string; mode: string; value: string }>(
-    `SELECT owner_participant_id AS owner, kind, mode, value FROM collab_claims
-      WHERE owner_participant_id = ANY($1::uuid[]) AND state <> 'released'
-      ORDER BY owner_participant_id, id`,
-    [members.rows.map((m) => m.id)],
+    `SELECT c.owner_participant_id AS owner, c.kind, c.mode, c.value
+       FROM collab_claims c JOIN collab_participants p ON p.id = c.owner_participant_id
+      WHERE p.room_id = $1 AND p.state <> 'left' AND c.state <> 'released'
+      ORDER BY c.owner_participant_id, c.id`,
+    [room.id],
   );
   const participants = members.rows.map((member) => ({
     sessionId: wireId.participant(member.id),
