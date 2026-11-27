@@ -389,7 +389,8 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     const run = await doctorWith();
     expect(health("claude install", run.stdout)).toBe("MISSING");
     expect(health("codex install", run.stdout)).toBe("MISSING");
-    expect(run.moved).toEqual(["pilot_devices"]);
+    // Only this device's own last_seen_at may move (at most once a minute, CC-035).
+    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
     expect(run.devicesExceptLastSeen.after).toBe(run.devicesExceptLastSeen.before);
   });
 
@@ -439,7 +440,8 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     for (const row of ["claude install", "codex install"]) {
       expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
     }
-    expect(run.moved).toEqual(["pilot_devices"]);
+    // Only this device's own last_seen_at may move (at most once a minute, CC-035).
+    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
   });
 
   /**
