@@ -238,10 +238,11 @@ else
   fail "GET /readyz through Caddy: $(cat "$tmp/body")"
 fi
 
-if [ "$(status "$base/metrics")" = 404 ] && grep -qF '"NOT_FOUND"' "$tmp/body"; then
+code=$(status "$base/metrics")
+if [ "$code" = 404 ] && grep -qF '"NOT_FOUND"' "$tmp/body"; then
   pass "GET /metrics through Caddy: the pilot's own 404"
 else
-  fail "GET /metrics through Caddy answered: $(head -c 200 "$tmp/body")"
+  fail "GET /metrics through Caddy: HTTP $code $(head -c 200 "$tmp/body")"
 fi
 
 # What the running pilot was given, not what the file says: unset must fail below, not here.
@@ -271,11 +272,11 @@ else
   fail "the pilot's public port from the edge network: /metrics [$edge_metrics], /readyz [$edge_ready $edge_ready_body]"
 fi
 pilot_id=$("${compose[@]}" ps -q pilot)
-if [ -n "$operator_port" ] && [ -n "$pilot_id" ] &&
-  [ -z "$(docker port "$pilot_id" "$operator_port/tcp" 2>/dev/null)" ] && [ "$edge_operator" = ECONNREFUSED ]; then
+published=$(docker port "$pilot_id" "$operator_port/tcp" 2>/dev/null | tr '\n' ' ' || true)
+if [ -n "$operator_port" ] && [ -n "$pilot_id" ] && [ -z "$published" ] && [ "$edge_operator" = ECONNREFUSED ]; then
   pass "operator port $operator_port is not published and refuses a peer on the edge network"
 else
-  fail "operator port [$operator_port]: published or reachable from the edge network ($edge_operator)"
+  fail "operator port [$operator_port]: published as [$published], from the edge network [$edge_operator]"
 fi
 
 # exec, not run: the listener is on THIS container's loopback, and reading it needs no database URL.

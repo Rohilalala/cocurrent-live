@@ -118,7 +118,7 @@ between, so run the four together):
 (set -euC; d="$COCURRENT_STAGING_SECRETS_DIR"; openssl rand -hex 24 > "$d/postgres_password.new"; chmod 644 "$d/postgres_password.new")
 $c exec postgres psql -U cocurrent -d cocurrent -c '\password cocurrent'   # the .new value, twice
 mv "$COCURRENT_STAGING_SECRETS_DIR/postgres_password.new" "$COCURRENT_STAGING_SECRETS_DIR/postgres_password"
-$c up -d --wait --no-deps --force-recreate pilot   # a mounted file keeps its old inode until then
+$c up -d --wait --no-deps --force-recreate pilot   # the entrypoint reads the file only at start
 ```
 
 ## Readiness detail and metrics
