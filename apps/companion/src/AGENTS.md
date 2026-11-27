@@ -27,6 +27,13 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   leaves a gap, which the server admits.
 - Only the server's answer settles a reservation. A network failure leaves it prepared, and it is
   re-sent on the next tick; nothing is reported as accepted without the server saying so.
+- A newer capture supersedes every older prepared manifest (`store.supersede`, state `abandoned`):
+  it is never sent again, and reconcile re-sends only the newest one. Otherwise an older upload
+  admitted after a newer one was refused would clear the server's record of that refusal and the
+  room could pass on source the laptop moved past. A capture made while an older manifest was still
+  pending is sent even when it equals the last accepted manifest, since the superseded upload may
+  have been admitted with its answer lost. Uploads run one at a time (`serially`), so an older
+  upload never lands after a newer capture's refusal.
 - The room pins and the intent revision come from `snapshots/latest`, re-read before each sequence
   is reserved, never from local configuration. A capture declares `intentSpecRevision`, the revision
   the participant's effective intent was resolved against, NEVER the room's latest: polling pins is
@@ -45,11 +52,15 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   heartbeat, so a restarted companion's first heartbeat already carries it.
 - A change of the block is sent at once (an extra heartbeat tick, queued behind one in flight), not
   on the next 15 s heartbeat, so a finish or leave in between cannot keep a stale snapshot. A block
-  still standing after one of its uploads is admitted is restated at once too: the admission cleared
-  the server's own record, and the server ignores a reported reason while that record stands.
-- A manifest whose serialized JSON exceeds `maxManifestBytes` (specs/transport-limits.json, the
-  limit the server's snapshot route refuses before reading) is never sent: it blocks at once as
-  `overlay_cap_exceeded` (logged as `capture_error`, reason `manifest_too_large`).
+  still standing after one of its uploads is admitted is restated at once too: an admission clears
+  a refusal the server recorded without knowing its manifest's sequence (a refused blob, an
+  oversized body), and the server sets a restated `blob_refused`/`snapshot_refused` while it holds
+  no block. A heartbeat never clears those two, and never replaces another block with them.
+- A manifest whose serialized JSON exceeds `maxManifestBytes` in UTF-8 bytes (`oversized`;
+  specs/transport-limits.json, the limit the server's snapshot route refuses before reading; exactly
+  the limit is still sent) is never sent: it blocks at once as `overlay_cap_exceeded` (logged as
+  `capture_error`, reason `manifest_too_large`). Reconcile checks the same, so an oversized manifest
+  an older companion left pending is dropped instead of re-sent on every poll.
 - The heartbeat answer carries the block the server holds. One the companion does not hold is a
   refusal the server recorded for an upload whose edit was since undone, which would otherwise never
   clear (nothing new to send): the companion logs `server_block` ("the server refused an earlier
@@ -66,4 +77,4 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   the intent revision moves, so the next sweep re-sends the same files under the new revision.
 
 # Last updated
-2026-09-20
+2026-11-28
