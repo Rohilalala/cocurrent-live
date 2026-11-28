@@ -1058,22 +1058,36 @@ export async function deliveryTaskAndRoom(
   }
   // No task role or username of others: a role change moves THAT member's generation, never the
   // reader's vector, so it must not change the reader's stable context.
-  const members = await db.query<{ id: string; state: string }>(
-    `SELECT p.id, p.state FROM collab_participants p
+  // Two reads for the whole room, not two per member (CC-035): the same rows as intentOf and
+  // activeClaims per member, in the same order, from the same snapshot.
+  const members = await db.query<{
+    id: string;
+    state: string;
+    revision: number | null;
+    spec_revision: number | null;
+  }>(
+    `SELECT p.id, p.state, i.revision, i.spec_revision
+       FROM collab_participants p LEFT JOIN collab_intents i ON i.participant_id = p.id
       WHERE p.room_id = $1 AND p.state <> 'left' ORDER BY p.id`,
     [room.id],
   );
-  const participants = [];
-  for (const member of members.rows) {
-    const intent = await intentOf(db, member.id);
-    const claims = await activeClaims(db, member.id);
-    participants.push({
-      sessionId: wireId.participant(member.id),
-      state: member.state,
-      intentRevision: intent?.revision ?? 0,
-      intentSpecRevision: intent?.spec_revision ?? null,
-      claims: claims.map((c) => ({ kind: c.kind, mode: c.mode, value: c.value })),
-    });
-  }
+  // The same members by the same predicate, not an id array: an array parameter made PostgreSQL
+  // plan this statement on nearly every call.
+  const claims = await db.query<{ owner: string; kind: string; mode: string; value: string }>(
+    `SELECT c.owner_participant_id AS owner, c.kind, c.mode, c.value
+       FROM collab_claims c JOIN collab_participants p ON p.id = c.owner_participant_id
+      WHERE p.room_id = $1 AND p.state <> 'left' AND c.state <> 'released'
+      ORDER BY c.owner_participant_id, c.id`,
+    [room.id],
+  );
+  const participants = members.rows.map((member) => ({
+    sessionId: wireId.participant(member.id),
+    state: member.state,
+    intentRevision: member.revision ?? 0,
+    intentSpecRevision: member.spec_revision ?? null,
+    claims: claims.rows
+      .filter((c) => c.owner === member.id)
+      .map((c) => ({ kind: c.kind, mode: c.mode, value: c.value })),
+  }));
   return { task, participants };
 }

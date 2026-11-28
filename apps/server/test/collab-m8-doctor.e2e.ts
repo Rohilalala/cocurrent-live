@@ -37,7 +37,8 @@ import {
  * compares, around every invocation, a digest of EVERY table in the schema plus a content-and-mode
  * inventory of the workspace and the private pilot home. One difference is expected and asserted
  * explicitly rather than ignored: `pilot_devices.last_seen_at`, which the device authenticator
- * writes for every authenticated request on any route. Nothing else may move.
+ * writes for an authenticated request on any route, at most once a minute (CC-035). Nothing else
+ * may move.
  *
  * The fixture server runs in this process; the CLI is spawned ASYNCHRONOUSLY, so the event loop is
  * free to answer it (a `spawnSync` here would deadlock and the CLI would report the server as
@@ -303,7 +304,11 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
 
       // THE FINDING: an authenticated read may update the authenticator's own last_seen_at and
       // nothing else. No delivery row, no activity row, no session, no cursor, no ledger entry.
-      expect(run.moved, `${attempt}: tables that moved`).toEqual(["pilot_devices"]);
+      // (Within a minute of the last write it updates nothing at all.)
+      expect(
+        run.moved.filter((t) => t !== "pilot_devices"),
+        `${attempt}: tables that moved`,
+      ).toEqual([]);
       expect(run.devicesExceptLastSeen.after, attempt).toBe(run.devicesExceptLastSeen.before);
       expect(run.counts.after, `${attempt}: row counts`).toEqual(run.counts.before);
       expect(run.workspace.after, attempt).toEqual(run.workspace.before);
@@ -384,7 +389,8 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     const run = await doctorWith();
     expect(health("claude install", run.stdout)).toBe("MISSING");
     expect(health("codex install", run.stdout)).toBe("MISSING");
-    expect(run.moved).toEqual(["pilot_devices"]);
+    // Only this device's own last_seen_at may move (at most once a minute, CC-035).
+    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
     expect(run.devicesExceptLastSeen.after).toBe(run.devicesExceptLastSeen.before);
   });
 
@@ -434,7 +440,8 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     for (const row of ["claude install", "codex install"]) {
       expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
     }
-    expect(run.moved).toEqual(["pilot_devices"]);
+    // Only this device's own last_seen_at may move (at most once a minute, CC-035).
+    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
   });
 
   /**
