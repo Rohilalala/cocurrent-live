@@ -370,7 +370,10 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await server?.app.close();
     await pool?.end();
     if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-  });
+    // The rmSync is the cost: a GEN_FILES worktree per test, about 100,000 entries in all. It
+    // measured 2.9 to 6.5 s on Linux (the other steps under 0.3 s together) and passed the
+    // default 10 s hook budget on a CI runner.
+  }, 60_000);
 
   test("ordinary saves, a 5xx and a network failure never record a block", async () => {
     const r = await companionRoom("ordinary");
