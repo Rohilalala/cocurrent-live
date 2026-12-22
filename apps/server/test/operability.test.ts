@@ -279,7 +279,8 @@ describe("CC-016 operability (offline)", () => {
     // A string `err` gets the same treatment: an error name passes, a message never does.
     b.app.log.error({ err: "connection to cc016-string-marker refused" }, "string err");
     b.app.log.error({ err: "TypeError" }, "named err");
-    const raw = b.raw();
+    // Request ids are random hex and sometimes spell the port, so they are blanked first.
+    const raw = b.raw().replace(/"reqId":"[0-9a-f-]{36}"/g, '"reqId":""');
     for (const marker of [
       "cc016-url-marker",
       "cc016-query-marker",
