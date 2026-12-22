@@ -44,6 +44,19 @@ describe("configuration", () => {
     }
   });
 
+  it("names statements unless COCURRENT_DB_STATEMENT_NAMES is off, and refuses other values", () => {
+    expect(loadConfig({}).config.statementNames).toBe(true);
+    expect(loadConfig({ COCURRENT_DB_STATEMENT_NAMES: "on" }).config.statementNames).toBe(true);
+    expect(loadConfig({ COCURRENT_DB_STATEMENT_NAMES: "off" }).config.statementNames).toBe(false);
+    for (const value of ["OFF", "false", "0"]) {
+      const { problems } = loadConfig({ COCURRENT_DB_STATEMENT_NAMES: value });
+      expect(
+        problems.map((p) => p.variable),
+        value,
+      ).toContain("COCURRENT_DB_STATEMENT_NAMES");
+    }
+  });
+
   it("bounds the request body and timeout by default", () => {
     const { config } = loadConfig({});
     expect(config.maxBodyBytes).toBe(1_048_576);

@@ -3,7 +3,7 @@ import { createPool } from "./pool.js";
 import { buildServer } from "./server.js";
 
 const { config, problems } = loadConfig();
-const pool = createPool(config.databaseUrl);
+const pool = createPool(config.databaseUrl, config.statementNames);
 const app = buildServer({ config, problems, pool, logger: true });
 
 for (const problem of problems) {
