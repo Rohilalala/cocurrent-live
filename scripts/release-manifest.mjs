@@ -6,8 +6,9 @@
  *   node scripts/release-manifest.mjs --environment uat --out <dir> [--version v0.3.0] [--image sha256:…]
  *
  * Writes two files into <dir>:
- *   release-inventory.json  source SHA, lockfile hash, toolchain, migrations with checksums, every
- *                           built dist/ file with its hash, config variable NAMES, optional image ID
+ *   release-inventory.json  source SHA, lockfile hash, toolchain, migrations with checksums and the
+ *                           checksum ledger's hash, every built dist/ file with its hash, deploy file
+ *                           hashes, pinned base images, config variable NAMES, optional image ID
  *   release-manifest.json   the engineering-library release-manifest 1.0 record. Its identities
  *                           carry the source SHA and the artifact/config digests, and its evidence
  *                           list carries the inventory's sha256, so one manifest hash pins all of it.
@@ -32,6 +33,23 @@ const SCHEMA_PATH = "docs/release/release-manifest.schema.json";
 const ENVIRONMENTS = ["uat", "staging", "production"];
 const GATES = Array.from({ length: 18 }, (_, i) => `REL-${String(i + 1).padStart(2, "0")}`);
 
+// What decides how the built bytes are packaged and run, besides the source that dist/ covers.
+const DEPLOY_FILES = [
+  ".dockerignore",
+  "infra/Dockerfile",
+  "infra/backup.sh",
+  "infra/compose.product.yaml",
+  "infra/compose.staging.yaml",
+  "infra/docker-entrypoint.sh",
+  "infra/staging.Caddyfile",
+];
+const IMAGE_FILES = [
+  "infra/Dockerfile",
+  "infra/compose.yaml",
+  "infra/compose.product.yaml",
+  "infra/compose.staging.yaml",
+];
+
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (root, ...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
@@ -54,6 +72,25 @@ function artifactFiles(root) {
     .filter((f) => !f.endsWith(".tsbuildinfo"))
     .map((f) => ({ path: relative(root, f).split(sep).join("/"), sha256: sha256(readFileSync(f)) }))
     .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * Every image the Dockerfile and compose files name, each pinned by digest or this throws.
+ * A `${VARIABLE}` image is the promoted artifact itself, which compose.staging.yaml takes by digest.
+ */
+export function baseImages(root) {
+  const refs = IMAGE_FILES.flatMap((f) =>
+    [...readFileSync(join(root, f), "utf8").matchAll(/^\s*(?:FROM|image:)\s+(\S+)/gm)].map((m) => ({
+      file: f,
+      ref: m[1],
+    })),
+  ).filter(({ ref }) => !ref.startsWith("${"));
+  const unpinned = refs.filter(({ ref }) => !/@sha256:[0-9a-f]{64}$/.test(ref));
+  if (unpinned.length > 0) {
+    const list = unpinned.map(({ file, ref }) => `${file}: ${ref}`).join(", ");
+    throw new Error(`base image not pinned by digest: ${list}`);
+  }
+  return [...new Set(refs.map(({ ref }) => ref))].toSorted();
 }
 
 /** Variable names from the configuration reference plus every name the shipped source reads. */
@@ -96,6 +133,10 @@ export function buildRelease(
   // sha256sum format, so `shasum -a 256 -c` can recheck a deployed tree from the inventory.
   const artifactList = files.map((f) => `${f.sha256}  ${f.path}\n`).join("");
   const config = configNames(root);
+  const deploy = DEPLOY_FILES.map((path) => ({
+    path,
+    sha256: sha256(readFileSync(join(root, path))),
+  }));
 
   const inventory = {
     inventory_version: 1,
@@ -112,12 +153,17 @@ export function buildRelease(
       sha256: sha256(readFileSync(join(root, "pnpm-lock.yaml"))),
     },
     migrations,
+    migration_ledger_sha256: sha256(readFileSync(join(root, "docs/release/MIGRATIONS.sha256"))),
+    deploy_files: deploy,
+    base_images: baseImages(root),
     artifacts: { tree_sha256: sha256(artifactList), file_count: files.length, files },
     image: image === null ? null : { id: image, note: "local image ID; not a registry digest" },
     config: {
       names: config.names,
       undocumented_in_configuration_md: config.undocumented,
-      sha256: sha256(config.names.join("\n")),
+      // Names plus the deploy files, so a compose or Dockerfile change shows in the manifest's
+      // config_digest and not only in the inventory.
+      sha256: sha256([...config.names, ...deploy.map((f) => `${f.sha256}  ${f.path}`)].join("\n")),
     },
   };
   const inventoryBytes = `${JSON.stringify(inventory, null, 2)}\n`;

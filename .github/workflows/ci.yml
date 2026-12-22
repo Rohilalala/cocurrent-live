@@ -36,6 +36,8 @@ jobs:
           done
       # Database and real-container cases are reported as skipped here; they run in the jobs below.
       - run: pnpm test
+      # Release manifest: deterministic, changes with any one input; images pinned by digest.
+      - run: node --test scripts/release-manifest.test.mjs
       # PR: the merge commit against its base. Push: the new tip against its first parent.
       - run: git diff --check HEAD^ HEAD
 

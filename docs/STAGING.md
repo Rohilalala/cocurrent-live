@@ -202,7 +202,6 @@ secret it made.
   Docker relays IPv6 connections through `docker-proxy` and Caddy most likely sees one gateway
   address for every IPv6 client. That brings back the shared login-throttle bucket the trust
   setting exists to prevent. Not verifiable on Docker Desktop.
-- Pin `postgres` and `caddy` by digest as well as tag.
 - Require `COCURRENT_IMAGE` to be `<repository>@sha256:<64 hex>`. Compose checks only that it is
   set; nothing refuses a tag.
 - A load balancer or CDN in front of Caddy: unsupported until rehearsed with `trusted_proxies`

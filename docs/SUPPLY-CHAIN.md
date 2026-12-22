@@ -13,8 +13,8 @@ release candidate; the policy is in engineering-library `06-operations/CONFIGURA
 | Advisories | 4 moderate, 0 high, 0 critical, all in production paths. None reachable in the way the advisory needs (see Findings). Exceptions are recorded below. |
 | Licenses | Production: MIT 59, ISC 4, BSD-3-Clause 3, OFL-1.1 3. No copyleft or unknown license in production. Dev-only: also Apache-2.0, MPL-2.0 (lightningcss), Python-2.0 (argparse). |
 | SBOM | `node scripts/sbom.mjs` writes CycloneDX 1.5 JSON. It validates against the official 1.5 schema. |
-| Container images | The runner image is enforced by digest in code. The Dockerfile base, the Postgres image and the Dockerfile syntax frontend are tags, not digests. |
-| Artifact provenance | None yet. There is no CI and no registry. `compose.product.yaml` builds from local source with no SBOM or provenance attestation. |
+| Container images | The runner image is enforced by digest in code. The Dockerfile base, Postgres and Caddy images are pinned by digest (CC-014). |
+| Artifact provenance | Release manifest only (docs/RELEASE.md). There is no registry. `compose.product.yaml` builds from local source with no SBOM or provenance attestation. |
 | Repository license | None selected. There is no `LICENSE` file and no `license` field. That is an owner decision. |
 
 ## Findings: advisories
@@ -79,19 +79,26 @@ The generated file is **not committed**. It is a pure function of the lockfile a
 
 ## Container images
 
-| Reference | Where | Pinned by digest? | Index digest observed 2026-10-06 |
-|---|---|---|---|
-| `node:24.20.0-bookworm-slim` | `infra/Dockerfile`, build and runtime stages | No (tag) | `sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e` |
-| `postgres:17.6-alpine` | `infra/compose.yaml`, `infra/compose.product.yaml` | No (tag) | `sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94` |
-| `docker/dockerfile:1` | `infra/Dockerfile` `# syntax=` line | No (floating major tag) | `sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e` |
-| runner image (`imageRef`) | runner config; `apps/server/src/collab/verification.ts`, `apps/runner/src/demo-runner.ts` | **Yes, enforced.** A config without `name@sha256:<64 hex>` is rejected, and the runner refuses a job whose image digest differs from the approved profile. | supplied per deployment |
-| `pnpm@10.11.0` | `infra/Dockerfile`, installed with `npm install --global` | Version only, not integrity-pinned | not applicable |
+Updated by CC-014 (digests resolved with `docker buildx imagetools inspect`, unchanged since
+2026-10-06 for node and postgres). `scripts/release-manifest.test.mjs` fails CI if a Dockerfile or
+compose image loses its digest.
 
-**Recommendations** (not applied; `infra/` belongs to its owner):
-- Pin all three images as `name:tag@sha256:…` and refresh the digests deliberately when the image is updated.
+| Reference | Where | Pinned by digest? |
+|---|---|---|
+| `node:24.20.0-bookworm-slim` | `infra/Dockerfile`, build and runtime stages | Yes, `sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e` |
+| `postgres:17.6-alpine` | `infra/compose*.yaml`, `infra/capacity-rehearsal.sh` | Yes, `sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94` |
+| `caddy:2.10.2-alpine` | `infra/compose.staging.yaml` | Yes, `sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d` |
+| `docker/dockerfile:1` | was the Dockerfile's `# syntax=` line | Removed; the builder's own frontend is used |
+| runner image (`imageRef`) | runner config; `apps/server/src/collab/verification.ts`, `apps/runner/src/demo-runner.ts` | **Yes, enforced.** A config without `name@sha256:<64 hex>` is rejected, and the runner refuses a job whose image digest differs from the approved profile. |
+| `pnpm@10.11.0` | `infra/Dockerfile`, installed with `npm install --global` | Version only, not integrity-pinned |
+
+A pinned tag no longer picks up base-image security fixes by itself: refresh the digests
+deliberately (docs/RELEASE.md).
+
+**Recommendations** (not applied):
 - Install pnpm with `corepack enable` so the image uses the repository's `packageManager` field.
 - Add a `+sha512.<hash>` suffix to `packageManager` (root manifest, Aditya) so corepack verifies the download.
-- Once a registry and CI exist, build with `docker buildx build --sbom=true --provenance=mode=max`. Promote by digest, as the engineering library's release workflow already requires.
+- Once a registry exists, build with `docker buildx build --sbom=true --provenance=mode=max`. Promote by digest, as the engineering library's release workflow already requires.
 
 ## Native-client update policy
 
