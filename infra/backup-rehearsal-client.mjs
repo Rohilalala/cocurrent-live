@@ -8,6 +8,8 @@
  *           account, reset a password, move a person out of a team and its managers, change the
  *           approver, publish a note
  *   check   after the restore: the restored identities, data and room, plus one new write
+ *   smoke   after an upgrade in place (infra/release-rehearsal.sh): what was seeded before it is
+ *           still readable, and the room takes a new snapshot
  *
  * One PASS/FAIL line per check, exit status = failures. Secrets (passwords, the session token,
  * device credentials) stay in /work/state.json, mode 0600, and are never printed.
@@ -512,10 +514,51 @@ async function check() {
   );
 }
 
-const modes = { seed, mutate, check };
+async function smoke() {
+  const state = JSON.parse(readFileSync(STATE, "utf8"));
+  const p = `/projects/${state.projectId}`;
+  const cookie = state.aliceCookie;
+  const laptop = state.devices.bobLaptop.credential;
+
+  expect(
+    (await api("GET", "/auth/me", { cookie })).status === 200 &&
+      (await login(state.users.alice.username, state.users.alice.password)) !== null,
+    "upgraded: the earlier browser session still authenticates and the password signs in",
+  );
+  const notes = await api("GET", `${p}/notes`, { cookie });
+  expect(
+    (notes.json.data ?? []).some((n) => n.title === state.noteBefore),
+    "upgraded: the earlier note is listed",
+  );
+  const bundle = await api("GET", "/context/current", { device: laptop });
+  expect(
+    bundle.status === 200 && bundle.text.includes(state.noteBefore),
+    "upgraded: the paired device's context bundle carries it",
+  );
+  const download = await fetch(`${BASE}${p}/files/${state.file.id}/download`, {
+    headers: { cookie },
+  });
+  expect(
+    download.status === 200 &&
+      sha(Buffer.from(await download.arrayBuffer())) === state.file.sha256,
+    "upgraded: the earlier file downloads with its recorded sha256",
+  );
+  const next = await saveSnapshot(laptop, state.room.ws, {
+    "src/invoice.ts": "export const invoice = { id: 1, dueDate: '2026-12-03' };\n",
+    "src/due-date.ts": "export const dueDate = (d) => d ?? '';\n",
+  });
+  expect(
+    next.json.data?.status === "accepted" &&
+      next.json.data.sequence === state.snapshot.sequence + 1,
+    "upgraded: the room continues from its earlier snapshot and accepts a new one",
+    ` (${next.text.slice(0, 200)})`,
+  );
+}
+
+const modes = { seed, mutate, check, smoke };
 const mode = modes[process.argv[2] ?? ""];
 if (mode === undefined) {
-  console.error("usage: client.mjs seed|mutate|check");
+  console.error("usage: client.mjs seed|mutate|check|smoke");
   process.exit(2);
 }
 await mode();
