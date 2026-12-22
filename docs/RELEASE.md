@@ -175,3 +175,17 @@ show the refusal, the restore order and the manifest's determinism. They do not 
 - `infra/Dockerfile` built locally (linux/arm64); all 414 `dist/` files in the image are
   byte-identical to the host build that `artifact_digest` hashes.
 - The manifest validated with the library's pinned `jsonschema` as well as the built-in validator.
+
+2026-12-23, previous `f9a8530` (schema 0018) to this change (schema 0019), Docker Desktop,
+linux/arm64, `infra/release-rehearsal.sh`, 38 PASS lines, 0 FAIL, four of them deliberate breaks:
+
+| against the database upgraded to 0019 | result |
+|---|---|
+| previous image `migrate-cli.js` | refused: `0019_note_retirement.sql (version 0019) is applied but absent from the source migrations` |
+| previous image pilot server | does not start; ledger and all rows unchanged |
+| previous image on the pre-upgrade set plus current revocation records | restores and serves; the note written on the new release is gone, later revocations still hold |
+| new image on the pre-upgrade set | restore refused: its migrations are not the backup's ledger |
+
+`pilot-bootstrap-cli.js` of the previous image calls the same migrate and was not run against the
+upgraded database. The runtime image went from 668 MB to 372 MB on disk (117 MB to 83 MB of
+content) by shipping only what the server loads.
