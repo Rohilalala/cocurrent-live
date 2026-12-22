@@ -539,8 +539,7 @@ async function smoke() {
     headers: { cookie },
   });
   expect(
-    download.status === 200 &&
-      sha(Buffer.from(await download.arrayBuffer())) === state.file.sha256,
+    download.status === 200 && sha(Buffer.from(await download.arrayBuffer())) === state.file.sha256,
     "upgraded: the earlier file downloads with its recorded sha256",
   );
   const next = await saveSnapshot(laptop, state.room.ws, {
