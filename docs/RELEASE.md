@@ -143,6 +143,11 @@ misbehaves, choose, in this order:
    backup is lost, so this needs the owner's explicit decision. The procedure is
    [BACKUP.md](BACKUP.md), rehearsed locally but not yet at production size.
 
+Known issue (seen 2026-12-23 on a heavily loaded host, not yet fixed): the compose healthcheck's
+`pg_isready` uses the Unix socket, which also answers during PostgreSQL's first initialisation, so
+`backup.sh restore` can fail with "the database system is shutting down". Nothing is opened; remove
+the target (`docker compose down -v`) and restore again with a fresh records export.
+
 Never delete or edit `cocurrent_migrations` rows to make an old binary start, and never redeploy a
 previous image against an upgraded database. A release that **added no migrations** (identical
 `schema_versions` in both manifests) can redeploy the previous artifact: the ledger is unchanged,
