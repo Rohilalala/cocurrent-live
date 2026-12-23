@@ -348,7 +348,7 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     await age(room);
     await pool.query(
       `UPDATE attempts SET created_at = now() - interval '1 hour'
-        WHERE project_id = $1 AND ordinal = 1`,
+        WHERE project_id = $1 AND ordinal IN (1, 3)`,
       [room.ws],
     );
     const events = await pool.query("SELECT * FROM collab_events ORDER BY room_id, seq");
@@ -378,7 +378,7 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       "SELECT attempt_id, result ->> 'logs' AS logs FROM attempt_results",
     );
     expect(Object.fromEntries(logs.rows.map((r) => [r.attempt_id, r.logs]))).toEqual({
-      [done]: EXPIRED_OUTPUT,
+      [done]: "[runner output expired]",
       [now]: "output of a finished attempt",
     });
     // Room events are never pruned.
@@ -849,14 +849,22 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     await expect(run(true, { dataDir: elsewhere })).rejects.toThrow("was stored in");
     await expect(run(true, { days: 0 })).rejects.toThrow("at least 1");
     expect(await everything()).toBe(before);
+    // With a working environment, so that the arguments are all that is wrong.
+    const env = {
+      ...process.env,
+      COCURRENT_DATABASE_URL: DATABASE_URL,
+      COCURRENT_PILOT_DATA_DIR: server.dataDir,
+    };
     for (const args of [
       ["--days", "0"],
       ["--days", "1.5"],
       ["--days", "1", "--days", "2"],
       ["x"],
     ]) {
-      expect(spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" }).status).toBe(2);
+      const ran = spawnSync(process.execPath, [CLI, ...args, "--apply"], { encoding: "utf8", env });
+      expect(ran.status, args.join(" ")).toBe(2);
     }
+    expect(await everything()).toBe(before);
     rmSync(elsewhere, { recursive: true, force: true });
   });
 });
