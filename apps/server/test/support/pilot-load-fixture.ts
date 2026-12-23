@@ -567,6 +567,8 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
       };
     }
     const deleted: Record<string, number> = {};
+    // Audit rows are append-only (migration 0021); this transaction alone may delete them.
+    await q("SELECT cocurrent_allow_audit_purge()");
     for (const [table, condition] of CLEANUP) {
       const trigger = IMMUTABLE[table];
       if (trigger !== undefined) await q(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
