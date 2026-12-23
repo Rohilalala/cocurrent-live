@@ -14,7 +14,7 @@
  */
 import { canonicalJson } from './canonical.js';
 import type { CanonicalValue } from './canonical.js';
-import { selectContext } from './select.js';
+import { tasksDelivering } from './select.js';
 import { parseProposal } from './shape.js';
 import type { GraphEdge, GraphNode, ImpactResult, RequirementsGraph } from './types.js';
 
@@ -267,30 +267,6 @@ export function diffGraphs(previous: RequirementsGraph, next: RequirementsGraph)
 }
 
 /**
- * Every record whose content can change what `buildContext` delivers for one
- * task: the mandatory closure, the optional candidates and their supporting
- * rules, and the prerequisite tasks rendered by ID and title.
- *
- * Computed with the same private selection the approved entry point uses, at an
- * unlimited budget, so a record that a budgeted session would have deferred
- * still counts — a deferred record is
- * named in the rendering, and no cache here can prove what a live session
- * received. Contract counterparts are deliberately excluded: only their IDs are
- * rendered, and a change to the edge that names them shows up as a changed edge
- * endpoint instead.
- *
- * Cost is one selection pass per task per graph. The pilot bound is 2,000 nodes
- * and 10,000 edges (docs/PRD.md), where that stays cheap.
- */
-function deliveredRecordIds(graph: RequirementsGraph, taskId: string): string[] {
-  // The PRIVATE selection path with no revision: impact analyses unapproved
-  // proposals, so it must never fabricate an ApprovedSpecRef to reach the
-  // public wrapper, and there is no second selector to drift from.
-  const selection = selectContext(graph, { taskIds: [taskId] }, { budgetBytes: Number.MAX_SAFE_INTEGER }, null);
-  return [...selection.includedIds, ...selection.deferredIds, ...selection.prerequisiteTaskIds];
-}
-
-/**
  * Potentially affected tasks and components for a proposed revision.
  *
  * @throws ImpactInputError when a graph is malformed or the pair crosses
@@ -365,8 +341,8 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
 
   const reached = new Set<string>();
   const frontier = [...changedIds];
-  while (frontier.length > 0) {
-    const current = frontier.shift() as string;
+  // The frontier grows while it is read; taking from its front would cost the square.
+  for (const current of frontier) {
     if (reached.has(current)) continue;
     reached.add(current);
     for (const dependent of [...(dependents.get(current) ?? [])].toSorted()) {
@@ -377,22 +353,21 @@ export function computeImpact(previous: RequirementsGraph, next: RequirementsGra
   const affectedTasks = new Set<string>([...reached].filter((id) => kindsOf(id).has('task')));
   // Inverse reachability alone misses records that reach a task through the
   // context engine's own selection: optional relevance is undirected, and a
-  // supporting rule can sit outside any inverse path. So every task's delivered
-  // record set is recomputed from buildContext itself — one implementation of
-  // selection, not a second divergent copy — and a task whose delivered set
-  // intersects changedIds is potentially affected. computeImpact has no active
-  // intent or budget cache, so the set is taken at an unlimited budget: that is
-  // conservative on purpose, because nothing here can prove which optional
-  // records a real session actually received.
+  // supporting rule can sit outside any inverse path. So a task whose delivered
+  // record set intersects changedIds is potentially affected too. computeImpact
+  // has no active intent or budget cache, so the set is that of an unlimited
+  // budget: that is conservative on purpose, because nothing here can prove
+  // which optional records a real session actually received. The delivered set
+  // is the mandatory closure, the optional candidates and their supporting
+  // rules, and the prerequisite tasks; contract counterparts are only IDs, and
+  // a change to the edge naming them is already a changed edge endpoint.
   for (const [graph, nodes] of [
     [previous, previousNodes],
     [next, nextNodes],
   ] as const) {
-    for (const node of nodes.values()) {
-      if (node.kind !== 'task' || affectedTasks.has(node.id)) continue;
-      if (deliveredRecordIds(graph, node.id).some((id) => changed.has(id))) {
-        affectedTasks.add(node.id);
-      }
+    // Approximate, on the side of more, for a graph that breaks the relation rules.
+    for (const id of tasksDelivering(graph, changed)) {
+      if (nodes.get(id)?.kind === 'task') affectedTasks.add(id);
     }
   }
 
