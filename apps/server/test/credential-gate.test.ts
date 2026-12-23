@@ -431,6 +431,8 @@ describe("the identity the check resolves", () => {
   });
 });
 
+const longPath = (segments: number) => [`${"d/".repeat(segments)}${TOKEN}`];
+
 describe("a snapshot path holding a credential (CC-021)", () => {
   const armorLine = PEM.split("\n")[0] ?? "";
   const body = chars("path-key", 120);
@@ -473,7 +475,6 @@ describe("a snapshot path holding a credential (CC-021)", () => {
 
   test("the time grows about linearly with the path", () => {
     // Linear is 4x from N to 4N, quadratic 16x.
-    const path = (segments: number) => [`${"d/".repeat(segments)}${TOKEN}`];
-    expect(growth(path, credentialInPaths, 2_000)).toBeLessThan(8);
+    expect(growth(longPath, credentialInPaths, 2_000)).toBeLessThan(8);
   }, 60_000);
 });
