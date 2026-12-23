@@ -15,6 +15,7 @@ import {
 } from "../pilot/routes.js";
 import { can, resolveAccess, roleOf, type Access } from "./access.js";
 import { clearApproverIfHeldBy } from "./approver.js";
+import { recordCompanyChange } from "./history.js";
 import { projectAccess } from "./routes.js";
 import { rollback } from "../pool.js";
 
@@ -171,12 +172,21 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
       );
       const userId = user.rows[0]?.id;
       if (userId === undefined) throw notFound("no such account");
-      const added = await pool.query(
-        `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
-       VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-        [caller.organizationId, userId, role, caller.userId],
-      );
-      if ((added.rowCount ?? 0) === 0) throw conflict("that person is already in the company");
+      await inTransaction(pool, async (db) => {
+        const added = await db.query(
+          `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+          [caller.organizationId, userId, role, caller.userId],
+        );
+        if ((added.rowCount ?? 0) === 0) throw conflict("that person is already in the company");
+        await recordCompanyChange(db, {
+          organizationId: caller.organizationId,
+          actorId: caller.userId,
+          action: "member.added",
+          targetId: userId,
+          newRole: role,
+        });
+      });
       return ok(reply, { userId, role }, 201);
     },
   );
@@ -193,11 +203,26 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
       const userId = requireUuid(req.params.userId, "userId");
       await inTransaction(pool, async (db) => {
         if (role === "member") await assertAnotherAdmin(db, caller.organizationId, userId);
-        const res = await db.query(
+        const current = await db.query<{ role: string }>(
+          `SELECT role FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2
+              FOR NO KEY UPDATE`,
+          [caller.organizationId, userId],
+        );
+        const oldRole = current.rows[0]?.role;
+        if (oldRole === undefined) throw notFound("no such company member");
+        if (oldRole === role) return;
+        await db.query(
           "UPDATE pilot_company_members SET role = $3 WHERE organization_id = $1 AND user_id = $2",
           [caller.organizationId, userId, role],
         );
-        if ((res.rowCount ?? 0) === 0) throw notFound("no such company member");
+        await recordCompanyChange(db, {
+          organizationId: caller.organizationId,
+          actorId: caller.userId,
+          action: "member.role_changed",
+          targetId: userId,
+          oldRole,
+          newRole: role,
+        });
       });
       return ok(reply, { userId, role });
     },
@@ -214,8 +239,8 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
         await assertAnotherAdmin(db, caller.organizationId, userId);
         // Lock the company row before reading project memberships: an addition in flight holds it
         // shared (addMembership), so its membership is either visible below or refused after.
-        const inCompany = await db.query(
-          "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE",
+        const inCompany = await db.query<{ role: string }>(
+          "SELECT role FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE",
           [caller.organizationId, userId],
         );
         if (inCompany.rowCount === 0) throw notFound("no such company member");
@@ -233,18 +258,38 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
               AND project_id IN (SELECT id FROM pilot_projects WHERE organization_id = $1)`,
           [caller.organizationId, userId, caller.userId],
         );
-        await db.query(
-          "DELETE FROM pilot_team_managers WHERE organization_id = $1 AND user_id = $2",
-          [caller.organizationId, userId],
-        );
-        await db.query(
-          "DELETE FROM pilot_team_members WHERE organization_id = $1 AND user_id = $2",
-          [caller.organizationId, userId],
-        );
+        // Every team place that ends here is recorded before the company membership.
+        for (const [table, action] of [
+          ["pilot_team_managers", "team.manager_removed"],
+          ["pilot_team_members", "team.member_removed"],
+        ] as const) {
+          const places = await db.query<{ id: string; name: string }>(
+            `DELETE FROM ${table} x USING pilot_teams t
+              WHERE t.id = x.team_id AND x.organization_id = $1 AND x.user_id = $2
+             RETURNING t.id, t.name`,
+            [caller.organizationId, userId],
+          );
+          for (const team of places.rows) {
+            await recordCompanyChange(db, {
+              organizationId: caller.organizationId,
+              actorId: caller.userId,
+              action,
+              targetId: userId,
+              team,
+            });
+          }
+        }
         await db.query(
           "DELETE FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
           [caller.organizationId, userId],
         );
+        await recordCompanyChange(db, {
+          organizationId: caller.organizationId,
+          actorId: caller.userId,
+          action: "member.removed",
+          targetId: userId,
+          oldRole: inCompany.rows[0]!.role,
+        });
         return held.rows.map((r) => r.project_id);
       });
       return ok(reply, { userId, projectsLeft: projects.length });

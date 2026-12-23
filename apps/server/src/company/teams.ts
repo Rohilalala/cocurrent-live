@@ -10,6 +10,7 @@ import {
   requireUuid,
   type PilotDeps,
 } from "../pilot/routes.js";
+import { recordCompanyChange, type CompanyChange } from "./history.js";
 import { companyCaller, inTransaction, type CompanyCaller } from "./members.js";
 
 /**
@@ -93,6 +94,18 @@ async function teamSharesMoved(db: PoolClient, organizationId: string): Promise<
   );
 }
 
+/** One record of a change the caller made to their company's teams. */
+const record = (
+  db: PoolClient,
+  caller: CompanyCaller,
+  change: Omit<CompanyChange, "organizationId" | "actorId">,
+) =>
+  recordCompanyChange(db, {
+    ...change,
+    organizationId: caller.organizationId,
+    actorId: caller.userId,
+  });
+
 export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool } = deps;
 
@@ -161,6 +174,7 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
          VALUES ($1, $2, $3, $4, $5)`,
         [created, caller.organizationId, parentId, name, siblings.length],
       );
+      await record(db, caller, { action: "team.created", team: { id: created, name } });
       return created;
     });
     return ok(reply, { id }, 201);
@@ -205,7 +219,15 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
           "UPDATE pilot_teams SET name = $2, parent_id = $3, position = $4 WHERE id = $1",
           [teamId, name, parentId, position],
         );
-        if (parentId !== team.parent_id) await teamSharesMoved(db, caller.organizationId);
+        // A new position among the same siblings is not recorded.
+        const changed = { id: teamId, name };
+        if (name !== team.name) {
+          await record(db, caller, { action: "team.renamed", team: changed, oldTeamName: team.name });
+        }
+        if (parentId !== team.parent_id) {
+          await record(db, caller, { action: "team.moved", team: changed });
+          await teamSharesMoved(db, caller.organizationId);
+        }
       });
       return ok(reply, { id: teamId });
     },
@@ -219,16 +241,27 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
       const teamId = requireUuid(req.params.teamId, "teamId");
       await inTransaction(pool, async (db) => {
         const teams = await loadTeams(db, caller.organizationId, true);
-        teamOf(teams, teamId);
+        const team = teamOf(teams, teamId);
         const scope = await editable(db, caller, teams);
         if (!scope.all && (!scope.subtree.has(teamId) || scope.roots.has(teamId))) {
           throw forbidden("a manager removes only teams below the ones they manage");
         }
         if (teams.some((t) => t.parent_id === teamId))
           throw conflict("move or remove its sub-teams first");
-        await db.query("DELETE FROM pilot_team_members WHERE team_id = $1", [teamId]);
-        await db.query("DELETE FROM pilot_team_managers WHERE team_id = $1", [teamId]);
+        for (const [table, action] of [
+          ["pilot_team_members", "team.member_removed"],
+          ["pilot_team_managers", "team.manager_removed"],
+        ] as const) {
+          const gone = await db.query<{ user_id: string }>(
+            `DELETE FROM ${table} WHERE team_id = $1 RETURNING user_id`,
+            [teamId],
+          );
+          for (const { user_id } of gone.rows) {
+            await record(db, caller, { action, team, targetId: user_id });
+          }
+        }
         await db.query("DELETE FROM pilot_teams WHERE id = $1", [teamId]);
+        await record(db, caller, { action: "team.removed", team });
         await teamSharesMoved(db, caller.organizationId);
       });
       return ok(reply, { id: teamId, removed: true });
@@ -269,6 +302,17 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
           "DELETE FROM pilot_team_members WHERE organization_id = $1 AND user_id = $2",
           [caller.organizationId, userId],
         );
+        // A new position in the same team is not recorded.
+        if (from !== teamId) {
+          if (from !== null) {
+            const team = teamOf(teams, from);
+            await record(db, caller, { action: "team.member_removed", team, targetId: userId });
+          }
+          if (teamId !== null) {
+            const team = teamOf(teams, teamId);
+            await record(db, caller, { action: "team.member_added", team, targetId: userId });
+          }
+        }
         if (teamId !== null) {
           const position =
             typeof body.position === "number" &&
@@ -305,23 +349,28 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
         const teamId = requireUuid(req.params.teamId, "teamId");
         const userId = requireUuid(req.params.userId, "userId");
         await inTransaction(pool, async (db) => {
-          teamOf(await loadTeams(db, caller.organizationId), teamId);
+          const team = teamOf(await loadTeams(db, caller.organizationId), teamId);
+          let changed: number | null;
           if (method === "put") {
             const member = await db.query(
               "SELECT 1 FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
               [caller.organizationId, userId],
             );
             if (member.rowCount === 0) throw notFound("no such company member");
-            await db.query(
+            ({ rowCount: changed } = await db.query(
               `INSERT INTO pilot_team_managers (team_id, organization_id, user_id) VALUES ($1, $2, $3)
                ON CONFLICT DO NOTHING`,
               [teamId, caller.organizationId, userId],
-            );
+            ));
           } else {
-            await db.query("DELETE FROM pilot_team_managers WHERE team_id = $1 AND user_id = $2", [
-              teamId,
-              userId,
-            ]);
+            ({ rowCount: changed } = await db.query(
+              "DELETE FROM pilot_team_managers WHERE team_id = $1 AND user_id = $2",
+              [teamId, userId],
+            ));
+          }
+          if ((changed ?? 0) > 0) {
+            const action = method === "put" ? "team.manager_added" : "team.manager_removed";
+            await record(db, caller, { action, team, targetId: userId });
           }
         });
         return ok(reply, { teamId, userId, manager: method === "put" });

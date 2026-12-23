@@ -270,37 +270,62 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
     return ok(reply, { userId, disabled: false });
   });
 
-  /** A company's admins read what the operator did to their company's people. */
+  /**
+   * A company's admins read what the operator did to their company's people, and who changed the
+   * company's people and teams (history.ts). The newest 100 of each, merged.
+   */
   app.get<{ Params: { companyId: string } }>(
     "/companies/:companyId/operator-actions",
     async (req, reply) => {
       const caller = await companyCaller(deps, req, req.params.companyId);
       if (caller.role !== "admin") throw forbidden("only a company admin reads operator actions");
-      const res = await pool.query<{
+      interface Entry {
         id: string;
         action: string;
         actor_user_id: string;
         target_user_id: string | null;
         created_at: Date;
-      }>(
+        /** Company and team changes only. */
+        team_name?: string | null;
+        old_team_name?: string | null;
+        old_role?: string | null;
+        new_role?: string | null;
+      }
+      const res = await pool.query<Entry>(
         `SELECT id, action, actor_user_id, target_user_id, created_at FROM pilot_operator_actions
           WHERE organization_id = $1 ORDER BY created_at DESC, id LIMIT 100`,
         [caller.organizationId],
       );
+      const changes = await pool.query<Entry>(
+        `SELECT id, action, actor_user_id, target_user_id, created_at, team_name, old_team_name,
+                old_role, new_role
+           FROM pilot_company_history
+          WHERE organization_id = $1 ORDER BY created_at DESC, id LIMIT 100`,
+        [caller.organizationId],
+      );
+      const rows = [...res.rows, ...changes.rows].toSorted(
+        (a, b) => b.created_at.getTime() - a.created_at.getTime() || a.id.localeCompare(b.id),
+      );
       const who = await people(
         pool,
-        res.rows.flatMap((r) => [
+        rows.flatMap((r) => [
           r.actor_user_id,
           ...(r.target_user_id === null ? [] : [r.target_user_id]),
         ]),
       );
       return ok(reply, {
-        actions: res.rows.map((r) => ({
+        actions: rows.map((r) => ({
           id: r.id,
           action: r.action,
           actor: who.get(r.actor_user_id) ?? null,
           target: r.target_user_id === null ? null : (who.get(r.target_user_id) ?? null),
           at: r.created_at,
+          ...(r.team_name !== undefined && {
+            team: r.team_name,
+            previousTeam: r.old_team_name,
+            oldRole: r.old_role,
+            newRole: r.new_role,
+          }),
         })),
       });
     },

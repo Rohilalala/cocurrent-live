@@ -387,6 +387,11 @@ export interface OperatorAction {
   readonly actor: Person | null;
   readonly target: Person | null;
   readonly at: string;
+  /** Company and team changes only. */
+  readonly team?: string | null;
+  readonly previousTeam?: string | null;
+  readonly oldRole?: string | null;
+  readonly newRole?: string | null;
 }
 
 /* ------------------------------------------------------------ slice 5: threads */
