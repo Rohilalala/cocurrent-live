@@ -324,7 +324,8 @@ describe("where a credential can hide in a request", () => {
     const payloads: [unknown, string[]][] = [
       [{ a: wide, b: `x\n${TOKEN}`, c: wide }, ["b", "line 2"]],
       // Found only with the NULs removed, so there is no line to give.
-      [{ a: `${wide}\0\0\0`, b: spread, c: "z" }, ["b"]],
+      // More NULs than the field is long: an unadjusted offset would land in `a`.
+      [{ a: `${wide}${"\0".repeat(600)}`, b: spread, c: "z" }, ["b"]],
       [{ a: `${wide}\0`, b: TOKEN }, ["b", "line 1"]],
     ];
     for (const [payload, [where, ...line]] of payloads) {
@@ -349,8 +350,10 @@ describe("where a credential can hide in a request", () => {
 
   test("the answer stays small however deep the field is, and its code is still logged", async () => {
     logs.length = 0;
-    const depth = 20_000;
-    const res = await send(NOTES, `${'{"a":'.repeat(depth)}"${TOKEN}"${"}".repeat(depth)}`);
+    const depth = 2_000;
+    // Long field names: the cap has to cut inside a segment, not only stop adding them.
+    const open = `{"${"k".repeat(31)}":`;
+    const res = await send(NOTES, `${open.repeat(depth)}"${TOKEN}"${"}".repeat(depth)}`);
     expect(res.details[2]?.length).toBeLessThanOrEqual(103);
     expect(res.text.length).toBeLessThan(1_000);
     expect(logs.join("")).toContain('"code":"INVALID_INPUT"');
