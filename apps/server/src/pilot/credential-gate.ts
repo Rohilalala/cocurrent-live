@@ -41,7 +41,9 @@ const FIELD_NAME = /^[a-z][A-Za-z]{0,30}$/;
 const SEPARATOR = "\n\u0001\n";
 
 /** A field path as long as the caller cares to nest it would make the answer as large. */
-const clip = (path: string) => (path.length > 100 ? `${path.slice(0, 100)}...` : path);
+const PATH_CHARS = 100;
+const clip = (path: string) =>
+  path.length > PATH_CHARS ? `${path.slice(0, PATH_CHARS)}...` : path;
 
 const blocking = (text: string | Buffer) =>
   findCredentials(typeof text === "string" ? Buffer.from(text) : text).find((f) => f.block);
@@ -64,13 +66,17 @@ function strings(req: FastifyRequest, body: unknown): [where: string, text: stri
     const [path, value] = queue[i] as [string, unknown];
     if (typeof value === "string") found.push([path || "the request body", value]);
     else if (Array.isArray(value)) {
-      value.forEach((item, n) => queue.push([clip(`${path}[${String(n)}]`), item]));
+      // An already clipped path is passed down as it is: no new string per level.
+      value.forEach((item, n) =>
+        queue.push([path.length > PATH_CHARS ? path : clip(`${path}[${String(n)}]`), item]),
+      );
     } else if (typeof value === "object" && value !== null) {
       for (const [key, item] of Object.entries(value)) {
         if (value === body && PASSWORD_FIELDS.has(key)) continue;
         found.push([`a field name in ${path || "the request body"}`, key]);
         const name = FIELD_NAME.test(key) ? key : "?";
-        queue.push([clip(path === "" ? name : `${path}.${name}`), item]);
+        const child = path === "" ? name : `${path}.${name}`;
+        queue.push([path.length > PATH_CHARS ? path : clip(child), item]);
       }
     }
   }
