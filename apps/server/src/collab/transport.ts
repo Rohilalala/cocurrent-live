@@ -558,6 +558,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         sessionId: string;
         captureBlocked?: string;
         captureHead?: string;
+        captureOrder?: number;
       };
       const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
@@ -567,18 +568,32 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       // The state is re-checked in the write: a release or leave can commit after the read above.
       // The reported head is restated like presence (a heartbeat without it clears it); selection
       // compares it with the latest admitted snapshot each time it runs, so it needs no lock.
+      // A numbered heartbeat that is not newer than the stored one was overtaken (or replayed):
+      // it counts as presence, but its head and block are stale and ignored. `prior` locks the
+      // row so that judgement and the write are one.
+      const order = beat.captureOrder ?? null;
       const res = await pool.query<{
         observed_at: Date;
         capture_blocked: string | null;
         snapshot_digest: string | null;
+        capture_order: string | null;
+        current: boolean;
       }>(
-        `UPDATE collab_participants p SET last_heartbeat_at = now(), capture_head = $2
-          WHERE id = $1 AND state NOT IN ('finished', 'left')
-         RETURNING last_heartbeat_at AS observed_at, capture_blocked,
+        `WITH prior AS (
+           SELECT id, $5::bigint IS NULL OR capture_order IS NULL OR $5::bigint > capture_order
+                  AS current
+             FROM collab_participants WHERE id = $1 FOR UPDATE)
+         UPDATE collab_participants p
+            SET last_heartbeat_at = now(),
+                capture_head = CASE WHEN prior.current THEN $2 ELSE p.capture_head END,
+                capture_order = GREATEST(p.capture_order, $5::bigint)
+           FROM prior
+          WHERE p.id = prior.id AND p.state NOT IN ('finished', 'left')
+         RETURNING last_heartbeat_at AS observed_at, capture_blocked, capture_order, prior.current,
                    (SELECT s.capture_digest FROM session_snapshots s
                      WHERE s.project_id = $3 AND s.session_id = $4
                      ORDER BY s.sequence DESC LIMIT 1) AS snapshot_digest`,
-        [participant.id, beat.captureHead ?? null, room.project_id, beat.sessionId],
+        [participant.id, beat.captureHead ?? null, room.project_id, beat.sessionId, order],
       );
       const row = res.rows[0];
       if (row === undefined) throw finishedRefusal();
@@ -592,6 +607,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       let held = row.capture_blocked;
       const restatesServerCode = SERVER_CODES.has(wanted ?? "");
       if (
+        row.current &&
         wanted !== held &&
         !SERVER_CODES.has(held ?? "") &&
         (held === null || !restatesServerCode)
@@ -603,14 +619,28 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
                                              OR (capture_blocked IS NOT NULL AND $3)
                                            THEN capture_blocked ELSE $2 END
               WHERE id = $1 AND state NOT IN ('finished', 'left')
+                -- A newer heartbeat may have arrived while this one waited for the room.
+                AND ($4::bigint IS NULL OR capture_order = $4::bigint)
              RETURNING capture_blocked`,
-            [participant.id, wanted, restatesServerCode],
+            [participant.id, wanted, restatesServerCode, order],
           ),
         );
-        if (set.rows[0] === undefined) throw finishedRefusal();
-        held = set.rows[0].capture_blocked;
+        // No row: overtaken (the held block stands), or ended meanwhile.
+        if (set.rows[0] !== undefined) held = set.rows[0].capture_blocked;
+        else {
+          const still = await pool.query(
+            "SELECT 1 FROM collab_participants WHERE id = $1 AND state NOT IN ('finished', 'left')",
+            [participant.id],
+          );
+          if (still.rowCount === 0) throw finishedRefusal();
+        }
       }
       deps.verification?.poke(room.id, "heartbeat");
+      // Only a companion that says it reads it: the number it must get past when it was ignored.
+      const announced = String(req.headers["cocurrent-features"] ?? "")
+        .split(",")
+        .map((f) => f.trim())
+        .includes("capture-order");
       return reply.code(200).send({
         ok: true,
         data: {
@@ -622,6 +652,8 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           ...(held !== null && { captureBlocked: held }),
           // The digest of the latest admitted snapshot, for the companion to compare with its head.
           snapshotDigest: row.snapshot_digest,
+          ...(announced &&
+            row.capture_order !== null && { captureOrder: Number(row.capture_order) }),
         },
       });
     });

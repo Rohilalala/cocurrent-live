@@ -11,11 +11,14 @@
 -- the same digest of each admitted manifest (NULL for rows admitted before this migration). While
 -- a head is set and is not the digest of the snapshot selection would use, the participant is
 -- excluded (collab/verification.ts, the delivered check).
+-- capture_order: the highest captureOrder of the participant's heartbeats; the capture fields of a
+-- heartbeat that is not above it are ignored. NULL from an older companion.
 --
 -- Forward-only, like every migration here. Manual rollback, server stopped, after deploying a
 -- build without these columns:
 --   ALTER TABLE session_snapshots DROP COLUMN capture_digest;
 --   ALTER TABLE collab_participants DROP COLUMN capture_head;
+--   ALTER TABLE collab_participants DROP COLUMN capture_order;
 --   ALTER TABLE collab_participants DROP COLUMN capture_blocked_sequence;
 --   ALTER TABLE collab_participants DROP COLUMN capture_blocked;
 --   DROP INDEX collab_events_participant_joined;
@@ -32,6 +35,7 @@ ALTER TABLE collab_participants ADD COLUMN capture_blocked_sequence BIGINT
          OR capture_blocked IS NOT NULL AND capture_blocked IN ('blob_refused', 'snapshot_refused'));
 ALTER TABLE collab_participants ADD COLUMN capture_head TEXT
   CHECK (capture_head ~ '^([a-f0-9]{64}|undetermined)$');
+ALTER TABLE collab_participants ADD COLUMN capture_order BIGINT CHECK (capture_order >= 1);
 ALTER TABLE session_snapshots ADD COLUMN capture_digest TEXT
   CHECK (capture_digest ~ '^[a-f0-9]{64}$');
 

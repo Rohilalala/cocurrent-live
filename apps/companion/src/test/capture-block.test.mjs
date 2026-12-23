@@ -163,7 +163,20 @@ const invalid = () => new Response(JSON.stringify({
 }), { status: 400 });
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0 } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0 } = {}) {
+  // What the real server keeps of a heartbeat's capture fields: a number not greater than the
+  // stored one changes nothing. `admissions` records the head held when each manifest arrived.
+  const stored = { order: storedOrder, head: null };
+  const admissions = [];
+  const requests = [];
+  // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat` (0 = no answer).
+  const fail = { blob: [], snapshot: [], latest: [], beat: [] };
+  const failing = (kind) => {
+    if (fail[kind].length === 0) return null;
+    const status = fail[kind].shift();
+    if (status === 0) throw new TypeError('fetch failed');
+    return new Response('{}', { status });
+  };
   const beats = [];
   // The sequence of every manifest upload that reached the server, answered or not.
   const posted = [];
@@ -176,8 +189,11 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
   let broken = brokenAnswers;
   const fetchImpl = async (url, init) => {
     const route = new URL(url).pathname.replace('/pilot/v1', '');
+    requests.push({ route, body: init.body });
     if (route.endsWith('/snapshots/latest')) {
       pinReads += 1;
+      const failed = failing('latest');
+      if (failed) return failed;
       return reply({
         sessionId: 'pt.one', participantState: 'active', epochId: 'epoch.demo',
         baseCommit: fixture.baseCommit, specRevision: 1, intentSpecRevision: 1, intentRevision: 1,
@@ -189,7 +205,16 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
+      const failed = failing('beat');
+      if (failed) return failed;
+      const { captureOrder, captureHead = null } = JSON.parse(init.body);
+      if (captureOrder === undefined || captureOrder > stored.order) {
+        stored.head = captureHead;
+        stored.order = captureOrder ?? stored.order;
+      }
+      const announced = String(init.headers['cocurrent-features'] ?? '').includes('capture-order');
       return reply({
+        ...(announced && stored.order > 0 && { captureOrder: stored.order }),
         observedAt: new Date().toISOString(),
         ...(held.block && { captureBlocked: held.block }),
         snapshotDigest: held.digest !== undefined ? held.digest : last && captureDigest(last),
@@ -205,12 +230,16 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       return new Response(JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'down' } }), { status: 503 });
     }
     if (route.includes('/blobs/')) {
+      const failed = failing('blob');
+      if (failed) return failed;
       if (!refuseBlobs) return reply({ stored: 'written' });
       const { status = 400, reason = 'BLOB_CREDENTIAL_REFUSED' } = refuseBlobs === true ? {} : refuseBlobs;
       const refusal = { code: 'INVALID_INPUT', message: 'refused', details: reason ? [reason] : [] };
       return new Response(JSON.stringify({ ok: false, error: refusal }), { status });
     }
     if (route.endsWith('/snapshots')) {
+      const failed = failing('snapshot');
+      if (failed) return failed;
       if (refuseSnapshots) {
         const { status = 400, reason = 'SNAPSHOT_PATH_REFUSED' } = refuseSnapshots === true ? {} : refuseSnapshots;
         return new Response(JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'refused', details: reason ? [reason] : [] } }), { status });
@@ -218,6 +247,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       const manifest = JSON.parse(init.body);
       sequence = manifest.sequence;
       last = manifest;
+      admissions.push({ digest: captureDigest(manifest), head: stored.head });
       if (!sticky) held.block = null;
       if (broken > 0) { broken -= 1; return reply(undefined); }
       return reply({ status: 'accepted', sequence, manifestHash: manifest.manifestHash, replayed: false });
@@ -227,7 +257,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     return reply({ throughSeq: 0 });
   };
-  return { beats, posted, fetchImpl, accepted: () => sequence, held, pinReads: () => pinReads, last: () => last };
+  return { beats, posted, fetchImpl, stored, admissions, requests, fail, accepted: () => sequence, held, pinReads: () => pinReads, last: () => last };
 }
 
 test('the heartbeat names only the reason code, never the path or the value, and clears on recovery', async () => {
@@ -347,11 +377,12 @@ test('an old server refusing the field: the refusal is logged as a code and the 
     await waitFor(() => c.logs.filter((l) => l.event === 'heartbeat_refused').length >= 3, 'refusals logged');
     const refusals = c.logs.filter((l) => l.event === 'heartbeat_refused');
     assert.deepEqual(refusals[0], { event: 'heartbeat_refused', status: 400, code: 'INVALID_INPUT' });
-    assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === 'binary'), 'never sent without the field');
+    // The first heartbeat precedes the start-up capture; every one after the block carries it.
+    assert.ok(c.server.beats.slice(1).every((b) => JSON.parse(b).captureBlocked === 'binary'), 'never sent without the field');
   } finally { await c.companion.stop(); }
 });
 
-test('a restarted companion carries the block from its first heartbeat', async () => {
+test('a restarted companion is undetermined until its start-up capture, then carries the block', async () => {
   const c = await started({}, (root) => writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2])));
   try {
     await waitFor(() => c.blockedAs() === 'binary', 'blocked');
@@ -363,7 +394,8 @@ test('a restarted companion carries the block from its first heartbeat', async (
   });
   try {
     await waitFor(() => again.beats.length >= 2, 'heartbeats after restart');
-    assert.equal(JSON.parse(again.beats[0]).captureBlocked, 'binary');
+    assert.equal(JSON.parse(again.beats[0]).captureHead, CAPTURE_UNDETERMINED);
+    for (const b of again.beats.slice(1)) assert.equal(JSON.parse(b).captureBlocked, 'binary');
   } finally { await restarted.stop(); }
 });
 
@@ -391,15 +423,21 @@ test('a block and its clearing reach the server at once, not on the next periodi
 
 test('a change while a heartbeat is in flight is sent right after it, not on the next period', async () => {
   let release = null;
-  let held = false;
-  const hold = () => (held ? Promise.resolve() : new Promise((r) => { held = true; release = r; }));
-  const c = await started({ heartbeatMs: 60_000, hold });
+  let armed = false;
+  const hold = () => (!armed || release !== null ? Promise.resolve() : new Promise((r) => { release = r; }));
+  const c = await started({ heartbeatMs: 4_000, hold });
   try {
-    await waitFor(() => held && c.server.beats.length === 1, 'the first heartbeat is in flight');
+    await waitFor(() => c.server.accepted() > 0, 'started');
+    await new Promise((r) => setTimeout(r, 300));
+    armed = true;
+    // A periodic heartbeat, not tied to any capture, is left in flight.
+    await waitFor(() => release !== null, 'a heartbeat is in flight');
     writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
     await waitFor(() => c.logs.some((l) => l.event === 'capture_error'), 'the block is set');
+    const released = Date.now();
     release();
     await waitFor(() => c.blockedAs() === 'binary', 'a heartbeat right after the one in flight');
+    assert.ok(Date.now() - released < 2_000);
   } finally { release?.(); await c.companion.stop(); }
 });
 
@@ -578,6 +616,7 @@ test('uploads run one at a time: a newer capture waits for an older upload still
   } finally { gate?.release(); await c.companion.stop(); }
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const headOf = (c) => JSON.parse(c.server.beats.at(-1) ?? '{}').captureHead;
 const prepared = (c) => c.logs.filter((l) => l.event === 'snapshot_prepared');
 
@@ -604,9 +643,9 @@ test('only a content refusal the server records is reported as a block; stalenes
   for (const [option, status, reason, expected] of [
     ['refuseSnapshots', 409, 'STALE_SPEC_REVISION', undefined], ['refuseSnapshots', 409, 'SEQUENCE_STALE', undefined],
     ['refuseSnapshots', 409, 'STALE_INTENT_REVISION', undefined], ['refuseSnapshots', 413, null, undefined],
-    ['refuseSnapshots', 408, null, undefined], ['refuseSnapshots', 429, null, undefined],
+    ['refuseSnapshots', 403, null, undefined],
     ['refuseSnapshots', 400, 'BLOB_MISSING', 'snapshot_refused'],
-    ['refuseBlobs', 413, null, undefined], ['refuseBlobs', 429, null, undefined],
+    ['refuseBlobs', 413, null, undefined], ['refuseBlobs', 403, null, undefined],
     ['refuseBlobs', 400, 'BLOB_DIGEST_MISMATCH', 'blob_refused'],
   ]) {
     const c = await started({ [option]: { status, reason } });
@@ -708,16 +747,148 @@ test('a store whose newest pending manifest is oversized still delivers the olde
   } finally { await companion.stop(); }
 });
 
-test('a save whose upload is accepted costs no extra heartbeat', async () => {
+test('one save: the new head goes ahead of the upload on one extra heartbeat, and nothing is sent twice', async () => {
   const c = await started({ heartbeatMs: 60_000 });
   try {
     await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
     await new Promise((r) => setTimeout(r, 300));
     const beats = c.server.beats.length;
-    const accepted = c.server.accepted();
+    const posted = c.server.posted.length;
     writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
-    await waitFor(() => c.server.accepted() > accepted, 'the save is accepted');
+    await waitFor(() => c.server.posted.length > posted, 'the save is uploaded');
     await new Promise((r) => setTimeout(r, 500));
-    assert.equal(c.server.beats.length, beats);
+    assert.equal(c.server.beats.length, beats + 1);
+    assert.equal(c.server.posted.length, posted + 1);
+    // Every admission, the start-up one included, found the server already holding its head.
+    for (const a of c.server.admissions) assert.equal(a.head, a.digest);
+  } finally { await c.companion.stop(); }
+});
+
+test('a slow upload or a slow pin read is not taken for an undelivered head', async () => {
+  let slow = false;
+  const c = await started({ beforeUpload: async () => { if (slow) await sleep(600); } });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    const posted = c.server.posted.length;
+    slow = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.posted.length > posted, 'the save is uploaded');
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(c.server.posted.length, posted + 1);
+    assert.deepEqual(c.logs.filter((l) => l.event === 'not_delivered'), []);
+  } finally { await c.companion.stop(); }
+});
+
+test('the first heartbeat is undetermined and goes out before a pending manifest is re-sent', async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  const sequence = store.reserve(0);
+  store.prepare(sequence, {
+    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+    baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: 'h1',
+  });
+  store.close();
+  const server = fakeServer(fixture);
+  const companion = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: fixture.worktrees.a, stateDir, heartbeatMs: 60_000, pollMs: 40, fetchImpl: server.fetchImpl,
+  });
+  try {
+    const order = server.requests.map((r) => r.route);
+    assert.ok(order.indexOf('/participants/heartbeat') >= 0);
+    assert.ok(order.indexOf('/participants/heartbeat') < order.indexOf('/rooms/ws.room/snapshots'));
+    assert.equal(JSON.parse(server.beats[0]).captureHead, CAPTURE_UNDETERMINED);
+    assert.ok(server.beats.every((b) => /^([a-f0-9]{64}|undetermined)$/.test(JSON.parse(b).captureHead)));
+    const orders = server.beats.map((b) => JSON.parse(b).captureOrder);
+    assert.ok(orders.every((n, i) => Number.isSafeInteger(n) && (i === 0 || n > orders[i - 1])), String(orders));
+  } finally { await companion.stop(); }
+});
+
+test('nothing is uploaded until the server acknowledges the head; the manifest stays pending', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    for (const status of [0, 500]) {
+      const posted = c.server.posted.length;
+      const blobs = () => c.server.requests.filter((r) => r.route.includes('/blobs/')).length;
+      const sent = blobs();
+      c.server.fail.beat.push(...Array(2000).fill(status));
+      writeFileSync(path.join(c.root, 'src/ordinary.ts'), `export const ordinary = ${String(status + 7)};\n`);
+      await waitFor(() => c.logs.filter((l) => l.event === 'snapshot_pending').length > 0, 'pending');
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(c.server.posted.length, posted, `status ${String(status)}`);
+      assert.equal(blobs(), sent, `status ${String(status)}`);
+      c.server.fail.beat.length = 0;
+      await waitFor(() => c.server.posted.length > posted, 'delivered once a heartbeat is answered');
+      assert.equal(c.server.admissions.at(-1).head, c.server.admissions.at(-1).digest);
+      c.logs.length = 0;
+    }
+  } finally { await c.companion.stop(); }
+});
+
+test('a capture that fails before or after its overlay never leaves the old head standing', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  const blobsDir = path.join(c.stateDir, 'blobs');
+  const save = (n) => writeFileSync(path.join(c.root, 'src/ordinary.ts'), `export const ordinary = ${String(n)};\n`);
+  const PATH = process.env.PATH;
+  try {
+    await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+    const old = c.server.stored.head;
+    assert.equal(old, captureDigest(c.server.last()));
+    // After the overlay: the server is told the new head although nothing can be sent.
+    chmodSync(blobsDir, 0o500);
+    save(2);
+    await waitFor(() => c.server.stored.head !== old, 'unwritable blob store: the new head');
+    assert.match(c.server.stored.head, /^[a-f0-9]{64}$/);
+    chmodSync(blobsDir, 0o700);
+    const second = c.server.stored.head;
+    c.server.fail.latest.push(503);
+    save(3);
+    await waitFor(() => c.server.stored.head !== second, 'a failed pin read: the new head');
+    assert.match(c.server.stored.head, /^[a-f0-9]{64}$/);
+    assert.notEqual(c.server.stored.head, captureDigest(c.server.last()));
+    // Before the overlay: git cannot be spawned.
+    process.env.PATH = path.join(c.stateDir, 'no-such-dir');
+    save(4);
+    await waitFor(() => c.server.stored.head === CAPTURE_UNDETERMINED, 'no git: undetermined');
+    process.env.PATH = PATH;
+    save(5);
+    await waitFor(() => c.server.stored.head === captureDigest(c.server.last()) && c.server.stored.head !== old, 'recovered');
+  } finally {
+    process.env.PATH = PATH;
+    chmodSync(blobsDir, 0o700);
+    await c.companion.stop();
+  }
+});
+
+test('408, 425 and 429 leave the manifest pending, and it is delivered', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    let n = 1;
+    for (const kind of ['blob', 'snapshot']) {
+      for (const status of [408, 425, 429]) {
+        const admitted = c.server.admissions.length;
+        c.server.fail[kind].push(status);
+        n += 1;
+        writeFileSync(path.join(c.root, 'src/ordinary.ts'), `export const ordinary = ${String(n)};\n`);
+        await waitFor(() => c.server.admissions.length > admitted, `${kind} ${String(status)}: delivered`);
+      }
+    }
+    assert.deepEqual(c.logs.filter((l) => l.event === 'snapshot_refused'), []);
+  } finally { await c.companion.stop(); }
+});
+
+test('a companion whose state directory was lost continues from the server number', async () => {
+  const c = await started({ heartbeatMs: 60_000, storedOrder: 500 });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'uploads go through');
+    assert.ok(c.server.stored.order > 500);
+    assert.equal(c.server.stored.head, captureDigest(c.server.last()));
+    assert.equal(c.server.admissions[0].head, c.server.admissions[0].digest);
+    assert.ok(c.server.beats.length <= 4, String(c.server.beats.length));
   } finally { await c.companion.stop(); }
 });

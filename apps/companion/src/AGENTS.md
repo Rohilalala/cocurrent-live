@@ -39,15 +39,24 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   reconcile), so it never throws away an older pending manifest.
 - The delivered check (owner decision 2026-11-28), the backstop under every rule here: every
   heartbeat carries `captureHead`, the `captureDigest` (packages/contracts `capture.ts`, imported from
-  its `dist/`, so the contracts package must be built) of the latest capture, sent or not: an
-  oversized manifest, an unsupported state (the supported entries plus the unsupported paths and
-  reasons, so it equals no sendable capture), or `undetermined` when the state could not be
-  determined (refusals, baseline moved, overlay over the cap). Errors that say nothing about the
-  source leave it as it was. A head that changed goes out at once after the capture's upload
-  attempt unless that upload was accepted. The answer's `snapshotDigest` is the server's latest
-  admitted snapshot: when it is not the head, the head is not `undetermined` and no pending manifest
-  has that digest, the current state is captured and sent once per (head, server digest) pair
-  (logged `not_delivered`). The same digest decides "equal to the last accepted manifest".
+  its `dist/`, so the contracts package must be built) of the latest capture, sent or not. It is never
+  absent: it starts `undetermined`, is set as soon as the capture's overlay is known (the demo
+  capture's `onOverlay`, before blob writes, the pin read and the upload), and returns to
+  `undetermined` when a capture ends without one (a throw out of `captureOverlay`, incoherent bytes,
+  refusals). An unsupported state hashes the supported entries plus the unsupported paths and
+  reasons, so it equals no sendable capture. A later failure keeps the new head.
+- No upload (capture or reconcile) starts until the server has answered 200 to a heartbeat carrying
+  the current head (`send()` is the one place). Otherwise the manifest stays pending, as for a 5xx,
+  408, 425 or 429. The first heartbeat goes out before the start-up reconcile. So an ordinary save
+  costs one extra heartbeat, and the room reads it undelivered until the admission.
+- Heartbeats run one at a time and carry `captureOrder` (`transport.sqlite`, `beat_order`). The
+  server ignores the head and block of one that is not newer than it holds; its answer then carries
+  a higher number, and the companion numbers past it and beats again at once.
+- The answer's `snapshotDigest` is the server's latest admitted snapshot: when it is not the head,
+  the head is not `undetermined`, no pending manifest has that digest, no capture is running and
+  none was admitted since the heartbeat left, the current state is captured and sent once per (head,
+  server digest) pair (logged `not_delivered`). The same digest decides "equal to the last accepted
+  manifest".
 - The room pins and the intent revision come from `snapshots/latest`, re-read before each sequence
   is reserved, never from local configuration. A capture declares `intentSpecRevision`, the revision
   the participant's effective intent was resolved against, NEVER the room's latest: polling pins is
@@ -61,12 +70,12 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   unsupported source (`credential_content`, `binary`, ...), `baseline_mismatch`, `overlay_cap_exceeded`
   and a refusal of a blob or snapshot for its content (`blob_refused`, `snapshot_refused`: only the
   reasons in specs/transport-limits.json `recordedRefusals`, the list the server records; staleness,
-  sequence and intent-revision refusals and a proxy's 408/413/429 are not blocks, and the head
-  covers them); `overlay_incomplete` only on the
+  sequence and intent-revision refusals and a proxy's 413 are not blocks, and the head covers
+  them); `overlay_incomplete` only on the
   second refusals-only capture in a row; never for network failures or 5xx. Only the server's
   acceptance of a capture made after the block, or a capture equal to the last accepted manifest,
-  clears it. The state is in memory, but the start-up capture runs (and refuses) before the first
-  heartbeat, so a restarted companion's first heartbeat already carries it.
+  clears it. The state is in memory: a restarted companion's first heartbeat carries none but is
+  `undetermined`, and the start-up capture sets the block again.
 - A change of the block is sent at once (an extra heartbeat tick, queued behind one in flight), not
   on the next 15 s heartbeat, so a finish or leave in between cannot keep a stale snapshot. A block
   still standing after one of its uploads is admitted is restated at once too: an admission clears
@@ -85,8 +94,9 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   even though it equals the last accepted manifest, which clears it.
 - Deploy the server before companions: an older server refuses a heartbeat carrying `captureBlocked`
   (unknown field). The refusal is logged as `heartbeat_refused` with its status and code only, and the
-  companion never retries without the field (that would make the stale snapshot current again), so
-  the participant reads as absent after 90 s until the server is upgraded.
+  companion never retries without the field (that would make the stale snapshot current again) and
+  uploads nothing until a heartbeat is accepted, so the participant reads as absent after 90 s until
+  the server is upgraded. The same applies to `captureHead` and `captureOrder`.
 - A capture identical to the last accepted manifest at the same pins is not sent (the 30 s sweep
   would otherwise create a new candidate every sweep); its reserved number is abandoned.
 - M7: a `left` participant is refused at startup like a finished one, and the server refuses its
@@ -94,4 +104,4 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   the intent revision moves, so the next sweep re-sends the same files under the new revision.
 
 # Last updated
-2026-11-28
+2026-12-23

@@ -44,6 +44,19 @@ export const oversized = (manifest) => Buffer.byteLength(JSON.stringify(manifest
  */
 const declaredRevision = (latest) => latest.intentSpecRevision ?? latest.specRevision;
 
+/** Upload statuses that say nothing about the content: the manifest stays pending. */
+const transient = (status) => status >= 500 || [408, 425, 429].includes(status);
+
+/** Runs tasks one after another; a failed one does not stop the next. */
+function queue() {
+  let last = Promise.resolve();
+  return (task) => {
+    const run = last.then(task);
+    last = run.catch(() => {});
+    return run;
+  };
+}
+
 /** Same saved source (captureDigest) at the same revisions as `previous`: nothing new to send. */
 function unchangedFrom(previous, manifest) {
   return previous !== null
@@ -115,12 +128,14 @@ export async function runCompanion({
   // it equals the last accepted manifest, once per such block.
   let resend = false;
   let resendFor = null;
-  // The delivered check: the digest of the latest capture, sent or not (CAPTURE_UNDETERMINED when
-  // the state could not be determined), reported on every heartbeat as captureHead.
-  let head = null;
+  // The delivered check: the digest of the latest capture, sent or not (CAPTURE_UNDETERMINED while
+  // the state is not determined), reported on every heartbeat as captureHead. It is set as soon as
+  // the overlay is known, and nothing is uploaded until the server has acknowledged it.
+  let head = CAPTURE_UNDETERMINED;
   let reportedHead = null;
-  // A head the server has not been told yet goes out at once, after the capture's upload attempt
-  // (an accepted upload already matches it, so normal saves cost no extra heartbeat).
+  let ackedHead = null;
+  // The captureOrder the server held when it last ignored one of ours.
+  let orderFloor = 0;
   const announce = () => { if (head !== reportedHead) heartbeatNow?.(); };
   const block = createCaptureBlock(() => heartbeatNow?.());
   const done = Promise.withResolvers();
@@ -128,6 +143,9 @@ export async function runCompanion({
   /** Upload one prepared manifest; only the server's answer settles it. */
   async function send(manifest, blobsDir) {
     try {
+      // The one place an upload starts: the server holds the current head first, so whatever
+      // happens to the upload, the room knows what this participant saved.
+      if (!(await acknowledged())) throw new TransportUnavailable();
       for (const entry of manifest.files) {
         if (entry.operation !== 'upsert') continue;
         const bytes = readFileSync(path.join(blobsDir, entry.sha256));
@@ -135,14 +153,14 @@ export async function runCompanion({
           throw new CompanionRefusal('LOCAL_BLOB_CORRUPT', `local blob ${entry.sha256} does not match`);
         }
         const put = await transport.putBlob(roomId, entry.sha256, bytes);
-        if (put.status >= 500) return 'unreachable';
+        if (transient(put.status)) return 'unreachable';
         if (put.status !== 200) {
           if (RECORDED_BLOB.has(refusalReason(put))) block.serverRefused('blob_refused');
           return refused(manifest, put);
         }
       }
       const answer = await transport.postSnapshot(roomId, manifest);
-      if (answer.status >= 500) return 'unreachable';
+      if (transient(answer.status)) return 'unreachable';
       if (answer.status !== 200) {
         if (RECORDED_SNAPSHOT.has(refusalReason(answer))) block.serverRefused('snapshot_refused');
         return refused(manifest, answer);
@@ -183,12 +201,18 @@ export async function runCompanion({
 
   // One upload at a time (reconcile and capture), so an older manifest's admission can never land
   // after a newer capture's refusal and clear the block that refusal recorded.
-  let uploading = Promise.resolve();
-  const serially = (task) => {
-    const run = uploading.then(task);
-    uploading = run.catch(() => {});
-    return run;
-  };
+  const serially = queue();
+  // One heartbeat at a time, so their captureOrder reaches the server in order.
+  const beating = queue();
+
+  /** Whether the server holds the current head, telling it first if not. */
+  async function acknowledged() {
+    // Twice: the first number is ignored when this state directory is newer than the server's.
+    const tell = () => beating(async () => { if (ackedHead !== head) await beat(); });
+    await tell();
+    await tell();
+    return ackedHead === head;
+  }
 
   /**
    * Re-send the newest prepared manifest the server has not answered, byte-for-byte. Older ones
@@ -210,6 +234,8 @@ export async function runCompanion({
     await send(newest.manifest, blobsDirOf());
   });
 
+  // `undetermined` first: a restart never leaves the last run's head standing for a pass.
+  await acknowledged();
   // Crash recovery BEFORE any new capture: the server answers a retry with its stored outcome.
   await reconcile();
 
@@ -223,14 +249,17 @@ export async function runCompanion({
       binding.intentRevision = latest.intentRevision;
       return store.reserve(latest.sequence ?? 0);
     },
+    onOverlay: (overlay) => {
+      head = overlay === null ? CAPTURE_UNDETERMINED
+        : captureDigest({ epochId: binding.epochId, baseCommit: overlay.baseCommit, files: overlay.files });
+      announce();
+    },
     onSnapshot: ({ manifest, blobsDir }) => serially(async () => {
-      head = captureDigest(manifest);
       // Never sent, and decided before superseding: an older pending manifest is still delivered.
       if (oversized(manifest)) {
         store.abandon(manifest.sequence);
         block.refused({ code: 'overlay_cap_exceeded' });
         log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
-        announce();
         return;
       }
       // An older manifest still pending is never sent after this one. It may have been admitted
@@ -241,7 +270,6 @@ export async function runCompanion({
         store.abandon(manifest.sequence);
         block.unchanged();
         counters.unchanged += 1;
-        announce();
         return;
       }
       resend = false;
@@ -249,14 +277,14 @@ export async function runCompanion({
       store.prepare(manifest.sequence, manifest);
       counters.sent += 1;
       log('snapshot_prepared', { sequence: manifest.sequence, manifestHash: manifest.manifestHash, files: manifest.files.length });
-      if ((await send(manifest, blobsDir)) !== 'accepted') announce();
+      await send(manifest, blobsDir);
     }),
     // A credential refusal names its reason, signature id, path and line, never any token byte.
     onError: ({ reason, error }) => {
       block.refused(error);
-      // Undetermined state, or source the wire cannot carry (its digest equals no sendable
-      // capture's). Errors that say nothing about the source leave the head as it was.
-      if (error?.refusals?.length > 0 || ['baseline_mismatch', 'overlay_cap_exceeded'].includes(error?.code)) {
+      // An ineligible overlay: undetermined state, or source the wire cannot carry (its digest
+      // equals no sendable capture's). Other errors leave the head as onOverlay set it.
+      if (error?.refusals?.length > 0) {
         head = CAPTURE_UNDETERMINED;
       } else if (error?.unsupported?.length > 0 && Array.isArray(error.files)) {
         head = captureDigest({ epochId: binding.epochId, baseCommit: error.baseCommit, files: error.files, unsupported: error.unsupported });
@@ -275,6 +303,9 @@ export async function runCompanion({
     try {
       const reported = head;
       reportedHead = reported;
+      const order = store.nextBeat(orderFloor);
+      const accepted = counters.accepted;
+      ackedHead = null;
       const answer = await transport.heartbeat({
         projectId: roomId,
         sessionId: binding.sessionId,
@@ -283,11 +314,20 @@ export async function runCompanion({
         intentRevision: binding.intentRevision,
         lastSnapshotSequence: store.lastAccepted()?.sequence ?? 0,
         ...(block.reason !== null && { captureBlocked: block.reason }),
-        ...(reported !== null && { captureHead: reported }),
+        captureHead: reported,
+        captureOrder: order,
       });
       if (answer.status === 200) {
         counters.heartbeats += 1;
         log('heartbeat', { observedAt: answer.body.data.observedAt });
+        // The server ignored this one's head and block (a lost state directory): number past
+        // what it holds and beat again at once.
+        if (answer.body.data.captureOrder > order) {
+          orderFloor = answer.body.data.captureOrder;
+          heartbeatNow?.();
+          return;
+        }
+        ackedHead = reported;
         // The server holds a block this companion does not: it refused an earlier upload whose
         // source has since been undone, so nothing new would be sent. Or the server's latest
         // snapshot is not the reported head and no upload of it is pending (a lost or superseded
@@ -295,18 +335,22 @@ export async function runCompanion({
         // state is sent once per (block) or (head, server digest).
         const held = answer.body.data.captureBlocked;
         const serverDigest = answer.body.data.snapshotDigest ?? null;
+        // Not judged while a capture or upload may still deliver it (the announcement always
+        // comes first), nor when one was admitted since this heartbeat left.
+        const settled = capture !== null && !capture.state().publishing && counters.accepted === accepted;
         // An undetermined state has nothing to send (and a recapture would count as a second one).
-        const undelivered = reported !== null && reported !== CAPTURE_UNDETERMINED && reported !== serverDigest
+        const undelivered = settled && reported !== CAPTURE_UNDETERMINED && reported !== serverDigest
           && !store.pending().some((p) => captureDigest(p.manifest) === reported);
         const why = held !== undefined && block.reason === null ? `block:${held}`
           : undelivered ? `head:${reported}:${String(serverDigest)}` : null;
-        if (why === null) resendFor = null;
-        else if (resendFor !== why) {
+        if (why === null) {
+          if (settled) resendFor = null;
+        } else if (capture !== null && resendFor !== why) {
           resendFor = why;
           resend = true;
           if (why.startsWith('block:')) log('server_block', { captureBlocked: held, message: 'the server refused an earlier upload; save any change to send a fresh capture' });
           else log('not_delivered', { message: 'the server does not hold the latest capture; sending it again' });
-          capture?.recapture();
+          capture.recapture();
         }
       } else {
         // The code only: a refusal's details may name a property. Never retried without
@@ -363,7 +407,7 @@ export async function runCompanion({
     // Run now, or right after the tick in flight (which may carry the old state).
     return () => { again = running !== null; tick(); };
   }
-  heartbeatNow = every(heartbeatMs, beat, 'heartbeat');
+  heartbeatNow = every(heartbeatMs, () => beating(beat), 'heartbeat');
   every(pollMs, async () => { await reconcile(); await pull(); }, 'poll');
   log('started', { roomId, sessionId: binding.sessionId, epochId: binding.epochId });
 

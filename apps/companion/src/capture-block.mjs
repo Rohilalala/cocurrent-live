@@ -8,7 +8,7 @@
 // the server refused for its content (specs/transport-limits.json recordedRefusals; the caller
 // decides). Blocks on the second capture in a row: an undetermined state
 // (refusals only, e.g. an unreadable file), since one may be a file caught mid-save. Never blocks
-// or clears: network failures and 5xx (the upload stays pending) and errors that say nothing about
+// or clears: network failures, 5xx, 408, 425 and 429 (the upload stays pending) and errors that say nothing about
 // the source. Clears only when the server accepts a capture made after the block, or when a
 // capture equals the last accepted manifest (the server already holds the laptop's source).
 

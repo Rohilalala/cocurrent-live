@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -99,6 +99,8 @@ interface Wire {
   dropped: Set<number>;
   /** The body of every manifest upload, by sequence (to deliver one late, as a proxy might). */
   bodies: Map<number, string>;
+  /** Answer a request in place of the server (or delay it, by resolving late to undefined). */
+  hook?: ((url: string, init: Record<string, any>) => Promise<Response | undefined>) | undefined;
 }
 
 describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", () => {
@@ -154,6 +156,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
   async function companionRoom(
     label: string,
     beforeStart: (stateDir: string, aPt: string, latest: Record<string, any>) => void = () => {},
+    cadence: { heartbeatMs?: number; pollMs?: number } = { heartbeatMs: 1_000, pollMs: 300 },
   ) {
     n += 1;
     const room = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
@@ -196,6 +199,8 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const fetchImpl = async (url: string, init: Record<string, any>) => {
       const u = String(url);
       let body = init.body;
+      const answered = await wire.hook?.(u, init);
+      if (answered !== undefined) return answered;
       if (init.method === "PUT" && u.includes("/blobs/")) {
         if (wire.failNextBlob) {
           wire.failNextBlob = false;
@@ -264,8 +269,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         roomId: room.ws,
         worktree: realpathSync(wt),
         stateDir,
-        heartbeatMs: 1_000,
-        pollMs: 300,
+        ...cadence,
         fetchImpl,
         log: (event: string, fields: Record<string, unknown>) => logs.push({ event, ...fields }),
       });
@@ -697,23 +701,23 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await r.companion.stop();
   }, 240_000);
 
-  test("normal use: a head the server lacks never outlives its upload, and none remains at rest", async () => {
+  test("normal use: at every admission the server already holds that head or a newer one, and none lacks at rest", async () => {
     const r = await companionRoom("normal");
-    const runs: number[] = [];
-    let since: number | null = null;
-    const sampler = { on: true };
-    const sampling = (async () => {
-      while (sampler.on) {
-        const { head, digest } = await digestOf(r.aPt);
-        const mismatch = head !== null && head !== digest;
-        if (mismatch && since === null) since = Date.now();
-        if (!mismatch && since !== null) {
-          runs.push(Date.now() - since);
-          since = null;
-        }
-        await sleep(20);
+    const wrong: unknown[] = [];
+    let admissions = 0;
+    r.wire.hook = async (u, init) => {
+      if (init.method !== "POST" || !u.endsWith("/snapshots")) return undefined;
+      // Read as the manifest leaves: what the server holds before it can admit it.
+      const digest = captureDigest(JSON.parse(String(init.body)) as never);
+      const { head } = await digestOf(r.aPt);
+      const reported = r.wire.beats.map((b) => b.body.captureHead as string);
+      const since = reported.lastIndexOf(digest);
+      admissions += 1;
+      if (head !== digest && (since < 0 || !reported.slice(since).includes(head as string))) {
+        wrong.push({ digest, head });
       }
-    })();
+      return undefined;
+    };
     r.write("src/a.ts", "export const a = 1;\n");
     await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
     for (let i = 0; i < 30; i += 1) r.write("src/a.ts", `export const a = ${String(100 + i)};\n`);
@@ -738,16 +742,276 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     // Back to the last accepted source (an unchanged capture), then at rest.
     r.write("src/a.ts", "export const a = 9;\n");
     await sleep(2_500);
-    sampler.on = false;
-    await sampling;
     const atRest = await digestOf(r.aPt);
     await r.companion.stop();
+    expect(admissions).toBeGreaterThan(4);
+    expect(wrong).toEqual([]);
     expect(atRest.head).toBe(atRest.digest);
-    expect(since).toBeNull();
-    // A mismatch lasts only while an upload is pending: a failed upload is retried on the next
-    // 0.3 s poll, plus one 1 s heartbeat of slack. CI measured 1.6 s once, so the bound is 3 s;
-    // a lasting mismatch would run to the end of the test instead (`since` above).
-    expect(runs.filter((ms) => ms > 3_000)).toEqual([]);
     expect(await blockOf(r.aPt)).toBeNull();
+  }, 180_000);
+
+  // ---- the announcement order, restarts and retries ----
+
+  /** The shipped cadence: a 15 s heartbeat, so nothing is rescued by the next periodic one. */
+  const shipped = async (label: string) => {
+    const r = await companionRoom(label, undefined, {});
+    r.write("src/a.ts", "export const a = 1;\n");
+    await admitted(r, (m) => sizeOf(m, "src/a.ts") === 20);
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    // Start from rest: the server holds the head of what it admitted.
+    const rest = await until(
+      () => digestOf(r.aPt),
+      (d) => d.head !== null && d.head === d.digest,
+      40_000,
+    );
+    expect(rest.head).toBe(headWith("export const a = 1;\n"));
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    return r;
+  };
+  const delivered = (r: Room, content: string) =>
+    until(r.latestA, (row) => shasIn(row) === sha(content));
+  const releaseAndLeave = async (r: Room) => {
+    const released = await operation(server.origin, r.a, "change", {
+      intent: intentFor("task.api", [], 1),
+    });
+    expect(released.status, JSON.stringify(released.json)).toBe(200);
+    const left = await operation(server.origin, r.a, "project.leave", {});
+    expect(left.status, JSON.stringify(left.json)).toBe(200);
+  };
+  /** After A left: nothing is excluded and the room can be finished on what A delivered. */
+  const passesWithout = async (r: Room) => {
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    const judged = await until(
+      async () => {
+        const s = await statusOf(r.room.id, r.b);
+        const fin = await operation(server.origin, r.b, "finish", {
+          candidateId: s.verification.candidate?.attemptId as string,
+        });
+        return [vstate(s), s.verification.candidate?.excluded, fin.status];
+      },
+      (x) => x[2] === 200,
+      5_000,
+    );
+    expect(judged).toEqual(["complete_passed", [], 200]);
+  };
+
+  test("at the shipped cadence: save, delivered, leave at once: the room passes (B1)", async () => {
+    const r = await shipped("leave-now");
+    r.write("src/a.ts", "export const a = 2;\n");
+    await delivered(r, "export const a = 2;\n");
+    await releaseAndLeave(r);
+    await passesWithout(r);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("at the shipped cadence: save, delivered, companion stopped, leave: the room passes (B1)", async () => {
+    const r = await shipped("stop-leave");
+    r.write("src/a.ts", "export const a = 2;\n");
+    await delivered(r, "export const a = 2;\n");
+    await r.companion.stop();
+    await releaseAndLeave(r);
+    await passesWithout(r);
+  }, 180_000);
+
+  test("at the shipped cadence: a handoff receiver is ready as soon as it has delivered (B1)", async () => {
+    const r = await shipped("receiver");
+    const claim = await pool.query<{ id: string }>(
+      "SELECT id FROM collab_claims WHERE owner_participant_id = $1 AND state = 'live'",
+      [r.bPt.slice(3)],
+    );
+    const offered = await operation(server.origin, r.b, "handoff", {
+      summary: "Over to you.",
+      nextTaskIds: [],
+      to: { kind: "participant", participantId: r.aPt },
+      claimIds: claim.rows.map((c) => `cl.${c.id}`),
+    });
+    expect(offered.status, JSON.stringify(offered.json)).toBe(200);
+    const h = offered.json.data.handoff as { handoffId: string; revision: number };
+    r.write("src/ui.ts", "ui();\n");
+    await until(r.latestA, (row) => sizeOf(row?.manifest ?? { files: [] }, "src/ui.ts") === 6);
+    const accepted = await operation(server.origin, r.a, "handoff.accept", {
+      handoffId: h.handoffId,
+      expectedRevision: h.revision,
+      decision: "accept",
+    });
+    expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+    await r.companion.stop();
+  }, 180_000);
+
+  /** While `content` is undelivered: the room does not pass and nothing can be finished. */
+  const notCurrent = async (r: Room) => {
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    const s = await finishRefused(r);
+    expect(vstate(s)).not.toBe("complete_passed");
+  };
+  const recovers = async (r: Room, content: string) => {
+    await until(r.latestA, (row) => shasIn(row) === sha(content), 60_000);
+    expect(shasIn(await r.latestA())).toBe(sha(content));
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+  };
+  const failure = (r: Room, from: number) =>
+    until(
+      async () => r.logs.slice(from).find((l) => l.event === "capture_error"),
+      (v) => v !== undefined,
+    );
+
+  test("an unwritable blob store: newer work never passes, and is delivered once it can be (B2)", async () => {
+    const r = await warmed("readonly");
+    const next = "export const a = 2; // newer work\n";
+    const blobs = join(r.stateDir, "blobs");
+    chmodSync(blobs, 0o500);
+    try {
+      const mark = r.logs.length;
+      r.write("src/a.ts", next);
+      expect(await failure(r, mark)).toBeDefined();
+      await sleep(3_000);
+      await notCurrent(r);
+    } finally {
+      chmodSync(blobs, 0o700);
+    }
+    await recovers(r, next);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("one 503 on the pin read: newer work never passes, and is delivered by itself (B2)", async () => {
+    const r = await warmed("pins503");
+    const next = "export const a = 2; // newer work\n";
+    let failed = false;
+    let held = true;
+    r.wire.hook = async (u, init) => {
+      if (u.endsWith("/snapshots/latest") && !failed) {
+        failed = true;
+        return new Response("{}", { status: 503 });
+      }
+      // Kept from delivering while the room is checked.
+      if (held && init.method === "PUT") throw new Error("simulated network failure");
+      return undefined;
+    };
+    const mark = r.logs.length;
+    r.write("src/a.ts", next);
+    expect(await failure(r, mark)).toBeDefined();
+    await notCurrent(r);
+    held = false;
+    await recovers(r, next);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("git cannot be spawned: newer work never passes, and is delivered by itself (B2)", async () => {
+    const r = await warmed("nogit");
+    const next = "export const a = 2; // newer work\n";
+    const path = process.env["PATH"];
+    const mark = r.logs.length;
+    try {
+      process.env["PATH"] = join(scratch, "no-such-dir");
+      r.write("src/a.ts", next);
+      expect(await failure(r, mark)).toBeDefined();
+    } finally {
+      process.env["PATH"] = path;
+    }
+    await sleep(1_500);
+    await notCurrent(r);
+    await recovers(r, next); // the 30 s sweep
+    await r.companion.stop();
+  }, 180_000);
+
+  test("a restart with undelivered edits and slow, failing pin reads: never passes in between (B3)", async () => {
+    const r = await warmed("restart");
+    const next = "export const a = 2; // undelivered\n";
+    r.wire.holdSnapshots = true;
+    r.write("src/a.ts", next);
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith(next),
+    );
+    await r.companion.stop();
+    let reads = 0;
+    r.wire.hook = async (u) => {
+      // The bind read answers; the capture's reads are slow and then fail.
+      if (!u.endsWith("/snapshots/latest") || (reads += 1) === 1 || reads > 4) return undefined;
+      await sleep(2_000);
+      return new Response("{}", { status: 503 });
+    };
+    const seen = new Set<string>();
+    const sampler = { on: true };
+    const sampling = (async () => {
+      while (sampler.on) {
+        await heartbeat(r.room.ws, r.b, r.bPt);
+        seen.add(vstate(await statusOf(r.room.id, r.b)));
+        await sleep(100);
+      }
+    })();
+    await r.restart();
+    await sleep(8_000);
+    sampler.on = false;
+    await sampling;
+    expect([...seen]).not.toContain("complete_passed");
+    r.wire.holdSnapshots = false;
+    await recovers(r, next);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("finish during a slow blob upload is refused (B4)", async () => {
+    const r = await warmed("slow-upload");
+    const next = "export const a = 2; // slow\n";
+    let uploading = false;
+    r.wire.hook = async (_u, init) => {
+      if (init.method === "PUT") {
+        uploading = true;
+        await sleep(8_000);
+      }
+      return undefined;
+    };
+    r.write("src/a.ts", next);
+    await until(
+      async () => uploading,
+      (v) => v,
+    );
+    await notCurrent(r);
+    expect(shasIn(await r.latestA())).not.toBe(sha(next)); // still on the wire when judged
+    await recovers(r, next);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("a companion with a lost state directory is heard again at once (B4)", async () => {
+    const r = await warmed("lost-state");
+    await r.companion.stop();
+    const order = async () =>
+      Number(
+        (
+          await pool.query<{ n: string }>(
+            "SELECT capture_order::text AS n FROM collab_participants WHERE id = $1",
+            [r.aPt.slice(3)],
+          )
+        ).rows[0]?.n,
+      );
+    await pool.query("UPDATE collab_participants SET capture_order = 100000 WHERE id = $1", [
+      r.aPt.slice(3),
+    ]);
+    rmSync(r.stateDir, { recursive: true, force: true });
+    mkdirSync(r.stateDir, { recursive: true, mode: 0o700 });
+    r.write("src/a.ts", "export const a = 2;\n");
+    await r.restart();
+    await delivered(r, "export const a = 2;\n");
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
+    expect(await order()).toBeGreaterThan(100000);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("one 429 on an upload: the manifest stays pending and is delivered", async () => {
+    const r = await warmed("429");
+    const next = "export const a = 2;\n";
+    let hit = false;
+    r.wire.hook = async (u, init) => {
+      if (hit || init.method !== "POST" || !u.endsWith("/snapshots")) return undefined;
+      hit = true;
+      return new Response("{}", { status: 429 });
+    };
+    r.write("src/a.ts", next);
+    await recovers(r, next);
+    expect(hit).toBe(true);
+    expect(r.logs.filter((l) => l.event === "snapshot_refused")).toEqual([]);
+    await r.companion.stop();
   }, 180_000);
 });

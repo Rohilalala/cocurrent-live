@@ -77,9 +77,9 @@ server leaves out `companion.captureBlocked` and reports a `capture_blocked`
 exclusion as `no_snapshot` (still excluded, still incomplete) unless the
 request carries `cocurrent-features: capture-blocked`, which new connectors
 send. The other order breaks: an older server refuses a heartbeat that carries
-`captureBlocked` or `captureHead` (unknown fields); the companion logs `heartbeat_refused` and
-keeps the field, so its participant reads as absent until the server is
-upgraded. The migration is forward-only; its manual rollback is written in the
+`captureBlocked`, `captureHead` or `captureOrder` (unknown fields); the companion logs
+`heartbeat_refused`, keeps the fields and uploads nothing until a heartbeat is accepted, so its
+participant reads as absent until the server is upgraded. The migration is forward-only; its manual rollback is written in the
 file.
 
 ```

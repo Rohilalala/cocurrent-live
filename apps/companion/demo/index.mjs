@@ -23,6 +23,10 @@
 //     stays a refusal until the caller rebinds.
 //   - No eligibility policy. Unsupported source still refuses conservatively
 //     through `buildSnapshot`; the demo publishes nothing in that case.
+//   - `onOverlay` names what was saved as soon as it is known, before anything that can
+//     fail or stall (blob writes, `nextSequence()`, `onSnapshot`): the coherent overlay, or
+//     null when the capture ends without one (a throw out of `captureOverlay`, or
+//     incoherent bytes). An ineligible overlay is reported through `onError` only.
 //   - No transport. `onSnapshot` is a local handoff, not server acceptance.
 //
 // SERIALIZATION. The scheduler's consumer callbacks are synchronous and are not
@@ -158,6 +162,7 @@ function verifyPublished(blobsDir, manifest) {
  *   participant's source tree and outside any common .git.
  * @param {() => Promise<number>|number} options.nextSequence Server-owned counter.
  * @param {({manifest:object, blobsDir:string}) => Promise<void>|void} options.onSnapshot
+ * @param {(overlay:object|null) => Promise<void>|void} [options.onOverlay]
  * @param {({binding:object, reason:string, error:Error}) => Promise<void>|void} [options.onError]
  * @returns {Promise<{stop: () => Promise<void>, state: () => object, blobsDir: string}>}
  *   Resolves only after the real watcher reports readiness.
@@ -167,6 +172,7 @@ export async function startDemoCapture({
   stateDir,
   nextSequence,
   onSnapshot,
+  onOverlay = () => {},
   onError = () => {},
 }) {
   for (const field of ['projectId', 'sessionId', 'epochId', 'baseCommit', 'worktree']) {
@@ -261,7 +267,14 @@ export async function startDemoCapture({
     let coherent = null;
     let lastRefusal = null;
     for (let attempt = 1; attempt <= MAX_COHERENCE_ATTEMPTS; attempt += 1) {
-      const { overlay, bytes } = captureWithBytes();
+      let captured;
+      try {
+        captured = captureWithBytes();
+      } catch (error) {
+        await onOverlay(null);
+        throw error;
+      }
+      const { overlay, bytes } = captured;
       if (!overlay.eligible) {
         // Conservative refusal is preserved exactly: unsupported relevant
         // source and undetermined state both block emission, and retrying will
@@ -296,12 +309,15 @@ export async function startDemoCapture({
 
     if (coherent === null) {
       counters.refused += 1;
+      await onOverlay(null);
       await report(request.reason, lastRefusal);
       return { published: false, reason: lastRefusal.code };
     }
 
     const { overlay, bytes } = coherent;
     try {
+      await onOverlay(overlay);
+
       // Blobs first. A manifest may only be handed over once its bytes are on
       // disk, so a consumer that receives it can always resolve every entry.
       for (const entry of overlay.files) {

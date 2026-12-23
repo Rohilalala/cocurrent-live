@@ -14,7 +14,7 @@ const room = (roomId) => `/rooms/${encodeURIComponent(roomId)}`;
 
 /** @param {{origin: string, credential: string, fetchImpl?: typeof fetch}} options */
 export function createTransport({ origin, credential, fetchImpl = fetch }) {
-  async function request(method, path, body) {
+  async function request(method, path, body, extra = {}) {
     const raw = Buffer.isBuffer(body);
     let res;
     try {
@@ -23,6 +23,7 @@ export function createTransport({ origin, credential, fetchImpl = fetch }) {
         headers: {
           authorization: `Bearer ${credential}`,
           ...(body === undefined ? {} : { 'content-type': raw ? 'application/octet-stream' : 'application/json' }),
+          ...extra,
         },
         ...(body === undefined ? {} : { body: raw ? new Uint8Array(body) : JSON.stringify(body) }),
         signal: AbortSignal.timeout(30_000),
@@ -42,7 +43,8 @@ export function createTransport({ origin, credential, fetchImpl = fetch }) {
     putBlob: (roomId, sha256, bytes) => request('PUT', `${room(roomId)}/blobs/${sha256}`, bytes),
     postSnapshot: (roomId, manifest) => request('POST', `${room(roomId)}/snapshots`, manifest),
     latest: (roomId) => request('GET', `${room(roomId)}/snapshots/latest`),
-    heartbeat: (beat) => request('POST', '/participants/heartbeat', beat),
+    // The feature asks the answer to carry the captureOrder the server holds.
+    heartbeat: (beat) => request('POST', '/participants/heartbeat', beat, { 'cocurrent-features': 'capture-order' }),
     events: (roomId, after, limit) => request('GET', `${room(roomId)}/events?after=${after}&limit=${limit}`),
     receipt: (roomId, throughSeq) => request('POST', `${room(roomId)}/receipts`, { throughSeq }),
   };

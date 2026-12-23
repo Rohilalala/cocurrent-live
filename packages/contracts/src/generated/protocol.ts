@@ -2400,6 +2400,10 @@ export interface Heartbeat {
    * The content digest (captureDigest) of the capture the companion considers the participant's state, sent or not, or undetermined when it could not determine the saved state. While it differs from the latest admitted snapshot's digest the participant is excluded as capture_blocked. Absent: the participant is judged by the other rules only (an older companion).
    */
   captureHead?: string;
+  /**
+   * Increases with every heartbeat of a companion. captureHead and captureBlocked of a heartbeat whose number is not greater than the stored one are ignored (presence still counts). The answer carries the stored number to a client that sends `cocurrent-features: capture-order`. Absent: applied as it arrives (an older companion).
+   */
+  captureOrder?: number;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

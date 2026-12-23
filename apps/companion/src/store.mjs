@@ -87,6 +87,17 @@ export function openTransportStore(file, identity) {
         return next;
       });
     },
+    /** The next heartbeat's captureOrder: above every one used here, and above `floor` (the
+     * number the server holds, when it ignored ours because this state is newer than its). */
+    nextBeat(floor = 0) {
+      return inTransaction(() => {
+        const row = db.prepare("SELECT value FROM binding WHERE key = 'beat_order'").get();
+        const next = Math.max(Number(row?.value ?? 0), floor) + 1;
+        db.prepare("INSERT INTO binding (key, value) VALUES ('beat_order', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+          .run(String(next));
+        return next;
+      });
+    },
     /** Durably record the exact manifest BEFORE anything is sent. */
     prepare(sequence, manifest) {
       const changed = db.prepare(

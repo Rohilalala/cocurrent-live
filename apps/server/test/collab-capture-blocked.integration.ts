@@ -1381,6 +1381,88 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(await blockOf(x.pt)).toBe("binary");
   });
 
+  /** A heartbeat from a companion that announces captureOrder. */
+  const numbered = async (ws: string, who: Device, pt: string, extra: Record<string, unknown>) => {
+    const res = await fetch(`${server.origin}/pilot/v1/participants/heartbeat`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${who.secret}`,
+        "content-type": "application/json",
+        "cocurrent-features": "capture-order",
+      },
+      body: JSON.stringify({
+        projectId: ws,
+        sessionId: pt,
+        epochId: EPOCH,
+        specRevision: 1,
+        intentRevision: 1,
+        lastSnapshotSequence: 1,
+        ...extra,
+      }),
+    });
+    const json = (await res.json()) as Record<string, any>;
+    expect(res.status, JSON.stringify(json)).toBe(200);
+    return json.data as Record<string, any>;
+  };
+  const headAt = async (pt: string) =>
+    (
+      await pool.query<{ capture_head: string | null }>(
+        "SELECT capture_head FROM collab_participants WHERE id = $1",
+        [pt.slice(3)],
+      )
+    ).rows[0]?.capture_head;
+
+  test("a heartbeat whose captureOrder is not newer changes neither head nor block", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    const head = headOf(r.ws, a.pt, a.path, a.content);
+    const newer = headOf(r.ws, a.pt, a.path, "export const newer = 1;\n");
+    const old = { captureHead: head, captureOrder: 4 };
+    expect((await numbered(r.ws, a.device, a.pt, old))["captureOrder"]).toBe(4);
+    const current = { captureHead: newer, captureBlocked: "binary", captureOrder: 5 };
+    expect((await numbered(r.ws, a.device, a.pt, current))["captureOrder"]).toBe(5);
+    // Delivered late, or replayed: presence still counts, the capture fields do not.
+    for (const replay of [old, { captureHead: head, captureOrder: 5 }]) {
+      const answer = await numbered(r.ws, a.device, a.pt, replay);
+      expect([answer["captureOrder"], answer["captureBlocked"]]).toEqual([5, "binary"]);
+      expect([await headAt(a.pt), await blockOf(a.pt)]).toEqual([newer, "binary"]);
+    }
+    const s = await r.settledIn(b.device);
+    expect([state(s), excludedOf(s)]).toEqual([
+      "incomplete",
+      [{ sessionId: a.pt, reason: "capture_blocked" }],
+    ]);
+    // A newer number applies again; a client that announces nothing gets no number back.
+    await numbered(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 6 });
+    expect([await headAt(a.pt), await blockOf(a.pt)]).toEqual([head, null]);
+    const quiet = await heartbeat(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 7 });
+    expect([quiet.status, quiet.json.data?.captureOrder]).toEqual([200, undefined]);
+    // A companion without the field behaves as before, and leaves the stored number alone.
+    expect((await heartbeat(r.ws, a.device, a.pt, { captureHead: newer })).status).toBe(200);
+    expect(await headAt(a.pt)).toBe(newer);
+    expect((await numbered(r.ws, a.device, a.pt, old))["captureOrder"]).toBe(7);
+  });
+
+  test("an older block change still waiting on the room lock never overrides a newer heartbeat", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [r.id]);
+      const older = numbered(r.ws, x.device, x.pt, { captureBlocked: "binary", captureOrder: 1 });
+      expect(await until(roomLockWaiters, (n) => n > 0)).toBe(1);
+      // Nothing for this one to change yet, so it never takes the lock.
+      await numbered(r.ws, x.device, x.pt, { captureOrder: 2 });
+      await holder.query("COMMIT");
+      expect((await older)["captureBlocked"]).toBeUndefined();
+    } finally {
+      holder.release(true); // destroyed: a failure above must not keep the room locked
+    }
+    expect(await blockOf(x.pt)).toBeNull();
+  });
+
   test("a participation with no participant.joined event never supersedes and is never superseded", async () => {
     const dropJoin = (r: { id: string }, pt: string) =>
       pool.query(
