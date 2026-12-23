@@ -950,15 +950,25 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const next = "export const a = 2; // newer work\n";
     const path = process.env["PATH"];
     const mark = r.logs.length;
+    let held = true;
+    r.wire.hook = async (_u, init) => {
+      if (held && init.method === "PUT") throw new Error("simulated network failure");
+      return undefined;
+    };
     try {
       process.env["PATH"] = join(scratch, "no-such-dir");
       r.write("src/a.ts", next);
       expect(await failure(r, mark)).toBeDefined();
+      // Judged while git is still missing: nothing newer can be captured, so a 200 is a fault.
+      await sleep(1_500);
+      await notCurrent(r);
     } finally {
       process.env["PATH"] = path;
     }
-    await sleep(1_500);
+    // And again with the server's own git back. The uploads are still held: the companion takes
+    // the capture again by itself and, on a slow machine, would otherwise have delivered it.
     await notCurrent(r);
+    held = false;
     await recovers(r, next); // the 30 s sweep
     await r.companion.stop();
   }, 180_000);
@@ -1116,20 +1126,27 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const r = await warmed("slow-upload");
     const next = "export const a = 2; // slow\n";
     let uploading = false;
+    // Held until the room has been judged: a fixed delay could run out on a slow machine.
+    let release!: () => void;
+    const released = new Promise<void>((done) => (release = done));
     r.wire.hook = async (_u, init) => {
       if (init.method === "PUT") {
         uploading = true;
-        await sleep(8_000);
+        await released;
       }
       return undefined;
     };
-    r.write("src/a.ts", next);
-    await until(
-      async () => uploading,
-      (v) => v,
-    );
-    await notCurrent(r);
-    expect(shasIn(await r.latestA())).not.toBe(sha(next)); // still on the wire when judged
+    try {
+      r.write("src/a.ts", next);
+      await until(
+        async () => uploading,
+        (v) => v,
+      );
+      await notCurrent(r);
+      expect(shasIn(await r.latestA())).not.toBe(sha(next)); // still on the wire when judged
+    } finally {
+      release();
+    }
     await recovers(r, next);
     await r.companion.stop();
   }, 180_000);
