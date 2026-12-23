@@ -90,7 +90,7 @@ function strings(req: FastifyRequest, body: unknown): [where: string, text: stri
 function locate(
   texts: readonly [string, string][],
   hit: CredentialFinding,
-): { where: string; line: number | null } {
+): { where: string; line: number | null; before: string } {
   let start = 0;
   for (const [where, raw] of texts) {
     const text = hit.line === null ? raw.replaceAll("\0", "") : raw;
@@ -98,12 +98,12 @@ function locate(
     if (hit.offset < end) {
       const before = Buffer.from(text)
         .subarray(0, hit.offset - start)
-        .toString("latin1");
-      return { where, line: hit.line === null ? null : before.split("\n").length };
+        .toString();
+      return { where, line: hit.line === null ? null : before.split("\n").length, before };
     }
     start = end + SEPARATOR.length;
   }
-  return { where: "the request", line: null };
+  return { where: "the request", line: null, before: "" };
 }
 
 function refusal(where: string, id: string, line: number | null): PilotError {
@@ -152,18 +152,22 @@ export const refuseCredentials = (db: Db) => async (req: FastifyRequest) => {
 
 /**
  * A snapshot path holding a credential: it would reach a teammate through a handoff's
- * `differingPaths`. `directory` is the part before it, safe to repeat.
+ * `differingPaths`. `directory` is what lies before it, safe to repeat: cut at the last `/`
+ * before the earliest finding, whichever signature it is. One scan and one pass, because this
+ * runs on a whole manifest before the caller's room membership is known.
  */
 export function credentialInPaths(
   paths: readonly string[],
 ): { id: string; directory: string } | undefined {
-  if (blocking(paths.join("\n")) === undefined) return undefined;
-  for (const path of paths) {
-    const hit = blocking(path);
-    if (hit === undefined) continue;
-    const parts = path.split("/");
-    const at = parts.findIndex((_, n) => holdsCredential(parts.slice(0, n + 1).join("/")));
-    return { id: hit.id, directory: clip(parts.slice(0, at).join("/")) || "the worktree root" };
-  }
-  return undefined;
+  const hit = findCredentials(Buffer.from(paths.join(SEPARATOR)))
+    .filter((f) => f.block)
+    .toSorted((a, b) => a.offset - b.offset)[0];
+  if (hit === undefined) return undefined;
+  // The path is both the label and the text: locate() answers with the label.
+  const { before } = locate(
+    paths.map((path) => [path, path]),
+    hit,
+  );
+  const directory = before.slice(0, Math.max(before.lastIndexOf("/"), 0));
+  return { id: hit.id, directory: clip(directory) || "the worktree root" };
 }

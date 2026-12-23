@@ -6,6 +6,8 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
 import { createOperability } from "../src/operability.js";
+import { requireBrowserUser, requireDevice, resolveCaller } from "../src/pilot/auth.js";
+import { credentialInPaths } from "../src/pilot/credential-gate.js";
 import { credentialDigest } from "../src/pilot/crypto.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { BODY, NEAR_MISS, PEM, PEM_ESCAPED, TOKEN, chars } from "./support/planted.js";
@@ -21,6 +23,8 @@ const ORIGIN = "http://localhost:1";
 const GOOD = credentialDigest("good");
 /** Identity lookups made, by kind, for the one-lookup assertion. */
 const lookups: string[] = [];
+/** Set to make the next identity lookup fail as a lost database does. */
+let lookupFails = false;
 const query = (sql: string, params: unknown[] = []) => {
   const kind = sql.includes("UPDATE pilot_sessions s")
     ? "session"
@@ -29,6 +33,10 @@ const query = (sql: string, params: unknown[] = []) => {
       : null;
   if (kind === null) return Promise.reject(new Error("no database in this test"));
   lookups.push(kind);
+  if (lookupFails) {
+    lookupFails = false;
+    return Promise.reject(new Error("connection terminated"));
+  }
   const row = { session_id: "s", id: "u", device_id: "d", project_id: "p", seen_stale: false };
   return Promise.resolve({ rows: params[0] === GOOD ? [row] : [] });
 };
@@ -388,4 +396,95 @@ describe("where a credential can hide in a request", () => {
     const kept = await send(operation, { requestId: "rq.1", args: { body: TOKEN } }, {}, device);
     expect(kept.json.requestId).toBe("rq.1");
   });
+});
+
+describe("the identity the check resolves", () => {
+  const device = { headers: { authorization: "Bearer good" } } as never;
+  const both = {
+    headers: { authorization: "Bearer good", cookie: "cocurrent_pilot_session=good" },
+  } as never;
+
+  test("is handed to one lookup, then the database is asked again", async () => {
+    lookups.length = 0;
+    const req = structuredClone(device);
+    expect(await resolveCaller(pool, req)).toBe(true);
+    await requireDevice(pool, req);
+    expect(lookups).toEqual(["device"]);
+    await requireDevice(pool, req);
+    expect(lookups).toEqual(["device", "device"]);
+  });
+
+  test("is only handed to a lookup of its own kind", async () => {
+    lookups.length = 0;
+    const req = structuredClone(both);
+    await resolveCaller(pool, req);
+    const actor = await requireBrowserUser(pool, req);
+    expect([actor.kind, lookups]).toEqual(["user", ["device", "session"]]);
+  });
+
+  test("a database error is an error, never 'not signed in'", async () => {
+    lookups.length = 0;
+    lookupFails = true;
+    const res = await send(NOTES, { body: TOKEN });
+    expect([res.status, lookups]).toEqual([500, ["session"]]);
+  });
+});
+
+/** The fastest of five timings of a path of `segments` directories: a pause only adds time. */
+const fastest = (segments: number) => {
+  const paths = [`${"d/".repeat(segments)}${TOKEN}`];
+  let best = Infinity;
+  for (let i = 0; i < 5; i += 1) {
+    const started = performance.now();
+    for (let n = 0; n < 4; n += 1) credentialInPaths(paths);
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+};
+
+describe("a snapshot path holding a credential (CC-021)", () => {
+  const armorLine = PEM.split("\n")[0] ?? "";
+  const body = chars("path-key", 120);
+  const encoded = Buffer.from(`${armorLine}\n${body}\n`).toString("base64");
+
+  test("the directory named stops before the credential, key material included", () => {
+    const pem = `keys/old/${armorLine}/${body.slice(0, 40)}/${body.slice(40)}.pem`;
+    const b64 = `keys/old/${encoded}.txt`;
+    for (const path of [pem, b64, `keys/old/ab/${TOKEN}.json`]) {
+      const held = credentialInPaths(["src/clean.ts", path]);
+      expect(held?.directory).toBe(path.includes("ab/") ? "keys/old/ab" : "keys/old");
+      const said = JSON.stringify(held);
+      for (const material of [body, encoded]) {
+        for (let i = 0; i + 12 <= material.length; i += 4) {
+          expect(said).not.toContain(material.slice(i, i + 12));
+        }
+      }
+    }
+    expect(credentialInPaths([TOKEN])?.directory).toBe("the worktree root");
+  });
+
+  test("the earliest credential cuts the path, whichever signature comes first", () => {
+    const aws = `AKIA${chars("aws", 40)
+      .toUpperCase()
+      .replace(/[^A-Z2-7]/g, "")
+      .slice(0, 15)}Q`;
+    expect(credentialInPaths([`x/${aws}/${TOKEN}`])?.directory).toBe("x");
+  });
+
+  test("a long directory is clipped like a field path", () => {
+    const held = credentialInPaths([`${"d/".repeat(500)}${TOKEN}`]);
+    expect(held?.directory.length).toBeLessThanOrEqual(103);
+  });
+
+  test("a key header in one path does not hide the key in the next", () => {
+    // Misaligns what follows: read on into the next path, the key there no longer decodes.
+    const decoy = `a/${Buffer.from(armorLine).toString("base64")}A`;
+    expect(credentialInPaths([decoy, `b/${encoded}`])).toMatchObject({ directory: "b" });
+  });
+
+  test("the time grows about linearly with the path", () => {
+    // Linear is 4x from N to 4N, quadratic 16x.
+
+    expect(fastest(8_000) / fastest(2_000)).toBeLessThan(8);
+  }, 60_000);
 });

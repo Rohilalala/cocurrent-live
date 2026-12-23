@@ -184,7 +184,10 @@ export async function admitSnapshot(
     throw refuse("INVALID_INPUT", "SNAPSHOT_NOT_CANONICAL", "the manifest is not canonical");
   }
   // CC-021: a path reaches a teammate. Checked first, because the refusal below lists paths.
-  const held = credentialInPaths(m.files.map((f) => f.path));
+  // A deletion names a file already in the shared base commit, and a rename leaves one behind.
+  const held = credentialInPaths(
+    m.files.filter((f) => f.operation !== "delete").map((f) => f.path),
+  );
   if (held !== undefined) {
     throw refuse(
       "INVALID_INPUT",
@@ -200,7 +203,7 @@ export async function admitSnapshot(
       "INVALID_INPUT",
       "SNAPSHOT_PATH_REFUSED",
       "source transport never carries .git, .env, credential, dependency or build-output paths",
-      excluded.slice(0, 5),
+      credentialInPaths(excluded) === undefined ? excluded.slice(0, 5) : [],
     );
   }
   const derived = manifestHash(manifest as never);

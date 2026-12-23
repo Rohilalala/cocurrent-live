@@ -59,6 +59,12 @@ async function gate(
   return clean;
 }
 
+/** A manifest's files after `src/<token>.txt` was renamed to notes.txt. */
+const renamed = (size: number) => [
+  { path: `src/${TOKEN}.txt`, operation: "delete", size: 0 },
+  { path: "src/notes.txt", operation: "upsert", size },
+];
+
 describe.skipIf(DATABASE_URL === "")(
   "credential gate: what coding sessions write in a room",
   () => {
@@ -113,10 +119,9 @@ describe.skipIf(DATABASE_URL === "")(
 
     test("a file name in a snapshot is refused by the route, without repeating it", async () => {
       const path = `src/config/${TOKEN}.json`;
-      const before = await fingerprint(pool, server.dataDir);
       for (const extra of [path, `.env.${TOKEN}`]) {
         const saved = await saveSnapshot(server.origin, party.p2.device, room.ws, pins, [
-          [extra, null],
+          [extra, "content\n"],
         ]);
         expect(saved.posted.status).toBe(400);
         expect(saved.posted.json.error.details).toEqual([
@@ -127,14 +132,25 @@ describe.skipIf(DATABASE_URL === "")(
         ]);
         expect(JSON.stringify(saved.posted.json)).not.toContain(TOKEN.slice(4, 16));
       }
-      expect(await fingerprint(pool, server.dataDir)).toBe(before);
+      // The blobs were stored, the manifests were not.
+      const rows = await pool.query("SELECT 1 FROM session_snapshots WHERE session_id = $1", [
+        party.p2.pt,
+      ]);
+      expect(rows.rowCount).toBe(0);
+      // A deletion names a file of the shared base commit: not checked, and never echoed.
+      const gone = await saveSnapshot(server.origin, party.p2.device, room.ws, pins, [
+        [`.env.${TOKEN}`, null],
+      ]);
+      expect(gone.posted.json.error.details).toEqual(["SNAPSHOT_PATH_REFUSED"]);
+      expect(JSON.stringify(gone.posted.json)).not.toContain(TOKEN.slice(4, 16));
       const clean = await saveSnapshot(server.origin, party.p2.device, room.ws, pins, [
         [`src/config/ghp_${"x".repeat(36)}.json`, null],
       ]);
       expect(clean.posted.status, JSON.stringify(clean.posted.json)).toBe(200);
     });
 
-    test("the companion posts such a file once, says why, and sends again after a rename", async () => {
+    /** A worktree over its own base commit, a room pinned to it and a joined participant. */
+    async function companionRoom(name: string, committed?: string) {
       const repo = realpathSync(mkdtempSync(join(tmpdir(), "cc021-companion-")));
       const worktree = join(repo, "work");
       mkdirSync(join(worktree, "src"), { recursive: true });
@@ -144,6 +160,7 @@ describe.skipIf(DATABASE_URL === "")(
           .trim();
       git("init", "-q");
       writeFileSync(join(worktree, "README.md"), "base\n");
+      if (committed !== undefined) writeFileSync(join(worktree, committed), "base\n");
       git("add", "-A");
       git("commit", "-qm", "base");
       const own = await fixtureRoom(pool, fx.project, {
@@ -151,32 +168,49 @@ describe.skipIf(DATABASE_URL === "")(
         baseCommit: git("rev-parse", "HEAD"),
         profileId: fx.profileId,
       });
-      const device = await member(pool, fx.project, "backend", "cc021-companion");
+      const device = await member(pool, fx.project, "backend", name);
       await operation(server.origin, device, "project.join", { projectId: own.ws });
       await operation(server.origin, device, "define", {
         intent: intentFor("task.api", ["src/**"]),
       });
+      const events: [string, Record<string, unknown>][] = [];
+      return {
+        worktree,
+        events,
+        seen: (event: string) => events.filter(([n]) => n === event),
+        remove: () => rmSync(repo, { recursive: true, force: true }),
+        /** `answer` may stand in for the server; `undefined` lets the request through. */
+        start: (
+          answer: (url: string, init?: RequestInit) => Response | undefined = () => undefined,
+        ) =>
+          runCompanion({
+            origin: server.origin,
+            credential: device.secret,
+            roomId: own.ws,
+            worktree,
+            stateDir: join(repo, "state"),
+            log: (event: string, fields: Record<string, unknown>) =>
+              void events.push([event, fields]),
+            fetchImpl: async (url: string | URL | Request, init?: RequestInit) =>
+              answer(String(url), init) ?? fetch(url, init),
+          }),
+      };
+    }
+
+    test("the companion posts such a file once, says why, and sends again after a rename", async () => {
+      const at = await companionRoom("cc021-companion");
+      const { worktree, events, seen } = at;
       const named = join(worktree, "src", `${TOKEN}.txt`);
       writeFileSync(named, "content\n");
 
-      const events: [string, Record<string, unknown>][] = [];
       // Distinct sequences: the 1 s poll may re-send one that is still unanswered.
       const posted = new Set<number>();
-      const companion = await runCompanion({
-        origin: server.origin,
-        credential: device.secret,
-        roomId: own.ws,
-        worktree,
-        stateDir: join(repo, "state"),
-        log: (event: string, fields: Record<string, unknown>) => void events.push([event, fields]),
-        fetchImpl: (url: string | URL | Request, init?: RequestInit) => {
-          if (init?.method === "POST" && String(url).endsWith("/snapshots")) {
-            posted.add((JSON.parse(String(init.body)) as { sequence: number }).sequence);
-          }
-          return fetch(url, init);
-        },
+      const companion = await at.start((url, init) => {
+        if (init?.method === "POST" && url.endsWith("/snapshots")) {
+          posted.add((JSON.parse(String(init.body)) as { sequence: number }).sequence);
+        }
+        return undefined;
       });
-      const seen = (event: string) => events.filter(([name]) => name === event);
       try {
         await vi.waitFor(() => expect(seen("snapshot_refused").length).toBeGreaterThan(0), 20_000);
         expect(seen("snapshot_refused")[0]?.[1]).toMatchObject({
@@ -193,7 +227,73 @@ describe.skipIf(DATABASE_URL === "")(
         expect(JSON.stringify(events)).not.toContain(TOKEN.slice(4, 16));
       } finally {
         await companion.stop();
-        rmSync(repo, { recursive: true, force: true });
+        at.remove();
+      }
+    }, 90_000);
+
+    test("a badly named committed file: renamed as told, that save and the next are accepted", async () => {
+      const at = await companionRoom("cc021-committed", `src/${TOKEN}.txt`);
+      const named = join(at.worktree, "src", `${TOKEN}.txt`);
+      const notes = join(at.worktree, "src", "notes.txt");
+      // What was posted under each sequence, to read back what the server accepted.
+      const posted = new Map<number, { path: string; operation: string; size: number }[]>();
+      const companion = await at.start((url, init) => {
+        if (init?.method === "POST" && url.endsWith("/snapshots")) {
+          const m = JSON.parse(String(init.body)) as { sequence: number; files: never[] };
+          posted.set(m.sequence, m.files);
+        }
+        return undefined;
+      });
+      const accepted = () =>
+        at.seen("snapshot_accepted").map(([, f]) => posted.get(f.sequence as number) ?? []);
+      try {
+        writeFileSync(named, "changed\n");
+        await vi.waitFor(
+          () => expect(at.seen("snapshot_refused").length).toBeGreaterThan(0),
+          20_000,
+        );
+        renameSync(named, notes);
+        await vi.waitFor(() => expect(accepted().at(-1)).toMatchObject(renamed(8)), 20_000);
+        writeFileSync(notes, "changed again\n");
+        await vi.waitFor(() => expect(accepted().at(-1)).toMatchObject(renamed(14)), 20_000);
+      } finally {
+        await companion.stop();
+        at.remove();
+      }
+    }, 90_000);
+
+    test("the companion remembers only this refusal: another is sent again", async () => {
+      const at = await companionRoom("cc021-transient");
+      let answered = false;
+      const companion = await at.start((url, init) => {
+        if (answered || init?.method !== "POST" || !url.endsWith("/snapshots")) return undefined;
+        // The first manifest with the file in it; the one of the untouched tree goes through.
+        if ((JSON.parse(String(init.body)) as { files: unknown[] }).files.length === 0) {
+          return undefined;
+        }
+        answered = true;
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: { code: "CONFLICT", message: "stale", details: ["STALE_SPEC_REVISION"] },
+          }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      });
+      try {
+        const file = join(at.worktree, "src", "notes.txt");
+        writeFileSync(file, "content\n");
+        await vi.waitFor(() => expect(at.seen("snapshot_refused").length).toBe(1), 20_000);
+        const before = at.seen("snapshot_accepted").length;
+        // The same content saved again must reach the server again.
+        writeFileSync(file, "content\n");
+        await vi.waitFor(
+          () => expect(at.seen("snapshot_accepted").length).toBeGreaterThan(before),
+          20_000,
+        );
+      } finally {
+        await companion.stop();
+        at.remove();
       }
     }, 90_000);
 
