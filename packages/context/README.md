@@ -275,11 +275,12 @@ implementing tasks; a changed constraint or decision reaches everything
 Inverse reachability alone is **not** an exhaustive account of context impact:
 optional relevance is undirected, and a supporting rule can sit outside every
 inverse path, so a change to a delivered record could otherwise report no
-affected task at all. A second rule therefore runs beside it. For each task in
-either graph the **delivered record set** is recomputed with `buildContext`
-itself — one implementation of selection, never a second divergent copy — and a
-task whose delivered set intersects `changedIds` is potentially affected. That
-set is the mandatory closure, the optional candidates and their supporting
+affected task at all. A second rule therefore runs beside it: a task in either
+graph whose **delivered record set** intersects `changedIds` is potentially
+affected. `tasksDelivering` (in `src/select.ts`, beside `selectContext`) answers
+that for all tasks at once by walking the same closure back from the changed
+records; a test compares it with one selection per task. That set is the
+mandatory closure, the optional candidates and their supporting
 rules, and the prerequisite tasks rendered by ID and title. Contract
 counterparts are excluded from it: only their IDs are rendered, and a change to
 the edge naming them already appears as a changed edge endpoint.
@@ -292,8 +293,13 @@ rendering. Optional records are read here only to decide impact; they never
 become mandatory seeds, prerequisites or task-order dependencies, and
 `buildContext` is unchanged.
 
-Cost is one selection pass per task per graph. That has not been measured at the
-pilot's maximum graph size, so no performance claim is made here.
+Cost is linear in the graph. For a graph that follows the relation rules the
+answer is that of one selection per task. For one with a `governed_by` edge that
+breaks them (a constraint or decision that governs further, or a governing
+record that is never an optional candidate) the list is approximate: it names
+every task that could receive the changed record, which may be more than would.
+Validation refuses to approve such a graph, and the previous graph of a review
+is always an approved one.
 
 `affectedTaskIds` are the union of the inversely reached tasks and the tasks
 whose delivered set changed. A record's kind is taken from **both** graphs, so a

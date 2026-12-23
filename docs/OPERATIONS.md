@@ -90,6 +90,24 @@ The run also fails, before writing anything, when `COCURRENT_PILOT_DATA_DIR` is 
 
 Left out: every password, session, device and pairing verifier and the pairing code; logs, participants' machines and runner directories; and, from a company or project export, what a PM cannot read in the product (private and role-shared uploads, direct and role messages, engineers' team shares, runner output, check commands, reset reasons). A person export keeps what that person wrote. **A person export leaves no database record**: note who ran it, for whom and when yourself (`manifest.json` has it). What each scope holds: [DATA-INVENTORY.md](DATA-INVENTORY.md) §7a. The pilot can keep running.
 
+## Operator expiry
+`apps/server/dist/expire-cli.js` removes source and runner output past its period (CC-021). The server deletes nothing by itself and has no timer: run it when you decide to. **It cannot be undone** short of restoring a backup. Run it like the export, in a one-off container, plan first:
+
+```sh
+docker compose -p cocurrent-pilot -f infra/compose.product.yaml run --rm --no-deps pilot \
+  node apps/server/dist/expire-cli.js                # plan: changes nothing
+docker compose -p cocurrent-pilot -f infra/compose.product.yaml run --rm --no-deps pilot \
+  node apps/server/dist/expire-cli.js --apply        # removes what the plan lists
+```
+
+`--days N` sets the period (default 30, at least 1). Both forms print counts per project id and for sign-in sessions and rate-limit counters, never a path, a name or content; old data that is still referred to is counted as kept, with why. What goes and what stays: [DATA-INVENTORY.md](DATA-INVENTORY.md) §7b. Exit 0: done. Exit 1: it failed or was stopped; run it again. Exit 2: wrong arguments or environment.
+
+It works while the pilot runs, in small batches under each room's lock, and two runs at once are safe. Rows are committed before files are removed, so a stopped run leaves only files, which the next run removes. It refuses a data directory the snapshots were not stored in, as the export does.
+
+- An export running at the same time may list a removed blob as `missing`: run the export again.
+- A backup running at the same time fails rather than keep an inconsistent set: take the backup again.
+- **After restoring a backup, run it again**: the restore brings back what had expired.
+
 ## Recovery and backup
 Before migrations take a PostgreSQL backup plus a reference-consistent blob backup. Test restore into a separate namespace, never overwrite the only copy. API startup checks migration version; runner waits for a healthy DB and profile. An API restart replays outbox; a worker restart retries leased jobs idempotently. On disk pressure refuse new snapshots with an actionable error and preserve referenced data. Cleanup defaults to dry-run; no automatic destructive pruning in pilot setup.
 

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerStatic } from "../src/pilot/static.js";
+import { growth } from "../../../packages/contracts/test/growth.js";
 
 /**
  * CR-04: the dashboard handler must serve only objects physically inside the web
@@ -150,5 +151,18 @@ describe("deployment artifact validation", () => {
     const alias = join(scratch, "current");
     symlinkSync(web, alias);
     expect(() => registerStatic(Fastify(), alias)).not.toThrow();
+  });
+});
+
+type Handler = (req: { url: string }, reply: unknown) => unknown;
+const slashes = (n: number) => `/pilot/${"/".repeat(n)}x`;
+const reply = { callNotFound: () => null };
+
+describe("static assets: routing cost", () => {
+  // The handler itself, so the time of an injected request does not hide the URL's.
+  it("takes time in proportion to the URL, a long run of slashes included", () => {
+    const routes: Handler[] = [];
+    registerStatic({ get: (_: string, handler: Handler) => routes.push(handler) } as never, web);
+    expect(growth(slashes, (url) => routes[0]?.({ url }, reply), 4096)).toBeLessThan(8);
   });
 });

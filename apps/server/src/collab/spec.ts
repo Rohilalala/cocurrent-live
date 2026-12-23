@@ -286,7 +286,8 @@ export function diffForReview(
   const previous = previousGraph ?? emptyGraph(graph.projectId);
   const graphDiff = diffGraphs(previous, graph);
   const impact = computeImpact(previous, graph);
-  const retiredIds = graph.retiredIds.filter((id) => !previous.retiredIds.includes(id)).toSorted();
+  const alreadyRetired = new Set(previous.retiredIds);
+  const retiredIds = graph.retiredIds.filter((id) => !alreadyRetired.has(id)).toSorted();
   const listed = new Set([...graphDiff.addedNodeIds, ...retiredIds]);
   return {
     diff: {

@@ -16,7 +16,7 @@ proposed RPO 24 h and RTO 4 h and the proposed recovery-backup retention policy 
 |---|---|
 | `database.dump` | `pg_dump -Fc` of the `cocurrent` database |
 | `uploads.tar` | the whole upload volume, `/var/lib/cocurrent/pilot`: uploaded files and every room's blob store |
-| `tables.txt` | row count and md5 of the rows of every table, taken in the same pause as the dump |
+| `tables.txt` | row count and md5 of the rows of every table, taken before the dump in the same pause, and compared again after the volume copy |
 | `references.sha256` | a sha256 checklist of every file the database names: each upsert blob of every admitted snapshot manifest, and every uploaded file |
 | `archive-index.txt` | `pg_restore --list` of the dump, which proves the archive reads |
 | `compose.rendered.yaml` | `docker compose config` of the stack. Not secret: the database password is only a file reference |
@@ -26,8 +26,11 @@ proposed RPO 24 h and RTO 4 h and the proposed recovery-backup retention policy 
 
 **The two halves are one unit.** `session_snapshots.blobs_dir` stores absolute paths, and a manifest
 is useless without the bytes it names ([DATA-INVENTORY.md](DATA-INVENTORY.md) §7). The pilot is
-the only writer of both stores, so `backup` stops it, dumps, copies the volume, re-hashes every
-referenced file in the stopped volume and starts the pilot again. Staging is unavailable for that
+the only writer of both stores but one, so `backup` stops it, dumps, copies the volume, re-hashes every
+referenced file in the stopped volume and starts the pilot again. The other writer is the operator
+expiry ([OPERATIONS.md](OPERATIONS.md)), which only deletes: the tables are fingerprinted and the
+referenced files listed before the dump and checked after the copy, so a backup taken while it
+deletes fails and is taken again. Staging is unavailable for that
 pause (7-8 s on the rehearsal data). A run that fails at any step leaves `<set>.partial`, which is
 never a recovery point, and still restarts the pilot.
 
@@ -84,6 +87,9 @@ It prints the set's path, table and reference counts, sizes, the duration and th
 (exit 4) a stack whose database still carries a restore's UNRECONCILED mark (see Restore). Take one
 before every release migration ([RELEASE.md](RELEASE.md)) and once a day.
 
+A project or company export that finishes while a backup runs writes its activity row and so makes
+that backup fail ("the database changed during the backup"): run the backup again.
+
 ## The copy that leaves the host
 
 The runbook requires off-host storage that is encrypted and has restricted restore access; a copy
@@ -120,6 +126,10 @@ After unpacking, `restore` still authenticates the set itself (`SHA256SUMS.hmac`
 
 Always into a **new** Compose project with its own fresh database password, never over the
 database it replaces.
+
+A backup older than an expiry brings the expired snapshots, blobs, runner output and rows back:
+**run the operator expiry again after the restore** ([OPERATIONS.md](OPERATIONS.md) "Operator
+expiry").
 
 ```sh
 export COCURRENT_BACKUP_KEY_FILE=/etc/cocurrent/backup.key

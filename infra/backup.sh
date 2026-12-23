@@ -167,14 +167,20 @@ backup() {
   captured_epoch=$paused
   captured=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   cluster=$(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")
+  # The expiry command (docs/OPERATIONS.md) is a second writer, which stopping the pilot does not
+  # stop. It only deletes. So the tables are fingerprinted and the referenced files listed BEFORE
+  # the dump, and both checked after the copy: a row deleted in between fails the fingerprint, and
+  # a file the dump may name that is gone fails the reference check.
+  fingerprint >"$partial/tables.txt" || die "FAILED: the tables could not be fingerprinted; $partial is not a backup"
+  references >"$partial/references.sha256" || die "FAILED: the referenced files could not be listed; $partial is not a backup"
   pg pg_dump -U cocurrent -d cocurrent -Fc >"$partial/database.dump"
   pg pg_restore --list <"$partial/database.dump" >"$partial/archive-index.txt"
-  fingerprint >"$partial/tables.txt" || die "FAILED: the tables could not be fingerprinted; $partial is not a backup"
   schema=$(psql_ -At -c "SELECT max(version) FROM cocurrent_migrations")
   tool tar -C "$DATA" -cf - . >"$partial/uploads.tar"
-  references >"$partial/references.sha256" || die "FAILED: the referenced files could not be listed; $partial is not a backup"
   verify_references "$partial/references.sha256" ||
     die "FAILED: the database references files the volume does not hold; $partial is not a backup"
+  [ "$(fingerprint)" = "$(cat "$partial/tables.txt")" ] ||
+    die "FAILED: the database changed during the backup (was an expiry running?); $partial is not a backup, run it again"
   compose start --wait pilot
   trap - EXIT
   paused=$(($(date +%s) - paused))

@@ -48,7 +48,7 @@ the stored job all come from the same snapshot; splitting it into a select-then-
 defect D1 and returned a dispatch whose pending row had already been consumed.
 
 ## Data map
-`src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and a later deletion command should too. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
+`src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and the operator expiry (`src/expire-cli.ts`) does not: it names its own few tables. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
 
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
