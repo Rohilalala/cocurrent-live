@@ -332,7 +332,8 @@ result proves nothing about it. **Untested** requirements are listed in
 - `verification.state` `incomplete` (above).
 - Contributions excluded from a check, each with a reason: `paused`, `companion_absent`,
   `no_snapshot`, `stale_spec_revision`, `stale_intent_revision`, `stale_context`,
-  `epoch_mismatch`, `retained_epoch_mismatch`.
+  `epoch_mismatch`, `retained_epoch_mismatch`, `capture_blocked` (your companion's latest capture
+  did not reach the server; see `captureBlocked` on your participant row).
 - `cocurrent_define` refused with `PREREQUISITES_INCOMPLETE`: a prerequisite task is not done.
 
 ### Offline

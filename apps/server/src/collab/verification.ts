@@ -12,6 +12,7 @@ import {
   validateCheckProfile,
   type BoundaryProblem,
   type Candidate,
+  type CaptureBlockedReason,
   type CheckProfile,
   type DataFinish,
   type DataStatus,
@@ -94,9 +95,19 @@ export interface RoomPins {
 interface ParticipantFacts {
   readonly participantId: string;
   readonly sessionId: string;
+  /** The membership: the same person in this project across participations (rejoins). */
+  readonly memberId: string;
+  /** Sequence of its participant.joined event: join order without the database clock; null when
+   * the event is missing, and such a participation never supersedes nor is superseded. */
+  readonly joinedSeq: number | null;
   readonly state: string;
   readonly heartbeatAgeMs: number | null;
   readonly lastHeartbeatAt: Date | null;
+  /** The reason the companion last reported its capture refused (heartbeat), or null. */
+  readonly captureBlocked: CaptureBlockedReason | null;
+  /** The captureDigest the companion last reported as its state (or undetermined); null from an
+   * older companion, which the delivered check then leaves to the other rules. */
+  readonly captureHead: string | null;
   readonly intentRevision: number | null;
   /** The approved revision the effective intent was resolved against. */
   readonly intentSpecRevision: number | null;
@@ -107,6 +118,8 @@ interface ParticipantFacts {
     readonly attemptId: string | null;
     readonly epochId: string;
     readonly baseCommit: string;
+    /** captureDigest of the snapshot; null for a row admitted before migration 0020. */
+    readonly digest: string | null;
   } | null;
   /** Every scope this contributor handed away, as recorded (history; never rewritten). */
   readonly transfers: readonly TransferFact[];
@@ -118,6 +131,7 @@ interface ParticipantFacts {
     readonly baseCommit: string;
     readonly specRevision: number;
     readonly intentRevision: number;
+    readonly digest: string | null;
   } | null;
 }
 
@@ -184,9 +198,13 @@ async function pinnedProfile(
 async function participantFacts(db: Queryable, room: RoomRow): Promise<ParticipantFacts[]> {
   const res = await db.query<{
     id: string;
+    member_id: string;
+    joined_seq: string | null;
     state: string;
     last_heartbeat_at: Date | null;
     age_ms: string | null;
+    capture_blocked: CaptureBlockedReason | null;
+    capture_head: string | null;
     intent_revision: number | null;
     intent_spec_revision: number | null;
     final_sequence: string | null;
@@ -196,21 +214,26 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
     withdrawals: { paths: string[] }[] | null;
     f_epoch: string | null;
     f_base: string | null;
+    f_digest: string | null;
     sequence: string | null;
     manifest_hash: string | null;
     epoch_id: string | null;
     base_commit: string | null;
     spec_revision: number | null;
     s_intent: number | null;
+    s_digest: string | null;
   }>(
-    `SELECT p.id, p.state, p.last_heartbeat_at,
+    `SELECT p.id, p.member_id, p.state, p.last_heartbeat_at, p.capture_blocked, p.capture_head,
+            (SELECT e.seq FROM collab_events e
+              WHERE e.room_id = p.room_id AND e.type = 'participant.joined'
+                AND e.subject_ref = 'participant:pt.' || p.id::text)::text AS joined_seq,
             (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
             c.transfers, c.withdrawals,
-            f.epoch_id AS f_epoch, f.base_commit AS f_base,
+            f.epoch_id AS f_epoch, f.base_commit AS f_base, f.capture_digest AS f_digest,
             s.sequence::text, s.manifest_hash, s.epoch_id, s.base_commit, s.spec_revision,
-            s.intent_revision AS s_intent
+            s.intent_revision AS s_intent, s.capture_digest AS s_digest
        FROM collab_participants p
        LEFT JOIN collab_intents i ON i.participant_id = p.id
        LEFT JOIN collab_contributions c ON c.participant_id = p.id
@@ -218,7 +241,8 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
               ON f.project_id = c.project_id AND f.session_id = c.session_id
              AND f.sequence = c.final_sequence
        LEFT JOIN LATERAL (
-            SELECT sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision
+            SELECT sequence, manifest_hash, epoch_id, base_commit, spec_revision, intent_revision,
+                   capture_digest
               FROM session_snapshots
              WHERE project_id = $2 AND session_id = 'pt.' || p.id::text
              ORDER BY sequence DESC LIMIT 1) s ON true
@@ -229,9 +253,13 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
   const facts = res.rows.map((r) => ({
     participantId: r.id,
     sessionId: wireId.participant(r.id),
+    memberId: r.member_id,
+    joinedSeq: r.joined_seq === null ? null : toSeq(r.joined_seq),
     state: r.state,
     heartbeatAgeMs: r.age_ms === null ? null : Number(r.age_ms),
     lastHeartbeatAt: r.last_heartbeat_at,
+    captureBlocked: r.capture_blocked,
+    captureHead: r.capture_head,
     intentRevision: r.intent_revision,
     intentSpecRevision: r.intent_spec_revision,
     retained:
@@ -243,6 +271,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             attemptId: r.final_attempt_id,
             epochId: String(r.f_epoch),
             baseCommit: String(r.f_base),
+            digest: r.f_digest,
           },
     transfers: r.transfers ?? [],
     withdrawn: (r.withdrawals ?? []).flatMap((w) => w.paths),
@@ -256,6 +285,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             baseCommit: String(r.base_commit),
             specRevision: Number(r.spec_revision),
             intentRevision: Number(r.s_intent),
+            digest: r.s_digest,
           },
   }));
   return facts;
@@ -306,6 +336,22 @@ function transferLedger(facts: readonly ParticipantFacts[]) {
 
 type TransferLedger = ReturnType<typeof transferLedger>;
 
+/** Every participant is required except one that left with no admitted snapshot. */
+const isRequired = (p: ParticipantFacts) => p.retained !== null || p.state !== "left";
+
+/**
+ * The delivered check (owner decision 2026-11-28), a backstop under every block rule that does not
+ * depend on ordering: a participant whose companion reports a head that is not the digest of the
+ * snapshot selection would use (retained, else latest) has not delivered its state. That covers no
+ * snapshot, a row admitted before the digest was stored, and `undetermined`, which is never a
+ * digest. No head (an older companion) leaves it to the other rules.
+ */
+const undelivered = ({ captureHead, retained, latest }: ParticipantFacts) =>
+  captureHead !== null && captureHead !== (retained ?? latest)?.digest;
+
+/** Excluded as capture_blocked: a block it holds, or a head the server does not hold. */
+const blocked = (p: ParticipantFacts) => p.captureBlocked !== null || undelivered(p);
+
 /**
  * Required, available and excluded contributions, computed now (PLAN §7.10).
  *
@@ -338,13 +384,33 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
   }
   const facts = await participantFacts(db, room);
   const ledger = transferLedger(facts);
+  // Owner decision 2026-11-26: a contribution retained while capture-blocked is superseded once the
+  // SAME member has a later participation that is itself required. It then stops counting (history
+  // stays recorded); completeness rests on that later participation's own fresh capture, through
+  // the ordinary checks below. Nothing else, and no other member, clears it.
+  // A participation with no join event has no order: it fails closed (never supersedes, never is).
+  const superseded = (p: ParticipantFacts) =>
+    p.retained !== null &&
+    blocked(p) &&
+    p.joinedSeq !== null &&
+    facts.some(
+      (q) =>
+        q.memberId === p.memberId &&
+        q.joinedSeq !== null &&
+        q.joinedSeq > (p.joinedSeq as number) &&
+        isRequired(q),
+    );
   const included: Contribution[] = [];
   const excluded: { sessionId: string; reason: ExclusionReason }[] = [];
   const exclude = (sessionId: string, reason: ExclusionReason) =>
     void excluded.push({ sessionId, reason });
   for (const p of facts) {
+    if (superseded(p)) continue;
     if (p.retained !== null) {
-      if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
+      // Left or released while blocked: the retained snapshot is one the laptop had moved past, and
+      // no heartbeat can clear it any more, so it stays excluded (and required).
+      if (blocked(p)) exclude(p.sessionId, "capture_blocked");
+      else if (p.retained.epochId === room.epoch_id && p.retained.baseCommit === room.base_commit) {
         included.push(
           await viewOf(
             db,
@@ -375,6 +441,8 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     // revision is stale context until the participant re-resolves it.
     else if (p.intentSpecRevision !== room.spec_revision) exclude(p.sessionId, "stale_context");
     else if (s.intentRevision !== p.intentRevision) exclude(p.sessionId, "stale_intent_revision");
+    // The laptop moved on and its capture never reached us: the admitted snapshot is not its source.
+    else if (blocked(p)) exclude(p.sessionId, "capture_blocked");
     else {
       included.push(
         await viewOf(
@@ -392,9 +460,7 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
       );
     }
   }
-  const required = facts
-    .filter((p) => p.retained !== null || p.state !== "left")
-    .map((p) => p.sessionId);
+  const required = facts.filter((p) => isRequired(p) && !superseded(p)).map((p) => p.sessionId);
   const digest = canonicalHash({
     pins,
     required,
@@ -1357,7 +1423,10 @@ export interface RoomVerificationView {
   readonly findings: Finding[];
   readonly coverage: string[];
   readonly participants: DataStatus["participants"];
-  readonly presence: ReadonlyMap<string, { presence: Presence; lastHeartbeatAt: string | null }>;
+  readonly presence: ReadonlyMap<
+    string,
+    { presence: Presence; lastHeartbeatAt: string | null; captureBlocked?: CaptureBlockedReason }
+  >;
   readonly retained: ReadonlyMap<
     string,
     { sequence: number; manifestHash: string; candidateId: string | null }
@@ -1382,6 +1451,11 @@ export async function roomVerificationView(
       {
         presence: presenceOf(p.heartbeatAgeMs),
         lastHeartbeatAt: p.lastHeartbeatAt === null ? null : p.lastHeartbeatAt.toISOString(),
+        // Only while the block still counts: not for a superseded or unrequired leaver.
+        ...(blocked(p) &&
+          fresh.required.includes(p.sessionId) && {
+            captureBlocked: p.captureBlocked ?? "not_delivered",
+          }),
       },
     ]),
   );
@@ -1529,7 +1603,9 @@ export async function roomVerificationView(
           : (excludedNow.get(p.sessionId) ??
             (p.state === "left" && p.retained === null
               ? "left with no admitted snapshot; not required"
-              : "not in the current candidate")),
+              : p.retained !== null && !fresh.required.includes(p.sessionId)
+                ? "retained while capture-blocked, superseded by this member's later participation; not required"
+                : "not in the current candidate")),
       snapshotSequence: latest,
     };
   });

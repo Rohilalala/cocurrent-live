@@ -196,6 +196,12 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                         ))}
                       </ul>
                     )}
+                    {x.captureBlocked !== null && (
+                      <span className="row-sub wrap conflict">
+                        Saves are not reaching the room ({x.captureBlocked}); verification leaves
+                        this session out
+                      </span>
+                    )}
                     {x.requested !== null && (
                       <span className="row-sub wrap conflict">
                         Asked for scope another session holds (

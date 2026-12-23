@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, describe } from 'node:test';
 
-import { sha256Hex } from '../../proof/lib/capture.mjs';
+import { captureOverlay, sha256Hex } from '../../proof/lib/capture.mjs';
 import { createFixture, destroyFixture, fixtureGit } from '../../proof/lib/fixture.mjs';
 import { observeParticipantState } from '../../proof/lib/preserve.mjs';
 import { resolveWorktree } from '../../proof/lib/worktree.mjs';
@@ -64,6 +64,7 @@ async function startDemo(fixture, worktree = 'a', overrides = {}) {
     nextSequence: overrides.nextSequence ?? (async () => { sequence += 1; return sequence; }),
     onSnapshot: overrides.onSnapshot ?? (async (published) => { snapshots.push(published); }),
     onError: overrides.onError ?? (async (failure) => { errors.push(failure); }),
+    ...(overrides.overlayOf && { overlayOf: overrides.overlayOf, onOverlay: overrides.onOverlay }),
   });
   handles.push(handle);
   return { root, stateDir, handle, snapshots, errors, latest: () => snapshots.at(-1) };
@@ -222,6 +223,20 @@ describe('demo publication: manifests only ship with matching blobs', () => {
 });
 
 describe('demo publication: coherence, refusal and isolation', () => {
+  test('SEAM: a capture that stays incoherent says it has no overlay, and publishes nothing', async () => {
+    const fixture = createFixture(); fixtures.push(fixture);
+    writeFileSync(path.join(fixture.worktrees.a, 'src/alpha.ts'), 'export const alpha = 1;\n');
+    const named = [];
+    const ctx = await startDemo(fixture, 'a', {
+      onOverlay: (overlay) => { named.push(overlay); },
+      // The entries without their bytes: what a path changing between reads looks like.
+      overlayOf: ({ onBytes: _dropped, ...options }) => captureOverlay(options),
+    });
+    await waitFor(() => ctx.errors.some((e) => e.error.code === 'capture_incoherent'), 'the refusal');
+    assert.ok(named.length > 0 && named.every((o) => o === null), String(named.length));
+    assert.equal(ctx.snapshots.length, 0);
+  });
+
   test('SEAM: a forced between-read mutation retries and never publishes a mismatched pair', async () => {
     // The mutation is injected at nextSequence - i.e. after the capture that
     // produced the manifest and its bytes, before publication - which is the

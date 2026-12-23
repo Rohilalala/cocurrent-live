@@ -67,6 +67,11 @@ export const credentialSignatures = loadSpec("credential-signatures.json") as {
     base64Of?: string;
   }[];
 };
+/** Companion transport limits both the server and the companion read (docs/SNAPSHOTS.md). */
+export const transportLimits = loadSpec("transport-limits.json") as {
+  maxManifestBytes: number;
+  recordedRefusals: { blob: string[]; snapshot: string[] };
+};
 export const protocolResponses = loadSpec("protocol-responses.json") as {
   schemaVersion: string;
   status: string;

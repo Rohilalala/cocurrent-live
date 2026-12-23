@@ -1396,16 +1396,15 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
   });
 
   test("no verifier value is written anywhere, and a new column follows the rule", async () => {
-    // Columns of migration 0020 (PR #42), a future verifier and a future plain column.
-    await pool.query(`ALTER TABLE session_snapshots ADD COLUMN capture_digest TEXT;
-      ALTER TABLE collab_participants ADD COLUMN capture_blocked TEXT;
-      ALTER TABLE pilot_devices ADD COLUMN refresh_secret TEXT, ADD COLUMN api_key TEXT,
+    // The capture columns of migration 0020 (one named like a verifier), a future verifier and a
+    // future plain column.
+    await pool.query(`ALTER TABLE pilot_devices ADD COLUMN refresh_secret TEXT, ADD COLUMN api_key TEXT,
         ADD COLUMN pin_hash TEXT, ADD COLUMN nickname TEXT`);
     try {
       await pool.query(`UPDATE pilot_devices SET refresh_secret = '${PLANT}-r', api_key = '${PLANT}-k',
           pin_hash = '${PLANT}-p', nickname = 'kept-nickname';
-        UPDATE session_snapshots SET capture_digest = 'kept-capture';
-        UPDATE collab_participants SET capture_blocked = 'kept-blocked'`);
+        UPDATE session_snapshots SET capture_digest = repeat('c', 64);
+        UPDATE collab_participants SET capture_blocked = 'overlay_incomplete'`);
       for (const [kind, id] of [
         ["company", north.org],
         ["project", north.project],
@@ -1415,8 +1414,8 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         const text = all(files);
         expect([kind, text.includes(PLANT)]).toEqual([kind, false]);
         expect(text).toContain("kept-nickname");
-        expect(text).toContain("kept-capture");
-        expect(text).toContain("kept-blocked");
+        expect(text).toContain("c".repeat(64));
+        expect(text).toContain("overlay_incomplete");
         expect(manifest.leftOutColumns.pilot_devices).toEqual([
           "credential_sha256",
           "refresh_secret",
@@ -1425,8 +1424,8 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         ]);
       }
     } finally {
-      await pool.query(`ALTER TABLE session_snapshots DROP COLUMN capture_digest;
-        ALTER TABLE collab_participants DROP COLUMN capture_blocked;
+      await pool.query(`UPDATE session_snapshots SET capture_digest = NULL;
+        UPDATE collab_participants SET capture_blocked = NULL;
         ALTER TABLE pilot_devices DROP COLUMN refresh_secret, DROP COLUMN api_key,
           DROP COLUMN pin_hash, DROP COLUMN nickname`);
     }

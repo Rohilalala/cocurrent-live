@@ -151,8 +151,9 @@ export interface Readiness {
  * Readiness of `receiverId` for an offer (PLAN §7.8), in this order: an in-scope checkpoint blob
  * missing → unavailable; the offerer's latest admitted snapshot no longer has the checkpoint's scope
  * digest → superseded; the receiver's latest admitted snapshot missing, on another epoch or
- * baseline, or with another scope digest → available_not_ready (with the differing paths, never
- * content); otherwise ready. Only stored manifests and blobs are read.
+ * baseline, or with another scope digest, or either side's capture blocked → available_not_ready
+ * (with the differing paths, never content); otherwise ready. Only stored manifests, blobs and
+ * the participants' reported capture state are read.
  */
 export async function readiness(
   db: Queryable,
@@ -182,6 +183,21 @@ export async function readiness(
       differingPaths:
         offerer === null ? [] : scopeDifference(checkpoint.files, offerer.files, scope),
     };
+  }
+  // A blocked capture, or a reported head that is not the latest admitted snapshot (the delivered
+  // check), means that side's latest admitted snapshot is not what its laptop holds.
+  const blocked = await db.query(
+    `SELECT 1 FROM collab_participants p
+      WHERE p.id = ANY($1::uuid[])
+        AND (p.capture_blocked IS NOT NULL
+             OR (p.capture_head IS NOT NULL AND p.capture_head IS DISTINCT FROM (
+                   SELECT s.capture_digest FROM session_snapshots s
+                    WHERE s.project_id = $2 AND s.session_id = 'pt.' || p.id::text
+                    ORDER BY s.sequence DESC LIMIT 1)))`,
+    [[row.from_participant_id, receiverId], room.project_id],
+  );
+  if (blocked.rows.length > 0) {
+    return { availability: "available_not_ready", missingPaths: [], differingPaths: [] };
   }
   const mine = await snapshotOf(db, room, receiverId, null);
   if (mine === null) {
@@ -789,7 +805,7 @@ async function decide(
   if (ready.availability !== "ready") {
     throw new CollabRefusal(
       "CHECKPOINT_NOT_READY",
-      "your latest admitted snapshot does not hold the checkpoint's content in this scope",
+      "your latest admitted snapshot does not hold the checkpoint's content in this scope, or a capture is blocked",
       ready.differingPaths.slice(0, 64),
     );
   }

@@ -29,6 +29,9 @@ The collaboration tools in `pilot-mcp-server.ts` (M3) go through `collab-client.
 sent as null so the server resolves identity; a retry reuses the SAME request id and happens only
 when no answer arrived; an answer that fails its Result schema is refused; an oversized answer is
 refused, never cut. There is no approval tool.
+Every call sends `cocurrent-features: capture-blocked`,
+the announcement that this connector's schema knows `companion.captureBlocked` and the
+`capture_blocked` reason; without it the server answers `status` in the older shape.
 Every `tools/call` is checked in `callTool` against the inputSchema the tool advertises
 (`validateSchema`, CC-008) before any request: an undeclared, mistyped, missing or oversized argument is
 one `INVALID_INPUT` refusal for local, company and registry tools alike. Never read, drop or ignore an

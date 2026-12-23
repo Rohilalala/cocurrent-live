@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createPool } from "../src/pool.js";
+import { freshRoom } from "../src/collab/participants.js";
+import { selectRoom } from "../src/collab/verification.js";
 import { companyFixture, type CompanyFixture } from "./support/company-fixture.js";
 import { intentFor } from "./support/m4-fixture.js";
 
@@ -172,5 +174,50 @@ describe.skipIf(DATABASE_URL === "")("releasing an absent participant (HD-C)", (
     const closed = await fx.send("pm", "POST", releaseUrl(room.id, pt), body);
     expect(closed.status).toBe(409);
     expect(closed.json.error.details[0]).toBe("ROOM_CLOSED");
+  });
+
+  test("released while its capture is blocked: the snapshot stays but is excluded, and the view says so", async () => {
+    const room = await open("Blocked release");
+    const device = await fx.device("engineer", fx.billing);
+    const pt = await join(device, room.roomId);
+    // An admitted snapshot to retain (written directly: this room pins no epoch for admission).
+    await pool.query(
+      `INSERT INTO session_snapshots
+         (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
+          spec_revision, intent_revision, manifest, blobs_dir)
+       VALUES ($1, $2, 1, $3, 'epoch.x', $4, 1, 1, '{"files":[]}'::jsonb, '/nonexistent')`,
+      [room.roomId, pt, "a".repeat(64), "b".repeat(40)],
+    );
+    const beat = await fx.sendAsDevice(device, "POST", "/participants/heartbeat", {
+      projectId: room.roomId,
+      sessionId: pt,
+      epochId: null,
+      specRevision: 1,
+      intentRevision: 0,
+      lastSnapshotSequence: 1,
+      captureBlocked: "credential_content",
+    });
+    expect(beat.status, JSON.stringify(beat.json)).toBe(200);
+    const shown = (await fx.get("pm", `${rooms()}/${room.id}`)).json.data;
+    expect(shown.participants[0]).toMatchObject({
+      participantId: pt,
+      captureBlocked: "credential_content",
+    });
+
+    await heartbeat(pt, null); // absent, so a PM may release it
+    const released = await fx.send("pm", "POST", releaseUrl(room.id, pt), {
+      reason: "Gone for the week.",
+    });
+    expect(released.status, JSON.stringify(released.json)).toBe(200);
+    expect(released.json.data.retained).toMatchObject({ sequence: 1 });
+
+    const selection = await selectRoom(pool, await freshRoom(pool, room.id));
+    expect(selection.required).toContain(pt);
+    expect(selection.excluded).toEqual([{ sessionId: pt, reason: "capture_blocked" }]);
+    const after = (await fx.get("pm", `${rooms()}/${room.id}`)).json.data;
+    expect(after.participants[0]).toMatchObject({
+      state: "left",
+      captureBlocked: "credential_content",
+    });
   });
 });

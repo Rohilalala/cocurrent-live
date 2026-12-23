@@ -36,10 +36,25 @@ test('reservations never reuse a number, across the server floor, abandonment an
   store.close();
 });
 
-test('a store belongs to one participant', () => {
+test('a store belongs to one participant: a rejoin gets its own file, another room is refused', () => {
   const file = fresh();
-  openTransportStore(file, identity).close();
-  assert.throws(() => openTransportStore(file, { ...identity, sessionId: 'pt.other' }), /another sessionId/);
+  const first = openTransportStore(file, identity);
+  const sequence = first.reserve(40);
+  first.close();
+  // The same room, a new participant (the member rejoined): a fresh store beside the old one.
+  const again = openTransportStore(file, { ...identity, sessionId: 'pt.other' });
+  assert.deepEqual(again.rows(), []);
+  again.reserve(0);
+  again.close();
+  // The old one is untouched, and the new one is found again.
+  const old = openTransportStore(file, identity);
+  assert.deepEqual(old.rows().map((r) => r.sequence), [sequence]);
+  old.close();
+  const found = openTransportStore(file, { ...identity, sessionId: 'pt.other' });
+  assert.equal(found.rows().length, 1);
+  found.close();
+  assert.throws(() => openTransportStore(file, { ...identity, roomId: 'ws.other' }),
+    (error) => error.code === 'STORE_BINDING_MISMATCH' && /another roomId; move it aside \(do not delete it\)/.test(error.message));
 });
 
 test('an event page and the cursor commit together; the receipt mark is separate', () => {

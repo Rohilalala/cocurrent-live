@@ -41,8 +41,11 @@ export class StoreError extends Error {
 }
 
 /**
+ * A store belongs to ONE participant. A member who rejoins the room is a new participant in the
+ * same state directory: it gets its own file beside `file`, and the old one is left as it is.
+ *
  * @param {string} file
- * @param {{roomId: string, sessionId: string}} identity  a store belongs to ONE participant
+ * @param {{roomId: string, sessionId: string}} identity  roomId is checked first
  */
 export function openTransportStore(file, identity) {
   const db = new DatabaseSync(file);
@@ -53,7 +56,10 @@ export function openTransportStore(file, identity) {
     if (stored === undefined) db.prepare('INSERT INTO binding (key, value) VALUES (?, ?)').run(key, value);
     else if (stored.value !== value) {
       db.close();
-      throw new StoreError('STORE_BINDING_MISMATCH', `this state belongs to another ${key}`);
+      const own = `.${identity.sessionId}`;
+      if (key === 'sessionId' && !file.endsWith(own)) return openTransportStore(`${file}${own}`, identity);
+      throw new StoreError('STORE_BINDING_MISMATCH',
+        `${file} holds the state of another ${key}; move it aside (do not delete it) and start the companion again`);
     }
   }
 
@@ -87,6 +93,17 @@ export function openTransportStore(file, identity) {
         return next;
       });
     },
+    /** The next heartbeat's captureOrder: above every one used here, and above `floor` (the
+     * number the server holds, when it ignored ours because this state is newer than its). */
+    nextBeat(floor = 0) {
+      return inTransaction(() => {
+        const row = db.prepare("SELECT value FROM binding WHERE key = 'beat_order'").get();
+        const next = Math.max(Number(row?.value ?? 0), floor) + 1;
+        db.prepare("INSERT INTO binding (key, value) VALUES ('beat_order', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+          .run(String(next));
+        return next;
+      });
+    },
     /** Durably record the exact manifest BEFORE anything is sent. */
     prepare(sequence, manifest) {
       const changed = db.prepare(
@@ -107,6 +124,11 @@ export function openTransportStore(file, identity) {
     /** After a restart: reservations that never got a manifest are abandoned, never reused. */
     abandonUnprepared() {
       db.prepare("UPDATE reservations SET state = 'abandoned', updated_at = ? WHERE state = 'reserved'").run(now());
+    },
+    /** A newer capture exists: prepared manifests below `sequence` are never sent again. */
+    supersede(sequence) {
+      return Number(db.prepare("UPDATE reservations SET state = 'abandoned', updated_at = ? WHERE state = 'prepared' AND sequence < ?")
+        .run(now(), sequence).changes);
     },
     /** Prepared manifests the server has not answered, oldest first. */
     pending() {
