@@ -8,6 +8,7 @@ import {
   proposeSpec,
   specProjectId,
 } from "../../src/collab/spec.js";
+import { DATA_MAP } from "../../src/data-map.js";
 import { credentialDigest, hashPassword } from "../../src/pilot/crypto.js";
 import { rollback } from "../../src/pool.js";
 import { checkReadiness } from "../../src/readiness.js";
@@ -258,90 +259,30 @@ export async function seedFixture(pool: Pool, options: SeedOptions): Promise<Loa
 
 /* ---------------------------------------------------------------- cleanup */
 
-// Id sets of the marked tenants, built inside the cleanup transaction.
-const U = "(SELECT id FROM cc023_users)";
-const O = "(SELECT id FROM cc023_orgs)";
-const P = "(SELECT id FROM cc023_projects)";
-const R = "(SELECT id FROM cc023_rooms)";
-const WS = "(SELECT ws FROM cc023_rooms)";
-const PT = "(SELECT id FROM cc023_participants)";
-const D = "(SELECT id FROM cc023_devices)";
-const SCOPES = `(SELECT id FROM cc023_orgs UNION SELECT id FROM cc023_projects UNION SELECT id FROM cc023_users
-  UNION SELECT id FROM pilot_teams WHERE organization_id IN ${O})`;
+// Id sets of the marked tenants, temporary tables built inside the cleanup transaction under the
+// names src/data-map.ts filters by.
+const U = "(SELECT id FROM x_users)";
+const O = "(SELECT id FROM x_orgs)";
+const P = "(SELECT id FROM x_projects)";
+const R = "(SELECT id FROM x_rooms)";
+const D = "(SELECT id FROM x_devices)";
 
 /**
- * Every table a tenant's rows live in, children before parents (no foreign key cascades). A row
- * belongs to a tenant through its own room, project, organization, device or user; a real row that
- * merely points at a marked one is not on this list, so a hard delete refuses instead.
+ * Every table a tenant's rows live in, children before parents: the order and filters of
+ * src/data-map.ts. A real row that merely points at a marked one is not matched, so a hard delete
+ * refuses instead.
  */
-const CLEANUP: readonly (readonly [table: string, where: string])[] = [
-  ["collab_acks", `participant_id IN ${PT} OR device_id IN ${D}`],
-  ["collab_transport_receipts", `participant_id IN ${PT}`],
-  ["collab_session_outputs", `participant_id IN ${PT} OR device_id IN ${D}`],
-  ["collab_session_resets", `device_id IN ${D}`],
-  ["collab_contribution_views", `project_id IN ${WS}`],
-  ["collab_contributions", `room_id IN ${R}`],
-  ["collab_candidate_selections", `room_id IN ${R}`],
-  ["pending_dispatches", `project_id IN ${WS}`],
-  ["attempt_results", `project_id IN ${WS}`],
-  ["project_attempt_cursor", `project_id IN ${WS}`],
-  ["runner_jobs", `project_id IN ${WS}`],
-  ["attempts", `project_id IN ${WS}`],
-  ["collab_handoffs", `room_id IN ${R}`],
-  ["collab_plan_steps", `room_id IN ${R}`],
-  ["collab_claims", `room_id IN ${R}`],
-  ["collab_intents", `participant_id IN ${PT}`],
-  ["collab_intent_requests", `participant_id IN ${PT}`],
-  ["collab_messages", `room_id IN ${R}`],
-  ["collab_request_ledger", `room_id IN ${R} OR actor_device_id IN ${D}`],
-  ["collab_events", `room_id IN ${R}`],
-  ["session_snapshots", `project_id IN ${WS}`],
-  ["collab_participants", `room_id IN ${R}`],
-  ["collab_rooms", `id IN ${R}`],
-  ["projects", `id IN ${WS}`],
-  ["pilot_context_deliveries", `device_id IN ${D}`],
-  ["pilot_session_activity", `project_id IN ${P} OR device_id IN ${D}`],
-  ["pilot_device_pairings", `project_id IN ${P}`],
-  ["pilot_devices", `project_id IN ${P}`],
-  // Throttle buckets: `<kind>:<device id>` (session events) and `login:<username>:<ip>`.
-  [
-    "pilot_rate_limits",
-    `split_part(bucket_key, ':', 2) IN (SELECT id::text FROM cc023_devices)
-       OR starts_with(bucket_key, 'login:${MARKER}')`,
-  ],
-  [
-    "pilot_proposal_reviews",
-    `proposal_id IN (SELECT id FROM pilot_proposals WHERE project_id IN ${P})`,
-  ],
-  ["pilot_proposals", `project_id IN ${P}`],
-  ["pilot_notes", `project_id IN ${P}`],
-  ["pilot_thread_messages", `thread_id IN (SELECT id FROM pilot_threads WHERE project_id IN ${P})`],
-  ["pilot_thread_reads", `thread_id IN (SELECT id FROM pilot_threads WHERE project_id IN ${P})`],
-  ["pilot_threads", `project_id IN ${P}`],
-  ["pilot_files", `project_id IN ${P}`],
-  ["pilot_knowledge_revisions", `project_id IN ${P}`],
-  ["pilot_project_access_requests", `project_id IN ${P}`],
-  ["pilot_activity", `project_id IN ${P}`],
-  ["collab_lead_appointments", `pilot_project_id IN ${P}`],
-  ["collab_project_leads", `pilot_project_id IN ${P}`],
-  ["collab_spec_drafts", `pilot_project_id IN ${P}`],
-  ["collab_spec_revisions", `pilot_project_id IN ${P}`],
-  ["collab_spec_proposals", `pilot_project_id IN ${P}`],
-  ["collab_spec_documents", `pilot_project_id IN ${P}`],
-  ["collab_check_profiles", `pilot_project_id IN ${P}`],
-  ["pilot_membership_records", `project_id IN ${P}`],
-  ["pilot_settings", `scope_id IN ${SCOPES}`],
-  ["pilot_settings_history", `scope_id IN ${SCOPES}`],
-  ["pilot_projects", `id IN ${P}`],
-  ["pilot_team_members", `organization_id IN ${O}`],
-  ["pilot_team_managers", `organization_id IN ${O}`],
-  ["pilot_teams", `organization_id IN ${O}`],
-  ["pilot_operator_actions", `organization_id IN ${O}`],
-  ["pilot_company_members", `organization_id IN ${O}`],
-  ["pilot_organizations", `id IN ${O}`],
-  ["pilot_sessions", `user_id IN ${U}`],
-  ["pilot_users", `id IN ${U}`],
-];
+const CLEANUP: readonly (readonly [table: string, where: string])[] = DATA_MAP.flatMap(
+  ({ table, tenant }) => {
+    if (tenant === null) return [];
+    // A rehearsal's throttle buckets include the sign-in ones of the marked users.
+    const where =
+      table === "pilot_rate_limits"
+        ? `${tenant} OR starts_with(bucket_key, 'login:${MARKER}')`
+        : tenant;
+    return [[table, where] as const];
+  },
+);
 
 /**
  * These four refuse DELETE by trigger (approved content is immutable). A hard delete disables each
@@ -478,18 +419,22 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     await q(`SET LOCAL lock_timeout = '${String(BOUND.lockMs)}ms'`);
     await q(`SET LOCAL statement_timeout = '${String(BOUND.statementMs)}ms'`);
     for (const [name, select] of [
-      ["cc023_users", `SELECT id FROM pilot_users WHERE starts_with(username_key, '${MARKER}')`],
+      ["x_users", `SELECT id FROM pilot_users WHERE starts_with(username_key, '${MARKER}')`],
       [
-        "cc023_orgs",
+        "x_orgs",
         `SELECT id FROM pilot_organizations WHERE starts_with(name_key, '${MARKER}') AND created_by IN ${U}`,
       ],
-      ["cc023_projects", `SELECT id FROM pilot_projects WHERE organization_id IN ${O}`],
+      ["x_projects", `SELECT id FROM pilot_projects WHERE organization_id IN ${O}`],
+      ["x_rooms", `SELECT id, project_id AS ws FROM collab_rooms WHERE pilot_project_id IN ${P}`],
+      ["x_participants", `SELECT id FROM collab_participants WHERE room_id IN ${R}`],
+      ["x_devices", `SELECT id FROM pilot_devices WHERE project_id IN ${P}`],
+      // A synthetic user's whole account is the tenant's, so it goes too.
+      ["x_own_users", `SELECT id FROM x_users`],
       [
-        "cc023_rooms",
-        `SELECT id, project_id AS ws FROM collab_rooms WHERE pilot_project_id IN ${P}`,
+        "x_scopes",
+        `SELECT id FROM x_orgs UNION SELECT id FROM x_projects UNION SELECT id FROM x_users
+         UNION SELECT id FROM pilot_teams WHERE organization_id IN ${O}`,
       ],
-      ["cc023_participants", `SELECT id FROM collab_participants WHERE room_id IN ${R}`],
-      ["cc023_devices", `SELECT id FROM pilot_devices WHERE project_id IN ${P}`],
     ]) {
       await q(`CREATE TEMP TABLE ${String(name)} ON COMMIT DROP AS ${String(select)}`);
     }
@@ -535,7 +480,7 @@ export async function cleanupFixture(pool: Pool, options: CleanupOptions): Promi
     const users = await q<{ username: string }>(
       `SELECT username FROM pilot_users WHERE id IN ${U} ORDER BY username_key`,
     );
-    const rooms = await q<{ ws: string }>("SELECT ws FROM cc023_rooms ORDER BY ws");
+    const rooms = await q<{ ws: string }>("SELECT ws FROM x_rooms ORDER BY ws");
     const marked: Record<string, number> = {};
     for (const [table, where] of CLEANUP) {
       const n = await count(table, where);
