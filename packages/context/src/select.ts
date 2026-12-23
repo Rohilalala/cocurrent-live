@@ -39,24 +39,26 @@ interface GraphIndex {
   incoming: Map<string, string[]>;
 }
 
-function pushUnique(map: Map<string, string[]>, key: string, value: string): void {
-  const bucket = map.get(key) ?? [];
-  if (!bucket.includes(value)) bucket.push(value);
-  map.set(key, bucket);
+/** A set, not a list searched on every push: one record may hold every edge of the graph. */
+function addTo(map: Map<string, Set<string>>, key: string, value: string): void {
+  map.set(key, (map.get(key) ?? new Set<string>()).add(value));
+}
+
+function sortedValues(map: Map<string, Set<string>>): Map<string, string[]> {
+  return new Map([...map].map(([key, value]) => [key, [...value].toSorted()]));
 }
 
 function indexGraph(graph: RequirementsGraph): GraphIndex {
   const nodes = new Map<string, GraphNode>();
   for (const node of graph.nodes) if (!nodes.has(node.id)) nodes.set(node.id, node);
-  const outgoing = new Map<string, string[]>();
-  const incoming = new Map<string, string[]>();
+  const outgoing = new Map<string, Set<string>>();
+  const incoming = new Map<string, Set<string>>();
   for (const edge of graph.edges) {
     if (!nodes.has(edge.from) || !nodes.has(edge.to)) continue;
-    pushUnique(outgoing, `${edge.from} ${edge.type}`, edge.to);
-    pushUnique(incoming, `${edge.to} ${edge.type}`, edge.from);
+    addTo(outgoing, `${edge.from} ${edge.type}`, edge.to);
+    addTo(incoming, `${edge.to} ${edge.type}`, edge.from);
   }
-  for (const map of [outgoing, incoming]) for (const [key, value] of map) map.set(key, [...value].toSorted());
-  return { nodes, outgoing, incoming };
+  return { nodes, outgoing: sortedValues(outgoing), incoming: sortedValues(incoming) };
 }
 
 function targets(index: GraphIndex, from: string, type: GraphEdge['type']): string[] {

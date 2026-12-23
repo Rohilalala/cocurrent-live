@@ -60,7 +60,8 @@ export function registerStatic(app: FastifyInstance, webDir: string): void {
   }
 
   app.get("/*", async (req, reply) => {
-    const urlPath = (req.url.split("?")[0] ?? "/").replace(/\/+$/, "") || "/";
+    // The lookbehind keeps it linear: without it every slash of a run rescans the run.
+    const urlPath = (req.url.split("?")[0] ?? "/").replace(/(?<!\/)\/+$/, "") || "/";
     if (RESERVED.some((p) => urlPath === p || urlPath.startsWith(`${p}/`))) {
       return reply.callNotFound();
     }

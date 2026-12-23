@@ -22,8 +22,10 @@ import {
   validateOperationInput,
   validateOperationResult,
   validateSchema,
+  validateRequirementsGraph,
   validateSnapshot,
 } from "../src/validate.js";
+import { growth } from "./growth.js";
 
 const defineInput = {
   protocolVersion: "0.2.0",
@@ -452,5 +454,37 @@ describe("model-facing input shapes (CC-008)", () => {
     expect(outcomes.map((o) => o.ok)).toEqual([false, false, false, false, false]);
     const unknown = outcomes[0] as { issues: { keyword: string }[] };
     expect(unknown.issues.map((i) => i.keyword)).toContain("additionalProperties");
+  });
+});
+
+const objects = (n: number) => Array.from({ length: n }, (_, a) => ({ a }));
+const files = (n: number) => ({ files: objects(n) });
+const nodes = (n: number) => ({ nodes: objects(n) });
+
+describe("uniqueItems", () => {
+  const list = { type: "array", items: { type: "object" }, uniqueItems: true };
+  const issues = (value: unknown) => {
+    const result = validateSchema(list, value);
+    return result.ok ? [] : result.issues.map((i) => i.message);
+  };
+
+  it("compares items by value, whatever their key order, and names the last repeat", () => {
+    expect(issues([{ a: 1, b: [2] }, { a: 1, b: [3] }, { a: "1" }, { a: 1 }, { a: null }])).toEqual(
+      [],
+    );
+    expect(issues([{ a: 1, b: 2 }, { c: 0 }, { b: 2, a: 1 }, { c: -0 }, { b: 2, a: 1 }])).toEqual([
+      "must NOT have duplicate items (items ## 2 and 4 are identical)",
+    ]);
+  });
+
+  it("answers, not overflows, on an item nested past any stack", () => {
+    const deep: unknown = JSON.parse(`{"a":${"[".repeat(200_000)}${"]".repeat(200_000)}}`);
+    expect(issues([deep, {}])).toEqual([]);
+  });
+
+  // Every list a request can fill: distinct objects were compared pair by pair.
+  it("takes time in proportion to the list", () => {
+    expect(growth(files, validateSnapshot, 1000)).toBeLessThan(8);
+    expect(growth(nodes, validateRequirementsGraph, 1000)).toBeLessThan(8);
   });
 });
