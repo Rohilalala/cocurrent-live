@@ -21,6 +21,7 @@ import {
 import {
   type PilotConfig,
   type PilotUserRow,
+  NOT_DELETED,
   assertBrowserOrigin,
   clearRateLimit,
   clearSessionCookie,
@@ -275,7 +276,7 @@ function registerAuthRoutes(app: FastifyInstance, deps: PilotDeps): void {
       PilotUserRow & { password_hash: string; disabled_at: Date | null }
     >(
       `SELECT id, username, display_name, is_product_admin, created_at, password_hash, disabled_at
-         FROM pilot_users WHERE username_key = $1`,
+         FROM pilot_users u WHERE username_key = $1 AND ${NOT_DELETED}`,
       [username],
     );
     const row = res.rows[0];
@@ -342,7 +343,7 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
     requireProductAdmin(actor.user);
     const res = await pool.query<PilotUserRow>(
       `SELECT id, username, display_name, is_product_admin, created_at
-         FROM pilot_users ORDER BY username_key`,
+         FROM pilot_users u WHERE ${NOT_DELETED} ORDER BY username_key`,
     );
     return ok(reply, res.rows.map(publicUser));
   });

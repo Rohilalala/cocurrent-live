@@ -284,6 +284,17 @@ export async function main(): Promise<number> {
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 
+  // A restored backup can hold what was purged since it was taken: nothing is served until the
+  // purge has run again (delete-cli.ts replay, docs/BACKUP.md).
+  const replay = await pool.query("SELECT 1 FROM cocurrent_deletions WHERE replay LIMIT 1");
+  if ((replay.rowCount ?? 0) > 0) {
+    process.stderr.write(
+      "purged data is back from a restored backup: run delete-cli.js replay --apply first\n",
+    );
+    await pool.end();
+    return 2;
+  }
+
   // Fastify's own listening line lists every interface address; this one names none.
   await app.listen({ host, port, listenTextResolver: () => "pilot listening" });
   if (operator !== null && operatorPort !== null) {

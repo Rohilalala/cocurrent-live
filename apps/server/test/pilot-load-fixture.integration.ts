@@ -670,7 +670,7 @@ describe.skipIf(DATABASE_URL === "")("CC-023 load fixture seed and cleanup", () 
       "pilot_company_history",
       "collab_spec_drafts",
       "pilot_notes",
-      "pilot_devices",
+      "pilot_device_records",
       "pilot_rate_limits",
       "pilot_teams",
       "pilot_threads",

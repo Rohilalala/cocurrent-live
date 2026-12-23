@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   assertBrowserOrigin,
+  NOT_DELETED,
   confirmPassword,
   requireBrowserUser,
   type BrowserActor,
@@ -43,7 +44,7 @@ async function requireOperator(
 
 async function requireUser(db: Db, raw: string): Promise<string> {
   const id = requireUuid(raw, "userId");
-  const res = await db.query("SELECT 1 FROM pilot_users WHERE id = $1", [id]);
+  const res = await db.query(`SELECT 1 FROM pilot_users u WHERE id = $1 AND ${NOT_DELETED}`, [id]);
   if (res.rowCount === 0) throw notFound("no such user");
   return id;
 }
@@ -143,7 +144,7 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
               (SELECT json_agg(json_build_object('id', o.id, 'name', o.name, 'role', cm.role) ORDER BY o.name_key)
                  FROM pilot_company_members cm JOIN pilot_organizations o ON o.id = cm.organization_id
                 WHERE cm.user_id = u.id) AS companies
-         FROM pilot_users u ORDER BY u.username_key`,
+         FROM pilot_users u WHERE ${NOT_DELETED} ORDER BY u.username_key`,
     );
     return ok(reply, {
       users: res.rows.map((u) => ({

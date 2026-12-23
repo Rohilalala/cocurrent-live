@@ -124,6 +124,14 @@ After unpacking, `restore` still authenticates the set itself (`SHA256SUMS.hmac`
 
 ## Restore
 
+**Deleted things stay deleted** ([OPERATIONS.md](OPERATIONS.md) "Operator deletion"). The revocation
+records also carry each mark, undo and purge (ids and times). A restore applies them before opening:
+a mark hides again at once, and what was purged since the backup is purged again (`delete-cli.js
+replay`, run by `restore`); the pilot refuses to start while such a purge is still due. A backup taken
+before migration 0022 cannot record deletions: if any were made since, its restore stays closed.
+**Take a new backup right after upgrading to 0022.** Without current records a restore brings back
+everything deleted since the export it is given.
+
 Always into a **new** Compose project with its own fresh database password, never over the
 database it replaces.
 

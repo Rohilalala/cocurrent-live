@@ -1,0 +1,691 @@
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import Fastify from "fastify";
+import type { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { runDeletion, type DeletionKind, type DeletionOptions } from "../src/delete-cli.js";
+import { expireData } from "../src/expire-cli.js";
+import { exportData } from "../src/export-cli.js";
+import { migrate } from "../src/migrate.js";
+import { registerPilot } from "../src/pilot/routes.js";
+import { createPool } from "../src/pool.js";
+import {
+  HOST,
+  ORIGIN,
+  PASSWORD,
+  companyFixture,
+  type CompanyFixture,
+} from "./support/company-fixture.js";
+import { person, rowHashes, seed, type Tenant } from "./support/tenant-seed.js";
+
+/**
+ * CC-021 slice 6: deleting a project, a company or a person (delete-cli.ts, migration 0022).
+ * What a mark hides, what an undo brings back, what a purge leaves.
+ */
+
+const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
+const SERVE = fileURLToPath(new URL("../dist/pilot-serve-cli.js", import.meta.url));
+
+const connect = (): Pool => {
+  const pool = createPool(DATABASE_URL);
+  if (pool === null) throw new Error("no database");
+  return pool;
+};
+
+const run = (
+  pool: Pool,
+  dataDir: string,
+  action: DeletionOptions["action"],
+  kind?: DeletionKind,
+  id?: string,
+  extra: Partial<DeletionOptions> = {},
+) =>
+  runDeletion(pool, {
+    action,
+    ...(kind && { kind }),
+    ...(id && { id }),
+    apply: true,
+    dataDir,
+    ...extra,
+  });
+
+/** As if the mark were 31 days old. */
+const age = (pool: Pool, id: string) =>
+  pool.query(
+    "UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days' WHERE subject_id = $1",
+    [id],
+  );
+
+const count = async (pool: Pool, sql: string, values: unknown[] = []): Promise<number> =>
+  Number((await pool.query<{ n: string }>(sql, values)).rows[0]?.n);
+
+/** Every row of every table as text. */
+async function everything(pool: Pool): Promise<{ table: string; row: string }[]> {
+  const tables = await pool.query<{ t: string }>(
+    "SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+  );
+  const out: { table: string; row: string }[] = [];
+  for (const { t } of tables.rows) {
+    const rows = await pool.query<{ row: string }>(`SELECT x::text AS row FROM "${t}" x`);
+    for (const r of rows.rows) out.push({ table: t, row: r.row });
+  }
+  return out;
+}
+
+/** What a mark and an undo leave behind by design: the record of both, and sessions signed out. */
+const RECORDS = ["cocurrent_deletions", "pilot_operator_actions", "pilot_sessions"];
+const restorable = async (pool: Pool) =>
+  Object.fromEntries(Object.entries(await rowHashes(pool)).filter(([t]) => !RECORDS.includes(t)));
+
+function contents(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const name of readdirSync(dir, { recursive: true, encoding: "utf8" }).toSorted()) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) out.set(name, readFileSync(path, "utf8"));
+  }
+  return out;
+}
+
+/** A route's address with Billing's ids, or with ids nothing has. */
+function address(url: string, ids: Record<string, string>, scope: string): string {
+  return url.replace(/^\/pilot\/v1/, "").replace(/:(\w+)/g, (_, name: string) => {
+    if (name === "scope") return scope;
+    if (name === "scopeId") return ids[scope === "project" ? "projectId" : "companyId"] ?? "";
+    if (name === "key") return "requirements";
+    if (name === "decision") return "approve";
+    if (name === "id") {
+      return (url.includes("/devices/") ? ids.deviceId : ids.pairingId) ?? "";
+    }
+    return ids[name] ?? randomUUID();
+  });
+}
+describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
+  let pool: Pool;
+  let fx: CompanyFixture;
+  /** Real ids in Billing, by route parameter. */
+  const real: Record<string, string> = {};
+  const WORD = "quokkadeleted";
+  let pmDevice: string;
+  let twoCoBilling: string;
+  let twoCoPayroll: string;
+  let pairing: { id: string; code: string; secret: string };
+  let routes: { method: string; url: string }[];
+
+  const mark = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "mark", kind, id);
+  const undo = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "undo", kind, id);
+
+  beforeAll(async () => {
+    pool = connect();
+    fx = await companyFixture(pool);
+    const p = `/projects/${fx.billing}`;
+    const thread = await fx.send("pm", "POST", `${p}/threads`, { title: WORD, body: WORD });
+    real.threadId = thread.json.data.id as string;
+    await fx.send("engineer", "POST", `${p}/shares`, { title: WORD, body: WORD });
+    const room = await fx.send("pm", "POST", `${p}/rooms`, { title: WORD });
+    real.roomId = room.json.data.id as string;
+    await pool.query("UPDATE collab_rooms SET state = 'closed' WHERE id = $1", [real.roomId]);
+    const draft = await fx.send("pm", "POST", `${p}/drafts`, { title: WORD });
+    real.draftId = draft.json.data.draft.id as string;
+    pmDevice = await fx.device("pm", fx.billing);
+    twoCoBilling = await fx.device("twoCo", fx.billing);
+    twoCoPayroll = await fx.device("twoCo", fx.payroll);
+    const device = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_devices WHERE user_id = $1 AND project_id = $2",
+      [fx.ids.pm, fx.billing],
+    );
+    const member = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_memberships WHERE user_id = $1 AND project_id = $2",
+      [fx.ids.engineer, fx.billing],
+    );
+    const asked = await fx.app.inject({
+      method: "POST",
+      url: "/pilot/v1/device-pairings",
+      headers: { host: HOST },
+      payload: { projectId: fx.billing, deviceName: "new laptop" },
+    });
+    const made = (asked.json() as { data: Record<string, string> }).data;
+    pairing = {
+      id: made.pairingId as string,
+      code: made.userCode as string,
+      secret: made.pollSecret as string,
+    };
+    Object.assign(real, {
+      projectId: fx.billing,
+      companyId: fx.north,
+      memberId: member.rows[0]?.id,
+      deviceId: device.rows[0]?.id,
+      recordId: "cmp.api",
+    });
+
+    routes = [];
+    const probe = Fastify();
+    probe.addHook("onRoute", (route) => {
+      for (const method of [route.method].flat()) {
+        if (method !== "HEAD" && method !== "OPTIONS") routes.push({ method, url: route.url });
+      }
+    });
+    registerPilot(probe, {
+      pool,
+      config: {
+        enabled: true,
+        dataDir: fx.dataDir,
+        webDir: null,
+        secureCookies: false,
+        allowedOrigins: [ORIGIN],
+        sessionTtlHours: 12,
+      },
+    });
+    await probe.ready();
+    await probe.close();
+    expect(routes.length).toBeGreaterThan(80);
+  }, 60_000);
+
+  afterAll(async () => {
+    await fx?.close();
+    await pool?.end();
+  });
+
+  const unreal = (): Record<string, string> => ({
+    ...Object.fromEntries(Object.keys(real).map((k) => [k, randomUUID()])),
+    pairingId: randomUUID(),
+    recordId: "cmp.api",
+  });
+
+  async function answer(method: string, url: string, headers: Record<string, string>) {
+    const res = await fx.app.inject({
+      method: method as "GET",
+      url: `/pilot/v1${url}`,
+      headers: { host: HOST, ...headers },
+      ...(method === "GET" ? {} : { payload: {} }),
+    });
+    const body = res.payload.startsWith("{") ? (res.json() as Record<string, any>) : {};
+    const { requestId: _, ...error } = (body.error ?? {}) as Record<string, unknown>;
+    return { status: res.statusCode, error, text: res.payload };
+  }
+
+  async function cookie(username: string): Promise<string> {
+    const res = await fx.app.inject({
+      method: "POST",
+      url: "/pilot/v1/auth/login",
+      headers: { origin: ORIGIN, host: HOST },
+      payload: { username, password: PASSWORD },
+    });
+    const set = res.headers["set-cookie"];
+    return ((Array.isArray(set) ? set[0] : set) ?? "").split(";")[0] ?? "";
+  }
+  const usernameOf = async (id: string): Promise<string> =>
+    (await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [id]))
+      .rows[0]?.username ?? "";
+
+  /**
+   * Every registered route: with Billing's ids the answer is the one for ids nothing has, and no
+   * answer at all names what is marked.
+   */
+  async function sweep(
+    headers: () => Record<string, string>,
+    hidden: string[],
+    /** Parameters that stay Billing's on both sides: what the mark does not cover. */
+    visible: string[] = [],
+  ): Promise<void> {
+    for (const { method, url } of routes) {
+      // Signing out would end the session the sweep uses.
+      if (url.endsWith("/auth/logout")) continue;
+      for (const scope of url.includes(":scope/") ? ["project", "company"] : ["project"]) {
+        const ids = { ...real, pairingId: pairing.id };
+        const there = await answer(method, address(url, ids, scope), headers());
+        const random = unreal();
+        for (const name of visible) random[name] = real[name] ?? "";
+        const nowhere = await answer(method, address(url, random, scope), headers());
+        const at = `${method} ${url}`;
+        expect([at, there.status, there.error]).toEqual([at, nowhere.status, nowhere.error]);
+        for (const word of hidden) {
+          expect([at, word, there.text.includes(word)]).toEqual([at, word, false]);
+        }
+      }
+    }
+  }
+
+  async function pairingAnswers(userCookie: string): Promise<void> {
+    const human = { cookie: userCookie, origin: ORIGIN };
+    const post = async (url: string, payload: unknown, headers: Record<string, string>) => {
+      const res = await fx.app.inject({
+        method: "POST",
+        url: `/pilot/v1${url}`,
+        headers: { host: HOST, ...headers },
+        payload: payload as never,
+      });
+      const { requestId: _, ...error } = (res.json() as any).error ?? {};
+      return [res.statusCode, error];
+    };
+    const create = (projectId: string) =>
+      post("/device-pairings", { projectId, deviceName: "x" }, {});
+    expect(await create(fx.billing)).toEqual(await create(randomUUID()));
+    for (const step of ["preview", "approve"]) {
+      expect(await post(`/device-pairings/${step}`, { userCode: pairing.code }, human)).toEqual(
+        await post(`/device-pairings/${step}`, { userCode: "ZZZZ-ZZZZ" }, human),
+      );
+    }
+    const secret = { "x-cocurrent-pairing-secret": pairing.secret };
+    const poll = await answer("GET", `/device-pairings/${pairing.id}`, secret);
+    const other = await answer("GET", `/device-pairings/${randomUUID()}`, secret);
+    expect([poll.status, poll.error]).toEqual([other.status, other.error]);
+  }
+
+  test("a plan changes nothing", async () => {
+    const before = await rowHashes(pool);
+    for (const [kind, id] of [
+      ["project", fx.billing],
+      ["company", fx.north],
+      ["person", fx.ids.twoCo],
+    ] as const) {
+      const report = await run(pool, fx.dataDir, "mark", kind, id, { apply: false });
+      expect(report.applied).toBe(false);
+    }
+    expect(await rowHashes(pool)).toEqual(before);
+  });
+
+  /** Mark and undo with nothing between: every row is as it was. */
+  async function roundTrip(kind: DeletionKind, id: string): Promise<void> {
+    const before = await restorable(pool);
+    await mark(kind, id);
+    expect(await restorable(pool)).not.toEqual(before);
+    await undo(kind, id);
+    expect(await restorable(pool)).toEqual(before);
+  }
+
+  test("a project: every route answers as for one that never existed; undo restores it", async () => {
+    await roundTrip("project", fx.billing);
+    expect((await mark("project", fx.billing)).counts).toMatchObject({
+      projects: 1,
+      devicesStopped: 2,
+    });
+    await expect(mark("project", fx.billing)).rejects.toThrow("no such project");
+    const hidden = [fx.billing, WORD];
+    const session = await cookie(await usernameOf(fx.ids.pm));
+    await sweep(() => ({ cookie: session, origin: ORIGIN }), hidden, ["companyId"]);
+    await sweep(() => ({ authorization: `Bearer ${pmDevice}` }), hidden, ["companyId"]);
+    expect((await fx.getAsDevice(pmDevice, "/device/me")).status).toBe(401);
+    await pairingAnswers(session);
+    // The other company is untouched.
+    expect((await fx.getAsDevice(twoCoPayroll, "/collab/context")).status).toBe(200);
+    await expect(
+      pool.query(
+        `INSERT INTO collab_rooms (id, project_id, pilot_project_id, title)
+         SELECT gen_random_uuid(), project_id, pilot_project_id, 'late' FROM collab_rooms LIMIT 1`,
+      ),
+    ).rejects.toThrow("no such project");
+
+    await undo("project", fx.billing);
+    expect((await fx.getAsDevice(pmDevice, "/device/me")).status).toBe(200);
+    expect((await fx.get("pm", `/projects/${fx.billing}/threads/${real.threadId}`)).status).toBe(
+      200,
+    );
+  });
+
+  test("a company: the same, its people are signed out, the other company is not", async () => {
+    await roundTrip("company", fx.north);
+    // The fixture's sessions were signed out by that: the account signs in again.
+    const stale = await cookie(await usernameOf(fx.ids.pm));
+    const report = await mark("company", fx.north);
+    expect(report.counts.projects).toBe(2);
+    // pm, engineer, viewer, approver, admin: North only. twoCo is also in South.
+    expect((await answer("GET", "/me", { cookie: stale })).status).toBe(401);
+    expect((await fx.get("twoCo", "/me")).status).toBe(200);
+    const hidden = [fx.north, fx.billing, fx.mobile, WORD];
+    const session = await cookie(await usernameOf(fx.ids.twoCo));
+    await sweep(() => ({ cookie: session, origin: ORIGIN }), hidden);
+    await sweep(() => ({ authorization: `Bearer ${twoCoBilling}` }), hidden);
+    expect((await fx.getAsDevice(twoCoBilling, "/device/me")).status).toBe(401);
+    await pairingAnswers(session);
+    const operator = await cookie(await usernameOf(fx.ids.operator));
+    await sweep(() => ({ cookie: operator, origin: ORIGIN }), hidden);
+    expect((await fx.getAsDevice(twoCoPayroll, "/collab/context")).status).toBe(200);
+    await undo("company", fx.north);
+    expect((await fx.getAsDevice(twoCoBilling, "/device/me")).status).toBe(200);
+  });
+
+  test("a person: the account is one that never existed; undo restores it", async () => {
+    await roundTrip("person", fx.ids.twoCo);
+    const username = await usernameOf(fx.ids.twoCo);
+    const session = await cookie(username);
+    const signIn = async (name: string) => {
+      const res = await fx.app.inject({
+        method: "POST",
+        url: "/pilot/v1/auth/login",
+        headers: { origin: ORIGIN, host: HOST },
+        payload: { username: name, password: PASSWORD },
+      });
+      return [res.statusCode, (res.json() as any).error?.message];
+    };
+    await mark("person", fx.ids.twoCo);
+    expect((await answer("GET", "/auth/me", { cookie: session })).status).toBe(401);
+    for (const credential of [twoCoBilling, twoCoPayroll]) {
+      expect((await fx.getAsDevice(credential, "/device/me")).status).toBe(401);
+    }
+    expect(await signIn(username)).toEqual(await signIn("nobody-at-all"));
+    for (const [who, url] of [
+      ["pm", `/projects/${fx.billing}/members`],
+      ["admin", `/companies/${fx.north}/members`],
+      ["operator", "/operator/users"],
+      ["operator", "/users"],
+      ["pm", "/devices"],
+    ] as const) {
+      const res = await answer("GET", url, { cookie: await cookie(await usernameOf(fx.ids[who])) });
+      expect([url, res.status]).toEqual([url, 200]);
+      expect([url, res.text.includes(fx.ids.twoCo)]).toEqual([url, false]);
+    }
+    // Nobody brings it back but the undo.
+    const enable = await fx.send("operator", "POST", `/operator/users/${fx.ids.twoCo}/enable`, {
+      password: PASSWORD,
+    });
+    expect(enable.status).toBe(404);
+    await expect(
+      pool.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [fx.ids.twoCo]),
+    ).rejects.toThrow("stays disabled");
+    await undo("person", fx.ids.twoCo);
+    expect((await signIn(username))[0]).toBe(200);
+  });
+
+  test("what cannot be marked, and the 30 days", async () => {
+    await expect(mark("person", fx.ids.admin)).rejects.toThrow(
+      `the only admin of company ${fx.north}`,
+    );
+    await expect(mark("person", fx.ids.pm)).rejects.toThrow(`the only PM of project ${fx.billing}`);
+    await expect(mark("person", fx.ids.operator)).rejects.toThrow("operator account");
+    await expect(mark("project", randomUUID())).rejects.toThrow("no such project");
+    await pool.query("UPDATE collab_rooms SET state = 'open' WHERE id = $1", [real.roomId]);
+    for (const [kind, id] of [
+      ["project", fx.billing],
+      ["company", fx.north],
+    ] as const) {
+      await expect(mark(kind, id)).rejects.toThrow(`project ${fx.billing}: 1`);
+    }
+    await pool.query("UPDATE collab_rooms SET state = 'closed' WHERE id = $1", [real.roomId]);
+
+    await mark("project", fx.billing);
+    await expect(run(pool, fx.dataDir, "purge", "project", fx.billing)).rejects.toThrow(
+      "it can be purged from",
+    );
+    // The database says the same: approved content goes only once its deletion is 30 days old.
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT cocurrent_allow_content_purge()");
+      await expect(client.query("DELETE FROM collab_spec_documents")).rejects.toThrow("immutable");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await age(pool, fx.billing);
+    await expect(undo("project", fx.billing)).rejects.toThrow("30 days");
+    const records = await pool.query<{ action: string; organization_id: string | null }>(
+      "SELECT action, organization_id FROM pilot_operator_actions WHERE action LIKE 'deletion.%'",
+    );
+    expect(records.rows.length).toBeGreaterThan(5);
+    expect(records.rows.filter((r) => r.organization_id !== null)).toEqual([]);
+  });
+});
+
+describe.skipIf(DATABASE_URL === "")("a purge", () => {
+  let pool: Pool;
+  let root: string;
+  let dataDir: string;
+  let north: Tenant;
+  let south: Tenant;
+  /** The author of both tenants' work: one person in two companies. */
+  const shared = randomUUID();
+  const purge = (kind: DeletionKind, id: string, extra: Partial<DeletionOptions> = {}) =>
+    run(pool, dataDir, "purge", kind, id, extra);
+  const markOld = async (kind: DeletionKind, id: string) => {
+    await run(pool, dataDir, "mark", kind, id);
+    await age(pool, id);
+  };
+
+  beforeAll(async () => {
+    pool = connect();
+    await pool.query("DROP SCHEMA IF EXISTS public CASCADE");
+    await pool.query("CREATE SCHEMA public");
+    await migrate(pool);
+    root = mkdtempSync(join(tmpdir(), "cc021-delete-"));
+    dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    writeFileSync(join(root, "outside.txt"), "outside");
+    await person(pool, shared, "sharedperson");
+    north = await seed(pool, dataDir, "north", shared);
+    south = await seed(pool, dataDir, "south", shared);
+    await pool.query("UPDATE collab_rooms SET state = 'closed'");
+    // The shared person keeps no sole role that would stop another test.
+    await pool.query("UPDATE pilot_membership_records SET authority = 'pm'");
+  }, 60_000);
+
+  afterAll(async () => {
+    if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    await pool?.end();
+  });
+
+  test("an interrupted company purge is finished by running it again, and leaves no trace", async () => {
+    const filesBefore = contents(dataDir);
+    const expiry = async () =>
+      (await expireData(pool, { dataDir, days: 1, apply: false })).projects;
+    const expiryBefore = await expiry();
+    await markOld("company", north.org);
+
+    // Marked: still exported for the operator, and expired like any other.
+    const exported = await exportData(pool, {
+      kind: "company",
+      id: north.org,
+      out: join(root, "export"),
+      dataDir,
+    });
+    expect(exported.complete).toBe(true);
+    expect(exported.rows.pilot_thread_messages).toBeGreaterThan(0);
+    expect(exported.rows.pilot_company_member_records).toBeGreaterThan(0);
+    expect(await expiry()).toEqual(expiryBefore);
+    rmSync(join(root, "export"), { recursive: true });
+
+    const mine = (row: string) => north.marks.some((m) => row.includes(m));
+    const others = (await everything(pool)).filter(
+      (r) => !mine(r.row) && r.table !== "cocurrent_deletions",
+    );
+    expect(others.length).toBeGreaterThan(100);
+    const before = await rowHashes(pool);
+    const plan = await purge("company", north.org, { apply: false });
+    expect(plan.counts["deleted.pilot_thread_messages"]).toBe(2);
+    expect(await rowHashes(pool)).toEqual(before);
+
+    // A link among the room's files is removed, never followed.
+    const store = join(dataDir, "collab", north.ws, "blobs");
+    symlinkSync(join(root, "outside.txt"), join(store, "link"));
+    await expect(
+      purge("company", north.org, {
+        step: () => {
+          throw new Error("stopped here");
+        },
+      }),
+    ).rejects.toThrow("stopped here");
+    expect(existsSync(store)).toBe(true);
+    expect(
+      await count(pool, "SELECT count(*) AS n FROM cocurrent_deletions WHERE files <> '{}'"),
+    ).toBe(1);
+
+    // Two at once: the second is turned away, the first finishes.
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = purge("company", north.org, {
+      step: () => {
+        reached.resolve();
+        return release.promise;
+      },
+    });
+    await reached.promise;
+    await expect(purge("company", north.org)).rejects.toThrow("another deletion command");
+    release.resolve();
+    expect((await first).counts.filesRemoved).toBeGreaterThan(3);
+    expect((await purge("company", north.org)).counts.filesRemoved).toBe(0);
+    expect(readFileSync(join(root, "outside.txt"), "utf8")).toBe("outside");
+
+    // No row and no file says anything of it. Accounts are people's: not the company's to take.
+    const after = await everything(pool);
+    const left = after.filter(
+      (r) =>
+        r.row.includes("northword") &&
+        r.table !== "pilot_users" &&
+        !(r.table === "pilot_rate_limits" && r.row.startsWith("(login:")) &&
+        !(r.table === "pilot_settings" && r.row.startsWith("(user,")),
+    );
+    expect(left).toEqual([]);
+    const files = contents(dataDir);
+    expect([...files.values()].filter((text) => text.includes("northword"))).toEqual([]);
+    expect(existsSync(join(dataDir, "collab", north.ws))).toBe(false);
+    for (const [name, text] of filesBefore) {
+      if (!text.includes("northword")) expect([name, files.get(name)]).toEqual([name, text]);
+    }
+    // Every row of the other company is as it was.
+    const now = new Set(after.map((r) => `${r.table} ${r.row}`));
+    expect(others.filter((r) => !now.has(`${r.table} ${r.row}`))).toEqual([]);
+    // Audit rows stay, without content.
+    expect(
+      await count(
+        pool,
+        "SELECT count(*) AS n FROM pilot_activity WHERE project_id = $1 AND actor_label = 'removed'",
+        [north.project],
+      ),
+    ).toBeGreaterThan(0);
+    expect(
+      await count(
+        pool,
+        "SELECT count(*) AS n FROM pilot_operator_actions WHERE organization_id = $1",
+        [north.org],
+      ),
+    ).toBeGreaterThan(0);
+  }, 60_000);
+
+  test("a person purge takes name, sign-in data and device names; their work stays", async () => {
+    const user = south.other.user;
+    const NAME = "zzpersonname";
+    const DEVICE = "zzdevicename";
+    await pool.query(
+      `UPDATE pilot_users SET username = $2, username_key = $2, display_name = $2 WHERE id = $1`,
+      [user, NAME],
+    );
+    await pool.query("UPDATE pilot_device_records SET name = $2 WHERE user_id = $1", [
+      user,
+      DEVICE,
+    ]);
+    await pool.query("UPDATE pilot_device_pairings SET device_name = $2 WHERE approved_by = $1", [
+      user,
+      DEVICE,
+    ]);
+    await pool.query("INSERT INTO pilot_rate_limits (bucket_key) VALUES ($1)", [
+      `login:${NAME}:10.0.0.9`,
+    ]);
+    await pool.query(
+      `INSERT INTO pilot_activity (id, project_id, action, actor_kind, actor_id, actor_label, subject_ref, detail)
+       VALUES ($1, $2, 'member.added', 'user', $3, $4, 'x:y', $5)`,
+      [randomUUID(), south.project, user, NAME, JSON.stringify({ deviceName: DEVICE })],
+    );
+    const work = () =>
+      count(
+        pool,
+        `SELECT (SELECT count(*) FROM pilot_notes) + (SELECT count(*) FROM pilot_thread_messages)
+              + (SELECT count(*) FROM collab_messages) + (SELECT count(*) FROM pilot_files) AS n`,
+      );
+    const before = await work();
+    await markOld("person", user);
+    await purge("person", user);
+    const left = (await everything(pool)).filter(
+      (r) => r.row.includes(NAME) || r.row.includes(DEVICE),
+    );
+    expect(left).toEqual([]);
+    expect(await work()).toBe(before);
+    const account = await pool.query(
+      "SELECT display_name, password_hash, disabled_at IS NOT NULL AS off FROM pilot_users WHERE id = $1",
+      [user],
+    );
+    expect(account.rows[0]).toEqual({
+      display_name: "Deleted person",
+      password_hash: "scrypt$removed",
+      off: true,
+    });
+    expect(
+      await count(pool, "SELECT count(*) AS n FROM pilot_sessions WHERE user_id = $1", [user]),
+    ).toBe(0);
+  });
+
+  test("a restored backup's purge runs again before the server serves", async () => {
+    // What infra/backup.sh leaves after restoring a backup taken before the purge.
+    const upload = join(dataDir, "files");
+    await markOld("project", south.project);
+    await pool.query("UPDATE cocurrent_deletions SET replay = true WHERE subject_id = $1", [
+      south.project,
+    ]);
+    const serve = spawnSync(process.execPath, [SERVE], {
+      env: {
+        ...process.env,
+        COCURRENT_DATABASE_URL: DATABASE_URL,
+        COCURRENT_PILOT_ENABLED: "1",
+        COCURRENT_PILOT_DATA_DIR: dataDir,
+        COCURRENT_PILOT_PORT: "4399",
+        COCURRENT_COLLAB_VERIFICATION: "off",
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect([serve.status, serve.stderr]).toEqual([2, expect.stringContaining("replay --apply")]);
+    await expect(run(pool, dataDir, "undo", "project", south.project)).rejects.toThrow("purged");
+    const report = await run(pool, dataDir, "replay");
+    expect(report.counts.purges).toBe(1);
+    expect(existsSync(join(dataDir, "collab", south.ws))).toBe(false);
+    expect([...contents(upload).values()].filter((t) => t.includes("southword"))).toEqual([]);
+    expect(await count(pool, "SELECT count(*) AS n FROM cocurrent_deletions WHERE replay")).toBe(0);
+  }, 60_000);
+
+  test("the wrong data directory, or a linked room store, stops a purge before any row", async () => {
+    const third = await seed(pool, dataDir, "third", shared);
+    await pool.query("UPDATE collab_rooms SET state = 'closed'");
+    await markOld("project", third.project);
+    const before = await rowHashes(pool);
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    await expect(run(pool, elsewhere, "purge", "project", third.project)).rejects.toThrow(
+      "COCURRENT_PILOT_DATA_DIR",
+    );
+    const store = join(dataDir, "collab", third.ws);
+    renameSync(store, join(root, "moved"));
+    symlinkSync(join(root, "moved"), store);
+    await expect(purge("project", third.project)).rejects.toThrow("linked elsewhere:");
+    expect(await rowHashes(pool)).toEqual(before);
+    expect(readdirSync(join(root, "moved", "blobs")).length).toBeGreaterThan(0);
+    unlinkSync(store);
+    renameSync(join(root, "moved"), store);
+    // Another company's writes do not wait while it runs.
+    const state = { done: false };
+    const running = purge("project", third.project).finally(() => (state.done = true));
+    let slowest = 0;
+    while (!state.done) {
+      const from = Date.now();
+      await pool.query("UPDATE pilot_users SET display_name = display_name WHERE id = $1", [
+        shared,
+      ]);
+      slowest = Math.max(slowest, Date.now() - from);
+    }
+    await running;
+    expect(slowest).toBeLessThan(500);
+  }, 60_000);
+});

@@ -128,7 +128,7 @@ describe.skipIf(DATABASE_URL === "")("CC-009 access boundaries", () => {
             AND table_name <> 'pilot_rate_limits' ORDER BY 1`,
       )
     ).rows.map((r) => r.t);
-    const counted = new Set(["pilot_sessions", "pilot_devices"]);
+    const counted = new Set(["pilot_sessions", "pilot_device_records"]);
     const parts = tables.map((t, i) =>
       counted.has(t)
         ? `(SELECT count(*)::text FROM "${t}") AS c${String(i)}`

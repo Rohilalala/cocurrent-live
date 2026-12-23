@@ -47,6 +47,14 @@ recomputation of `candidateDigest` from the stored job on every read.
 the stored job all come from the same snapshot; splitting it into a select-then-read pair was
 defect D1 and returned a dispatch whose pending row had already been consumed.
 
+## Deletion
+`src/delete-cli.ts` (CC-021, migration 0022). `pilot_organizations`, `pilot_projects`,
+`pilot_company_members`, `pilot_memberships` and `pilot_devices` are VIEWS that hide what is marked
+deleted: query them in anything a request reaches; only operator commands and `infra/backup.sh` read
+the `*_records` tables. A migration that adds a column to a `*_records` table recreates its view. A
+table whose rows must survive a purge gets a `PURGE_KEEPS` entry in `src/data-map.ts`. Accounts are
+not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/auth.ts`).
+
 ## Data map
 `src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and the operator expiry (`src/expire-cli.ts`) does not: it names its own few tables. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
 

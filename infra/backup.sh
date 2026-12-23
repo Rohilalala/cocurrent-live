@@ -215,12 +215,30 @@ backup() {
 # durable sequence: keep them together (and off the host). Restore applies them so that a backup
 # older than these decisions cannot bring access back. A failed run leaves only `<n>.tsv.partial`
 # (and possibly `<n>.tsv.hmac`), which the next run overwrites.
+# The tables behind the views that hide deleted things (migration 0022), and the deletion record.
+# A stack from before 0022 has neither: its tables have the plain names.
+schema_names() {
+  deletions=$(psql_ -At -c "SELECT to_regclass('public.cocurrent_deletions') IS NOT NULL" </dev/null) ||
+    die "FAILED: cannot reach the database of $COMPOSE_PROJECT_NAME; nothing was done" 1
+  devices=pilot_devices companies=pilot_company_members
+  [ "$deletions" != t ] || { devices=pilot_device_records companies=pilot_company_member_records; }
+}
+
 revocations() {
   local dir=${1:?usage: infra/backup.sh revocations <records-directory>}
   [ -d "$dir" ] || die "no such directory: $dir"
   need_key "$dir"
   umask 077
-  local cluster latest seq prev=none out
+  local cluster latest seq prev=none out deletions devices companies deleted=""
+  schema_names
+  # ids and times only. A mark, undo or purge is replayed by a restore (reconcile).
+  [ "$deletions" != t ] || deleted="
+  UNION ALL SELECT 'deleted_' || kind, subject_id::text, to_char(marked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+    FROM cocurrent_deletions WHERE undone_at IS NULL
+  UNION ALL SELECT 'undone_' || kind, subject_id::text, to_char(undone_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+    FROM cocurrent_deletions WHERE undone_at IS NOT NULL
+  UNION ALL SELECT 'purged_' || kind, subject_id::text, to_char(purged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+    FROM cocurrent_deletions WHERE purged_at IS NOT NULL"
   cluster=$(psql_ -At -c "SELECT system_identifier FROM pg_control_system()")
   latest=$(latest_export "$dir" "$COMPOSE_PROJECT_NAME" "$cluster")
   seq=$((${latest%% *} + 1))
@@ -230,11 +248,11 @@ revocations() {
   {
     echo "$RECORDS_HEADER from $COMPOSE_PROJECT_NAME cluster $cluster seq $seq prev $prev" \
       "epoch $(date +%s) at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    psql_ -At -F "$TAB" <<'SQL'
+    psql_ -At -F "$TAB" <<SQL
 SELECT kind, a, b FROM (
   SELECT 'device' AS kind, id::text AS a,
          to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS b
-    FROM pilot_devices WHERE revoked_at IS NOT NULL
+    FROM $devices WHERE revoked_at IS NOT NULL
   UNION ALL SELECT 'session', id::text, to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
     FROM pilot_sessions WHERE revoked_at IS NOT NULL
   UNION ALL SELECT 'user', id::text, to_char(disabled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
@@ -243,10 +261,11 @@ SELECT kind, a, b FROM (
     FROM pilot_membership_records WHERE removed_at IS NOT NULL
   UNION ALL SELECT 'password', target_user_id::text, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
     FROM pilot_operator_actions WHERE action = 'password.reset' AND target_user_id IS NOT NULL
-  UNION ALL SELECT 'company_member', organization_id::text, user_id::text FROM pilot_company_members
+  UNION ALL SELECT 'company_member', organization_id::text, user_id::text FROM $companies
   UNION ALL SELECT 'team_member', team_id::text, user_id::text FROM pilot_team_members
   UNION ALL SELECT 'team_manager', team_id::text, user_id::text FROM pilot_team_managers
   UNION ALL SELECT 'project_lead', pilot_project_id::text, lead_user_id::text FROM collab_project_leads
+  $deleted
 ) r ORDER BY 1, 2, 3;
 SQL
   } >"$out.partial" || die "FAILED: the revocation records could not be read; nothing was exported"
@@ -262,7 +281,8 @@ valid_records() {
   LC_ALL=C grep -Eqx "$RECORDS_HEADER from [A-Za-z0-9_.-]+ cluster [0-9]+ seq [0-9]+ prev ([0-9a-f]{64}|none) epoch [0-9]+ at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z" <(head -1 "$1") &&
     ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
       -e "(device|session|user|membership|password)$TAB$UUID$TAB$STAMP" \
-      -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" >/dev/null
+      -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" \
+      -e "(deleted|undone|purged)_(project|company|person)$TAB$UUID$TAB$STAMP" >/dev/null
 }
 # The header's fields, in order: from cluster seq prev epoch.
 header() {
@@ -301,25 +321,54 @@ latest_export() {
 # cocurrent_restore_overrides and drops the UNRECONCILED mark.
 reconcile() {
   local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
+  local deletions devices companies
+  schema_names
+  # Deletions after the backup, or undone after it. An undo first, so a later mark of the same
+  # thing is still added. A purge cannot run here: it is flagged, and the server does not serve
+  # while a flag stands (restore then runs delete-cli replay).
+  local grant_deletions=() apply_deletions=()
+  # Without the table the image would serve what was deleted since this backup: stay closed.
+  [ "$deletions" = t ] || ! tail -n +2 "$1" | grep -E "^(deleted|purged)_" >/dev/null ||
+    die "REFUSED: projects, companies or people were deleted after this backup, which is from before deletions could be recorded; $COMPOSE_PROJECT_NAME stays closed and marked UNRECONCILED (docs/BACKUP.md)" 4
+  if [ "$deletions" = t ]; then
+    grant_deletions=(-c "GRANT SELECT, INSERT, UPDATE (undone_at, replay) ON cocurrent_deletions TO cocurrent_reconcile")
+    apply_deletions=(
+      -c "WITH x AS (UPDATE cocurrent_deletions d SET undone_at = r.b::timestamptz FROM reconcile_records r
+            WHERE r.kind = 'undone_' || d.kind AND r.a = d.subject_id AND d.undone_at IS NULL
+              AND d.purged_at IS NULL AND d.marked_at <= r.b::timestamptz RETURNING 1)
+          SELECT 'deletions undone', count(*) FROM x"
+      -c "WITH x AS (INSERT INTO cocurrent_deletions (id, kind, subject_id, marked_at)
+            SELECT gen_random_uuid(), substr(r.kind, 9), r.a, r.b::timestamptz FROM reconcile_records r
+             WHERE r.kind LIKE 'deleted\\_%' AND NOT EXISTS (SELECT 1 FROM cocurrent_deletions d
+                    WHERE d.subject_id = r.a AND d.undone_at IS NULL) RETURNING 1)
+          SELECT 'deletions marked', count(*) FROM x"
+      -c "WITH x AS (UPDATE cocurrent_deletions d SET replay = true FROM reconcile_records r
+            WHERE r.kind = 'purged_' || d.kind AND r.a = d.subject_id AND d.undone_at IS NULL
+              AND d.purged_at IS NULL RETURNING 1)
+          SELECT 'purges to run again', count(*) FROM x"
+    )
+  fi
   # The audit lines come first on stdin, escaped for COPY and ended by \., then the records.
   { [ -z "$2" ] || sed -e 's/\\/\\\\/g' -e "s/$TAB/\\\\t/g" <<<"$2"; printf '%s\n' '\.'; tail -n +2 "$1"; } |
     psql_ -1 -At -F ': ' \
     -c "CREATE TEMP TABLE reconcile_audit (detail text NOT NULL)" \
     -c "COPY reconcile_audit FROM STDIN" \
     -c "CREATE ROLE cocurrent_reconcile NOLOGIN" \
-    -c "GRANT SELECT ON pilot_devices, pilot_sessions, pilot_users, pilot_membership_records,
-          pilot_team_managers, pilot_team_members, pilot_company_members, collab_project_leads,
+    -c "GRANT SELECT ON $devices, pilot_sessions, pilot_users, pilot_membership_records,
+          pilot_team_managers, pilot_team_members, $companies, collab_project_leads,
           pilot_device_pairings TO cocurrent_reconcile" \
-    -c "GRANT UPDATE (revoked_at) ON pilot_devices, pilot_sessions TO cocurrent_reconcile" \
+    -c "GRANT UPDATE (revoked_at) ON $devices, pilot_sessions TO cocurrent_reconcile" \
+    ${grant_deletions[@]+"${grant_deletions[@]}"} \
     -c "GRANT UPDATE (disabled_at) ON pilot_users TO cocurrent_reconcile" \
     -c "GRANT UPDATE (removed_at, generation) ON pilot_membership_records TO cocurrent_reconcile" \
     -c "GRANT UPDATE (expires_at) ON pilot_device_pairings TO cocurrent_reconcile" \
-    -c "GRANT DELETE ON pilot_team_managers, pilot_team_members, pilot_company_members,
+    -c "GRANT DELETE ON pilot_team_managers, pilot_team_members, $companies,
           collab_project_leads TO cocurrent_reconcile" \
     -c "SET ROLE cocurrent_reconcile" \
     -c "CREATE TEMP TABLE reconcile_records (kind text NOT NULL, a uuid NOT NULL, b text NOT NULL)" \
     -c "COPY reconcile_records FROM STDIN" \
-    -c "WITH x AS (UPDATE pilot_devices t SET revoked_at = r.b::timestamptz FROM reconcile_records r
+    ${apply_deletions[@]+"${apply_deletions[@]}"} \
+    -c "WITH x AS (UPDATE $devices t SET revoked_at = r.b::timestamptz FROM reconcile_records r
           WHERE r.kind = 'device' AND r.a = t.id AND t.revoked_at IS NULL RETURNING 1)
         SELECT 'devices revoked', count(*) FROM x" \
     -c "WITH x AS (UPDATE pilot_sessions t SET revoked_at = r.b::timestamptz FROM reconcile_records r
@@ -339,7 +388,7 @@ reconcile() {
     -c "WITH x AS (DELETE FROM pilot_team_members t WHERE NOT EXISTS
           ($present 'team_member' AND r.a = t.team_id AND r.b::uuid = t.user_id) RETURNING 1)
         SELECT 'team placements deleted', count(*) FROM x" \
-    -c "WITH x AS (DELETE FROM pilot_company_members t WHERE NOT EXISTS
+    -c "WITH x AS (DELETE FROM $companies t WHERE NOT EXISTS
           ($present 'company_member' AND r.a = t.organization_id AND r.b::uuid = t.user_id) RETURNING 1)
         SELECT 'company memberships deleted', count(*) FROM x" \
     -c "WITH x AS (DELETE FROM collab_project_leads t WHERE NOT EXISTS
@@ -569,6 +618,16 @@ $resets"
   reconcile "$work/records.tsv" "$audit" | sed 's/^/  reconciled /'
   # shellcheck disable=SC2001 # a prefix on every line
   [ -z "$audit$resets" ] || sed "s/^/$(date -u +%Y-%m-%dT%H:%M:%SZ) $COMPOSE_PROJECT_NAME: /" <<<"$resets${resets:+$NL}$audit" >>"$log"
+
+  # What was purged since the backup is purged again, and files a stopped purge left are removed.
+  # The server refuses to start while a purge is still flagged, so a failure here stays closed.
+  local deletions devices companies
+  schema_names
+  if [ "$deletions" = t ]; then
+    failed="FAILED: $COMPOSE_PROJECT_NAME is reconciled, but purged data is back in it and could not be purged again, so the pilot does not serve; run delete-cli.js replay --apply in it (docs/BACKUP.md)"
+    compose run --rm --no-deps -T pilot node apps/server/dist/delete-cli.js replay --apply </dev/null
+    echo "restore: deletions re-applied"
+  fi
 
   # 6. Open.
   failed="FAILED: $COMPOSE_PROJECT_NAME is restored and reconciled, but did not come up healthy and may be partly running; see docker compose ps and logs"

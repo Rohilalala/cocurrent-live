@@ -306,7 +306,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       // nothing else. No delivery row, no activity row, no session, no cursor, no ledger entry.
       // (Within a minute of the last write it updates nothing at all.)
       expect(
-        run.moved.filter((t) => t !== "pilot_devices"),
+        run.moved.filter((t) => t !== "pilot_device_records"),
         `${attempt}: tables that moved`,
       ).toEqual([]);
       expect(run.devicesExceptLastSeen.after, attempt).toBe(run.devicesExceptLastSeen.before);
@@ -390,7 +390,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
     expect(health("claude install", run.stdout)).toBe("MISSING");
     expect(health("codex install", run.stdout)).toBe("MISSING");
     // Only this device's own last_seen_at may move (at most once a minute, CC-035).
-    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
+    expect(run.moved.filter((t) => t !== "pilot_device_records")).toEqual([]);
     expect(run.devicesExceptLastSeen.after).toBe(run.devicesExceptLastSeen.before);
   });
 
@@ -441,7 +441,7 @@ describe.skipIf(DATABASE_URL === "")("M8 (review 22, finding 1): doctor is read-
       expect(detail(row, run.stdout), run.stdout).toMatch(/^hooks missing,/);
     }
     // Only this device's own last_seen_at may move (at most once a minute, CC-035).
-    expect(run.moved.filter((t) => t !== "pilot_devices")).toEqual([]);
+    expect(run.moved.filter((t) => t !== "pilot_device_records")).toEqual([]);
   });
 
   /**
