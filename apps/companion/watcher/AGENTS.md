@@ -29,8 +29,10 @@ macOS must not use chokidar 5: it has no FSEvents backend and holds one descript
 and past about 10,000 `spawnSync git` fails with `EBADF`, so nothing is captured.
 `fs.watch` returns before FSEvents is running: `ready` waits for a probe watch to report, and the
 probe watch stays open so the shared stream is not restarted.
-A macOS event is only a hint. FSEvents can replay changes made just before the watch began, reports an
-event on the root under the root's own basename, and says nothing when the root is renamed. libuv drops
+A macOS event is only a hint. FSEvents can replay changes made just before the watch began and reports an
+event on the root under the root's own basename. A rename of the root itself is noticed that way; a
+rename of a parent of the root is not. Writes to a file that stays open are seen only when it is closed,
+or at the 30s sweep (accepted). libuv drops
 FSEvents' own overflow flags, and restarts its one stream when a process adds or closes a watcher, so
 events can be lost without an error: the 30s reconciliation is what recovers them.
 The macOS source has no `awaitWriteFinish`; the scheduler's quiet debounce is the only settling wait.
