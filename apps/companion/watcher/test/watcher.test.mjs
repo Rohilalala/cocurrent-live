@@ -17,7 +17,8 @@
 // delivery, and any atomic filesystem snapshot. A manifest still describes the
 // capture interval, not one instant.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, describe } from 'node:test';
@@ -26,9 +27,13 @@ import { captureOverlay, sha256Hex } from '../../proof/lib/capture.mjs';
 import { createFixture, destroyFixture, fixtureGit } from '../../proof/lib/fixture.mjs';
 import { resolveWorktree } from '../../proof/lib/worktree.mjs';
 import { observeParticipantState } from '../../proof/lib/preserve.mjs';
-import { createWorktreeWatcher, createIgnorePredicate, DEFAULT_AWAIT_WRITE_FINISH } from '../index.mjs';
+import {
+  createRealWorktreeWatcher, createWorktreeWatcher, createIgnorePredicate, DEFAULT_AWAIT_WRITE_FINISH,
+  loadEventSource, watchRecursive,
+} from '../index.mjs';
 
-const chokidar = await import('chokidar');
+// This platform's real source: chokidar, or on macOS the recursive fs.watch.
+const chokidar = await loadEventSource();
 
 // Bounded waits. Generous enough for a real filesystem, short enough that a
 // genuine failure fails fast instead of hanging the suite.
@@ -214,6 +219,8 @@ describe('real watcher: exclusions are an event filter, never capture scope', ()
     const ctx = bindWatcher(fixture);
     ctx.watcher.start();
     await ctx.watcher.whenReady();
+    // FSEvents can replay the fixture's own creation just after the watch begins.
+    await new Promise((r) => setTimeout(r, 600));
     const before = ctx.watcher.state().counters.forwarded;
 
     // A secret-looking value that must never appear in any manifest or hint.
@@ -549,5 +556,278 @@ describe('default 30s cadence, with real elapsed time', () => {
       65_000,
     );
     assert.equal(readFileSync(path.join(root, 'src/alpha.ts'), 'utf8'), saved);
+  });
+});
+
+const openDescriptors = () => readdirSync('/dev/fd').length;
+
+describe('macOS event source: descriptor use does not grow with the tree', () => {
+  // chokidar 5 has no FSEvents backend: one descriptor per watched file, and past about 10,000 of
+  // them macOS refuses to spawn git, so nothing can be captured.
+  test('a tree of 3,000 files costs a handful of descriptors', { skip: process.platform !== 'darwin' }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cocurrent-fds-'));
+    for (let d = 0; d < 30; d += 1) {
+      mkdirSync(path.join(root, `d${d}`));
+      for (let f = 0; f < 100; f += 1) writeFileSync(path.join(root, `d${d}`, `f${f}`), 'x');
+    }
+    const before = openDescriptors();
+    const watcher = track(await createRealWorktreeWatcher({ root, binding: {}, capture: () => null }));
+    watcher.start();
+    await watcher.whenReady();
+    const added = openDescriptors() - before;
+    await watcher.stop();
+    rmSync(root, { recursive: true, force: true });
+    assert.ok(added < 50, `watching 3,000 files opened ${added} descriptors`);
+  });
+});
+
+/** A recursive fs.watch that the test drives by hand: the root's watch, then the probe's. */
+function fakeFsWatch() {
+  const fake = { closed: 0, handles: [], listeners: [], dirs: [] };
+  fake.watch = (dir, options, listener) => {
+    assert.equal(options.recursive, true);
+    fake.dirs.push(dir);
+    fake.listeners.push(listener);
+    const handle = Object.assign(new EventEmitter(), { close: () => { fake.closed += 1; } });
+    fake.handles.push(handle);
+    return handle;
+  };
+  fake.event = (name) => fake.listeners[0]('rename', name);
+  fake.live = () => fake.listeners[1]('rename', 'probe');
+  return fake;
+}
+
+const root = '/bound/dist';
+function openFake(fsWatch, options) {
+  const seen = [];
+  const source = watchRecursive(root, { ignored: createIgnorePredicate(root) }, { fsWatch, ...options });
+  for (const e of ['change', 'rescan', 'error', 'ready']) source.on(e, (v) => seen.push(v ? `${e}:${v.message ?? v}` : e));
+  return { source, seen };
+}
+const pause = () => new Promise((r) => setTimeout(r, 80));
+const block = (ms) => { const until = Date.now() + ms; while (Date.now() < until); };
+
+describe('macOS event source: what FSEvents reports differently', () => {
+  test('names are hints under the root, ignored ones are dropped', async () => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    for (const name of ['src', 'src/a.ts', '.git/index', 'node_modules/x', '.env']) fake.event(name);
+    assert.deepEqual(seen, ['change:/bound/dist/src', 'change:/bound/dist/src/a.ts']);
+    await source.close();
+  });
+
+  test('no name, or the root itself (even a root named like an excluded folder), is a rescan', async () => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    fake.event(null);
+    fake.event('dist');
+    assert.deepEqual(seen, ['rescan', 'rescan']);
+    await source.close();
+  });
+
+  test('ready waits for the probe, comes once, and both watches stay open until close', async () => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    await pause();
+    assert.deepEqual(seen, [], 'not ready before the stream has reported anything');
+    fake.live();
+    fake.live();
+    fake.handles[0].emit('error', new Error('later'));
+    assert.deepEqual(seen, ['ready', 'error:later']);
+    assert.equal(existsSync(fake.dirs[1]), false, 'the probe directory is removed');
+    assert.equal(fake.closed, 0);
+    await source.close();
+    assert.equal(fake.closed, 2);
+  });
+
+  test('close stops events, ready and errors', async () => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    await source.close();
+    fake.event('src/a.ts');
+    fake.event(null);
+    fake.live();
+    for (const handle of fake.handles) handle.emit('error', new Error('late'));
+    await pause();
+    assert.deepEqual(seen, []);
+    assert.equal(existsSync(fake.dirs[1]), false, 'closed before ready, no probe directory is left');
+  });
+
+  test('a probe that cannot be written is an error and then ready', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    t.after(() => source.close()); // the probe timer would keep a failed run alive
+    rmSync(fake.dirs[1], { recursive: true });
+    await waitFor(() => seen.includes('ready'), 'ready');
+    assert.match(seen[0], /^error:ENOENT/);
+  });
+
+  test('a watch that never starts is an error and then ready, never a hang', async (t) => {
+    const { source, seen } = openFake(fakeFsWatch().watch, { startMs: 40 });
+    t.after(() => source.close()); // the probe timer would keep a failed run alive
+    await waitFor(() => seen.includes('ready'), 'ready');
+    assert.deepEqual(seen, ['error:the FSEvents watch did not start', 'ready']);
+  });
+
+  test('a watch that never starts has a stable error code', async (t) => {
+    const { source } = openFake(fakeFsWatch().watch, { startMs: 40 });
+    t.after(() => source.close());
+    const error = await new Promise((r) => source.on('error', r));
+    assert.equal(error.code, 'WATCHER_START_TIMEOUT');
+  });
+
+  // A busy loop or a sleeping Mac is not a dead stream.
+  test('a blocked event loop does not use up the start deadline', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch, { startMs: 300 });
+    t.after(() => source.close());
+    block(400);
+    await new Promise((r) => setTimeout(r, 40));
+    fake.live();
+    assert.deepEqual(seen, ['ready']);
+  });
+
+  test('a report already waiting when the deadline passes wins over the deadline', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch, { startMs: 0 });
+    t.after(() => source.close());
+    // Same delay as the probe timer and added after it, so both are due in one pass of the loop.
+    setTimeout(fake.live, 20);
+    block(50);
+    await pause();
+    assert.deepEqual(seen, ['ready']);
+  });
+
+  test('the probe is written until its watch reports, and not after', async (t) => {
+    const fake = fakeFsWatch();
+    const { source } = openFake(fake.watch);
+    t.after(() => source.close());
+    const dir = fake.dirs[1];
+    const probe = path.join(dir, 'probe');
+    await waitFor(() => existsSync(probe), 'the first probe write');
+    rmSync(probe);
+    await waitFor(() => existsSync(probe), 'another probe write');
+    fake.live();
+    mkdirSync(dir); // were the timer still running, it would now write into this
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    await pause();
+    assert.equal(existsSync(probe), false);
+  });
+
+  test('a probe directory that cannot be removed does not matter', async (t) => {
+    const temp = mkdtempSync(path.join(tmpdir(), 'cocurrent-locked-'));
+    const fake = fakeFsWatch();
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = temp;
+    let opened;
+    try {
+      opened = openFake(fake.watch);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    }
+    const { source, seen } = opened;
+    t.after(async () => {
+      chmodSync(temp, 0o700);
+      await source.close();
+      rmSync(temp, { recursive: true, force: true });
+    });
+    assert.equal(path.dirname(fake.dirs[1]), temp);
+    chmodSync(temp, 0o500);
+    fake.live();
+    assert.deepEqual(seen, ['ready']);
+    await source.close();
+    assert.equal(fake.closed, 2);
+  });
+
+  test('a root that cannot be watched is an error and then ready, never a hang', async () => {
+    const { seen } = openFake(() => { throw new Error('ENOENT'); });
+    await pause();
+    assert.deepEqual(seen, ['error:ENOENT', 'ready']);
+  });
+
+  test('a rescan reaches a capture even though no path is named', async () => {
+    const fake = fakeFsWatch();
+    const reasons = [];
+    const watcher = track(createWorktreeWatcher({
+      root,
+      binding: {},
+      capture: (request) => reasons.push(request.reason),
+      chokidar: { watch: (r, o) => watchRecursive(r, o, { fsWatch: fake.watch }) },
+      timings: { quietMs: 20, maxDelayMs: 100 },
+    }));
+    watcher.start();
+    fake.live();
+    await watcher.whenReady();
+    await pause();
+    const before = reasons.length;
+    fake.event(null);
+    await waitFor(() => reasons.slice(before).includes('saved_events'), 'a capture for the rescan');
+    await watcher.stop();
+  });
+
+  // Without the probe about one save in fifteen made right after the watch began was lost.
+  test('a save made the moment the watch is ready is reported, every time', { skip: process.platform !== 'darwin' }, async (t) => {
+    for (let i = 0; i < 40; i += 1) {
+      const dir = mkdtempSync(path.join(tmpdir(), 'cocurrent-start-'));
+      const seen = [];
+      const source = watchRecursive(dir, { ignored: createIgnorePredicate(dir) });
+      t.after(() => source.close());
+      source.on('change', (p) => seen.push(p));
+      await new Promise((r) => source.on('ready', r));
+      writeFileSync(path.join(dir, 'saved.ts'), 'x');
+      await waitFor(() => seen.includes(path.join(dir, 'saved.ts')), `the save, attempt ${i + 1}`);
+      await source.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('real watcher: trees that arrive or leave whole', () => {
+  test('a directory moved in with files, renamed, then moved out', async () => {
+    const fixture = freshFixture();
+    const ctx = bindWatcher(fixture, 'a', { timings: { periodicMs: 600_000 } });
+    ctx.watcher.start();
+    await ctx.watcher.whenReady();
+    const outside = mkdtempSync(path.join(tmpdir(), 'cocurrent-movein-'));
+    mkdirSync(path.join(outside, 'pkg/inner'), { recursive: true });
+    writeFileSync(path.join(outside, 'pkg/inner/leaf.ts'), 'export const leaf = 1;\n');
+
+    renameSync(path.join(outside, 'pkg'), path.join(ctx.root, 'src/pkg'));
+    await waitForOverlay(ctx, (o) => entryFor(o, 'src/pkg/inner/leaf.ts'), 'moved in');
+
+    renameSync(path.join(ctx.root, 'src/pkg'), path.join(ctx.root, 'src/renamed'));
+    await waitForOverlay(ctx, (o) => entryFor(o, 'src/renamed/inner/leaf.ts') && !entryFor(o, 'src/pkg/inner/leaf.ts'), 'renamed');
+
+    renameSync(path.join(ctx.root, 'src/renamed'), path.join(outside, 'pkg'));
+    await waitForOverlay(ctx, (o) => !entryFor(o, 'src/renamed/inner/leaf.ts'), 'moved out');
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  test('deleting the watched root is noticed without waiting for the sweep', async () => {
+    const fixture = freshFixture();
+    const ctx = bindWatcher(fixture, 'a', { timings: { periodicMs: 600_000 } });
+    ctx.watcher.start();
+    await ctx.watcher.whenReady();
+    await new Promise((r) => setTimeout(r, 1000));
+    rmSync(ctx.root, { recursive: true, force: true });
+    await waitFor(() => ctx.errors.length > 0, 'a capture that fails on the missing root');
+    await ctx.watcher.stop();
+  });
+
+  // A case-insensitive volume opens a root under another spelling; its events must still arrive.
+  test('a root bound under another letter case still reports saves', { skip: process.platform !== 'darwin' }, async (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'cocurrent-CaseRoot-'));
+    const spelled = path.join(path.dirname(dir), path.basename(dir).toLowerCase());
+    if (!existsSync(spelled)) return;
+    const seen = [];
+    const source = watchRecursive(spelled, { ignored: createIgnorePredicate(spelled) });
+    // An open watch keeps the process alive, so a failing assertion must still close it.
+    t.after(() => source.close());
+    source.on('change', (p) => seen.push(p));
+    await new Promise((r) => source.on('ready', r));
+    writeFileSync(path.join(dir, 'saved.ts'), 'x');
+    await waitFor(() => seen.includes(path.join(spelled, 'saved.ts')), 'the save');
+    rmSync(dir, { recursive: true, force: true });
   });
 });
