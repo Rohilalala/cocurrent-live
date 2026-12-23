@@ -14,7 +14,9 @@
 # revocations, then the checks below over TLS and through the API, while the set's and the records'
 # files are overwritten mid-restore. Corrupt, unauthenticated, unbound, out-of-sequence, stale,
 # future or malformed sets and records, bad key files, a locked target and missing confirmation
-# must be refused without creating anything. One PASS/FAIL line per check; exits with the number of
+# must be refused without creating anything. Last, deletions (delete-cli.js): marks, an undo and a
+# purge made after a backup, that older backup restored, with and without the replay running.
+# One PASS/FAIL line per check; exits with the number of
 # failed checks, or 2 if setup itself failed. Removes every container, network, volume, image and
 # temporary file it made.
 #
@@ -28,7 +30,9 @@ cd "$(dirname "$0")/.."
 
 src=cocurrent-backup-rehearsal
 dst=cocurrent-restore-rehearsal
-projects="$src $dst cocurrent-restore-refused"
+del_src=cocurrent-deletion-rehearsal
+del_dst=cocurrent-deletion-restore
+projects="$src $dst cocurrent-restore-refused $del_src $del_dst"
 host=staging.cocurrent.test
 https_port=18543
 http_port=18580
@@ -174,18 +178,8 @@ craft() {
   key_hmac "$COCURRENT_BACKUP_KEY_FILE" records <"$1" >"$1.hmac"
 }
 
-sha=$(git rev-parse HEAD)
-git diff --quiet HEAD || echo "note: uncommitted changes are NOT in the image; it is $sha"
-mkdir "$tmp/context"
-(umask 022 && git archive --format=tar HEAD | tar -x -C "$tmp/context")
-docker build --quiet -f infra/Dockerfile -t "$tag" "$tmp/context" >/dev/null
-COCURRENT_IMAGE=$(docker image inspect --format '{{.Id}}' "$tag")
-echo "image $COCURRENT_IMAGE from $sha"
-
-# --- the source stack, as docs/STAGING.md stands staging up
-use "$src"
-compose up -d --wait postgres
-compose run --rm --no-deps -T pilot node apps/server/dist/migrate-cli.js >/dev/null
+# The first admin, the product's own way, in the stack in use.
+bootstrap() {
 # shellcheck disable=SC2016 # Tcl source, expanded by expect
 ADMIN_PASSWORD_FILE="$tmp/work/admin_password" expect -c '
   log_user 0
@@ -202,6 +196,21 @@ ADMIN_PASSWORD_FILE="$tmp/work/admin_password" expect -c '
   expect eof
   exit [lindex [wait] 3]
 '
+}
+
+sha=$(git rev-parse HEAD)
+git diff --quiet HEAD || echo "note: uncommitted changes are NOT in the image; it is $sha"
+mkdir "$tmp/context"
+(umask 022 && git archive --format=tar HEAD | tar -x -C "$tmp/context")
+docker build --quiet -f infra/Dockerfile -t "$tag" "$tmp/context" >/dev/null
+COCURRENT_IMAGE=$(docker image inspect --format '{{.Id}}' "$tag")
+echo "image $COCURRENT_IMAGE from $sha"
+
+# --- the source stack, as docs/STAGING.md stands staging up
+use "$src"
+compose up -d --wait postgres
+compose run --rm --no-deps -T pilot node apps/server/dist/migrate-cli.js >/dev/null
+bootstrap
 compose up -d --wait
 client seed
 completed=1 # setup done; from here every problem is a counted FAIL
@@ -680,6 +689,148 @@ if [ -e "$tmp/race/private-copy-in-tmpdir" ] && [ -z "$(ls -d "$TMPDIR"/cocurren
 else
   fail "private copies: $(ls "$TMPDIR")"
 fi
+
+# --- deletions (CC-021): made after a backup, then that older backup restored
+compose_dst_down() { use "$dst" && compose down -v >/dev/null 2>&1; }
+compose_dst_down
+use "$del_src"
+compose up -d --wait postgres
+compose run --rm --no-deps -T pilot node apps/server/dist/migrate-cli.js >/dev/null
+bootstrap
+compose up -d --wait
+client deletion-seed
+dstate() { node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).$1" "$tmp/work/deletion.json"; }
+cli() { compose run --rm --no-deps -T pilot node apps/server/dist/delete-cli.js "$@"; }
+erin=$(dstate users.erin.id)
+frank=$(dstate users.frank.id)
+gina=$(dstate users.gina.id)
+marked=$(dstate projects.marked)
+undone=$(dstate projects.undone)
+purged=$(dstate projects.purged)
+marker=$(dstate marker)
+
+older=$(infra/backup.sh backup "$tmp/backups" | sed -n 's/^backup //p')
+sleep 1
+cli mark --person "$erin" --apply >/dev/null
+client deletion-disable
+cli mark --person "$frank" --apply >/dev/null
+cli mark --project "$marked" --apply >/dev/null
+client deletion-remove
+cli mark --project "$undone" --apply >/dev/null
+cli undo --project "$undone" --apply >/dev/null
+cli mark --project "$purged" --apply >/dev/null
+sql "UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days' WHERE subject_id = '$purged'" >/dev/null
+cli purge --project "$purged" --apply >/dev/null
+mkdir "$tmp/records-deletion"
+deleted=$(export_records "$tmp/records-deletion")
+compose down >/dev/null 2>&1 # the volumes stay, the addresses and ports are free
+
+# grep's own answer, from a one-off container: 0 found, 1 not found, anything else is no answer.
+on_disk() {
+  local code=0
+  compose run --rm --no-deps -T --entrypoint grep pilot -rqF "$marker" /var/lib/cocurrent/pilot || code=$?
+  echo "$code"
+}
+# A copy of backup.sh without its replay: what is left if the replay could not run.
+mkdir "$tmp/noreplay"
+# Its last `up` is bounded: the pilot will not start, and the check is that it does not.
+sed -e '/compose run --rm --no-deps -T pilot node apps\/server\/dist\/delete-cli.js replay/d' \
+  -e 's/^  compose up -d --wait$/  compose up -d --wait --wait-timeout 90/' infra/backup.sh >"$tmp/noreplay/backup.sh"
+use "$del_dst"
+code=0
+bash "$tmp/noreplay/backup.sh" restore "$older" "$deleted" --confirm >"$tmp/noreplay.out" 2>&1 || code=$?
+# The log is matched in bash: `logs | grep -q` fails at random under pipefail (SIGPIPE).
+if [ "$code" != 0 ] && [[ "$(compose logs --no-color pilot 2>/dev/null)" == *"run delete-cli.js replay --apply first"* ]] &&
+  [ -z "$(compose ps -q caddy)" ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_notes WHERE project_id = '$purged'")" != 0 ] && [ "$(on_disk)" = 0 ]; then
+  pass "deletion, purge due: a restored copy that has not run the replay holds the purged rows, and the pilot refuses to start"
+else
+  fail "deletion, purge due: exit $code, $(tail -5 "$tmp/noreplay.out")"
+fi
+if cli replay --apply >"$tmp/replay.out" 2>&1 && compose up -d --wait >/dev/null 2>&1; then
+  pass "deletion, purge due: after delete-cli replay the pilot starts"
+else
+  fail "deletion, replay then start: $(tail -5 "$tmp/replay.out")"
+fi
+
+# TLS to this stack: its Caddy made a new authority.
+trust() {
+  for _ in $(seq 30); do
+    compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$tmp/ca.crt" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  status --retry 10 --retry-connrefused --retry-delay 1 "$base/healthz" >/dev/null
+}
+me() { status -H "authorization: Bearer $(dstate "devices['$1'].credential")" "$base/pilot/v1/device/me"; }
+purged_gone() {
+  [ "$(sql "SELECT count(*) FROM pilot_notes WHERE project_id = '$purged'")" = 0 ] &&
+    [ "$(sql "SELECT count(*) FROM pilot_files WHERE project_id = '$purged'")" = 0 ] &&
+    [ "$(on_disk)" = 1 ] && [ "$(me harry-purged)" = 401 ]
+}
+trust
+
+if [ "$(me gina-marked)" = 401 ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_projects WHERE id = '$marked'")" = 0 ]; then
+  pass "deletion, mark: the project marked after the backup is hidden in the restored copy, its devices refused"
+else
+  fail "deletion, mark: the marked project is visible"
+fi
+if [ "$(me harry-undone)" = 200 ] && [ "$(sql "SELECT count(*) FROM pilot_projects WHERE id = '$undone'")" = 1 ]; then
+  pass "deletion, undo: the project marked and undone after the backup is there, its device authenticates"
+else
+  fail "deletion, undo: harry-undone $(me harry-undone)"
+fi
+if purged_gone; then
+  pass "deletion, purge: the project purged after the backup has no note, file row, file bytes or working device"
+else
+  fail "deletion, purge: purged data is back"
+fi
+if [ "$(me erin-kept)$(me frank-kept)$(me harry-kept)" = 401401200 ]; then
+  pass "deletion, persons: both marked accounts are refused, the untouched one gets in"
+else
+  fail "deletion, persons: erin $(me erin-kept), frank $(me frank-kept), harry $(me harry-kept)"
+fi
+if cli undo --person "$erin" --apply >/dev/null && [ "$(me erin-kept)" = 200 ]; then
+  pass "deletion, enabled when marked: after restore and undo the account and its device work again"
+else
+  fail "deletion, enabled when marked: erin $(me erin-kept)"
+fi
+if cli undo --person "$frank" --apply >/dev/null && [ "$(me frank-kept)" = 401 ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_users WHERE id = '$frank' AND disabled_at IS NOT NULL")" = 1 ]; then
+  pass "deletion, disabled before the mark: after restore and undo the account stays disabled and refused"
+else
+  fail "deletion, disabled before the mark: frank $(me frank-kept)"
+fi
+client deletion-enable
+if [ "$(me frank-kept)" = 200 ]; then
+  pass "deletion, disabled before the mark: once an operator enables it, its place and device are there"
+else
+  fail "deletion, after enable: frank $(me frank-kept)"
+fi
+if cli undo --project "$marked" --apply >/dev/null && [ "$(me gina-marked)" = 401 ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_memberships WHERE user_id = '$gina'")" = 0 ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_projects WHERE id = '$marked'")" = 1 ]; then
+  pass "deletion, removed member of a hidden project: after restore and undo the project is back without her"
+else
+  fail "deletion, removed member: gina $(me gina-marked)"
+fi
+compose down -v >/dev/null 2>&1
+
+# The same restore with the script as it is: it runs the replay itself and serves.
+if infra/backup.sh restore "$older" "$deleted" --confirm >"$tmp/deletion.out" 2>&1 &&
+  grep -q "restore: deletions re-applied" "$tmp/deletion.out"; then
+  trust
+  if purged_gone && [ "$(me harry-kept)" = 200 ]; then
+    pass "deletion, restore: infra/backup.sh runs the replay itself and serves without the purged data"
+  else
+    fail "deletion, restore: purged data is back, or the pilot does not serve"
+  fi
+else
+  fail "deletion, restore with the script as it is: $(tail -5 "$tmp/deletion.out")"
+fi
+compose down -v >/dev/null 2>&1
+use "$del_src"
+compose down -v >/dev/null 2>&1
 
 completed=2
 echo "TIMINGS backup ${backup_took} s (pilot stopped ${backup_paused} s); restore ${restore_took} s from command to serving (proposed RTO 4 h, RPO 24 h)"

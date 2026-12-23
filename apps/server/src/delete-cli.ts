@@ -282,30 +282,28 @@ interface Stale {
   readonly approvers: { project: string; user: string }[];
   readonly devices: { id: string }[];
   readonly pairings: { id: string }[];
-  readonly places: { table: string; team: string; user: string }[];
 }
 
-/** SQL: this account is disabled, other than by a mark of its own that can still be undone. */
-const gone = (user: string) =>
-  `EXISTS (SELECT 1 FROM pilot_users u WHERE u.id = ${user} AND u.disabled_at IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM cocurrent_deletions m WHERE m.subject_id = u.id
-           AND m.undone_at IS NULL AND m.purged_at IS NULL AND m.disabled_by_mark))`;
-const outside = (user: string, org: string) =>
-  `NOT EXISTS (SELECT 1 FROM pilot_company_member_records c
-     WHERE c.organization_id = ${org} AND c.user_id = ${user})`;
+/** SQL: `user` is no longer in the company of project `p`, or has been purged. */
+const over = (user: string) =>
+  `(NOT EXISTS (SELECT 1 FROM pilot_company_member_records c
+      WHERE c.organization_id = p.organization_id AND c.user_id = ${user})
+    OR EXISTS (SELECT 1 FROM cocurrent_deletions x
+      WHERE x.subject_id = ${user} AND x.undone_at IS NULL AND x.purged_at IS NOT NULL))`;
 
 /**
- * What an undo would bring back that must not come back: access of a person who has left the
- * company, or whose account is disabled or purged. A person whose own mark can still be undone is
- * not counted: they are hidden by it, and their undo asks again.
+ * What an undo would bring back that must not come back: access of a person who is no longer in
+ * the company, or has been deleted. A disabled account is not one of them: it cannot sign in or use
+ * a device, and enabling it again should find its places, as if nothing had been marked.
  */
 async function staleAccess(db: PoolClient, kind: DeletionKind, id: string): Promise<Stale> {
-  const over = (user: string) => `(${gone(user)} OR ${outside(user, "p.organization_id")})`;
   const column = { project: "p.id", company: "p.organization_id", person: null }[kind];
   const scope = (user: string) => `${column ?? user} = $1`;
   const rows = async <T extends object>(sql: string): Promise<T[]> =>
     (await db.query<T>(sql, [id])).rows;
 
+  // Team places need no check: one cannot exist without a place in the company (foreign key), and
+  // a person purge removes theirs.
   return {
     memberships: await rows(
       `SELECT m.project_id AS project, m.user_id AS "user" FROM pilot_membership_records m
@@ -328,20 +326,6 @@ async function staleAccess(db: PoolClient, kind: DeletionKind, id: string): Prom
         WHERE a.state = 'approved' AND a.expires_at > now() AND ${scope("a.approved_by")}
           AND ${over("a.approved_by")}`,
     ),
-    // A place in a team needs a place in the company (foreign key), so only disabled accounts.
-    places:
-      kind === "project"
-        ? []
-        : await rows(
-            ["pilot_team_members", "pilot_team_managers"]
-              .map(
-                (table) =>
-                  `SELECT '${table}' AS "table", team_id AS team, user_id AS "user" FROM ${table}
-                    WHERE ${kind === "company" ? "organization_id" : "user_id"} = $1
-                      AND ${gone("user_id")}`,
-              )
-              .join(" UNION ALL "),
-          ),
   };
 }
 
@@ -357,9 +341,6 @@ async function endStale(db: PoolClient, stale: Stale): Promise<void> {
   await db.query("UPDATE pilot_device_pairings SET expires_at = now() WHERE id = ANY($1::uuid[])", [
     stale.pairings.map((p) => p.id),
   ]);
-  for (const { table, team, user } of stale.places) {
-    await db.query(`DELETE FROM ${table} WHERE team_id = $1 AND user_id = $2`, [team, user]);
-  }
 }
 
 async function undo(db: PoolClient, kind: DeletionKind, id: string, apply: boolean) {
@@ -376,7 +357,6 @@ async function undo(db: PoolClient, kind: DeletionKind, id: string, apply: boole
     devicesRevoked: stale.devices.length,
     pairingsExpired: stale.pairings.length,
     approversCleared: stale.approvers.length,
-    teamPlacesEnded: stale.places.length,
   };
   if (apply) {
     await db.query("UPDATE cocurrent_deletions SET undone_at = now() WHERE id = $1", [deletion.id]);

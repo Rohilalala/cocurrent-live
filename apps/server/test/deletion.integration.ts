@@ -538,35 +538,34 @@ describe.skipIf(DATABASE_URL === "")("access taken away while something is marke
     expect(await me(untouched)).toBe(200);
   });
 
-  /** As a removal that skipped what was hidden would leave it: the undo ends it anyway. */
   test.each(scopes)(
-    "undoing a %s ends what a person who left or was disabled held",
+    "undoing a %s ends what a person who left held, only that",
     async (kind, id) => {
       const left = await fx.device("approver", fx.billing);
       const disabled = await fx.device("engineer", fx.billing);
       const untouched = await fx.device("pm", fx.billing);
       await mark(kind, id());
+      // As a removal that skipped what was hidden would leave it.
       await pool.query(
         "DELETE FROM pilot_company_member_records WHERE user_id = $1 AND organization_id = $2",
         [fx.ids.approver, fx.north],
       );
-      await pool.query("UPDATE pilot_users SET disabled_at = now() WHERE id = $1", [
-        fx.ids.engineer,
-      ]);
+      const users = `/operator/users/${fx.ids.engineer}`;
+      expect((await fx.send("operator", "POST", `${users}/disable`)).status).toBe(200);
       const plan = await run(pool, fx.dataDir, "undo", kind, id(), { apply: false });
       const done = await undo(kind, id());
       expect(done.counts).toEqual(plan.counts);
       expect(done.counts).toMatchObject({
-        membershipsEnded: 2,
-        devicesRevoked: 2,
+        membershipsEnded: 1,
+        devicesRevoked: 1,
         approversCleared: 1,
       });
+      // The disabled account gets in no way, and keeps its places for when it is enabled.
       expect([await me(left), await me(disabled), await me(untouched)]).toEqual([401, 401, 200]);
-      // Enabled again, they are still out of the project.
-      await pool.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [
-        fx.ids.engineer,
-      ]);
-      expect(await me(disabled)).toBe(401);
+      expect(await membership(fx.ids.engineer, fx.billing)).toBe(1);
+      const enabled = await fx.send("operator", "POST", `${users}/enable`, { password: PASSWORD });
+      expect(enabled.status).toBe(200);
+      expect([await me(left), await me(disabled)]).toEqual([401, 200]);
     },
   );
 

@@ -134,7 +134,8 @@ node apps/server/dist/delete-cli.js replay [--apply]                 # after a r
 A marked project or company keeps its name for the 30 days: its own company's admins are told the
 name is already used. Purging a company does not delete accounts; delete a person separately.
 Operator accounts cannot be marked. An undo ends any project membership, team place, approver role
-or device whose person has since left the company or has a disabled account, and reports the counts.
+or device whose person has since left the company or been deleted, and reports the counts. A
+disabled account keeps its places: it cannot sign in or use a device, and enabling it finds them.
 Since migration 0022 an export's files for companies, projects, company members and devices are named
 `pilot_organization_records`, `pilot_project_records`, `pilot_company_member_records` and
 `pilot_device_records`.
