@@ -79,6 +79,8 @@ export function explain(error: ApiError): { title: string; text: string; retry: 
 /** One line for a failed action in a form: the engine's reason first, then the error code. */
 export function problem(error: ApiError): string {
   switch (error.reason) {
+    case "CREDENTIAL_REFUSED":
+      return `${error.message}.`;
     case "REVISION_CONFLICT":
       return "A newer revision was approved. Review again.";
     case "DIGEST_MISMATCH":

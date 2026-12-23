@@ -15,6 +15,7 @@ import {
 } from "@cocurrent/contracts";
 import { decideSequence, verifyBlobs } from "../demo-runtime.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
+import { credentialInPaths } from "../pilot/credential-gate.js";
 import { PilotError, invalid, notFound } from "../pilot/errors.js";
 import { appendEvent, readEventPage } from "./events.js";
 import {
@@ -186,6 +187,21 @@ export async function admitSnapshot(
   } catch {
     throw refuse("INVALID_INPUT", "SNAPSHOT_NOT_CANONICAL", "the manifest is not canonical");
   }
+  // CC-021: a path reaches a teammate. Checked first, because the refusal below lists paths.
+  // Deletions are exempt (a rename leaves one) on the client's word: the companion only emits one for a
+  // base-commit path, the server holds no base tree to check, and this gate guards against accidents,
+  // not a member who deliberately leaks (who can already split a value across fields).
+  const held = credentialInPaths(
+    m.files.filter((f) => f.operation !== "delete").map((f) => f.path),
+  );
+  if (held !== undefined) {
+    throw refuse(
+      "INVALID_INPUT",
+      "SNAPSHOT_PATH_REFUSED",
+      `a file name under ${held.directory} holds a ${held.id} credential; rename it and save again`,
+      ["CREDENTIAL_REFUSED", held.id, held.directory],
+    );
+  }
   // Re-checked here, not trusted from the companion: a participant can post a manifest directly.
   const excluded = m.files.map((f) => f.path).filter((p) => isTransportExcludedPath(p));
   if (excluded.length > 0) {
@@ -193,7 +209,7 @@ export async function admitSnapshot(
       "INVALID_INPUT",
       "SNAPSHOT_PATH_REFUSED",
       "source transport never carries .git, .env, credential, dependency or build-output paths",
-      excluded.slice(0, 5),
+      credentialInPaths(excluded) === undefined ? excluded.slice(0, 5) : [],
     );
   }
   const derived = manifestHash(manifest as never);

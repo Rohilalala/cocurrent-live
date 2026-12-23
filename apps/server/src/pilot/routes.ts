@@ -31,6 +31,7 @@ import {
   requireProductAdmin,
   setSessionCookie,
 } from "./auth.js";
+import { ANONYMOUS_BODY_LIMIT, refuseCredentials } from "./credential-gate.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerCollabOperations } from "../collab/operations.js";
@@ -175,6 +176,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
         }),
       );
 
+      // CC-021: before every handler, the child scopes' routes included.
+      scope.addHook("preHandler", refuseCredentials(deps.pool));
+
       registerAuthRoutes(scope, deps);
       registerAdminRoutes(scope, deps);
       registerPairingRoutes(scope, deps);
@@ -253,7 +257,7 @@ export function publicUser(u: PilotUserRow): PilotSessionInfo["user"] {
 function registerAuthRoutes(app: FastifyInstance, deps: PilotDeps): void {
   const { pool, config } = deps;
 
-  app.post("/auth/login", async (req, reply) => {
+  app.post("/auth/login", { bodyLimit: ANONYMOUS_BODY_LIMIT }, async (req, reply) => {
     assertBrowserOrigin(req, config);
     const body = bodyObject(req);
     rejectUnknown(body, ["username", "password"]);
@@ -812,7 +816,7 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
   // Unauthenticated on purpose: this is how a connector that holds no
   // credential asks to be paired. It creates only a short-lived request that a
   // signed-in member must then approve.
-  app.post("/device-pairings", async (req, reply) => {
+  app.post("/device-pairings", { bodyLimit: ANONYMOUS_BODY_LIMIT }, async (req, reply) => {
     const body = bodyObject(req);
     rejectUnknown(body, ["deviceName", "projectId"]);
     const deviceName = requireString(body, "deviceName", 120);

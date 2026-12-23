@@ -9,6 +9,7 @@ import {
   type ErrorCode,
 } from "../errors.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
+import { holdsCredential } from "../pilot/credential-gate.js";
 import { PilotError } from "../pilot/errors.js";
 import {
   declareIntent,
@@ -149,6 +150,13 @@ export function registerCollabOperations(scope: FastifyInstance, deps: Operation
   void scope.register(async (ops: FastifyInstance) => {
     ops.setErrorHandler(async (err: FastifyError, req, reply) => {
       const operation = routeOperation(req);
+      // The pilot scope's credential check (pilot/credential-gate.ts) throws past this handler.
+      if (err instanceof PilotError && err.code === "INVALID_INPUT") {
+        const id = (req.body as { requestId?: unknown } | null)?.requestId;
+        // Echoed for correlation, unless the id itself holds a credential.
+        const echo = holdsCredential(id) ? "unknown" : id;
+        return send(reply, operation, echo, err.code, err.message, err.details);
+      }
       const status = typeof err.statusCode === "number" ? err.statusCode : 500;
       if (status >= 400 && status < 500) {
         const message = status === 413 ? "request body too large" : "malformed request";
