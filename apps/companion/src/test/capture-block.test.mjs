@@ -176,8 +176,9 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
   const stored = { order: storedOrder, head: null };
   const admissions = [];
   const requests = [];
-  // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat` (0 = no answer;
-  // 'lost', heartbeats only = applied, but the answer never arrives).
+  // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat`. A number is the
+  // server's own answer, in its envelope (0 = no answer); {foreign} is a page from something in
+  // between; 'lost', heartbeats only = applied, but the answer never arrives.
   const fail = { blob: [], snapshot: [], latest: [], beat: [] };
   // Set `on`: the participant finished or left, and the server says so.
   const gone = { on: false };
@@ -186,7 +187,8 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     if (fail[kind].length === 0) return null;
     const status = fail[kind].shift();
     if (status === 0) throw new TypeError('fetch failed');
-    return new Response('{}', { status });
+    if (status.foreign) return new Response('<html>blocked</html>', { status: status.foreign });
+    return new Response(JSON.stringify({ ok: false, error: { code: 'REFUSED', message: 'no', details: [] } }), { status });
   };
   const beats = [];
   // The sequence of every manifest upload that reached the server, answered or not.
@@ -1172,7 +1174,7 @@ test('finished or left: the companion stops, and says so when the last save was 
   }
 });
 
-test('small requests give up at 5 s and the manifest at 10 s, doubling up to 30 s until answered', async () => {
+test('each kind of request has its own timeout: the pin read a fixed one, the others doubling up to 30 s until answered', async () => {
   const asked = [];
   const real = AbortSignal.timeout;
   let hang = true;
@@ -1192,21 +1194,35 @@ test('small requests give up at 5 s and the manifest at 10 s, doubling up to 30 
       },
     });
     const run = async (call) => { asked.length = 0; await call().catch(() => {}); return asked[0]; };
-    const small = [
-      () => transport.heartbeat({}), () => transport.latest('r'),
-      () => transport.events('r', 0, 1), () => transport.receipt('r', 1),
-    ];
-    const seen = [];
-    for (const call of [...small, small[0]]) seen.push(await run(call));
-    assert.deepEqual(seen, [5_000, 10_000, 20_000, 30_000, 30_000]);
-    assert.deepEqual([await run(() => transport.postSnapshot('r', {})), await run(() => transport.postSnapshot('r', {}))], [10_000, 20_000]);
-    assert.equal(await run(() => transport.putBlob('r', 'a', Buffer.from('x'))), 30_000);
-    assert.equal(await run(() => transport.heartbeat({}, { withinMs: 2_000 })), 2_000);
+    const calls = {
+      latest: () => transport.latest('r'), events: () => transport.events('r', 0, 1),
+      receipt: () => transport.receipt('r', 1), manifest: () => transport.postSnapshot('r', {}),
+      blob: () => transport.putBlob('r', 'a', Buffer.from('x')),
+      beat: () => transport.heartbeat({}, { withinMs: 2_000 }),
+    };
+    const seen = async (call, times) => { const all = []; for (let i = 0; i < times; i += 1) all.push(await run(call)); return all; };
+    assert.deepEqual(await seen(calls.latest, 3), [5_000, 5_000, 5_000]);
+    assert.deepEqual(await seen(calls.events, 5), [5_000, 10_000, 20_000, 30_000, 30_000]);
+    // Untouched by what the events did.
+    assert.deepEqual(await seen(calls.receipt, 2), [5_000, 10_000]);
+    assert.deepEqual(await seen(calls.manifest, 3), [10_000, 20_000, 30_000]);
+    assert.deepEqual(await seen(calls.blob, 2), [30_000, 30_000]);
+    assert.deepEqual(await seen(calls.beat, 2), [2_000, 2_000]);
     hang = false;
-    await run(() => transport.latest('r'));
-    await run(() => transport.postSnapshot('r', {}));
-    assert.deepEqual([await run(() => transport.latest('r')), await run(() => transport.postSnapshot('r', {}))], [5_000, 10_000]);
+    await run(calls.events);
+    await run(calls.manifest);
+    assert.deepEqual([await run(calls.events), await run(calls.manifest)], [5_000, 10_000]);
   } finally { AbortSignal.timeout = real; }
+});
+
+test('stop ends the requests still waiting', async () => {
+  const transport = createTransport({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential',
+    fetchImpl: (_url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))),
+  });
+  const waiting = transport.putBlob('r', 'a', Buffer.from('x'));
+  transport.abort();
+  await assert.rejects(waiting, { code: 'UNREACHABLE' });
 });
 
 test('a participant id that is not the wire form is refused before it reaches a path', async () => {

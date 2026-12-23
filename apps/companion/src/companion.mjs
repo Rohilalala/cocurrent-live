@@ -259,7 +259,7 @@ export async function runCompanion({
   /** The same source the server refused for its content, not yet due again. */
   const stillRefused = (manifest) => unchangedFrom(refusedContent?.manifest ?? null, manifest)
     && (refusedContent.final || (refusedContent.count > 1
-      && performance.now() - refusedContent.at < RESEND_MS * 2 ** Math.min(refusedContent.count - 2, 5)));
+      && performance.now() - refusedContent.at < RESEND_MS * 2 ** Math.min(refusedContent.count - 2, 3)));
 
   // Bound here, outside any capture: a stop asked for from a capture's own async stack would not
   // wait for that capture, and would close the store under it.
@@ -274,6 +274,15 @@ export async function runCompanion({
   let uploadAgain = false;
   async function uploads() {
     await null; // `uploading` is assigned before anything here can finish
+    try {
+      await uploadPending();
+    } catch (error) {
+      log('loop_error', { loop: 'upload', code: error?.code ?? error?.name });
+    } finally {
+      uploading = null;
+    }
+  }
+  async function uploadPending() {
     while (uploadAgain) {
       uploadAgain = false;
       // Nothing is uploaded until the server holds the current head, so whatever happens to the
@@ -293,10 +302,9 @@ export async function runCompanion({
         tried = newest.sequence;
         // Only the newest state is worth delivering.
         store.supersede(newest.sequence);
-        await send(newest.manifest).catch((error) => log('loop_error', { loop: 'upload', code: error?.code ?? error?.name }));
+        await send(newest.manifest);
       }
     }
-    uploading = null;
   }
   /** Send what is pending, or have the running upload look again. */
   function upload() {
@@ -313,6 +321,15 @@ export async function runCompanion({
     if (wait <= 0) return void beat();
     clearTimeout(beatTimer);
     beatTimer = setTimeout(() => { beatTimer = null; void beat(); }, wait);
+  }
+
+  /** A heartbeat that got no acknowledgement leaves the pending manifest waiting: say so. */
+  function unacknowledged() {
+    failed = true;
+    const pending = ackedHead === head ? undefined : store.pending().at(-1);
+    if (pending === undefined) return;
+    counters.unreachable += 1;
+    log('snapshot_pending', { sequence: pending.sequence, reason: 'unreachable' });
   }
 
   /** Start one heartbeat, whatever is still waiting. */
@@ -361,19 +378,18 @@ export async function runCompanion({
       }, { withinMs: withinMs ?? (patient ? PATIENT_ANSWER_MS : HEARTBEAT_ANSWER_MS) });
     } catch (error) {
       if (!(error instanceof TransportUnavailable)) throw error;
-      failed = true;
-      return;
+      return unacknowledged();
     } finally {
       if (patient) patientWaiting = false;
     }
     const outcome = verdict(answer);
     if (outcome !== 'ok') {
-      failed = true;
+      unacknowledged();
       // The code only: a refusal's details may name a property. Never retried without
       // captureBlocked, which would let the server treat a stale snapshot as current again.
       log('heartbeat_refused', { status: answer.status, code: answer.body?.error?.code ?? null });
       // Repeating will not change the server's own refusal: it waits for the period, or the poll.
-      if (outcome === 'refused' && order === newestOrder) { clearTimeout(beatTimer); beatTimer = null; }
+      if (outcome === 'refused' && order === newestOrder && reported === head) { clearTimeout(beatTimer); beatTimer = null; }
       if (outcome === 'refused' && refusalReason(answer) === 'PARTICIPANT_FINISHED') finished();
       return;
     }
@@ -536,9 +552,10 @@ export async function runCompanion({
         // unseen (a lost answer), so the last accepted manifest no longer says what the server holds.
         const superseded = store.supersede(manifest.sequence);
         if (superseded > 0) log('snapshot_superseded', { sequence: manifest.sequence, superseded });
-        if (superseded === 0 && ((unchangedFrom(store.lastAccepted(), manifest) && !resend) || stillRefused(manifest))) {
+        const same = !resend && unchangedFrom(store.lastAccepted(), manifest);
+        if (superseded === 0 && (same || stillRefused(manifest))) {
           store.abandon(manifest.sequence);
-          if (!stillRefused(manifest)) block.unchanged();
+          if (same) block.unchanged();
           counters.unchanged += 1;
           return;
         }
