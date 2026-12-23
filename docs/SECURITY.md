@@ -45,7 +45,7 @@ Known limits of the content scan, deliberately not handled yet:
 - escapes other than JSON's right before a token are not boundaries: `\x20`, `\x22`, octal, `\v`, `\0`, `\a`, `\e`, Python `\U…`, quoted-printable `=3D`/`=20`;
 - an AWS secret access key on its own, without its `AKIA`/`ASIA` key id, is not matched;
 - blobs stored before this rule are not rescanned (the handoff checkpoint route re-checks only the blobs it serves);
-- file names inside a manifest are never scanned, only file content;
+- a file name inside a manifest is scanned by the server only (`SNAPSHOT_PATH_REFUSED`), and never for a deletion, which has to name the old path;
 - the demo runtime path (`demo-runtime.ts` `ingestSnapshot`) has no server-side content scan;
 - notes, files, messages, company knowledge and draft specification documents stored before the written-text check above are served as stored;
 - a new snapshot manifest can reference a blob stored before this rule without uploading it again;
