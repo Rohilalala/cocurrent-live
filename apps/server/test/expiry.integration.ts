@@ -435,8 +435,10 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     expect(printed.status, printed.stderr).toBe(0);
     expect(printed.stdout).toBe(render(planned, 30, false));
     expect(await everything()).toBe(before);
+    // The fixed label goes first: GitHub's machines run as a user named "runner".
+    const shown = printed.stdout.replaceAll("runner output", "");
     for (const secret of [server.dataDir, userInfo().username, "127.0.0.1", "ex-backend", "src/"]) {
-      expect(printed.stdout).not.toContain(secret);
+      expect(shown).not.toContain(secret);
     }
 
     const applied = await run(true);
