@@ -124,6 +124,8 @@ mv "$COCURRENT_STAGING_SECRETS_DIR/postgres_password.new" "$COCURRENT_STAGING_SE
 $c up -d --wait --no-deps --force-recreate pilot   # the entrypoint reads the file only at start
 ```
 
+To export a project's, company's or person's data, see [OPERATIONS.md](OPERATIONS.md) "Operator export".
+
 ## Readiness detail and metrics
 
 Besides the API and the dashboard, the pilot's public port (the one Caddy routes) answers only

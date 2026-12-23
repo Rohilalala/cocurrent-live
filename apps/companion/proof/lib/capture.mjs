@@ -264,7 +264,7 @@ export function isSafeRepoPath(p) {
  * `name:stream` is a stream of `name`), the same as the server's `transportName`.
  */
 function transportName(segment) {
-  return segment.split(':')[0].replace(/[. ]+$/, '');
+  return segment.split(':')[0].replace(/(?<![. ])[. ]+$/, '');
 }
 
 /**

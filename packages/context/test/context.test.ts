@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { growth } from '../../contracts/test/growth.js';
+
 import {
   buildContext,
   canonicalJson,
@@ -2798,4 +2800,24 @@ test('an unusable previous graph is refused rather than trusted', () => {
   const result = validateProposal(updateOf(), { nodes: [] } as unknown as RequirementsGraph, preparedManifest(), 1);
   assert.deepEqual(codes(result.diagnostics), ['INVALID_PREVIOUS']);
   assert.equal(result.approvable, false);
+});
+
+// Impact analysis selects once per task, so one record with many edges must not cost its square.
+function fanIn(n: number) {
+  return {
+    schemaVersion: '0.2.0',
+    projectId: 'p',
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `t${i}`, kind: 'task', tags: [], paths: [] }))
+      .concat({ id: 'c', kind: 'component', tags: [], paths: [] }),
+    edges: Array.from({ length: n }, (_, i) => ({ from: `t${i}`, type: 'affects', to: 'c' })),
+  };
+}
+
+// No task is named, so the run is the index and one pass over the records.
+function selectNothing(graph: ReturnType<typeof fanIn>) {
+  return selectContext(graph as unknown as Parameters<typeof selectContext>[0], { taskIds: [] });
+}
+
+test('indexing takes time in proportion to the edges, however many meet at one record', () => {
+  assert.ok(growth(fanIn, selectNothing, 8000) < 8);
 });
