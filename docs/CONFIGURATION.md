@@ -17,7 +17,9 @@ unintended.
 
 ## Server
 
-Read by every server entry point.
+`index.js` reads all of these. `pilot-serve-cli.js` reads the database URL, the request timeout and
+the statement names switch. `demo-cli.js`, `migrate-cli.js` and `pilot-bootstrap-cli.js` use only
+the database URL, so their statements are always named.
 
 | variable | default | meaning |
 |---|---|---|
