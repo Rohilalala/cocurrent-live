@@ -56,6 +56,8 @@ of these is a secret).
 |---|---|---|
 | `COCURRENT_IMAGE` | yes | promoted pilot image, `<repository>@sha256:<64 hex>` |
 | `COCURRENT_RELEASE_ID` | no | release name in `cocurrent_build_info` and every log line, for example the promoted tag; 1-128 of letters, digits and `._:+@-` ([CONFIGURATION.md](CONFIGURATION.md)). Unset reads `unset` |
+| `COCURRENT_REQUEST_TIMEOUT_MS` | no | request timeout in milliseconds, default `15000` ([CONFIGURATION.md](CONFIGURATION.md)) |
+| `COCURRENT_DB_STATEMENT_NAMES` | no | `on` (default) or `off`, the emergency switch for named statements ([OPERATIONS.md](OPERATIONS.md)) |
 | `COCURRENT_STAGING_HOSTNAME` | yes | staging's DNS name; its A record points at the host. Publish no AAAA record yet (open items) |
 | `COCURRENT_ACME_EMAIL` | yes | Let's Encrypt account contact |
 | `COCURRENT_STAGING_SECRETS_DIR` | yes | absolute directory outside the repository holding `postgres_password` |

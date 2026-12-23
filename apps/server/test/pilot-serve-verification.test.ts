@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/pilot-serve-cli.js";
+import { createPool } from "../src/pool.js";
 import { DEMO_PROFILE } from "./support/m4-fixture.js";
+
+vi.mock("../src/pool.js", { spy: true });
 
 /**
  * CC-005: the shipped entry point refuses to start without an explicit verification decision.
@@ -18,6 +21,7 @@ const KEYS = [
   "COCURRENT_COLLAB_RUNNER_CONFIG",
   "COCURRENT_COLLAB_VERIFICATION",
   "COCURRENT_REQUEST_TIMEOUT_MS",
+  "COCURRENT_DB_STATEMENT_NAMES",
   "COCURRENT_RELEASE_ID",
   "COCURRENT_OPERATOR_PORT",
   "COCURRENT_OPERATOR_HOST",
@@ -41,6 +45,7 @@ async function start(env: Partial<Record<(typeof KEYS)[number], string>>) {
   delete process.env.COCURRENT_COLLAB_RUNNER_CONFIG;
   delete process.env.COCURRENT_COLLAB_VERIFICATION;
   delete process.env.COCURRENT_REQUEST_TIMEOUT_MS;
+  delete process.env.COCURRENT_DB_STATEMENT_NAMES;
   delete process.env.COCURRENT_RELEASE_ID;
   delete process.env.COCURRENT_OPERATOR_PORT;
   delete process.env.COCURRENT_OPERATOR_HOST;
@@ -132,6 +137,23 @@ describe("pilot-serve-cli verification composition (CC-005)", () => {
       expect(code, value).toBe(2);
       expect(stderr, value).toMatch(/COCURRENT_REQUEST_TIMEOUT_MS/);
     }
+  });
+
+  it("refuses a statement-names value that is neither on nor off", async () => {
+    const { code, stderr } = await start({
+      COCURRENT_COLLAB_VERIFICATION: "off",
+      COCURRENT_DB_STATEMENT_NAMES: "OFF",
+    });
+    expect(code).toBe(2);
+    expect(stderr).toMatch(/COCURRENT_DB_STATEMENT_NAMES/);
+  });
+
+  it("builds its pool with statement names off when told to", async () => {
+    // Every setting is valid, so this one start goes on to the closed database port and rejects.
+    await expect(
+      start({ COCURRENT_COLLAB_VERIFICATION: "off", COCURRENT_DB_STATEMENT_NAMES: "off" }),
+    ).rejects.toThrow(/ECONNREFUSED/);
+    expect(createPool).toHaveBeenLastCalledWith(expect.any(String), false);
   });
 
   it("refuses a release id that is not one bounded token (CC-016: it is a log field and a label)", async () => {

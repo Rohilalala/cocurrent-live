@@ -115,6 +115,9 @@ services:
       # The runner boundary is a separate worker (decision D07) that does not exist yet, and
       # this image has no container runtime. Rooms report setup_required; /readyz answers 503.
       COCURRENT_COLLAB_VERIFICATION: "off"
+      # Optional (docs/CONFIGURATION.md); unset or empty takes the default shown.
+      COCURRENT_REQUEST_TIMEOUT_MS: ${COCURRENT_REQUEST_TIMEOUT_MS:-15000}
+      COCURRENT_DB_STATEMENT_NAMES: ${COCURRENT_DB_STATEMENT_NAMES:-on}
       # CC-016: /metrics and the per-check /readyz answer only on this second listener. Loopback
       # inside the container, so only `docker compose exec` reaches it: no published port, no
       # Caddy route, and 0.0.0.0 would open it to every peer on `edge` (docs/STAGING.md).

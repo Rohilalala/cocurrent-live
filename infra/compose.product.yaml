@@ -75,6 +75,9 @@ services:
       # runtime, and the separate runner worker is D07. Rooms report
       # setup_required and /readyz answers 503. docs/CONFIGURATION.md.
       COCURRENT_COLLAB_VERIFICATION: "off"
+      # Optional (docs/CONFIGURATION.md); unset or empty takes the default shown.
+      COCURRENT_REQUEST_TIMEOUT_MS: ${COCURRENT_REQUEST_TIMEOUT_MS:-15000}
+      COCURRENT_DB_STATEMENT_NAMES: ${COCURRENT_DB_STATEMENT_NAMES:-on}
     secrets:
       - postgres_password
     ports:
