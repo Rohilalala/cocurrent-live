@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the older run pointless.
+concurrency:
+  group: backup-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backup-rehearsal:
     name: Backup and restore rehearsal
