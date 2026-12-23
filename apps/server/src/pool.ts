@@ -30,9 +30,16 @@ export const STATEMENT_NAME_CAP = 500;
  * nothing but plan reuse. Parameterless strings (BEGIN, SET LOCAL, migrations, several statements
  * in one string) keep the simple protocol. The name is a hash of the text. pg forgets a name whose
  * Parse failed, so an erroring statement is parsed again next time, not poisoned.
+ *
+ * One failure is not a server error: a value pg cannot serialize (a BigInt or a cycle in a JSON
+ * value, a throwing toPostgres) throws in pg after Parse was sent, and pg then closes the
+ * statement on the server while keeping it recorded as parsed, so every later call of the name
+ * would fail with "prepared statement ... does not exist". After any failure that is not a
+ * server error, this connection runs that text unnamed (null). pool.query discards a connection
+ * on any error, so only a checked-out client needs it.
  */
 function nameStatements(pool: Pool, client: PoolClient): void {
-  const names = new Map<string, string>();
+  const names = new Map<string, string | null>();
   let full = false;
   const query = client.query.bind(client) as (...args: unknown[]) => unknown;
   (client as { query: unknown }).query = (...args: unknown[]) => {
@@ -50,7 +57,15 @@ function nameStatements(pool: Pool, client: PoolClient): void {
       full = true;
       return query(...args);
     }
-    return query({ name, text }, ...args.slice(1));
+    if (name === null) return query(...args);
+    const result = query({ name, text }, ...args.slice(1));
+    // The callback form returns nothing; only pool.query uses it, and it discards the connection.
+    if (!(result instanceof Promise)) return result;
+    // Chained, not observed on the side: a rejection the caller never handles stays unhandled.
+    return result.catch((err: unknown) => {
+      if (!(err instanceof pg.DatabaseError)) names.set(text, null);
+      throw err;
+    });
   };
 }
 
@@ -68,8 +83,11 @@ export async function rollback(client: PoolClient): Promise<Error | undefined> {
   }
 }
 
-/** Null when no database URL is configured, so readiness can say why. */
-export function createPool(databaseUrl: string | null): Pool | null {
+/**
+ * Null when no database URL is configured, so readiness can say why. `statementNames` false
+ * (COCURRENT_DB_STATEMENT_NAMES=off, config.ts) runs every statement unnamed, as before CC-035.
+ */
+export function createPool(databaseUrl: string | null, statementNames = true): Pool | null {
   if (databaseUrl === null) return null;
   const pool = new pg.Pool({
     connectionString: databaseUrl,
@@ -94,7 +112,7 @@ export function createPool(databaseUrl: string | null): Pool | null {
   // still rejects, the pool discards it on release, and readiness reports the outage.
   pool.on("error", () => undefined);
   pool.on("connect", (client) => {
-    nameStatements(pool, client);
+    if (statementNames) nameStatements(pool, client);
     // A dead connection can raise more than one 'error'; report it once.
     let reported = false;
     client.on("error", (err) => {
