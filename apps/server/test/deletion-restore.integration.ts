@@ -89,6 +89,9 @@ describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
         script(DATABASE_URL, `revocations '${records}'`);
         const file = readdirSync(records).find((f) => f.endsWith(".tsv")) ?? "";
 
+        // A restored database has the schema every database starts with; the fixture's, dropped and
+        // made again, lacks its public grant, without which reconcile's own role sees no table.
+        await older.query("GRANT USAGE ON SCHEMA public TO PUBLIC");
         // What `restore` puts on a copy before it loads it, and `reconcile` takes off.
         await older.query(`
         CREATE SCHEMA cocurrent_restore;
