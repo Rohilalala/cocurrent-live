@@ -71,7 +71,18 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm test:integration
+      # TEMPORARY, removed before the end: reproduce the "git cannot be spawned" failure.
+      - run: |
+          set +e
+          cd apps/server
+          f=test/collab-capture-blocked-companion.integration.ts
+          sed 's/await sleep(1_500);$/await sleep(6_000);/' $f > test/zz-delayed.integration.ts
+          run() { pnpm exec vitest run --project integration "$1" -t "git cannot be spawned" > /tmp/r.log 2>&1
+            echo "RESULT $2 $3 exit=$?"; grep -E "returned 200|Tests |AssertionError|Error:" /tmp/r.log | head -8; }
+          for i in 1 2 3; do run test/zz-delayed.integration.ts delayed $i; done
+          for i in $(seq $((3 * $(nproc)))); do timeout 3000 sh -c 'while :; do :; done' & done
+          for i in $(seq 1 14); do run $f loaded $i; done
+          for p in $(jobs -p); do kill $p || true; done
 
   runner-containers:
     name: Runner real-container tests (Docker, linux/arm64)
