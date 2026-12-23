@@ -236,7 +236,7 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 
 **Secrets stay out, source-level check.** The server stores only verifiers: `pilot_users.password_hash` (scrypt), `pilot_sessions.token_sha256`, `pilot_devices.credential_sha256`, `pilot_device_pairings.poll_secret_sha256`. Today these columns are named in exactly four server files: `pilot/auth.ts`, `pilot/routes.ts`, `company/operator.ts`, `pilot-bootstrap-cli.ts`. None is named in the delivery builders (`pilot/context.ts`, `collab/delivery.ts`, `company/delivery.ts`), and the server source has no `SELECT *` on an identity table. On the participant machine, `readSecretFile` (the only reader of the stored device credential) is called only from `pilot-cli.ts` and `pilot-mcp-server.ts`, to build the request header. `apps/server/test/data-inventory.test.ts` pins all of this: a new file naming a verifier column, a builder naming one, or a new credential reader fails the test and needs a review.
 
-**What this check does not cover.** Text people or agents write (notes, files, messages, threads, reference documents, spec graphs, handoff summaries) is delivered or returned **verbatim, with no secret scanning**. If someone pastes a token into a note, sessions receive it. Source admission refuses `.git`, `.env*` and similar paths (`collab/transport.ts:186`, `test/transport-exclusion.test.ts`), and the credential locations in `specs/sensitive-paths.json` (CC-004). Saved file **contents** are scanned for the listed provider credential shapes only: the companion does not capture a matching file, and the blob upload (`collab/transport.ts:371`) and handoff checkpoint routes refuse the bytes (the two scanners' rules are pinned together by `test/credential-content.test.ts`). It is not a general secret detector; `docs/SECURITY.md` lists what passes, including blobs stored before the rule.
+**What this check does not cover.** Text people or agents write (notes, files, messages, threads, reference documents, spec graphs, handoff summaries) is delivered or returned **verbatim**. Since CC-021 a write holding one of the listed provider credential shapes is refused (`pilot/credential-gate.ts`); any other secret pasted into a note reaches sessions, as does text stored before that check. Source admission refuses `.git`, `.env*` and similar paths (`collab/transport.ts:186`, `test/transport-exclusion.test.ts`), and the credential locations in `specs/sensitive-paths.json` (CC-004). Saved file **contents** are scanned for the listed provider credential shapes only: the companion does not capture a matching file, and the blob upload (`collab/transport.ts:371`) and handoff checkpoint routes refuse the bytes (the two scanners' rules are pinned together by `test/credential-content.test.ts`). It is not a general secret detector; `docs/SECURITY.md` lists what passes, including blobs stored before the rule.
 
 ## 7. Backups
 
@@ -269,7 +269,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 | G9 | No export workflow for a company or project | all | D2 |
 | G10 | Container logs are limited by size only; nothing expires them by age | §5 | D4 |
 | G11 | No scheduled or off-host backup and no deletion ledger for restores to re-apply (P-BKP prerequisite); `infra/backup.sh` re-applies only the current database's revocation marks | §7 | D7 |
-| G12 | Human-written context is model-visible verbatim with no secret scanning | §6 | D6 |
+| G12 | Human-written context is model-visible verbatim; only listed provider credential shapes are refused at write, and stored text is never rescanned | §6 | D6 |
 | G13 | Audit tables (`pilot_activity`, `pilot_settings_history`, `pilot_operator_actions`, reviews, appointments) have no access-review or retention rule | §2 | D2, D1 (90 d compact?) |
 
 | # | Decision | Options seen in the sources |
@@ -279,7 +279,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 | D3 | Blob GC rule: what counts as a reference (latest snapshot per session, retained contributions, open handoffs, current and evidenced candidates), dry-run first, operator authorization | CR-06 repair and `docs/DATA-MODEL.md`: reference-aware, transactional, dry-run, explicit operator authorization |
 | D4 | Purge cadence for expired auth rows, and an age limit for container logs | Not proposed anywhere |
 | D5 | Whether the CLI cleans participant-side state on logout or leave | Not proposed |
-| D6 | Redaction of runner output and any secret scanning of human-written context | `PRIVACY-AND-CUSTOMER-HOSTED-DEPLOYMENT.md` §3: "redact known patterns, minimize retention" |
+| D6 | Redaction of runner output, and rescanning human-written context already stored | `PRIVACY-AND-CUSTOMER-HOSTED-DEPLOYMENT.md` §3: "redact known patterns, minimize retention" |
 | D7 | Adopt CC-RETENTION-001; choose the off-host destination and schedule for the consistent DB+blob backup (built, CC-015); build a deletion and revocation ledger kept outside the database | P-BKP, still `PROPOSED_NOT_IMPLEMENTED` |
 
 Until those decisions are made, the code keeps everything listed above, and this document is the record of that.
