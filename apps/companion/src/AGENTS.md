@@ -17,6 +17,8 @@ network). Real processes, real routes and the real runner: the server's
 The process prints one JSON line per event to stderr (`{"companion": "...", ...}`): ids, sequences,
 reasons, never file bodies, credentials or local paths beyond the state directory. `transport.sqlite`
 in the state directory holds `reservations` (sequence, state, manifest), `inbox` and `cursor`.
+A member who rejoins the room is a new participant in the same state directory and gets
+`transport.sqlite.<participant id>`; the older file is kept. Another room's file is refused.
 
 # Landmines
 - Capture goes through `startDemoCapture` only. Never re-read a path to produce a blob, never write
@@ -70,7 +72,14 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   (`PARTICIPANT_ID`) before it writes. No other value from the server reaches a path: the room id is
   hashed into the state directory name, blob names are digests computed locally, and the epoch and
   baseline go to git as arguments or into request bodies.
-- A failed heartbeat is repeated after 1 to 1.5 s only while the head is unacknowledged.
+- Faults at the moment of a save (PR #42). While the head is unacknowledged a failed heartbeat is
+  repeated after 1 to 1.5 s (jittered, one in flight); a lost heartbeat that repeats the
+  acknowledged head waits its period. Small requests time out at 5 s and the manifest post at 10 s,
+  doubling per consecutive timeout up to 30 s and back on any answer (`transport.mjs`); blob uploads
+  keep 30 s. A capture lost to a fault (not one the source explains) is taken again after 2 s,
+  backing off to the 30 s sweep. Contact coming back sends the pending manifest at once. A clean
+  stop sends one more heartbeat (2 s) if the head is unacknowledged. A companion stopped by
+  finish or leave with an unadmitted head logs `not_included`.
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
 - `captureBlocked` (src/capture-block.mjs, rule in its header): while the latest capture did not reach
   the server every heartbeat carries that reason CODE, never a path, name or content. At once for
