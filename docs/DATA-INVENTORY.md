@@ -1,6 +1,6 @@
 # Data inventory, retention and model visibility
 
-CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019). Prepared 2026-10-06, corrected 2026-12-23.
+CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019); the capture columns of 0020 added with PR #42. Prepared 2026-10-06, corrected 2026-12-23.
 
 This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. **Today nothing deletes saved source, uploaded files or notes**, on the server or in its database, however old they are. Retiring a note or removing a person leaves the rows. No retention period has been decided for customers: every period marked Proposed is a proposal and no promise. Nothing in this change deletes, exports or expires data. Retention numbers, deletion/export workflows and blob collection are owner decisions (section 8) and are not implemented.
 
@@ -124,7 +124,7 @@ Every column of every table the migrations leave; sensitive ones (content, perso
 | `project_attempt_cursor` | `project_id`, `last_ordinal`, `current_attempt_id`, `updated_at` | Server only | Nothing | source |
 | `runner_jobs` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, **`job`**, `job_digest`, `created_at` | Server only | Nothing | source |
 | `pending_dispatches` | `attempt_id`, `project_id`, `ordinal`, `created_at` | Server only | Nothing | source |
-| `session_snapshots` | `project_id`, `session_id`, `sequence`, `manifest_hash`, `epoch_id`, `base_commit`, `spec_revision`, `intent_revision`, **`manifest`**, **`blobs_dir`**, `admitted_at` | Manifest: the owner's device; a handoff's target, for the offered paths; the runner | Nothing | source |
+| `session_snapshots` | `project_id`, `session_id`, `sequence`, `manifest_hash`, `epoch_id`, `base_commit`, `spec_revision`, `intent_revision`, **`manifest`**, **`blobs_dir`**, `admitted_at`, `capture_digest` | Manifest: the owner's device; a handoff's target, for the offered paths; the runner | Nothing | source |
 | `attempt_results` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, `status`, **`result`**, **`projection`**, `recorded_at` | Status and check results: project members. Raw logs: no pilot route | Nothing | source |
 | `pilot_users` | `id`, **`username`**, **`username_key`**, **`display_name`**, **`password_hash`**, `is_product_admin`, `created_at`, `disabled_at` | Names: people in the same company or project; the operator lists all. Hash: no route | Nothing; disable is a mark | source |
 | `pilot_organizations` | `id`, **`name`**, **`name_key`**, `created_by`, `created_at` | Its company members; the operator | Nothing | source |
@@ -149,7 +149,7 @@ Every column of every table the migrations leave; sensitive ones (content, perso
 | `collab_spec_proposals` | `id`, `pilot_project_id`, `base_revision`, **`graph`**, `graph_hash`, **`source_manifest`**, `source_manifest_hash`, `proposal_digest`, `submitted_by_user`, `submitted_via`, `submitted_device_id`, `state`, `created_at`, `rejected_by`, `rejected_at`, **`rejection_reason`** | Any project member | Nothing (a trigger refuses deletion) | source |
 | `collab_spec_revisions` | `pilot_project_id`, `revision`, `proposal_id`, **`graph`**, `graph_hash`, **`source_manifest`**, `source_manifest_hash`, `proposal_digest`, `approved_by_user`, `approved_at`, `approval_surface`, `approval_session_id` | Any project member | Nothing (a trigger refuses deletion) | source |
 | `collab_check_profiles` | `id`, `pilot_project_id`, **`profile`**, `profile_digest`, `submitted_by_user`, `state`, `approved_by_user`, `approved_at`, `created_at` | Server only; project members see check names | Nothing (a trigger refuses deletion) | source |
-| `collab_participants` | `id`, `room_id`, **`device_id`**, **`member_id`**, `generation`, `state`, `joined_at`, `ended_at`, **`last_heartbeat_at`** | Any project member | Nothing; leaving is a state | source |
+| `collab_participants` | `id`, `room_id`, **`device_id`**, **`member_id`**, `generation`, `state`, `joined_at`, `ended_at`, **`last_heartbeat_at`**, `capture_blocked`, `capture_blocked_sequence`, `capture_head`, `capture_order` | Any project member | Nothing; leaving is a state | source |
 | `collab_intent_requests` | `id`, `ordinal`, `participant_id`, `request_id`, `kind`, **`requested`**, **`outcome`**, **`conflicts`**, `based_on_revision`, `resulting_revision`, `created_at` | The participant; project members see the latest outcome | Nothing | source |
 | `collab_intents` | `participant_id`, `revision`, `lease_id`, `spec_revision`, `task_ids`, `requirement_ids`, `contract_ids`, `consumes_contract_ids`, **`planned_paths`**, **`interfaces`**, **`summary`**, `admitted_by_request`, `updated_at` | Any project member | Nothing | source |
 | `collab_claims` | `id`, `room_id`, `owner_participant_id`, `kind`, `mode`, **`value`**, **`shape`**, `state`, `revision`, `granted_by_request`, `granted_at`, `released_at`, **`release_reason`** | Any project member | Nothing; release is a state | source |

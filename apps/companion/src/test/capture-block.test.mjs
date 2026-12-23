@@ -202,6 +202,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     if (route === '/participants/heartbeat') {
       beats.push(init.body);
+      const atArrival = held.digest !== undefined ? held.digest : last && captureDigest(last);
       await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
@@ -217,7 +218,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
         ...(announced && stored.order > 0 && { captureOrder: stored.order }),
         observedAt: new Date().toISOString(),
         ...(held.block && { captureBlocked: held.block }),
-        snapshotDigest: held.digest !== undefined ? held.digest : last && captureDigest(last),
+        snapshotDigest: atArrival,
       });
     }
     // A server that is down (5xx) or unreachable for uploads: nothing is refused.
@@ -395,6 +396,8 @@ test('a restarted companion is undetermined until its start-up capture, then car
   try {
     await waitFor(() => again.beats.length >= 2, 'heartbeats after restart');
     assert.equal(JSON.parse(again.beats[0]).captureHead, CAPTURE_UNDETERMINED);
+    // The number carries on from the last run, so the first heartbeat is not ignored.
+    assert.ok(JSON.parse(again.beats[0]).captureOrder > JSON.parse(c.server.beats.at(-1)).captureOrder);
     for (const b of again.beats.slice(1)) assert.equal(JSON.parse(b).captureBlocked, 'binary');
   } finally { await restarted.stop(); }
 });
@@ -779,6 +782,51 @@ test('a slow upload or a slow pin read is not taken for an undelivered head', as
   } finally { await c.companion.stop(); }
 });
 
+test('an answer that left before an admission is not taken for an undelivered head', async () => {
+  let slow = false;
+  // The upload takes a while, so a heartbeat leaves during it and is answered after it is over.
+  const c = await started({
+    heartbeatMs: 40,
+    hold: async () => { if (slow) await sleep(250); },
+    beforeUpload: async () => { if (slow) await sleep(100); },
+  });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+    await sleep(300);
+    const posted = c.server.posted.length;
+    slow = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.posted.length > posted, 'the save is uploaded');
+    await sleep(1500);
+    assert.equal(c.server.posted.length, posted + 1);
+    assert.deepEqual(c.logs.filter((l) => l.event === 'not_delivered'), []);
+  } finally { slow = false; await c.companion.stop(); }
+});
+
+test('a number the server ignores is passed and sent again at once, not on the next period', async () => {
+  let slow = false;
+  const c = await started({ heartbeatMs: 3_000, hold: async () => { if (slow) await sleep(300); } });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'started');
+    await sleep(300);
+    c.server.stored.order = 900;
+    const seen = c.server.beats.length;
+    await waitFor(() => c.server.beats.length > seen, 'the next periodic heartbeat, which is ignored');
+    const at = Date.now();
+    await waitFor(() => c.server.beats.length > seen + 1, 'the heartbeat past the server number');
+    assert.ok(Date.now() - at < 1_000);
+    assert.ok(c.server.stored.order > 900);
+    // The same when the ignored one announces a save: it is no acknowledgement. The heartbeats are
+    // slow, so an upload that did not wait for the repeat would arrive before the server has it.
+    slow = true;
+    c.server.stored.order = 5_000;
+    const admitted = c.server.admissions.length;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.admissions.length > admitted, 'the save is admitted');
+    assert.equal(c.server.admissions.at(-1).head, c.server.admissions.at(-1).digest);
+  } finally { await c.companion.stop(); }
+});
+
 test('the first heartbeat is undetermined and goes out before a pending manifest is re-sent', async () => {
   const fixture = createFixture();
   fixtures.push(fixture);
@@ -791,12 +839,15 @@ test('the first heartbeat is undetermined and goes out before a pending manifest
     baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: 'h1',
   });
   store.close();
-  const server = fakeServer(fixture);
+  // The server holds a higher number (a state directory restored from an older copy): the first
+  // heartbeat is ignored, so it is no acknowledgement either.
+  const server = fakeServer(fixture, { storedOrder: 500 });
   const companion = await runCompanion({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
     worktree: fixture.worktrees.a, stateDir, heartbeatMs: 60_000, pollMs: 40, fetchImpl: server.fetchImpl,
   });
   try {
+    assert.equal(server.admissions[0].head, CAPTURE_UNDETERMINED);
     const order = server.requests.map((r) => r.route);
     assert.ok(order.indexOf('/participants/heartbeat') >= 0);
     assert.ok(order.indexOf('/participants/heartbeat') < order.indexOf('/rooms/ws.room/snapshots'));
