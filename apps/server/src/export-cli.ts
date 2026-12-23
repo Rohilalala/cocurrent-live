@@ -86,6 +86,15 @@ export interface ExportManifest {
   readonly uploadsListedOnly: number;
   readonly files: readonly ExportedFile[];
   readonly problems: readonly ExportProblem[];
+  /**
+   * What expire-cli.ts removed from the projects read, before this export: not an error, so it
+   * does not make the export incomplete. Null when nothing was.
+   */
+  readonly expired: {
+    readonly lastAt: string;
+    readonly snapshots: number;
+    readonly runnerOutputs: number;
+  } | null;
   /** Projects whose activity log records this export. Zero: the database holds no record. */
   readonly auditRecords: number;
 }
@@ -284,7 +293,7 @@ function copyStored(
   }
 }
 
-function listDir(dir: string): string[] {
+export function listDir(dir: string): string[] {
   try {
     return readdirSync(dir);
   } catch (err) {
@@ -306,6 +315,35 @@ function realPath(path: string): string {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) return "";
     const parent = dirname(path);
     return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+/**
+ * Every room's store is where this data directory says, and every snapshot's blobs are in it.
+ * Otherwise uploads that no snapshot names would be missing from a "complete" export, and an
+ * expiry would find no file to remove.
+ */
+export function checkRoomStores(
+  dataRoot: string,
+  rooms: readonly string[],
+  stored: readonly { ws: string; dir: string }[],
+): void {
+  const store = (ws: string) => join(dataRoot, "collab", ws, "blobs");
+  for (const ws of rooms) {
+    if (realPath(store(ws)) !== store(ws)) {
+      throw new Error(
+        `the blob directory of room ${ws} is linked elsewhere; it has to be ${store(ws)}`,
+      );
+    }
+  }
+  for (const { ws, dir } of stored) {
+    if (realPath(dir) !== store(ws)) {
+      throw new Error(
+        `a snapshot of room ${ws} was stored in ${dir}, not in ${store(ws)}: set ` +
+          "COCURRENT_PILOT_DATA_DIR to the directory the server runs with, or, if the data was " +
+          "moved, put it (or a link to it) back at the recorded path",
+      );
+    }
   }
 }
 
@@ -337,6 +375,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
   let uploadsListedOnly = 0;
   let projects: string[] = [];
   let snapshotAt = "";
+  let expired: ExportManifest["expired"] = null;
 
   const copy = (path: string, from: string, expected: string): void => {
     const file = copyStored(out, path, from, dataRoot, expected);
@@ -391,32 +430,15 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
       const entry = DATA_MAP.find((e) => e.table === table);
       return (kind === "person" ? entry?.person : entry?.tenant) ?? null;
     };
-    // Every room's store is where this data directory says, and every snapshot's blobs are in it.
-    // Otherwise uploads that no snapshot names would be missing from a "complete" export.
     const store = (ws: string) => join(dataRoot, "collab", ws, "blobs");
     const rooms = (
       await client.query<{ ws: string }>(`${sets} SELECT ws FROM x_rooms ORDER BY ws`)
     ).rows.map((r) => r.ws);
-    for (const ws of rooms) {
-      if (realPath(store(ws)) !== store(ws)) {
-        throw new Error(
-          `the blob directory of room ${ws} is linked elsewhere; it has to be ${store(ws)}`,
-        );
-      }
-    }
     const stored = await client.query<{ ws: string; dir: string }>(
       `${sets} SELECT DISTINCT project_id AS ws, blobs_dir AS dir FROM session_snapshots
         WHERE ${filter("session_snapshots") ?? "false"}`,
     );
-    for (const { ws, dir } of stored.rows) {
-      if (realPath(dir) !== store(ws)) {
-        throw new Error(
-          `a snapshot of room ${ws} was stored in ${dir}, not in ${store(ws)}: set ` +
-            "COCURRENT_PILOT_DATA_DIR to the directory the server runs with, or, if the data was " +
-            "moved, put it (or a link to it) back at the recorded path",
-        );
-      }
-    }
+    checkRoomStores(dataRoot, rooms, stored.rows);
     mkdirSync(out, { mode: 0o700 }); // fails on an existing directory
 
     for (const { table } of DATA_MAP) {
@@ -498,6 +520,22 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
         }
       }
     }
+    const gone = (
+      await client.query<{ at: Date | null; snapshots: number; outputs: number }>(
+        `${sets} SELECT max(created_at) AS at,
+                coalesce(sum((detail ->> 'snapshots')::int), 0)::int AS snapshots,
+                coalesce(sum((detail ->> 'runnerOutputs')::int), 0)::int AS outputs
+           FROM pilot_activity
+          WHERE action = 'data.expired' AND project_id IN (SELECT id FROM x_projects)`,
+      )
+    ).rows[0];
+    if (gone !== undefined && gone.at !== null) {
+      expired = {
+        lastAt: gone.at.toISOString(),
+        snapshots: gone.snapshots,
+        runnerOutputs: gone.outputs,
+      };
+    }
     // A person export is not recorded: every colleague reads a project's activity log, so a row
     // there would tell them about it. An operator action name for it needs a migration.
     if (kind !== "person") {
@@ -529,6 +567,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     uploadsListedOnly,
     files,
     problems,
+    expired,
     auditRecords: projects.length,
   };
   // Manifest to disk in full, then the audit row, then its name: a full disk leaves neither. What
@@ -617,6 +656,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (manifest.auditRecords === 0) {
       process.stderr.write(
         "this export leaves no record in the database: note it in your own records (manifest.json)\n",
+      );
+    }
+    if (manifest.expired !== null) {
+      process.stdout.write(
+        `expired before this export: ${String(manifest.expired.snapshots)} snapshots, ` +
+          `${String(manifest.expired.runnerOutputs)} runner outputs (manifest.json "expired")\n`,
       );
     }
     if (manifest.complete) return 0;

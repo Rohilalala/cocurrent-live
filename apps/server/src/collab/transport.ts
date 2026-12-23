@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
@@ -118,6 +118,10 @@ async function storeBlob(
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const target = join(dir, sha256);
   try {
+    // A re-upload counts as fresh for expiry (expire-cli.ts): touched before it is read, so
+    // "reused" is never said of a file an expiry then removes.
+    const now = new Date();
+    await utimes(target, now, now);
     const existing = await readFile(target);
     if (createHash("sha256").update(existing).digest("hex") === sha256) return "reused";
     throw new Error("a stored blob does not hash to its own name");
