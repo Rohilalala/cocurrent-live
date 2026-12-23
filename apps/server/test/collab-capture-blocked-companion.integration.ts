@@ -959,6 +959,100 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await r.companion.stop();
   }, 180_000);
 
+  /** As fetch behaves when nothing answers: only the request's own timeout ends it. */
+  const unanswered = (init: Record<string, any>, until: Promise<void> = new Promise(() => {})) =>
+    Promise.race([
+      until,
+      new Promise<never>((_, reject) => {
+        const signal = init.signal as AbortSignal;
+        if (signal.aborted) reject(signal.reason);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+    ]);
+
+  test("requests hang for 8 s with a save meanwhile: the head arrives within 2 s of the end and the old result cannot be finished", async () => {
+    const r = await warmed("hang");
+    const old = (await statusOf(r.room.id, r.b)).verification.candidate.attemptId as string;
+    const next = "export const a = 2; // during the hang\n";
+    let hang = true;
+    r.wire.hook = async (_u, init) => {
+      if (hang) await unanswered(init);
+      return undefined;
+    };
+    r.write("src/a.ts", next);
+    await sleep(8_000);
+    hang = false;
+    const ended = Date.now();
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith(next),
+    );
+    expect(Date.now() - ended).toBeLessThan(2_000);
+    await sleep(4_000 - (Date.now() - ended));
+    const fin = await operation(server.origin, r.a, "finish", { candidateId: old });
+    expect(fin.status, JSON.stringify(fin.json)).not.toBe(200);
+    await recovers(r, next);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("an answer that arrives late, after another head was sent, acknowledges nothing", async () => {
+    const r = await warmed("late-answer");
+    const two = "export const a = 2; // first\n";
+    const three = "export const a = 3; // second\n";
+    let open = false;
+    let first = false;
+    let lost = 0;
+    let uploads = 0;
+    let release!: () => void;
+    const released = new Promise<void>((done) => (release = done));
+    r.wire.hook = async (u, init) => {
+      if (init.method === "PUT" || (init.method === "POST" && u.endsWith("/snapshots")))
+        uploads += 1;
+      if (open || !u.endsWith("/participants/heartbeat")) return undefined;
+      const head = (JSON.parse(String(init.body)) as { captureHead: string }).captureHead;
+      if (head === headWith(two)) {
+        if (first) {
+          lost += 1;
+          throw new Error("simulated: never arrives");
+        }
+        // Stored by the server; its answer is held back.
+        first = true;
+        const res = await fetch(u, init);
+        await unanswered(init, released);
+        return res;
+      }
+      if (head === headWith(three)) {
+        await fetch(u, init);
+        throw new Error("simulated: the answer is lost");
+      }
+      return undefined;
+    };
+    r.write("src/a.ts", two);
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith(two),
+    );
+    r.write("src/a.ts", three);
+    await until(
+      async () => (await digestOf(r.aPt)).head,
+      (h) => h === headWith(three),
+    );
+    const before = lost;
+    r.write("src/a.ts", two);
+    await until(
+      async () => lost,
+      (n) => n > before,
+    );
+    release();
+    await sleep(1_500);
+    expect(uploads).toBe(0);
+    expect((await digestOf(r.aPt)).head).toBe(headWith(three));
+    await notCurrent(r);
+    open = true;
+    await recovers(r, two);
+    await r.companion.stop();
+  }, 180_000);
+
   test("finish during a slow blob upload is refused (B4)", async () => {
     const r = await warmed("slow-upload");
     const next = "export const a = 2; // slow\n";

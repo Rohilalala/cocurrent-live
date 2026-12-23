@@ -34,11 +34,14 @@ A member who rejoins the room is a new participant in the same state directory a
   admitted after a newer one was refused would clear the server's record of that refusal and the
   room could pass on source the laptop moved past. A capture made while an older manifest was still
   pending is sent even when it equals the last accepted manifest, since the superseded upload may
-  have been admitted with its answer lost. Uploads run one at a time (`serially`), so this process
+  have been admitted with its answer lost. Uploads run one at a time (`upload`), so this process
   never sends an older upload after a newer capture's refusal; a request already on the wire, or one
   a proxy delivers after the client gave up, can still land after it. Only the delivered check
-  below covers that. An oversized capture is decided before anything is superseded (here and in
-  reconcile), so it never throws away an older pending manifest.
+  below covers that. An oversized capture is decided before anything is superseded (in `onSnapshot`
+  and in `upload`), so it never throws away an older pending manifest.
+- Uploading never holds back the next capture: `onSnapshot` stores the manifest (`prepared`) and
+  returns; `upload` sends the newest pending one, running beside the captures. It gives up between
+  requests once superseded, and a refusal of a superseded manifest sets no block.
 - The delivered check (owner decision 2026-11-28), the backstop under every rule here: every
   heartbeat carries `captureHead`, the `captureDigest` (packages/contracts `capture.ts`, imported from
   its `dist/`, so the contracts package must be built) of the latest capture, sent or not. It is never
@@ -47,19 +50,30 @@ A member who rejoins the room is a new participant in the same state directory a
   `undetermined` when a capture ends without one (a throw out of `captureOverlay`, incoherent bytes,
   refusals). An unsupported state hashes the supported entries plus the unsupported paths and
   reasons, so it equals no sendable capture. A later failure keeps the new head.
-- No upload (capture or reconcile) starts until the server has answered 200 to a heartbeat carrying
-  the current head (`send()` is the one place). Otherwise the manifest stays pending, as for a 5xx,
-  408, 425 or 429. The first heartbeat goes out before the start-up reconcile. So an ordinary save
-  costs one extra heartbeat, and the room reads it undelivered until the admission.
-- Heartbeats run one at a time and carry `captureOrder` (`transport.sqlite`, `beat_order`). The
-  server ignores the head and block of one that is not newer than it holds; its answer then says
-  `captureIgnored` with the number it holds, and the companion numbers past it and beats again at
-  once. Never infer that from the numbers: an equal one is ignored too.
+- No upload starts until the server has answered 200 to a heartbeat carrying the current head
+  (`upload` is the one place). Until then the manifest stays pending, and the acknowledgement starts
+  the upload. So an ordinary save costs one extra heartbeat, and the room reads it undelivered until
+  the admission.
+- Heartbeats may overlap. While the head is unacknowledged another starts every 1 to 1.5 s
+  (jittered, at most one a second while they fail or hang), whether or not earlier ones were
+  answered; each waits 5 s and one at a time 30 s, so at most about six wait and a slow server is
+  still heard. An acknowledged, unchanged head keeps the period. A 200 acknowledges the head only if
+  no heartbeat with a DIFFERENT head left after the one answered (the server may hold that one).
+- They carry `captureOrder` (`transport.sqlite`, `beat_order`). The server ignores the head and
+  block of one that is not newer than it holds; its answer then says `captureIgnored` with the number
+  it holds. The companion reacts only when that was its newest heartbeat, or the number is above all
+  it sent (a lost state directory, also with answers slower than the retry): it numbers past it and
+  beats again at once. An older one overtaken is normal. Never infer "ignored" from the numbers: an
+  equal one is ignored too.
 - The answer's `snapshotDigest` is the server's latest admitted snapshot: when it is not the head,
   the head is not `undetermined`, no pending manifest has that digest, no capture is running and
-  none was admitted since the heartbeat left, the current state is captured and sent once per (head,
-  server digest) pair (logged `not_delivered`). The same digest decides "equal to the last accepted
-  manifest".
+  none was admitted since the heartbeat left, the current state is captured and sent again, at most
+  once per 30 s for the same (head, server digest) (logged `not_delivered` the first time). The same
+  digest decides "equal to the last accepted manifest".
+- Source the server refused for its content is remembered (in memory) and not uploaded again while it
+  and its pins are unchanged, by the 30 s sweep or the delivered check: never for what the source is
+  (`FINAL_REFUSALS`: credential, schema, canonical form, path, size); for the others (damaged bytes,
+  a missing blob) at once once, then after 30 s, 1, 2 and every 4 min.
 - The room pins and the intent revision come from `snapshots/latest`, re-read before each sequence
   is reserved, never from local configuration. A capture declares `intentSpecRevision`, the revision
   the participant's effective intent was resolved against, NEVER the room's latest: polling pins is
@@ -72,15 +86,20 @@ A member who rejoins the room is a new participant in the same state directory a
   (`PARTICIPANT_ID`) before it writes. No other value from the server reaches a path: the room id is
   hashed into the state directory name, blob names are digests computed locally, and the epoch and
   baseline go to git as arguments or into request bodies.
-- Faults at the moment of a save (PR #42). While the head is unacknowledged a heartbeat that got no
-  answer, or a transient one (5xx, 408, 425, 429), is repeated after 1 to 1.5 s (jittered, one in
-  flight); after any other refusal the next one waits the heartbeat period (or the poll, when a
-  manifest is pending). A lost heartbeat that repeats the acknowledged head waits its period. Small requests time out at 5 s and the manifest post at 10 s,
-  doubling per consecutive timeout up to 30 s and back on any answer (`transport.mjs`); blob uploads
-  keep 30 s. A capture lost to a fault (not one the source explains) is taken again after 2 s,
-  backing off to the 30 s sweep. Contact coming back sends the pending manifest at once. A clean
-  stop sends one more heartbeat (2 s) if the head is unacknowledged. A companion stopped by
-  finish or leave with an unadmitted head logs `not_included`.
+- Only the server's own answers count (`verdict`, transport.mjs): 200 with `ok: true`, or a refusal
+  in its JSON envelope (`error.code`) that is not 5xx, 408, 425 or 429. Anything else (a proxy, VPN
+  or portal page, any of those statuses, no answer) is a fault: the manifest stays pending and an
+  unacknowledged heartbeat is repeated. After a real refusal of a heartbeat the next waits for the
+  period (or the poll, when a manifest is pending).
+- Timeouts (`transport.mjs`): the pin read 5 s, fixed, so a capture stuck there delays the next
+  save's read by at most that (a server slower than 5 s on that read gets no captures). The manifest
+  post 10 s, events and receipts 5 s, each doubling on its own per consecutive timeout up to 30 s.
+  Blob uploads 30 s. A capture lost to a fault (not one the source explains) is taken again after
+  2 s, backing off to the 30 s sweep. Contact coming back sends the pending manifest at once.
+- `stop()` gives what is under way 4 s, tells an unacknowledged head once more (2 s), tries the
+  pending upload (2 s), then aborts every request and waits for them before it closes the store: about
+  10 s at most. Everything it touches is declared before the first request, since an answer can end
+  the companion. A companion stopped by finish or leave with an unadmitted head logs `not_included`.
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
 - `captureBlocked` (src/capture-block.mjs, rule in its header): while the latest capture did not reach
   the server every heartbeat carries that reason CODE, never a path, name or content. At once for
