@@ -1649,6 +1649,14 @@ const FILE_VISIBLE = `
        OR (f.visibility = 'shared'
            AND (f.audience_kind = 'project' OR $4 = ANY (f.audience_role_keys))))`;
 
+/**
+ * Every member reads the activity log, so a row names a file only when the whole project can see it
+ * then. `audience` is null while the file is private.
+ */
+function activityName(filename: string, audience: string | null): { filename?: string } {
+  return audience === "project" ? { filename } : {};
+}
+
 function visibleArgs(projectId: string, actor: ProjectActor): unknown[] {
   return [projectId, actor.userId, actor.isProductAdmin, actor.access.membership?.taskRole ?? ""];
 }
@@ -1709,7 +1717,7 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
         actorId: actor.kind === "device" ? (actor.deviceId ?? actor.userId) : actor.userId,
         actorLabel: actor.username,
         subjectRef: `file:${fileId}`,
-        detail: { filename: row.filename, byteSize: row.byte_size },
+        detail: { ...activityName(row.filename, row.audience_kind), byteSize: row.byte_size },
       });
       return reply
         .header("content-type", row.media_type)
@@ -1732,7 +1740,7 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
 
       // Must already be visible to the sharer. A PM cannot reach into another
       // member's private upload; sharing their own is the supported path.
-      await loadVisible(projectId, fileId, actor);
+      const { filename } = await loadVisible(projectId, fileId, actor);
 
       const client = await pool.connect();
       let broken: Error | undefined;
@@ -1764,7 +1772,11 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
           actorId: actor.kind === "device" ? (actor.deviceId ?? actor.userId) : actor.userId,
           actorLabel: actor.username,
           subjectRef: `file:${fileId}`,
-          detail: { audience: audience.kind, contextRevision },
+          detail: {
+            ...activityName(filename, audience.kind),
+            audience: audience.kind,
+            contextRevision,
+          },
         });
         const saved = await pool.query<FileRow>(`${FILE_SELECT} AND f.id = $2`, [
           projectId,
@@ -1847,7 +1859,7 @@ function registerFileRoutes(app: FastifyInstance, deps: PilotDeps): void {
           actorId: actor.kind === "device" ? (actor.deviceId ?? actor.userId) : actor.userId,
           actorLabel: actor.username,
           subjectRef: `file:${fileId}`,
-          detail: { filename: upload.filename, byteSize: upload.bytes.byteLength },
+          detail: { byteSize: upload.bytes.byteLength }, // private: no name
         });
         const saved = await pool.query<FileRow>(`${FILE_SELECT} AND f.id = $2`, [
           projectId,
