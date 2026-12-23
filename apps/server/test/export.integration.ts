@@ -31,6 +31,7 @@ import {
   type M4Fixture,
   type Server,
 } from "./support/m4-fixture.js";
+import { purgeAudit } from "./support/audit-purge.js";
 
 /**
  * CC-021 slice 3: the operator export. Two companies with one person in both, each with a row in
@@ -646,6 +647,13 @@ async function seed(pool: Pool, dataDir: string, tag: string, authorUser: string
       target_user_id: p.user,
       action: "sessions.revoked",
     });
+    await insert(pool, "pilot_company_history", {
+      id: randomUUID(),
+      organization_id: org,
+      actor_user_id: p.user,
+      action: "team.created",
+      team_id: randomUUID(),
+    });
   }
   await insert(pool, "pilot_project_access_requests", {
     id: randomUUID(),
@@ -946,7 +954,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
       ]);
     } finally {
       await pool.query("DELETE FROM pilot_notes WHERE id = $1", [note]);
-      await pool.query("DELETE FROM pilot_operator_actions WHERE id = $1", [action]);
+      await purgeAudit(pool, "DELETE FROM pilot_operator_actions WHERE id = $1", [action]);
       await pool.query("DELETE FROM pilot_users WHERE id = ANY ($1::uuid[])", [[left, operator]]);
     }
   });
@@ -971,7 +979,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         display_name: "departed-actor",
       });
     } finally {
-      await pool.query("DELETE FROM pilot_activity WHERE id = $1", [row]);
+      await purgeAudit(pool, "DELETE FROM pilot_activity WHERE id = $1", [row]);
       await pool.query("DELETE FROM pilot_users WHERE id = $1", [actor]);
     }
   });
@@ -1325,18 +1333,34 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     }
   });
 
-  test("a person export leaves no database record, and says so", async () => {
+  test("a person export is recorded where no colleague reads, and nothing else changes", async () => {
     const before = await rowHashes(pool);
     const { manifest } = await run("person", shared);
-    expect(manifest.auditRecords).toBe(0);
+    expect(manifest.auditRecords).toBe(1);
     expect(manifest.runBy).toMatch(/^server operator \(.+\)$/);
     expect(manifest.scope).toEqual({ kind: "person", id: shared });
     expect(manifest.snapshotAt).toMatch(/^\d{4}-/);
-    expect(await rowHashes(pool)).toEqual(before);
+    const after = await rowHashes(pool);
+    expect(after.pilot_operator_actions).toHaveLength(before.pilot_operator_actions!.length + 1);
+    expect({ ...after, pilot_operator_actions: [] }).toEqual({
+      ...before,
+      pilot_operator_actions: [],
+    });
+    const record = await pool.query(
+      `SELECT organization_id, actor_user_id, target_user_id, actor_label
+         FROM pilot_operator_actions WHERE action = 'person.exported'
+        ORDER BY created_at DESC LIMIT 1`,
+    );
+    expect(record.rows[0]).toEqual({
+      organization_id: null,
+      actor_user_id: null,
+      target_user_id: shared,
+      actor_label: manifest.runBy,
+    });
     const out = target();
     const command = cli(["--person", shared, "--out", out]);
     expect(await command.exit).toBe(0);
-    expect(command.stderr()).toContain("leaves no record in the database");
+    expect(command.stderr()).not.toContain("leaves no record");
   });
 
   test("a person export holds what they wrote where they still are, and no one else's words", async () => {
