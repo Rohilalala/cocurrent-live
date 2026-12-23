@@ -235,6 +235,8 @@ revocations() {
   [ "$deletions" != t ] || deleted="
   UNION ALL SELECT 'deleted_' || kind, subject_id::text, to_char(marked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
     FROM cocurrent_deletions WHERE undone_at IS NULL
+  UNION ALL SELECT 'disabled_by_mark', subject_id::text, to_char(marked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+    FROM cocurrent_deletions WHERE undone_at IS NULL AND disabled_by_mark
   UNION ALL SELECT 'undone_' || kind, subject_id::text, to_char(undone_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
     FROM cocurrent_deletions WHERE undone_at IS NOT NULL
   UNION ALL SELECT 'purged_' || kind, subject_id::text, to_char(purged_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
@@ -282,7 +284,8 @@ valid_records() {
     ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
       -e "(device|session|user|membership|password)$TAB$UUID$TAB$STAMP" \
       -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" \
-      -e "(deleted|undone|purged)_(project|company|person)$TAB$UUID$TAB$STAMP" >/dev/null
+      -e "(deleted|undone|purged)_(project|company|person)$TAB$UUID$TAB$STAMP" \
+      -e "disabled_by_mark$TAB$UUID$TAB$STAMP" >/dev/null
 }
 # The header's fields, in order: from cluster seq prev epoch.
 header() {
@@ -331,19 +334,21 @@ reconcile() {
   [ "$deletions" = t ] || ! tail -n +2 "$1" | grep -E "^(deleted|purged)_" >/dev/null ||
     die "REFUSED: projects, companies or people were deleted after this backup, which is from before deletions could be recorded; $COMPOSE_PROJECT_NAME stays closed and marked UNRECONCILED (docs/BACKUP.md)" 4
   if [ "$deletions" = t ]; then
-    grant_deletions=(-c "GRANT SELECT, INSERT, UPDATE (undone_at, replay) ON cocurrent_deletions TO cocurrent_reconcile")
+    grant_deletions=(-c "GRANT SELECT, INSERT, UPDATE (undone_at, replay, disabled_by_mark) ON cocurrent_deletions TO cocurrent_reconcile")
     apply_deletions=(
       -c "WITH x AS (UPDATE cocurrent_deletions d SET undone_at = r.b::timestamptz FROM reconcile_records r
             WHERE r.kind = 'undone_' || d.kind AND r.a = d.subject_id AND d.undone_at IS NULL
               AND d.purged_at IS NULL AND d.marked_at <= r.b::timestamptz RETURNING 1)
           SELECT 'deletions undone', count(*) FROM x"
-      -c "WITH x AS (INSERT INTO cocurrent_deletions (id, kind, subject_id, marked_at, disabled_by_mark)
-            SELECT gen_random_uuid(), substr(r.kind, 9), r.a, r.b::timestamptz,
-                   r.kind = 'deleted_person' AND EXISTS (SELECT 1 FROM pilot_users u
-                     WHERE u.id = r.a AND u.disabled_at IS NULL) FROM reconcile_records r
+      -c "WITH x AS (INSERT INTO cocurrent_deletions (id, kind, subject_id, marked_at)
+            SELECT gen_random_uuid(), substr(r.kind, 9), r.a, r.b::timestamptz FROM reconcile_records r
              WHERE r.kind LIKE 'deleted\\_%' AND NOT EXISTS (SELECT 1 FROM cocurrent_deletions d
                     WHERE d.subject_id = r.a AND d.undone_at IS NULL) RETURNING 1)
           SELECT 'deletions marked', count(*) FROM x"
+      -c "UPDATE cocurrent_deletions d SET disabled_by_mark = EXISTS (SELECT 1 FROM reconcile_records f
+              WHERE f.kind = 'disabled_by_mark' AND f.a = d.subject_id)
+            WHERE d.undone_at IS NULL AND d.kind = 'person' AND EXISTS
+              (SELECT 1 FROM reconcile_records r WHERE r.kind = 'deleted_person' AND r.a = d.subject_id)"
       -c "WITH x AS (UPDATE cocurrent_deletions d SET replay = true FROM reconcile_records r
             WHERE r.kind = 'purged_' || d.kind AND r.a = d.subject_id AND d.undone_at IS NULL
               AND d.purged_at IS NULL RETURNING 1)
