@@ -184,7 +184,9 @@ export async function admitSnapshot(
     throw refuse("INVALID_INPUT", "SNAPSHOT_NOT_CANONICAL", "the manifest is not canonical");
   }
   // CC-021: a path reaches a teammate. Checked first, because the refusal below lists paths.
-  // A deletion names a file already in the shared base commit, and a rename leaves one behind.
+  // Deletions are exempt (a rename leaves one) on the client's word: the companion only emits one for a
+  // base-commit path, the server holds no base tree to check, and this gate guards against accidents,
+  // not a member who deliberately leaks (who can already split a value across fields).
   const held = credentialInPaths(
     m.files.filter((f) => f.operation !== "delete").map((f) => f.path),
   );

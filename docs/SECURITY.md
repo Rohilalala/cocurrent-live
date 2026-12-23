@@ -26,7 +26,7 @@ What that check does not cover:
 - a credential split across two fields or array items, such as a private key sent as one array entry per line;
 - an agent's shell reading its own device credential file and using or sending it: the server sees no write, and a device credential has no signature here, so pasting one is not refused either;
 - snapshot paths admitted before this rule, which a handoff's `differingPaths` can still name;
-- the path of a `delete` entry: it is meant to name a file of the shared base commit, which the server cannot check, so a hand-built manifest could name anything;
+- the path of a `delete` entry, which is the client's claim: the companion only emits a deletion for a path in the base commit, but the server holds no base tree to check it, so a hand-built manifest can carry a credential there to a teammate's `differingPaths`. Accepted: this check guards against accidents, not a member who deliberately leaks (who can already split a value across fields);
 - text sent in a `GET`;
 - anything that does not reach the server as a request, such as runner output derived from admitted source.
 
