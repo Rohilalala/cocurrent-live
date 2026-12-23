@@ -160,7 +160,8 @@ describe.skipIf(DATABASE_URL === "")(
       writeFileSync(named, "content\n");
 
       const events: [string, Record<string, unknown>][] = [];
-      let posts = 0;
+      // Distinct sequences: the 1 s poll may re-send one that is still unanswered.
+      const posted = new Set<number>();
       const companion = await runCompanion({
         origin: server.origin,
         credential: device.secret,
@@ -169,13 +170,15 @@ describe.skipIf(DATABASE_URL === "")(
         stateDir: join(repo, "state"),
         log: (event: string, fields: Record<string, unknown>) => void events.push([event, fields]),
         fetchImpl: (url: string | URL | Request, init?: RequestInit) => {
-          if (init?.method === "POST" && String(url).endsWith("/snapshots")) posts += 1;
+          if (init?.method === "POST" && String(url).endsWith("/snapshots")) {
+            posted.add((JSON.parse(String(init.body)) as { sequence: number }).sequence);
+          }
           return fetch(url, init);
         },
       });
       const seen = (event: string) => events.filter(([name]) => name === event);
       try {
-        await vi.waitFor(() => expect(seen("snapshot_refused")).toHaveLength(1), 20_000);
+        await vi.waitFor(() => expect(seen("snapshot_refused").length).toBeGreaterThan(0), 20_000);
         expect(seen("snapshot_refused")[0]?.[1]).toMatchObject({
           reason: "SNAPSHOT_PATH_REFUSED",
           message: "a file name under src holds a github credential; rename it and save again",
@@ -184,7 +187,7 @@ describe.skipIf(DATABASE_URL === "")(
         const unchanged = () => companion.state().counters.unchanged as number;
         writeFileSync(named, "content\n");
         await vi.waitFor(() => expect(unchanged()).toBeGreaterThan(0), 20_000);
-        expect(posts).toBe(1);
+        expect(posted.size).toBe(1);
         renameSync(named, join(worktree, "src", "notes.txt"));
         await vi.waitFor(() => expect(seen("snapshot_accepted")).toHaveLength(1), 20_000);
         expect(JSON.stringify(events)).not.toContain(TOKEN.slice(4, 16));
