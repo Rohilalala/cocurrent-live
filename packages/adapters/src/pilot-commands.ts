@@ -10,6 +10,7 @@
  * module reports what it decided, including the refusal.
  */
 
+import "@cocurrent/contracts/socket-guard";
 import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
 import {
   PILOT_MAX_RESPONSE_BYTES,

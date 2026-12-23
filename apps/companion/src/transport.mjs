@@ -1,5 +1,7 @@
 // HTTP client for the companion routes (PLAN §8.3), under the device credential.
 // An answer is returned as {status, body}; only a missing answer (network failure) throws.
+// Without the guard a peer that resets a new connection ends the process (build contracts first).
+import '../../../packages/contracts/dist/socket-guard.js';
 
 export class TransportUnavailable extends Error {
   constructor(cause) {
