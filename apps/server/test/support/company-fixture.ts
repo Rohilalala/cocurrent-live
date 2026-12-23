@@ -37,6 +37,8 @@ export interface Res {
 export interface CompanyFixture {
   readonly pool: Pool;
   readonly app: FastifyInstance;
+  /** Where the app writes uploaded files. */
+  readonly dataDir: string;
   readonly ids: Record<Person, string>;
   readonly north: string;
   readonly south: string;
@@ -239,6 +241,7 @@ export async function companyFixture(pool: Pool): Promise<CompanyFixture> {
   return {
     pool,
     app,
+    dataDir,
     ids,
     north,
     south,

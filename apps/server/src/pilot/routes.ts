@@ -31,6 +31,7 @@ import {
   requireProductAdmin,
   setSessionCookie,
 } from "./auth.js";
+import { refuseCredentials } from "./credential-gate.js";
 import { PilotError, conflict, forbidden, invalid, notFound } from "./errors.js";
 import { registerProjectRoutes } from "./project-routes.js";
 import { registerCollabOperations } from "../collab/operations.js";
@@ -174,6 +175,9 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
           error: { code: "NOT_FOUND", message: "no such route", requestId: req.id },
         }),
       );
+
+      // CC-021: before every handler, the child scopes' routes included.
+      scope.addHook("preHandler", refuseCredentials);
 
       registerAuthRoutes(scope, deps);
       registerAdminRoutes(scope, deps);

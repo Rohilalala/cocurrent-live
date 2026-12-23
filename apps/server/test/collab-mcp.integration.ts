@@ -17,6 +17,7 @@ import { migrate } from "../src/migrate.js";
 import { credentialDigest, hashPassword } from "../src/pilot/crypto.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { initialize, startBridge, type Bridge } from "./support/mcp-bridge.js";
+import { TOKEN } from "./support/planted.js";
 import { approveSpecProposal, proposeSpec, specProjectId } from "../src/collab/spec.js";
 import type { JoinPolicy } from "../src/collab/participants.js";
 
@@ -477,6 +478,30 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
     await p1.stop();
     await p2.stop();
   });
+  test("a credential in a tool call is refused with a readable message, over stdio (CC-021)", async () => {
+    const p1 = bridge("p1");
+    await initialize(p1);
+    await p1.tool("cocurrent_project_join", { projectId: R1 });
+    const text = `key: ${TOKEN}`;
+    for (const [name, args, field] of [
+      [
+        "cocurrent_message",
+        { action: "send", to: { kind: "room" }, kind: "question", body: text },
+        "args.body",
+      ],
+      ["cocurrent_share", { title: "t", body: text }, "body"],
+      ["cocurrent_pilot_publish_note", { title: "t", body: text }, "body"],
+    ] as const) {
+      const reply = await p1.tool(name, args);
+      expect(reply.isError, name).toBe(true);
+      expect(reply.text, name).toContain(
+        `${field} holds a github credential at line 1, so nothing was saved`,
+      );
+      expect(reply.text, name).not.toContain(TOKEN.slice(4, 16));
+    }
+    await p1.stop();
+  });
+
   test("oversized answers are refused with the caller's request id, never truncated; the bridge keeps working", async () => {
     const b = bridge("pc");
     await initialize(b);
