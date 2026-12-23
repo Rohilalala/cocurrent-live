@@ -6,21 +6,27 @@
  *
  * Rows come from one read-only repeatable-read transaction, one JSON-lines file per table of
  * data-map.ts. `manifest.json` is written last: a directory without it is an incomplete export.
- * Exit 0 complete, 1 failed (no manifest) or a stored file missing or altered (manifest lists it),
- * 2 usage. The only write to the database is the audit record, and a person export makes none.
+ * Exit 0 complete, 1 failed (no manifest) or a stored file left out as missing, altered or not a
+ * file of the data directory (manifest lists it), 2 usage. The only write to the database is the audit record, and a person export makes none.
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Pool, PoolClient } from "pg";
@@ -29,6 +35,7 @@ import {
   DATA_MAP,
   HIDDEN_UPLOAD,
   TENANT_HELD_BACK,
+  UNMAPPED_TABLES,
   UPLOADS,
   exportableColumn,
   type HeldBack,
@@ -53,9 +60,12 @@ export interface ExportedFile {
   readonly bytes: number;
 }
 
+/** Why a stored file is not in the output. */
+type Refusal = "missing" | "mismatch" | "not_a_file" | "outside";
+
 export interface ExportProblem {
   readonly path: string;
-  readonly problem: "missing" | "mismatch";
+  readonly problem: Refusal;
   readonly expectedSha256: string;
 }
 
@@ -66,12 +76,12 @@ export interface ExportManifest {
   readonly runBy: string;
   readonly snapshotAt: string;
   readonly finishedAt: string;
-  /** False when a stored file was missing or did not match its recorded hash. */
+  /** False when a stored file was left out (`problems`). */
   readonly complete: boolean;
   readonly rows: Readonly<Record<string, number>>;
   readonly notExported: readonly string[];
   readonly leftOutColumns: Readonly<Record<string, readonly string[]>>;
-  /** Rows per table with something a PM cannot read held back (data-map.ts). */
+  /** Rows per table that were changed to hold back something a PM cannot read (data-map.ts). */
   readonly heldBack: Readonly<Record<string, number>>;
   readonly uploadsListedOnly: number;
   readonly files: readonly ExportedFile[];
@@ -82,8 +92,8 @@ export interface ExportManifest {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOBODY = "00000000-0000-0000-0000-000000000000";
-/** Rows per fetch: a manifest or a stored response can be a megabyte. */
-const PAGE = 50;
+/** Rows per fetch. Small because a manifest or a stored response can be a megabyte. */
+const PAGE = 10;
 const SHA256 = /^[a-f0-9]{64}$/;
 
 /** The id sets data-map.ts filters name. `id` is a checked UUID, so it is written in as text. */
@@ -146,7 +156,10 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
   return `WITH ${sets.map(([name, sql]) => `${name} AS (${sql})`).join(",\n")}`;
 }
 
-/** One JSON line per row, and whether something of it was held back. */
+const jsonObject = (entries: readonly (readonly [string, string])[]): string =>
+  `jsonb_build_object(${entries.map(([c, sql]) => `'${c}', ${sql}`).join(", ")})`;
+
+/** One JSON line per row, and whether holding something back changed it. */
 function rowQuery(
   sets: string,
   table: string,
@@ -154,26 +167,54 @@ function rowQuery(
   where: string,
   rule: HeldBack | undefined,
 ): string {
-  const from = (select: string) => `FROM (SELECT ${select} FROM "${table}" WHERE ${where}) src`;
-  const all = columns.map((c) => `"${c}"`).join(", ");
+  const select = columns.map((c) => `"${c}"`).join(", ");
+  const from = `FROM (SELECT ${select} FROM "${table}" WHERE ${where}) src`;
   if (rule === undefined) {
-    return `${sets} SELECT row_to_json(src)::text AS line, false AS held ${from(all)}`;
+    return `${sets} SELECT row_to_json(src)::text AS line, false AS held ${from}`;
   }
-  // `when` is decided on the stored row, before anything is rewritten.
-  const select = columns.map((c) => {
-    const to = rule.replace?.[c];
-    return to === undefined
-      ? `"${c}"`
-      : `CASE WHEN ${rule.when} THEN ${to} ELSE "${c}" END AS "${c}"`;
+  const held =
+    rule.keep === undefined
+      ? `to_jsonb(src) || ${jsonObject(Object.entries(rule.replace ?? {}))}`
+      : jsonObject(rule.keep.map((c) => [c, `src."${c}"`]));
+  return `${sets} SELECT o.line::text AS line, o.line IS DISTINCT FROM to_jsonb(src) AS held ${from}
+    CROSS JOIN LATERAL (SELECT CASE WHEN ${rule.when} THEN ${held} ELSE to_jsonb(src) END AS line) o`;
+}
+
+/**
+ * The people the exported rows name who are not exported as members: id and names. An operator
+ * is named to company admins by display name only, so a username goes out only for someone a
+ * row of another kind names.
+ */
+async function namedPeople(
+  client: PoolClient,
+  sets: string,
+  filter: (table: string) => string | null,
+): Promise<string> {
+  const references = (
+    await client.query<{ t: string; c: string }>(
+      `SELECT c.conrelid::regclass::text AS t, a.attname::text AS c
+         FROM pg_constraint c
+         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        WHERE c.contype = 'f' AND c.confrelid = 'public.pilot_users'::regclass`,
+    )
+  ).rows;
+  // No foreign key: the actor is a user or a device.
+  references.push({ t: "pilot_activity", c: "actor_id" });
+  const named = references.flatMap(({ t, c }) => {
+    const where = filter(t);
+    const operator = t === "pilot_operator_actions" && c === "actor_user_id";
+    return where === null
+      ? []
+      : [`SELECT "${c}" AS id, ${String(operator)} AS operator FROM "${t}" WHERE ${where}`];
   });
-  const kept = rule.keep?.map((c) => `'${c}', src."${c}"`).join(", ");
-  const whole = "to_jsonb(src) - 'held'";
-  const line =
-    kept === undefined
-      ? `(${whole})::text`
-      : `(CASE WHEN src.held THEN jsonb_build_object(${kept}) ELSE ${whole} END)::text`;
-  return `${sets} SELECT ${line} AS line, src.held AS held
-    ${from(`${select.join(", ")}, COALESCE((${rule.when}), false) AS held`)}`;
+  return `${sets} SELECT (CASE WHEN n.operator
+         THEN json_build_object('id', u.id, 'display_name', u.display_name)
+         ELSE json_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name)
+       END)::text AS line
+    FROM (SELECT id, bool_and(operator) AS operator FROM (${named.join(" UNION ALL ")}) r
+           GROUP BY id) n
+    JOIN pilot_users u ON u.id = n.id
+   WHERE u.id NOT IN (SELECT id FROM x_users)`;
 }
 
 async function each<Row extends object>(
@@ -210,23 +251,43 @@ function newFile(root: string, path: string) {
   };
 }
 
-/** Null when there is nothing to read at `from`. */
-function copyFile(root: string, path: string, from: string): ExportedFile | null {
-  let source: number;
+/**
+ * Copies a stored file that hashes to `expected` and lies in the data directory `root` (a real
+ * path). Anything else is refused and leaves nothing behind.
+ */
+function copyStored(
+  out: string,
+  path: string,
+  from: string,
+  root: string,
+  expected: string,
+): ExportedFile | Refusal {
   try {
-    source = openSync(from, "r");
+    if (!lstatSync(from).isFile()) return "not_a_file";
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const { code } = err as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
     throw err;
   }
+  const inside = relative(root, realpathSync(from));
+  if (inside === ".." || inside.startsWith(`..${sep}`)) return "outside";
+  const source = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const file = newFile(root, path);
+    const partial = `${path}.partial`;
+    const file = newFile(out, partial);
     const buffer = Buffer.alloc(1 << 16);
     for (;;) {
       const n = readSync(source, buffer);
-      if (n === 0) return file.end();
+      if (n === 0) break;
       file.write(buffer.subarray(0, n));
     }
+    const copied = file.end();
+    if (copied.sha256 !== expected) {
+      unlinkSync(join(out, partial));
+      return "mismatch";
+    }
+    renameSync(join(out, partial), join(out, path));
+    return { ...copied, path };
   } finally {
     closeSync(source);
   }
@@ -253,6 +314,12 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
   const { kind, id, dataDir } = options;
   if (!UUID.test(id)) throw new Error(`the ${kind} id must be a UUID`);
   const out = resolve(options.out);
+  // Before anything is written: with the wrong directory, unreferenced uploads would simply be
+  // absent from an export that calls itself complete.
+  if (statSync(dataDir, { throwIfNoEntry: false })?.isDirectory() !== true) {
+    throw new Error(`the data directory ${dataDir} does not exist or is not a directory`);
+  }
+  const dataRoot = realpathSync(dataDir);
   const exportId = randomUUID();
   const rows: Record<string, number> = {};
   const notExported: string[] = [];
@@ -265,14 +332,10 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
   let snapshotAt = "";
 
   const copy = (path: string, from: string, expected: string): void => {
-    const file = copyFile(out, path, from);
-    if (file === null) problems.push({ path, problem: "missing", expectedSha256: expected });
-    else {
-      files.push(file);
-      if (file.sha256 !== expected) {
-        problems.push({ path, problem: "mismatch", expectedSha256: expected });
-      }
-    }
+    const file = copyStored(out, path, from, dataRoot, expected);
+    if (typeof file === "string") {
+      problems.push({ path, problem: file, expectedSha256: expected });
+    } else files.push(file);
   };
 
   const client = await pool.connect();
@@ -293,6 +356,19 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     );
     if (found.rows[0] === undefined) throw new Error(`no such ${kind}`);
     snapshotAt = found.rows[0].at.toISOString();
+    // A table nobody mapped would be left out without a word.
+    const tables = (
+      await client.query<{ t: string }>(
+        "SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+      )
+    ).rows.map((r) => r.t);
+    const unmapped = tables.filter(
+      (t) => !UNMAPPED_TABLES.includes(t) && !DATA_MAP.some((e) => e.table === t),
+    );
+    if (unmapped.length > 0) {
+      throw new Error(`data-map.ts does not list these tables: ${unmapped.join(", ")}`);
+    }
+    notExported.push(...tables.filter((t) => UNMAPPED_TABLES.includes(t)));
     mkdirSync(out, { mode: 0o700 }); // fails on an existing directory
 
     const sets = idSets(kind, id);
@@ -331,9 +407,17 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
         (page) => {
           count += page.length;
           for (const r of page) if (r.held) heldBack[table] = (heldBack[table] ?? 0) + 1;
-          file.write(Buffer.from(page.map((r) => `${r.line}\n`).join("")));
+          // One write a row: joining a page would hold its large rows twice over.
+          for (const r of page) file.write(Buffer.from(`${r.line}\n`));
         },
       );
+      if (table === "pilot_users" && kind !== "person") {
+        const names = await namedPeople(client, sets, filter);
+        await each<{ line: string }>(client, names, (page) => {
+          count += page.length;
+          for (const r of page) file.write(Buffer.from(`${r.line}\n`));
+        });
+      }
       rows[table] = count;
       files.push(file.end());
       await options.afterTable?.(table);
@@ -399,8 +483,37 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     client.release(broken);
   }
 
-  // One activity row in each project read: who and what. No counts and no content.
   const runBy = `server operator (${osUser()})`;
+  const manifest: ExportManifest = {
+    format: "cocurrent-export/1",
+    exportId,
+    scope: { kind, id },
+    runBy,
+    snapshotAt,
+    finishedAt: new Date().toISOString(),
+    complete: problems.length === 0,
+    rows,
+    notExported,
+    leftOutColumns,
+    heldBack,
+    uploadsListedOnly,
+    files,
+    problems,
+    auditRecords: projects.length,
+  };
+  // Manifest to disk in full, then the audit row, then its name: a full disk leaves neither. What
+  // is left is a crash or a failed rename between the commit and the rename, which leaves an audit
+  // row for a directory with no manifest.
+  const partial = join(out, "manifest.json.partial");
+  const fd = openSync(partial, "wx", 0o600);
+  try {
+    writeFileSync(fd, `${JSON.stringify(manifest, null, 2)}\n`);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+
+  // One activity row in each project read: who and what. No counts and no content.
   const audit = await pool.connect();
   try {
     await audit.query("BEGIN");
@@ -422,27 +535,6 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
   } finally {
     audit.release(broken);
   }
-
-  const manifest: ExportManifest = {
-    format: "cocurrent-export/1",
-    exportId,
-    scope: { kind, id },
-    runBy,
-    snapshotAt,
-    finishedAt: new Date().toISOString(),
-    complete: problems.length === 0,
-    rows,
-    notExported,
-    leftOutColumns,
-    heldBack,
-    uploadsListedOnly,
-    files,
-    problems,
-    auditRecords: projects.length,
-  };
-  // Last, and by rename: a manifest is either whole or absent.
-  const partial = join(out, "manifest.json.partial");
-  writeFileSync(partial, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600, flag: "wx" });
   renameSync(partial, join(out, "manifest.json"));
   return manifest;
 }
@@ -451,25 +543,30 @@ const USAGE =
   "usage: export-cli (--project <id> | --company <id> | --person <id>) --out <new directory>\n";
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
-  let values: { project?: string; company?: string; person?: string; out?: string };
+  let values: Partial<Record<ExportOptions["kind"] | "out", string[]>>;
   try {
+    const flag = { type: "string", multiple: true } as const;
     ({ values } = parseArgs({
       args: argv,
-      options: {
-        project: { type: "string" },
-        company: { type: "string" },
-        person: { type: "string" },
-        out: { type: "string" },
-      },
+      options: { project: flag, company: flag, person: flag, out: flag },
     }));
   } catch {
     process.stderr.write(USAGE);
     return 2;
   }
-  const { out, ...scopes } = values;
-  const [scope, ...more] = Object.entries(scopes) as [ExportOptions["kind"], string][];
-  if (scope === undefined || more.length > 0 || out === undefined || out === "") {
+  // `multiple` so that a repeated flag is seen; parseArgs would keep the last one.
+  const { out: outs = [], ...scopes } = values;
+  const given = Object.entries(scopes).flatMap(([kind, ids]) =>
+    ids.map((id) => [kind as ExportOptions["kind"], id] as const),
+  );
+  const [scope] = given;
+  const [out] = outs;
+  if (scope === undefined || given.length > 1 || outs.length > 1 || !out) {
     process.stderr.write(USAGE);
+    return 2;
+  }
+  if (!UUID.test(scope[1])) {
+    process.stderr.write(`the ${scope[0]} id must be a UUID\n`);
     return 2;
   }
   const dataDir = process.env.COCURRENT_PILOT_DATA_DIR ?? "";
@@ -494,7 +591,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     }
     if (manifest.complete) return 0;
     process.stderr.write(
-      `INCOMPLETE: ${String(manifest.problems.length)} stored files are missing or altered (manifest.json "problems")\n`,
+      `INCOMPLETE: ${String(manifest.problems.length)} stored files were left out (manifest.json "problems")\n`,
     );
     return 1;
   } finally {

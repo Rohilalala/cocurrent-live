@@ -6,14 +6,16 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { DATA_MAP } from "../src/data-map.js";
 import { exportData, type ExportManifest, type ExportOptions } from "../src/export-cli.js";
@@ -849,6 +851,335 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     }
   });
 
+  test("only the verifier and pairing columns, and the server's blob path, are left out", async () => {
+    const leftOut = {
+      pilot_device_pairings: ["user_code", "poll_secret_sha256"],
+      pilot_devices: ["credential_sha256"],
+      pilot_sessions: ["token_sha256"],
+      pilot_users: ["password_hash"],
+      session_snapshots: ["blobs_dir"],
+    };
+    for (const [kind, id] of [
+      ["company", north.org],
+      ["project", north.project],
+      ["person", shared],
+    ] as const) {
+      const { manifest, files } = await run(kind, id);
+      expect([kind, manifest.leftOutColumns]).toEqual([kind, leftOut]);
+      expect(all(files)).not.toContain(dataDir);
+    }
+    // Who a role-shared note or upload is for.
+    const mine = (await run("person", shared)).files;
+    expect(rowsOf(mine, "pilot_files").map((f) => f.audience_role_keys)).toContainEqual(["design"]);
+    for (const row of rowsOf(mine, "pilot_notes")) expect(row).toHaveProperty("audience_role_keys");
+  });
+
+  test("a PM's note to a team is not held back, and only changed rows are counted", async () => {
+    const note = randomUUID();
+    await insert(pool, "pilot_notes", {
+      id: note,
+      project_id: north.project,
+      title: "pm team note",
+      body: "pm-team-note-body",
+      audience_kind: "team",
+      audience_team_id: randomUUID(),
+      author_id: shared,
+      author_authority: "pm",
+    });
+    try {
+      const { manifest, files } = await run("project", north.project);
+      expect(all(files)).toContain("pm-team-note-body");
+      expect(manifest.heldBack).toEqual({
+        attempt_results: 2,
+        collab_check_profiles: 2,
+        collab_session_resets: 2,
+        pilot_activity: 4, // the private and the role-shared upload of each person
+        pilot_files: 4,
+        pilot_notes: 2,
+      });
+      // With nothing to remove, a row is not counted.
+      await pool.query("UPDATE attempt_results SET result = result - 'logs'");
+      const again = await run("project", north.project);
+      expect(again.manifest.heldBack).not.toHaveProperty("attempt_results");
+    } finally {
+      await pool.query("DELETE FROM pilot_notes WHERE id = $1", [note]);
+    }
+  });
+
+  test("a person a row names who is no longer a member is exported by name only", async () => {
+    const left = randomUUID();
+    const operator = randomUUID();
+    await person(pool, left, "departed-author");
+    await person(pool, operator, "support-operator");
+    const note = randomUUID();
+    const action = randomUUID();
+    await insert(pool, "pilot_notes", {
+      id: note,
+      project_id: north.project,
+      title: "t",
+      body: "b",
+      audience_kind: "project",
+      author_id: left,
+      author_authority: "pm",
+    });
+    await insert(pool, "pilot_operator_actions", {
+      id: action,
+      organization_id: north.org,
+      actor_user_id: operator,
+      action: "sessions.revoked",
+    });
+    try {
+      const users = rowsOf((await run("company", north.org)).files, "pilot_users");
+      expect(users.find((u) => u.id === left)).toEqual({
+        id: left,
+        username: "departed-author",
+        display_name: "departed-author",
+      });
+      // Members see an operator's display name only.
+      expect(users.find((u) => u.id === operator)).toEqual({
+        id: operator,
+        display_name: "support-operator",
+      });
+      expect(users.filter((u) => u.id === shared)).toHaveLength(1);
+      // A person export names no one else.
+      expect(rowsOf((await run("person", shared)).files, "pilot_users").map((u) => u.id)).toEqual([
+        shared,
+      ]);
+    } finally {
+      await pool.query("DELETE FROM pilot_notes WHERE id = $1", [note]);
+      await pool.query("DELETE FROM pilot_operator_actions WHERE id = $1", [action]);
+      await pool.query("DELETE FROM pilot_users WHERE id = ANY ($1::uuid[])", [[left, operator]]);
+    }
+  });
+
+  test("more rows, uploads and blobs than one page are all exported", async () => {
+    const N = 137;
+    const blobs = join(dataDir, "collab", north.ws, "blobs");
+    const thread = randomUUID();
+    await insert(pool, "pilot_threads", {
+      id: thread,
+      project_id: north.project,
+      title: "paged",
+      created_by: shared,
+    });
+    const hashes: string[] = [];
+    for (let i = 0; i < N; i += 1) {
+      await insert(pool, "pilot_thread_messages", {
+        id: randomUUID(),
+        thread_id: thread,
+        author_id: shared,
+        body: `paged ${String(i)}`,
+      });
+      const text = `paged upload ${String(i)}\n`;
+      writeAt(join(dataDir, "files", `paged-${String(i)}.bin`), text);
+      await insert(pool, "pilot_files", {
+        id: randomUUID(),
+        project_id: north.project,
+        filename: `paged-${String(i)}.txt`,
+        media_type: "text/plain",
+        byte_size: text.length,
+        sha256: sha(text),
+        storage_name: `paged-${String(i)}.bin`,
+        uploader_id: shared,
+      });
+      const source = `paged source ${String(i)}\n`;
+      writeAt(join(blobs, sha(source)), source);
+      hashes.push(sha(source));
+      await insert(pool, "session_snapshots", {
+        project_id: north.ws,
+        session_id: `pt.${north.author.participant}`,
+        sequence: i + 2,
+        manifest_hash: sha(`m${String(i)}`),
+        epoch_id: "epoch.1",
+        base_commit: hex(20),
+        spec_revision: 1,
+        intent_revision: 1,
+        manifest: j({ files: [{ operation: "upsert", sha256: sha(source), size: source.length }] }),
+        blobs_dir: blobs,
+      });
+    }
+    try {
+      const { manifest, files } = await run("person", shared);
+      expect(manifest.complete).toBe(true);
+      const messages = await pool.query<{ id: string }>(
+        `SELECT m.id::text FROM pilot_thread_messages m JOIN pilot_threads t ON t.id = m.thread_id
+          WHERE m.author_id = $1
+            AND t.project_id IN (SELECT project_id FROM pilot_memberships WHERE user_id = $1)
+          ORDER BY m.id`,
+        [shared],
+      );
+      expect(
+        rowsOf(files, "pilot_thread_messages")
+          .map((m) => m.id)
+          .toSorted(),
+      ).toEqual(messages.rows.map((m) => m.id));
+      expect([...files.keys()].filter((f) => f.startsWith("files/")).length).toBeGreaterThan(N);
+      for (const h of hashes) expect(files.has(`blobs/${north.ws}/${h}`)).toBe(true);
+    } finally {
+      await pool.query("DELETE FROM pilot_thread_messages WHERE thread_id = $1", [thread]);
+      await pool.query("DELETE FROM pilot_threads WHERE id = $1", [thread]);
+      await pool.query("DELETE FROM pilot_files WHERE storage_name LIKE 'paged-%'");
+      await pool.query("DELETE FROM session_snapshots WHERE base_commit <> '' AND sequence > 1");
+      for (const h of hashes) rmSync(join(blobs, h), { force: true });
+    }
+  });
+
+  test("an export outlasts the server's statement and idle bounds", async () => {
+    for (const bound of ["statement_timeout", "idle_in_transaction_session_timeout"] as const) {
+      const bounded = new pg.Pool({ connectionString: DATABASE_URL, [bound]: 250 });
+      bounded.on("error", () => undefined);
+      bounded.on("connect", (c) => c.on("error", () => undefined));
+      const lock = await pool.connect();
+      try {
+        // A statement that waits past the bound, and a pause between statements past it.
+        await lock.query("BEGIN");
+        await lock.query("LOCK TABLE pilot_notes IN ACCESS EXCLUSIVE MODE");
+        const unlocked = new Promise((done) => setTimeout(done, 700)).then(() =>
+          lock.query("ROLLBACK"),
+        );
+        const manifest = await exportData(bounded, {
+          kind: "project",
+          id: north.project,
+          out: target(),
+          dataDir,
+          afterTable: async (t) => {
+            if (t === "pilot_notes") await new Promise((done) => setTimeout(done, 700));
+          },
+        });
+        await unlocked;
+        expect([bound, manifest.complete]).toEqual([bound, true]);
+      } finally {
+        lock.release();
+        await bounded.end();
+      }
+    }
+  }, 30_000);
+
+  test("a data directory that is absent or a file is refused before anything is written", async () => {
+    const file = join(root, "not-a-directory");
+    writeFileSync(file, "x");
+    for (const dir of [join(root, "nowhere"), file]) {
+      const out = target();
+      await expect(
+        exportData(pool, { kind: "company", id: north.org, out, dataDir: dir }),
+      ).rejects.toThrow("data directory");
+      expect(existsSync(out)).toBe(false);
+    }
+  });
+
+  test("a room's blob directory that is gone is reported, file by file", async () => {
+    const dir = join(dataDir, "collab", north.ws, "blobs");
+    const away = join(root, "moved-away");
+    renameSync(dir, away);
+    try {
+      const out = target();
+      expect(await cli(["--project", north.project, "--out", out]).exit).toBe(1);
+      const manifest = JSON.parse(
+        readFileSync(join(out, "manifest.json"), "utf8"),
+      ) as ExportManifest;
+      expect(manifest.complete).toBe(false);
+      expect(manifest.problems.map((p) => p.problem)).toEqual(["missing", "missing"]);
+    } finally {
+      renameSync(away, dir);
+    }
+  });
+
+  test("altered bytes, links and paths out of the data directory are left out and reported", async () => {
+    const source = readFileSync(north.blob.path);
+    const secret = join(root, "outside.txt");
+    writeFileSync(secret, "OUTSIDE-THE-DATA-DIRECTORY");
+    const blobs = join(dataDir, "collab", north.ws, "blobs");
+    const linked = sha("OUTSIDE-THE-DATA-DIRECTORY");
+    const escaping = randomUUID();
+    const folder = sha("a folder");
+    try {
+      writeFileSync(north.blob.path, "ALTERED-BYTES");
+      symlinkSync(secret, join(blobs, linked));
+      mkdirSync(join(blobs, folder));
+      await insert(pool, "pilot_files", {
+        id: escaping,
+        project_id: north.project,
+        filename: "x.txt",
+        media_type: "text/plain",
+        byte_size: 1,
+        sha256: linked,
+        storage_name: "../../outside.txt",
+        uploader_id: shared,
+        visibility: "shared",
+        audience_kind: "project",
+        shared_by: shared,
+        shared_by_authority: "pm",
+        shared_at: new Date(),
+      });
+      const { manifest, files } = await run("project", north.project);
+      expect(manifest.complete).toBe(false);
+      expect(manifest.problems.map((p) => [p.problem, p.path]).toSorted()).toEqual(
+        [
+          ["mismatch", `blobs/${north.ws}/${north.blob.sha}`],
+          ["not_a_file", `blobs/${north.ws}/${folder}`],
+          ["not_a_file", `blobs/${north.ws}/${linked}`],
+          ["outside", `files/${escaping}`],
+        ].toSorted(),
+      );
+      const text = all(files);
+      expect(text).not.toContain("ALTERED-BYTES");
+      expect(text).not.toContain("OUTSIDE-THE-DATA-DIRECTORY");
+      expect([...files.keys()].filter((f) => f.endsWith(".partial"))).toEqual([]);
+    } finally {
+      writeFileSync(north.blob.path, source);
+      rmSync(join(blobs, linked), { force: true });
+      rmSync(join(blobs, folder), { recursive: true, force: true });
+      await pool.query("DELETE FROM pilot_files WHERE id = $1", [escaping]);
+    }
+  });
+
+  test("a table the map does not know fails the run by name; the restore's table is known", async () => {
+    await pool.query("CREATE TABLE cocurrent_restore_overrides (detail text)");
+    try {
+      const { manifest } = await run("project", north.project);
+      expect(manifest.notExported).toContain("cocurrent_restore_overrides");
+      await pool.query("CREATE TABLE pilot_surprises (body text)");
+      const out = target();
+      await expect(
+        exportData(pool, { kind: "project", id: north.project, out, dataDir }),
+      ).rejects.toThrow("pilot_surprises");
+      expect(existsSync(out)).toBe(false);
+    } finally {
+      await pool.query("DROP TABLE IF EXISTS pilot_surprises, cocurrent_restore_overrides");
+    }
+  });
+
+  test("a manifest that cannot be written leaves no audit row", async () => {
+    const audits = "SELECT count(*)::int AS n FROM pilot_activity WHERE action = 'data.exported'";
+    const before = (await pool.query(audits)).rows[0].n;
+    const out = target();
+    await expect(
+      exportData(pool, {
+        kind: "company",
+        id: north.org,
+        out,
+        dataDir,
+        // In the way of the manifest, as a full disk would be.
+        afterTable: (t) => {
+          if (t === "pilot_users") mkdirSync(join(out, "manifest.json.partial"));
+        },
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(join(out, "manifest.json"))).toBe(false);
+    expect((await pool.query(audits)).rows[0].n).toBe(before);
+  });
+
+  test("a repeated scope or a malformed id is a usage error", async () => {
+    for (const args of [
+      ["--person", shared, "--person", shared, "--out", target()],
+      ["--project", north.project, "--project", south.project, "--out", target()],
+      ["--person", shared, "--out", target(), "--out", target()],
+      ["--person", "not-a-uuid", "--out", target()],
+    ]) {
+      expect([args, await cli(args).exit]).toEqual([args, 2]);
+    }
+  });
+
   test("a person export leaves no database record, and says so", async () => {
     const before = await rowHashes(pool);
     const { manifest } = await run("person", shared);
@@ -1243,6 +1574,42 @@ describe.skipIf(DATABASE_URL === "")("the operator export of content made by the
     const sender = all(await run("person", fx.devices.p1.userId, "messages"));
     expect(sender).toContain(DIRECT);
     expect(sender).toContain(ROLE);
+  });
+
+  test("a held message's kind and state leave no export table but its own row", async () => {
+    const held = await pool.query<{ id: string }>(
+      "SELECT id::text FROM collab_messages WHERE to_kind <> 'room'",
+    );
+    expect(held.rows).toHaveLength(2);
+    const files = await run("company", org, "events");
+    for (const { id } of held.rows) {
+      const where = [...files].filter(([, body]) => body.includes(`msg.${id}`)).map(([p]) => p);
+      expect(where).toEqual([]);
+    }
+    const events = rowsOf(files, "collab_events");
+    // Two posts and a resolution: nothing but where and when.
+    const bare = events.filter((e) => e.type === undefined);
+    expect(bare).toHaveLength(3);
+    for (const e of bare) {
+      expect(Object.keys(e).toSorted()).toEqual(["created_at", "room_id", "seq"]);
+    }
+    expect(events.filter((e) => String(e.type).startsWith("message.")).map((e) => e.type)).toEqual([
+      "message.posted",
+    ]);
+    const stored = rowsOf(files, "collab_request_ledger").filter((r) => r.operation === "message");
+    expect(stored).toHaveLength(4);
+    const cut = stored.filter((r) => r.response === undefined);
+    expect(cut).toHaveLength(3);
+    // No body hash, request id or device to tie the row to a message.
+    for (const r of cut) {
+      expect(Object.keys(r).toSorted()).toEqual(["created_at", "operation", "room_id"]);
+    }
+    const manifest = JSON.parse(files.get("manifest.json")!) as ExportManifest;
+    expect(manifest.heldBack).toMatchObject({
+      collab_messages: 2,
+      collab_events: 3,
+      collab_request_ledger: 3,
+    });
   });
 
   test("an uploaded private file is listed without name or bytes, in every file", async () => {

@@ -203,7 +203,9 @@ const NOT_VERIFIERS = new Set([
   "collab_spec_revisions.proposal_digest",
   "collab_spec_revisions.source_manifest_hash",
   "pilot_context_deliveries.bundle_hash",
+  "pilot_files.audience_role_keys",
   "pilot_files.sha256",
+  "pilot_notes.audience_role_keys",
   "pilot_organizations.name_key",
   "pilot_projects.name_key",
   "pilot_rate_limits.bucket_key",
@@ -217,8 +219,15 @@ const NOT_VERIFIERS = new Set([
   "session_snapshots.capture_digest",
 ]);
 
+/** Not verifiers, and not the data's either: paths on the server. */
+const SERVER_ONLY = new Set(["session_snapshots.blobs_dir"]);
+
 export const exportableColumn = (table: string, column: string): boolean =>
-  NOT_VERIFIERS.has(`${table}.${column}`) || !VERIFIER_NAME.test(column);
+  !SERVER_ONLY.has(`${table}.${column}`) &&
+  (NOT_VERIFIERS.has(`${table}.${column}`) || !VERIFIER_NAME.test(column));
+
+/** Tables no migration creates and no export reads: `infra/backup.sh` makes this one on a restore. */
+export const UNMAPPED_TABLES: readonly string[] = ["cocurrent_restore_overrides"];
 
 /**
  * What a company or project export holds back: content a PM of the project cannot read in the
@@ -267,16 +276,17 @@ export const TENANT_HELD_BACK: Readonly<Record<string, HeldBack>> = {
       "created_at",
     ],
   },
-  // The stored answer to a send or a resolve repeats the message, and a short body can be
-  // guessed against the hash of the request.
+  // The stored answer to a send or a resolve repeats the message and its state, a short body can
+  // be guessed against the hash of the request, and the device that asked shows who resolved.
   collab_request_ledger: {
     when: "operation = 'message' AND (response #>> '{message,to,kind}') IS DISTINCT FROM 'room'",
-    replace: {
-      body_hash: "NULL",
-      response: `jsonb_build_object('message', jsonb_build_object(
-        'messageId', response #> '{message,messageId}', 'from', response #> '{message,from}',
-        'to', response #> '{message,to}', 'createdAt', response #> '{message,createdAt}'))`,
-    },
+    keep: ["room_id", "operation", "created_at"],
+  },
+  // The events of such a message name it, its kind and that it was resolved.
+  collab_events: {
+    when: `subject_ref IN (SELECT 'message:msg.' || id::text FROM collab_messages
+      WHERE to_kind <> 'room')`,
+    keep: ["room_id", "seq", "created_at"],
   },
   // An engineer's share with their team; a PM's browser lists every PM and admin note.
   pilot_notes: {
@@ -284,7 +294,7 @@ export const TENANT_HELD_BACK: Readonly<Record<string, HeldBack>> = {
     keep: ["id", "project_id", "author_id", "audience_kind", "audience_team_id", "created_at"],
   },
   // Shown only to the device that sent it.
-  collab_session_resets: { when: "true", replace: { reason: "NULL" } },
+  collab_session_resets: { when: "true", replace: { reason: "NULL::text" } },
   // Members see check results, never the runner's output.
   attempt_results: { when: "true", replace: { result: "result - 'logs'" } },
   // Members see check names, never the commands.

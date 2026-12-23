@@ -266,16 +266,20 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 |---|---|
 | Uploads that are private, or shared with some task roles only (name, bytes, hash, type) | id, project, size, uploader, visibility |
 | Messages to one participant or one task role (text, references, kind, state) | id, room, sequence, sender, recipients, time |
-| The stored answer to sending or resolving such a message, and the request's hash | message id, sender, recipient, time |
+| The stored answer to sending or resolving such a message, its request hash and id, and the device that asked | room, operation, time |
+| The room events of such a message (that it was posted or resolved, and its kind) | room, sequence, time |
 | An engineer's note shared with their team (title, text) | id, project, author, team, time |
 | Session reset reasons | everything else |
 | Runner output (`attempt_results.result.logs`) | status, checks, setup reason |
-| Check profile commands, limits and images | the check ids |
+| The check profile: commands, limits, runner image and fixture digests | the check ids |
 | Filenames of the uploads above in older activity rows | the rest of the row |
 
 - A company or project export **does hold** saved source (manifests and blobs), which in the product only its owner's device reads: the export exists to hand it over. It also holds messages to a whole room, superseded and rejected intent requests, retired notes and discarded drafts (each was readable when written), company operator actions (read by company admins) and each person's thread read times.
 - A person export holds their account, what they wrote and their uploads (private ones whole) in projects where they are **currently** a member. From a project they were removed from, only their membership record, access requests, company and team rows, and other rows that carry no project content remain. It leaves out room events, stored request responses and combined verification results, which carry other people's content.
-- Not exported: the migration ledger; the `cocurrent_restore_overrides` table a restore makes (section 7); container logs; participants' machines; runner directories. Browser sessions, rate-limit buckets for sign-in and personal settings are in a person export only.
+- A runner image digest stays in `runner_jobs`, which records what each attempt was dispatched with: the digests of the profile and image, no command.
+- Where a row names someone who is not an exported member (removed from the company, the operator), a company or project export adds that person's id, username and display name to `pilot_users`; for someone named only as the operator of an action, id and display name, which is what company admins see. A person export names nobody else.
+- Not exported: the migration ledger; the `cocurrent_restore_overrides` table a restore makes (section 7, listed in `notExported`); verifier columns; `session_snapshots.blobs_dir`, a path on the server; container logs; participants' machines; runner directories. Browser sessions, sign-in rate-limit buckets and personal settings are in a person export only. A table that `data-map.ts` does not list fails the run by name.
+- A stored file that is missing, does not hash to its record, is not a regular file (a link, a directory) or resolves outside the data directory is left out and listed under `problems`; `complete` is then false and the exit status 1. A data directory that does not exist is refused before anything is written.
 
 ## 8. Gaps and owner decisions
 
