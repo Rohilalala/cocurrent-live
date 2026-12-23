@@ -209,13 +209,15 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       const failed = failing('beat');
       if (failed) return failed;
       const { captureOrder, captureHead = null } = JSON.parse(init.body);
-      if (captureOrder === undefined || captureOrder > stored.order) {
+      const ignored = captureOrder !== undefined && captureOrder <= stored.order;
+      if (!ignored) {
         stored.head = captureHead;
         stored.order = captureOrder ?? stored.order;
       }
       const announced = String(init.headers['cocurrent-features'] ?? '').includes('capture-order');
       return reply({
         ...(announced && stored.order > 0 && { captureOrder: stored.order }),
+        ...(announced && ignored && { captureIgnored: true }),
         observedAt: new Date().toISOString(),
         ...(held.block && { captureBlocked: held.block }),
         snapshotDigest: atArrival,
@@ -827,7 +829,9 @@ test('a number the server ignores is passed and sent again at once, not on the n
   } finally { await c.companion.stop(); }
 });
 
-test('the first heartbeat is undetermined and goes out before a pending manifest is re-sent', async () => {
+// The server holds a number not below this state directory's first (lost, or restored from an older
+// copy), 1 being the tie: that heartbeat is ignored, so it is no acknowledgement either.
+for (const storedOrder of [1, 500]) test(`the first heartbeat is undetermined and goes out before a pending manifest is re-sent (server holds ${String(storedOrder)})`, async () => {
   const fixture = createFixture();
   fixtures.push(fixture);
   const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
@@ -839,9 +843,7 @@ test('the first heartbeat is undetermined and goes out before a pending manifest
     baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: 'h1',
   });
   store.close();
-  // The server holds a higher number (a state directory restored from an older copy): the first
-  // heartbeat is ignored, so it is no acknowledgement either.
-  const server = fakeServer(fixture, { storedOrder: 500 });
+  const server = fakeServer(fixture, { storedOrder });
   const companion = await runCompanion({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
     worktree: fixture.worktrees.a, stateDir, heartbeatMs: 60_000, pollMs: 40, fetchImpl: server.fetchImpl,

@@ -2401,7 +2401,7 @@ export interface Heartbeat {
    */
   captureHead?: string;
   /**
-   * Increases with every heartbeat of a companion. captureHead and captureBlocked of a heartbeat whose number is not greater than the stored one are ignored (presence still counts). The answer carries the stored number to a client that sends `cocurrent-features: capture-order`. Absent: applied as it arrives (an older companion).
+   * Increases with every heartbeat of a companion. captureHead and captureBlocked of a heartbeat whose number is not greater than the stored one are ignored (presence still counts). The answer to a client that sends `cocurrent-features: capture-order` carries the stored number, and `captureIgnored: true` when this heartbeat's capture fields were ignored. Absent: applied as it arrives (an older companion).
    */
   captureOrder?: number;
 }

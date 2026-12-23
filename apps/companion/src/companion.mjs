@@ -322,7 +322,7 @@ export async function runCompanion({
         log('heartbeat', { observedAt: answer.body.data.observedAt });
         // The server ignored this one's head and block (a lost state directory): number past
         // what it holds and beat again at once.
-        if (answer.body.data.captureOrder > order) {
+        if (answer.body.data.captureIgnored) {
           orderFloor = answer.body.data.captureOrder;
           heartbeatNow?.();
           return;

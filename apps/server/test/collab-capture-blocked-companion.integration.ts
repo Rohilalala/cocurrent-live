@@ -973,31 +973,36 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await r.companion.stop();
   }, 180_000);
 
-  test("a companion with a lost state directory is heard again at once (B4)", async () => {
-    const r = await warmed("lost-state");
-    await r.companion.stop();
-    const order = async () =>
-      Number(
-        (
-          await pool.query<{ n: string }>(
-            "SELECT capture_order::text AS n FROM collab_participants WHERE id = $1",
-            [r.aPt.slice(3)],
-          )
-        ).rows[0]?.n,
-      );
-    await pool.query("UPDATE collab_participants SET capture_order = 100000 WHERE id = $1", [
-      r.aPt.slice(3),
-    ]);
-    rmSync(r.stateDir, { recursive: true, force: true });
-    mkdirSync(r.stateDir, { recursive: true, mode: 0o700 });
-    r.write("src/a.ts", "export const a = 2;\n");
-    await r.restart();
-    await delivered(r, "export const a = 2;\n");
-    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
-    expect(vstate(await passed(r))).toBe("complete_passed");
-    expect(await order()).toBeGreaterThan(100000);
-    await r.companion.stop();
-  }, 180_000);
+  test.each([1, 100_000])(
+    "a companion with a lost state directory is heard again at once, the server holding %i (B4)",
+    async (holding) => {
+      const r = await warmed(`lost-state-${String(holding)}`);
+      await r.companion.stop();
+      const order = async () =>
+        Number(
+          (
+            await pool.query<{ n: string }>(
+              "SELECT capture_order::text AS n FROM collab_participants WHERE id = $1",
+              [r.aPt.slice(3)],
+            )
+          ).rows[0]?.n,
+        );
+      await pool.query("UPDATE collab_participants SET capture_order = $2 WHERE id = $1", [
+        r.aPt.slice(3),
+        holding,
+      ]);
+      rmSync(r.stateDir, { recursive: true, force: true });
+      mkdirSync(r.stateDir, { recursive: true, mode: 0o700 });
+      r.write("src/a.ts", "export const a = 2;\n");
+      await r.restart();
+      await delivered(r, "export const a = 2;\n");
+      expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+      expect(vstate(await passed(r))).toBe("complete_passed");
+      expect(await order()).toBeGreaterThan(holding);
+      await r.companion.stop();
+    },
+    180_000,
+  );
 
   test("one 429 on an upload: the manifest stays pending and is delivered", async () => {
     const r = await warmed("429");

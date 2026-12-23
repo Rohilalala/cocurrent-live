@@ -50,8 +50,9 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   408, 425 or 429. The first heartbeat goes out before the start-up reconcile. So an ordinary save
   costs one extra heartbeat, and the room reads it undelivered until the admission.
 - Heartbeats run one at a time and carry `captureOrder` (`transport.sqlite`, `beat_order`). The
-  server ignores the head and block of one that is not newer than it holds; its answer then carries
-  a higher number, and the companion numbers past it and beats again at once.
+  server ignores the head and block of one that is not newer than it holds; its answer then says
+  `captureIgnored` with the number it holds, and the companion numbers past it and beats again at
+  once. Never infer that from the numbers: an equal one is ignored too.
 - The answer's `snapshotDigest` is the server's latest admitted snapshot: when it is not the head,
   the head is not `undetermined`, no pending manifest has that digest, no capture is running and
   none was admitted since the heartbeat left, the current state is captured and sent once per (head,

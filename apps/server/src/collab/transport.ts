@@ -578,10 +578,11 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         snapshot_digest: string | null;
         capture_order: string | null;
         current: boolean;
+        previous_head: string | null;
       }>(
         `WITH prior AS (
            SELECT id, $5::bigint IS NULL OR capture_order IS NULL OR $5::bigint > capture_order
-                  AS current
+                  AS current, capture_head AS previous_head
              FROM collab_participants WHERE id = $1 FOR UPDATE)
          UPDATE collab_participants p
             SET last_heartbeat_at = now(),
@@ -590,6 +591,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
            FROM prior
           WHERE p.id = prior.id AND p.state NOT IN ('finished', 'left')
          RETURNING last_heartbeat_at AS observed_at, capture_blocked, capture_order, prior.current,
+                   prior.previous_head,
                    (SELECT s.capture_digest FROM session_snapshots s
                      WHERE s.project_id = $3 AND s.session_id = $4
                      ORDER BY s.sequence DESC LIMIT 1) AS snapshot_digest`,
@@ -635,8 +637,19 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           if (still.rowCount === 0) throw finishedRefusal();
         }
       }
-      deps.verification?.poke(room.id, "heartbeat");
-      // Only a companion that says it reads it: the number it must get past when it was ignored.
+      // A companion announcing a capture it is about to upload: the admission pokes, and if none
+      // comes the next heartbeat (the same head) does. Verifying now would only prepare an
+      // incomplete candidate for every save. status and finish select when read, not from this.
+      const head = beat.captureHead ?? null;
+      const announcement =
+        row.current &&
+        head !== null &&
+        head !== row.previous_head &&
+        head !== row.snapshot_digest &&
+        held === row.capture_blocked;
+      if (!announcement) deps.verification?.poke(room.id, "heartbeat");
+      // Only a companion that says it reads them: whether its head and block were ignored, and the
+      // number it must then get past.
       const announced = String(req.headers["cocurrent-features"] ?? "")
         .split(",")
         .map((f) => f.trim())
@@ -654,6 +667,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           snapshotDigest: row.snapshot_digest,
           ...(announced &&
             row.capture_order !== null && { captureOrder: Number(row.capture_order) }),
+          ...(announced && !row.current && { captureIgnored: true }),
         },
       });
     });

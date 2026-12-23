@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   CAPTURE_UNDETERMINED,
   candidateDigest,
@@ -1422,9 +1422,11 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     const current = { captureHead: newer, captureBlocked: "binary", captureOrder: 5 };
     expect((await numbered(r.ws, a.device, a.pt, current))["captureOrder"]).toBe(5);
     // Delivered late, or replayed: presence still counts, the capture fields do not.
+    // An equal number is ignored too, and the answer says so: the numbers alone would not.
     for (const replay of [old, { captureHead: head, captureOrder: 5 }]) {
       const answer = await numbered(r.ws, a.device, a.pt, replay);
       expect([answer["captureOrder"], answer["captureBlocked"]]).toEqual([5, "binary"]);
+      expect(answer["captureIgnored"]).toBe(true);
       expect([await headAt(a.pt), await blockOf(a.pt)]).toEqual([newer, "binary"]);
     }
     const s = await r.settledIn(b.device);
@@ -1433,10 +1435,13 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       [{ sessionId: a.pt, reason: "capture_blocked" }],
     ]);
     // A newer number applies again; a client that announces nothing gets no number back.
-    await numbered(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 6 });
+    const applied = await numbered(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 6 });
+    expect(applied["captureIgnored"]).toBeUndefined();
     expect([await headAt(a.pt), await blockOf(a.pt)]).toEqual([head, null]);
     const quiet = await heartbeat(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 7 });
     expect([quiet.status, quiet.json.data?.captureOrder]).toEqual([200, undefined]);
+    const late = await heartbeat(r.ws, a.device, a.pt, { captureHead: head, captureOrder: 7 });
+    expect([late.status, late.json.data?.captureIgnored]).toEqual([200, undefined]);
     // A companion without the field behaves as before, and leaves the stored number alone.
     expect((await heartbeat(r.ws, a.device, a.pt, { captureHead: newer })).status).toBe(200);
     expect(await headAt(a.pt)).toBe(newer);
@@ -1461,6 +1466,69 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       holder.release(true); // destroyed: a failure above must not keep the room locked
     }
     expect(await blockOf(x.pt)).toBeNull();
+  });
+
+  test("announcing a new head does not poke verification, yet the room no longer reads passed", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    const passed = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    const candidateId = passed.verification.candidate.attemptId as string;
+    const next = headOf(r.ws, a.pt, a.path, "export const next = 3;\n");
+    const poke = vi.spyOn(verification, "poke");
+    try {
+      expect((await heartbeat(r.ws, a.device, a.pt, { captureHead: next })).status).toBe(200);
+      expect(poke).not.toHaveBeenCalled();
+      // Both select when read, so neither needs the poke.
+      expect(state(await statusAs(b.device))).toBe("stale");
+      const fin = await operation(server.origin, b.device, "finish", { candidateId });
+      expect([fin.status, fin.json.error?.code]).toEqual([409, "CONFLICT"]);
+      // Still undelivered at the next heartbeat: the others are verified without it.
+      expect((await heartbeat(r.ws, a.device, a.pt, { captureHead: next })).status).toBe(200);
+      expect(poke).toHaveBeenCalledTimes(1);
+      const after = await until(
+        () => r.settledIn(b.device),
+        (x) => state(x) === "incomplete",
+      );
+      expect([state(after), excludedOf(after)]).toEqual([
+        "incomplete",
+        [{ sessionId: a.pt, reason: "capture_blocked" }],
+      ]);
+      expect(after.verification.candidate.attemptId).not.toBe(candidateId);
+    } finally {
+      poke.mockRestore();
+    }
+  });
+
+  test("only a current, first announcement of an unheld head, with the block unchanged, is quiet", async () => {
+    const r = await populatedRoom(1);
+    const [x] = r.people as [Person];
+    await verification.settle(r.id);
+    const held = headOf(r.ws, x.pt, x.path, x.content);
+    const [one, two, three] = ["1", "2", "3"].map((n) => headOf(r.ws, x.pt, x.path, n));
+    const poke = vi.spyOn(verification, "poke");
+    const poked = async (extra: Record<string, unknown>) => {
+      poke.mockClear();
+      await numbered(r.ws, x.device, x.pt, extra);
+      return poke.mock.calls.length > 0;
+    };
+    try {
+      expect([
+        await poked({ captureHead: one, captureOrder: 1 }), // announced
+        await poked({ captureHead: one, captureOrder: 2 }), // the same head again
+        await poked({ captureHead: two, captureOrder: 2 }), // ignored
+        await poked({ captureHead: held, captureOrder: 3 }), // the server holds it
+        await poked({ captureHead: CAPTURE_UNDETERMINED, captureOrder: 4 }), // announced
+        await poked({ captureOrder: 5 }), // no head
+        await poked({ captureHead: two, captureBlocked: "binary", captureOrder: 6 }), // blocked
+        await poked({ captureHead: three, captureBlocked: "binary", captureOrder: 7 }), // announced
+        await poked({ captureHead: one, captureOrder: 8 }), // unblocked
+      ]).toEqual([false, true, true, true, false, true, true, false, true]);
+    } finally {
+      poke.mockRestore();
+    }
   });
 
   test("a participation with no participant.joined event never supersedes and is never superseded", async () => {
@@ -1553,10 +1621,11 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
       (x) => state(x) === "complete_passed",
     );
     const next = "export const next = 2;\n";
-    expect(
-      (await heartbeat(r.ws, a.device, a.pt, { captureHead: headOf(r.ws, a.pt, a.path, next) }))
-        .status,
-    ).toBe(200);
+    // Twice: the announcement itself prepares nothing, the next heartbeat does.
+    for (let i = 0; i < 2; i += 1) {
+      const captureHead = headOf(r.ws, a.pt, a.path, next);
+      expect((await heartbeat(r.ws, a.device, a.pt, { captureHead })).status).toBe(200);
+    }
     const during = await r.settledIn(b.device);
     expect([state(during), excludedOf(during), shownAs(during, a.pt)]).toEqual([
       "incomplete",
