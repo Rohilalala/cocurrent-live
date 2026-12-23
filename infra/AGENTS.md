@@ -35,6 +35,11 @@ COMPOSE_FILE and COCURRENT_BACKUP_KEY_FILE set (docs/BACKUP.md), and `infra/back
 (projects `cocurrent-backup-rehearsal`, `cocurrent-restore-*`, ports 127.0.0.1:18543/18580, edge
 subnet 10.250.244.0/28, torn down on exit).
 
+Release fallback: `infra/release-rehearsal.sh` (docs/RELEASE.md) builds the previous and current
+images from Git and rehearses upgrade and rollback on the staging topology without Caddy (projects
+`${REHEARSAL_PROJECT:-cocurrent-release-rehearsal}`[`-restore`], no published port, edge subnet
+10.250.248.0/28, torn down on exit). It reuses backup-rehearsal-client.mjs.
+
 The Windows operator procedure is docs/demo-platform/WINDOWS-DOCKER-RUNBOOK.md, which is
 pure PowerShell and never asks for a WSL shell.
 
@@ -76,10 +81,13 @@ startup detail.
 - The image build must keep the workspace layout. `pnpm deploy` produces a smaller tree and
   breaks the process on its first import: @cocurrent/contracts reads specs/*.json from the
   repository by relative path.
-- `pnpm install --prod` alone does not shrink the image — it unlinks devDependencies but
-  leaves their contents in node_modules/.pnpm, and its purge prompt goes unanswered on a
-  non-TTY build. The Dockerfile runs the install with `--config.confirmModulesPurge=false`
-  and then `pnpm prune --prod`; dropping either puts the whole build toolchain in the image.
+- The runtime stage copies an explicit list out of the build stage. Anything the server starts
+  reading at run time (a new workspace package, a new repository-relative file) must be added
+  there, or the process exits on its first import. The build stage removes node_modules before
+  `pnpm install --prod --filter "@cocurrent/server..."`: over an existing tree --prod leaves the
+  devDependencies' contents behind, and unfiltered it keeps every workspace's dependencies.
+- Every Dockerfile and compose image is `name:tag@sha256:…`; scripts/release-manifest.test.mjs
+  fails on one that is not.
 - PostgreSQL fixes its password when it first initialises its data volume. Editing
   infra/secrets/postgres_password afterwards does not change it; use `\password` first.
 - COCURRENT_PILOT_HOST is a two-value allow list (127.0.0.1, 0.0.0.0), not a free-form
@@ -119,4 +127,4 @@ startup detail.
   stray or old-key `.tsv` there stops `revocations` and `restore`. Start a new directory per key.
 
 # Last updated
-2026-11-27
+2026-12-23

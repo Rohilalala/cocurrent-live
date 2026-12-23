@@ -13,6 +13,21 @@ version above 0.2.x). After that, use SemVer: patch for a compatible fix, minor 
 capability, major for an incompatible contract or configuration change. A published tag is never
 moved or reused.
 
+## The order
+
+Build, manifest, rehearsal, staging, production. Each step is below; promotion is always a person
+merging a reviewed pull request and deploying. Roll back by the rule in
+[Rollback](#rollback-is-forward-repair).
+
+## Not decided: there is no registry
+
+No image registry is chosen (owner decision), so nothing pushes an image and no registry digest
+exists. A "local image ID" names bytes on one Docker host only. Until a registry is chosen, staging
+and production cannot be given "the same image": moving one by `docker save` / `docker load` and
+comparing IDs is possible but has not been rehearsed, and `infra/compose.staging.yaml` is written
+for `<repository>@sha256:…`. Choosing the registry, and then pushing by digest with SBOM and
+provenance attestations (docs/SUPPLY-CHAIN.md), is the open part of this checklist.
+
 ## Tools
 
 | what | command | needs |
@@ -20,17 +35,25 @@ moved or reused.
 | Release manifest | `node scripts/release-manifest.mjs --environment <uat\|staging\|production> --out <dir> [--version v0.3.0] [--image sha256:…]` | clean tree at the candidate SHA, `corepack pnpm build` done |
 | Manifest tests | `node --test scripts/release-manifest.test.mjs` | built workspace |
 | Migration checksum ledger | `corepack pnpm --filter @cocurrent/server test` (`test/migration-ledger.test.ts`), or `cd apps/server/migrations && shasum -a 256 -c ../../../docs/release/MIGRATIONS.sha256` | nothing |
+| Image fallback rehearsal | `infra/release-rehearsal.sh` (previous and current images on disposable data: upgrade, journeys, refusal, restore) | Docker, expect, full Git history |
 | Upgrade + fallback rehearsal | `COCURRENT_TEST_DATABASE_URL=… corepack pnpm test:integration` (`test/release-upgrade.integration.ts`) | disposable PostgreSQL, full Git history |
 
 The manifest tool writes `release-inventory.json` (source SHA, lockfile sha256, pinned and actual
-Node, pinned pnpm, every migration with its sha256, every built `dist/` file with its sha256, the
-local image ID when given, and configuration variable **names** — never values) and
+Node, pinned pnpm, every migration with its sha256, the checksum ledger's sha256, every built
+`dist/` file with its sha256, the sha256 of each file that decides how it is packaged and run
+(`.dockerignore`, the Dockerfile, the entrypoint, `backup.sh`, the product and staging compose
+files, the Caddyfile), the base images by digest, the local image ID when given, and configuration
+variable **names** — never values) and
 `release-manifest.json`, the engineering-library `release-manifest` 1.0 record validated against
 `docs/release/release-manifest.schema.json` (a byte copy of the library schema). The manifest's
 `identities` carry the source SHA, `artifact_digest` (sha256 of the sorted `dist/` file list) and
-`config_digest` (sha256 of the variable names); its `evidence[0]` carries the inventory's sha256.
+`config_digest` (sha256 of the variable names and those deploy files); its `evidence[0]` carries
+the inventory's sha256.
 Hashing the manifest therefore pins source, dependencies, build and configuration surface at once.
-Output is byte-identical for the same commit, build and toolchain.
+Output is byte-identical for the same commit, build and toolchain, and the tool refuses a
+Dockerfile or compose image that is not pinned by digest. To refresh a digest, run
+`docker buildx imagetools inspect <name:tag>`, take the index `Digest:`, and change every
+occurrence in `infra/` in one reviewed change.
 
 What the manifest cannot claim yet:
 
@@ -55,10 +78,13 @@ promotion pull request and archive them with the private release records.
 - [ ] `git diff a31d8bb <sha> -- apps/server/migrations` (or the previous production tag) lists
       only added files. The ledger test fails if any recorded migration changed; the fix is a new
       migration, never an edited one or an edited ledger line.
-- [ ] Upgrade rehearsal on disposable data passes: `corepack pnpm test:integration` against a
-      throwaway database (see "Rehearsal record" below for what it proves).
-- [ ] `node scripts/release-manifest.mjs --environment uat --version v0.3.0 --out <dir>` succeeds
-      (it refuses a dirty tree). If an image is built, pass `--image $(docker image inspect <tag> --format '{{.Id}}')`.
+- [ ] Build the image from the committed tree, never from a working directory:
+      `mkdir <ctx> && git archive <sha> | tar -x -C <ctx> && docker build -f <ctx>/infra/Dockerfile -t <tag> <ctx>`.
+- [ ] `node scripts/release-manifest.mjs --environment uat --version v0.3.0 --image $(docker image inspect <tag> --format '{{.Id}}') --out <dir>`
+      succeeds (it refuses a dirty tree). The manifest file's own sha256 names the release.
+- [ ] Rehearsals on disposable data pass: `corepack pnpm test:integration` against a throwaway
+      database, and `infra/release-rehearsal.sh`. Set `PREVIOUS_RELEASE=<commit>` to what
+      production runs; the default is the commit before the newest migration.
 - [ ] Release notes: new behavior, fixes, breaking changes, new migrations, new or renamed
       configuration names, client compatibility, known limitations.
 
@@ -117,10 +143,26 @@ misbehaves, choose, in this order:
    backup is lost, so this needs the owner's explicit decision. The procedure is
    [BACKUP.md](BACKUP.md), rehearsed locally but not yet at production size.
 
+The compose healthchecks run `pg_isready` over TCP (`-h 127.0.0.1`). During first initialisation
+the PostgreSQL image runs a temporary server on the Unix socket only; a socket check reports healthy
+against it, and `backup.sh restore` then failed with "the database system is shutting down".
+
 Never delete or edit `cocurrent_migrations` rows to make an old binary start, and never redeploy a
 previous image against an upgraded database. A release that **added no migrations** (identical
 `schema_versions` in both manifests) can redeploy the previous artifact: the ledger is unchanged,
-so the old binary's check passes.
+so the old binary's check passes. `infra/release-rehearsal.sh` does not exercise that case.
+
+## Proven on a laptop, and not proven
+
+The rehearsals run on Docker Desktop (macOS, linux/arm64) with a few rows of seeded data. They do
+show the refusal, the restore order and the manifest's determinism. They do not show:
+
+- anything on a real Linux host: bind-mount ownership of the secret file is only emulated, and
+  IPv6 behind Caddy is untested ([STAGING.md](STAGING.md) open items);
+- linux/amd64 images;
+- upgrade, backup or restore time at production size, or the downtime they cost;
+- TLS, Caddy or a public hostname during a rollback (the fallback rehearsal leaves Caddy out);
+- moving an image between hosts, or any registry.
 
 ## Rehearsal record
 
@@ -137,3 +179,17 @@ so the old binary's check passes.
 - `infra/Dockerfile` built locally (linux/arm64); all 414 `dist/` files in the image are
   byte-identical to the host build that `artifact_digest` hashes.
 - The manifest validated with the library's pinned `jsonschema` as well as the built-in validator.
+
+2026-12-23, previous `f9a8530` (schema 0018) to this change (schema 0019), Docker Desktop,
+linux/arm64, `infra/release-rehearsal.sh`, 38 PASS lines, 0 FAIL, four of them deliberate breaks:
+
+| against the database upgraded to 0019 | result |
+|---|---|
+| previous image `migrate-cli.js` | refused: `0019_note_retirement.sql (version 0019) is applied but absent from the source migrations` |
+| previous image pilot server | does not start; ledger and all rows unchanged |
+| previous image on the pre-upgrade set plus current revocation records | restores and serves; the note written on the new release is gone, later revocations still hold |
+| new image on the pre-upgrade set | restore refused: its migrations are not the backup's ledger |
+
+`pilot-bootstrap-cli.js` of the previous image calls the same migrate and was not run against the
+upgraded database. The runtime image went from 668 MB to 372 MB on disk (117 MB to 83 MB of
+content) by shipping only what the server loads.

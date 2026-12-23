@@ -79,6 +79,7 @@ Environment (never on argv, never logged):
 | `COCURRENT_PORT` | no | `4310` |
 | `COCURRENT_MAX_BODY_BYTES` | no | `1048576` |
 | `COCURRENT_REQUEST_TIMEOUT_MS` | no | `15000` |
+| `COCURRENT_DB_STATEMENT_NAMES` | no | `on` (`off` runs statements unnamed, docs/OPERATIONS.md) |
 
 **Migrations are NOT applied by the entrypoint.** `index.ts` only loads config, creates the pool
 and listens. Applying schema is a separate command, `pnpm --filter @cocurrent/server migrate`

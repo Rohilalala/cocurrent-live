@@ -147,7 +147,7 @@ start_pg() {
     -e POSTGRES_USER=cocurrent -e POSTGRES_DB=cocurrent \
     -e POSTGRES_PASSWORD_FILE=/run/secrets/pg -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
     -v "$tmp/pgpass:/run/secrets/pg:ro" \
-    postgres:17.6-alpine -c shared_preload_libraries=pg_stat_statements \
+    postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94 -c shared_preload_libraries=pg_stat_statements \
     -c pg_stat_statements.track_planning=on >/dev/null
   # Over TCP: the image's init-time server listens on the socket only, the final one on TCP too.
   for _ in $(seq 60); do

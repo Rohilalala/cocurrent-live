@@ -138,11 +138,13 @@ export async function main(): Promise<number> {
   // Bounds a stalled request (CC-024). Node's requestTimeout does not close a request whose
   // headers arrived and whose body stalls (measured on 24.20), so the same bound is also the
   // socket idle timeout (connectionTimeout). No route holds a response open silently.
-  // The shared server variable, read the same way (config.ts).
+  // The shared server variables, read the same way (config.ts).
   const shared = loadConfig();
-  const timeoutProblem = shared.problems.find((p) => p.variable === "COCURRENT_REQUEST_TIMEOUT_MS");
-  if (timeoutProblem !== undefined) {
-    process.stderr.write(`${timeoutProblem.variable} ${timeoutProblem.detail}\n`);
+  const sharedProblem = shared.problems.find((p) =>
+    ["COCURRENT_REQUEST_TIMEOUT_MS", "COCURRENT_DB_STATEMENT_NAMES"].includes(p.variable),
+  );
+  if (sharedProblem !== undefined) {
+    process.stderr.write(`${sharedProblem.variable} ${sharedProblem.detail}\n`);
     return 2;
   }
   const requestTimeout = shared.config.requestTimeoutMs;
@@ -191,7 +193,7 @@ export async function main(): Promise<number> {
     return 2;
   }
 
-  const pool = createPool(databaseUrl);
+  const pool = createPool(databaseUrl, shared.config.statementNames);
   if (pool === null) {
     process.stderr.write("no database configured\n");
     return 2;

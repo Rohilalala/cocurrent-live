@@ -17,7 +17,9 @@ unintended.
 
 ## Server
 
-Read by every server entry point.
+`index.js` reads all of these. `pilot-serve-cli.js` reads the database URL, the request timeout and
+the statement names switch. `demo-cli.js`, `migrate-cli.js` and `pilot-bootstrap-cli.js` use only
+the database URL, so their statements are always named.
 
 | variable | default | meaning |
 |---|---|---|
@@ -26,6 +28,7 @@ Read by every server entry point.
 | `COCURRENT_PORT` | `4310` | listen port for `index.js`. Not used by `pilot-serve-cli.js`. |
 | `COCURRENT_MAX_BODY_BYTES` | `1048576` | request body limit. Must be a positive integer. |
 | `COCURRENT_REQUEST_TIMEOUT_MS` | `15000` | request timeout. Must be a positive integer. `pilot-serve-cli.js` also uses it as the socket idle timeout (a stalled request body is closed) and exits 2 on an invalid value. |
+| `COCURRENT_DB_STATEMENT_NAMES` | `on` | `off` runs every database statement unnamed instead of as a named prepared statement (docs/OPERATIONS.md, "Named statements"). Read by `pilot-serve-cli.js` and `index.js`. Any value but `on` or `off` is a configuration problem; `pilot-serve-cli.js` exits 2 on it. |
 
 A non-integer or non-positive value for the three numeric variables is reported
 as a configuration problem and the fallback is used.

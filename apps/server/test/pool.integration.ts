@@ -2,6 +2,7 @@ import type { EventEmitter } from "node:events";
 import { connect, createServer } from "node:net";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { loadConfig } from "../src/config.js";
 import {
   OWNERSHIP_LOCK_NAMESPACE,
   acquireProjectOwnership,
@@ -12,6 +13,7 @@ import {
   STATEMENT_NAMES_FULL,
   STATEMENT_NAME_CAP,
   createPool,
+  rollback,
 } from "../src/pool.js";
 
 /**
@@ -239,6 +241,63 @@ describe.skipIf(DATABASE_URL === "")("createPool names parameterised statements 
         throw err;
       } finally {
         client.release(broken);
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test("a value pg cannot serialize poisons neither the name nor the next borrower", async () => {
+    // pg throws while binding (a BigInt or a cycle in a JSON value), after it sent Parse, then
+    // closes the statement on the server but keeps it recorded as parsed. Before the fix every
+    // later call of the text on that connection failed: prepared statement "cc_..." does not exist.
+    const pool = createPool(DATABASE_URL) as Pool;
+    try {
+      const client = await pool.connect();
+      const pid = await pidOf(client);
+      const used = "SELECT $1::jsonb AS j";
+      const fresh = "SELECT $1::jsonb -> 'n' AS n";
+      const cycle: Record<string, unknown> = {};
+      cycle.self = cycle;
+      let broken: Error | undefined;
+      try {
+        expect((await client.query(used, [{ n: 0 }])).rows).toEqual([{ j: { n: 0 } }]);
+        // A transaction helper: a prepared text and a first use both throw before Bind.
+        await client.query("BEGIN");
+        await expect(client.query(used, [{ n: 1n }])).rejects.toThrow(/BigInt/);
+        await expect(client.query(fresh, [cycle])).rejects.toThrow(/circular/);
+        broken = await rollback(client);
+        expect(broken).toBeUndefined();
+      } finally {
+        client.release(broken);
+      }
+      // The pool has only that connection: the next borrower gets it and both texts answer.
+      const again = await pool.connect();
+      try {
+        expect(await pidOf(again)).toBe(pid);
+        expect((await again.query(used, [{ n: 1 }])).rows).toEqual([{ j: { n: 1 } }]);
+        expect((await again.query(fresh, [{ n: 2 }])).rows).toEqual([{ n: 2 }]);
+      } finally {
+        again.release();
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test("COCURRENT_DB_STATEMENT_NAMES=off runs every statement unnamed, and they still answer", async () => {
+    const { config } = loadConfig({ COCURRENT_DB_STATEMENT_NAMES: "off" });
+    const pool = createPool(DATABASE_URL, config.statementNames) as Pool;
+    try {
+      const text = "SELECT $1::int + 1 AS n";
+      expect((await pool.query(text, [1])).rows).toEqual([{ n: 2 }]);
+      const client = await pool.connect();
+      try {
+        for (const v of [2, 3])
+          expect((await client.query(text, [v])).rows).toEqual([{ n: v + 1 }]);
+        expect(await prepared(client)).toEqual([]);
+      } finally {
+        client.release();
       }
     } finally {
       await pool.end();

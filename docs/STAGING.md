@@ -56,6 +56,8 @@ of these is a secret).
 |---|---|---|
 | `COCURRENT_IMAGE` | yes | promoted pilot image, `<repository>@sha256:<64 hex>` |
 | `COCURRENT_RELEASE_ID` | no | release name in `cocurrent_build_info` and every log line, for example the promoted tag; 1-128 of letters, digits and `._:+@-` ([CONFIGURATION.md](CONFIGURATION.md)). Unset reads `unset` |
+| `COCURRENT_REQUEST_TIMEOUT_MS` | no | request timeout in milliseconds, default `15000` ([CONFIGURATION.md](CONFIGURATION.md)) |
+| `COCURRENT_DB_STATEMENT_NAMES` | no | `on` (default) or `off`, the emergency switch for named statements ([OPERATIONS.md](OPERATIONS.md)) |
 | `COCURRENT_STAGING_HOSTNAME` | yes | staging's DNS name; its A record points at the host. Publish no AAAA record yet (open items) |
 | `COCURRENT_ACME_EMAIL` | yes | Let's Encrypt account contact |
 | `COCURRENT_STAGING_SECRETS_DIR` | yes | absolute directory outside the repository holding `postgres_password` |
@@ -202,7 +204,6 @@ secret it made.
   Docker relays IPv6 connections through `docker-proxy` and Caddy most likely sees one gateway
   address for every IPv6 client. That brings back the shared login-throttle bucket the trust
   setting exists to prevent. Not verifiable on Docker Desktop.
-- Pin `postgres` and `caddy` by digest as well as tag.
 - Require `COCURRENT_IMAGE` to be `<repository>@sha256:<64 hex>`. Compose checks only that it is
   set; nothing refuses a tag.
 - A load balancer or CDN in front of Caddy: unsupported until rehearsed with `trusted_proxies`

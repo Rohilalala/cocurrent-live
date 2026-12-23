@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Cocurrent pilot server image.
 #
 #   docker compose -p cocurrent-pilot -f infra/compose.product.yaml up -d --build
@@ -8,7 +6,7 @@
 # is deliberately kept out of every layer.
 
 # --------------------------------------------------------------- build stage
-FROM node:24.20.0-bookworm-slim AS build
+FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS build
 
 # The repository pins both: .node-version says 24.20.0 and package.json's
 # packageManager says pnpm@10.11.0. An image on a different pair is not the
@@ -27,38 +25,40 @@ RUN pnpm install --frozen-lockfile
 # The runner and companion apps are not part of this image.
 RUN pnpm --filter "@cocurrent/server..." --filter @cocurrent/dashboard --sequential build
 
-# Drop the build toolchain: 154 MB of virtual store down to 16 MB. dist/ and
-# migrations/ are files on disk that neither step touches, so this shrinks
-# node_modules without rebuilding what was just built.
-#
-# Both halves are needed, in this order. The install re-links the tree without
-# devDependencies but leaves their contents in node_modules/.pnpm; the prune is
-# what deletes those, and on its own — against a tree still linked for
-# development — it reports "already up to date" and deletes nothing.
-# confirmModulesPurge=false is load-bearing too: switching an existing tree to
-# --prod makes pnpm ASK before rewriting node_modules, and on a non-TTY build
-# that unanswered prompt silently leaves every devDependency linked.
-#
-# `pnpm deploy` would produce a smaller tree still and must NOT be used:
-# @cocurrent/contracts reads specs/*.json from the repository by relative path
-# (packages/contracts/src/schemas.ts), so relocating it out of the workspace
-# layout makes the process exit on its first import.
-RUN pnpm install --frozen-lockfile --prod --ignore-scripts --config.confirmModulesPurge=false \
-  && pnpm prune --prod
+# Reinstall only what @cocurrent/server loads at run time. A --prod install over the existing tree
+# leaves devDependencies behind, and an unfiltered one keeps every workspace's dependencies
+# (pyright, TypeScript and React among them), so the tree is removed first. dist/ and
+# migrations/ are files on disk that this does not touch.
+RUN rm -rf node_modules apps/*/node_modules packages/*/node_modules \
+  && pnpm install --frozen-lockfile --prod --ignore-scripts --filter "@cocurrent/server..."
+
+# The runtime tree, listed rather than pruned: a new directory in the repository stays out of the
+# image until it is named here. It keeps the workspace layout, so pnpm's node_modules symlinks stay
+# valid. `pnpm deploy` would be smaller still and must NOT be used: @cocurrent/contracts reads
+# specs/*.json from the repository by relative path (packages/contracts/src/schemas.ts), so
+# relocating it out of the workspace layout makes the process exit on its first import.
+# apps/runner is the runner's own source (pilot-serve-cli.js imports it), and it reads proof/.
+# demo/check-profile.json is the one file infra/backup-rehearsal-client.mjs reads from the image.
+RUN mkdir /out \
+  && cp -a --parents package.json node_modules specs demo/check-profile.json \
+    apps/server/package.json apps/server/dist apps/server/migrations apps/server/node_modules \
+    apps/dashboard/dist \
+    apps/runner/package.json apps/runner/src apps/runner/proof \
+    packages/analysis/package.json packages/analysis/dist packages/analysis/node_modules \
+    packages/context/package.json packages/context/dist packages/context/node_modules \
+    packages/contracts/package.json packages/contracts/dist packages/contracts/node_modules \
+    /out \
+  && find /out/apps/runner \( -name '*.test.mjs' -o -name fixtures \) -prune -exec rm -rf {} +
 
 # ------------------------------------------------------------- runtime stage
-FROM node:24.20.0-bookworm-slim AS runtime
+FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS runtime
 
 ENV NODE_ENV=production
 WORKDIR /app
 
-# The whole workspace, at the same path, so pnpm's node_modules symlinks stay
-# valid and @cocurrent/contracts still finds /app/specs. This also keeps the
-# documented paths intact: /app/apps/server/dist/pilot-serve-cli.js is the entry
-# point and /app/apps/dashboard/dist is the web root, exactly as in the
-# repository. The dashboard is built in the build stage above; its dist/ is the
-# artifact.
-COPY --from=build --chown=node:node /app /app
+# The paths are the repository's: /app/apps/server/dist/pilot-serve-cli.js is the entry point and
+# /app/apps/dashboard/dist is the web root.
+COPY --from=build --chown=node:node /out /app
 COPY infra/docker-entrypoint.sh /usr/local/bin/cocurrent-entrypoint
 
 # The upload directory is created and owned here so that Docker gives the

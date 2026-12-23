@@ -45,7 +45,7 @@ x-logging: &logging
 
 services:
   postgres:
-    image: postgres:17.6-alpine
+    image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
     restart: unless-stopped
     logging: *logging
     # The entrypoint starts as root to own the data directory, then drops to postgres.
@@ -66,7 +66,7 @@ services:
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cocurrent -d cocurrent"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cocurrent -d cocurrent"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -115,6 +115,9 @@ services:
       # The runner boundary is a separate worker (decision D07) that does not exist yet, and
       # this image has no container runtime. Rooms report setup_required; /readyz answers 503.
       COCURRENT_COLLAB_VERIFICATION: "off"
+      # Optional (docs/CONFIGURATION.md); unset or empty takes the default shown.
+      COCURRENT_REQUEST_TIMEOUT_MS: ${COCURRENT_REQUEST_TIMEOUT_MS:-15000}
+      COCURRENT_DB_STATEMENT_NAMES: ${COCURRENT_DB_STATEMENT_NAMES:-on}
       # CC-016: /metrics and the per-check /readyz answer only on this second listener. Loopback
       # inside the container, so only `docker compose exec` reaches it: no published port, no
       # Caddy route, and 0.0.0.0 would open it to every peer on `edge` (docs/STAGING.md).
@@ -148,7 +151,7 @@ services:
           pids: 128
 
   caddy:
-    image: caddy:2.10.2-alpine
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     restart: unless-stopped
     logging: *logging
     cap_drop: [ALL]
