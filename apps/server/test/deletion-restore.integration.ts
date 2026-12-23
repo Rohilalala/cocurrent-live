@@ -54,6 +54,24 @@ const connect = (url: string): Pool => {
   return pool;
 };
 
+/** The newest records of the live database, applied to the older copy as `restore` does. */
+async function reconcile(older: Pool, records: string): Promise<void> {
+  for (const file of readdirSync(records)) rmSync(join(records, file));
+  script(DATABASE_URL, `revocations '${records}'`);
+  const file = readdirSync(records).find((f) => f.endsWith(".tsv")) ?? "";
+  // A restored database has the schema every database starts with; the fixture's, dropped and
+  // made again, lacks its public grant, without which reconcile's own role sees no table.
+  await older.query("GRANT USAGE ON SCHEMA public TO PUBLIC");
+  // What `restore` puts on a copy before it loads it, and `reconcile` takes off.
+  await older.query(`
+        CREATE SCHEMA cocurrent_restore;
+        CREATE FUNCTION cocurrent_restore.noop() RETURNS event_trigger LANGUAGE plpgsql
+          AS $$ BEGIN END $$;
+        CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON ddl_command_start
+          WHEN TAG IN ('CREATE VIEW') EXECUTE FUNCTION cocurrent_restore.noop()`);
+  script(urlOf(OLDER), `reconcile '${join(records, file)}' ''`);
+}
+
 describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
   const records = DATABASE_URL === "" ? "" : mkdtempSync(join(tmpdir(), "cc021-records-"));
 
@@ -85,21 +103,7 @@ describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
         }
         const run = { kind: "person", id: user, apply: true, dataDir: fx.dataDir } as const;
         await runDeletion(live, { ...run, action: "mark" });
-        for (const file of readdirSync(records)) rmSync(join(records, file));
-        script(DATABASE_URL, `revocations '${records}'`);
-        const file = readdirSync(records).find((f) => f.endsWith(".tsv")) ?? "";
-
-        // A restored database has the schema every database starts with; the fixture's, dropped and
-        // made again, lacks its public grant, without which reconcile's own role sees no table.
-        await older.query("GRANT USAGE ON SCHEMA public TO PUBLIC");
-        // What `restore` puts on a copy before it loads it, and `reconcile` takes off.
-        await older.query(`
-        CREATE SCHEMA cocurrent_restore;
-        CREATE FUNCTION cocurrent_restore.noop() RETURNS event_trigger LANGUAGE plpgsql
-          AS $$ BEGIN END $$;
-        CREATE EVENT TRIGGER cocurrent_unreconciled_restore ON ddl_command_start
-          WHEN TAG IN ('CREATE VIEW') EXECUTE FUNCTION cocurrent_restore.noop()`);
-        script(urlOf(OLDER), `reconcile '${join(records, file)}' ''`);
+        await reconcile(older, records);
 
         const row = (pool: Pool) =>
           pool.query(
@@ -122,4 +126,38 @@ describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
     },
     60_000,
   );
+
+  test("a project marked and purged after the backup: hidden at once, purged by the replay", async () => {
+    let live = connect(DATABASE_URL);
+    const fx = await companyFixture(live);
+    await fx.close();
+    await live.end();
+    await admin(`DROP DATABASE IF EXISTS ${OLDER} WITH (FORCE)`);
+    await admin(`CREATE DATABASE ${OLDER} TEMPLATE "${new URL(DATABASE_URL).pathname.slice(1)}"`);
+
+    live = connect(DATABASE_URL);
+    const older = connect(urlOf(OLDER));
+    try {
+      const run = { kind: "project", id: fx.billing, apply: true, dataDir: fx.dataDir } as const;
+      await runDeletion(live, { ...run, action: "mark" });
+      await live.query("UPDATE cocurrent_deletions SET marked_at = now() - interval '31 days'");
+      await runDeletion(live, { ...run, action: "purge" });
+      await reconcile(older, records);
+
+      const n = async (sql: string) =>
+        Number((await older.query<{ n: string }>(sql, [fx.billing])).rows[0]?.n);
+      const revisions =
+        "SELECT count(*) AS n FROM collab_spec_revisions WHERE pilot_project_id = $1";
+      expect(await n("SELECT count(*) AS n FROM pilot_projects WHERE id = $1")).toBe(0);
+      expect(await n(revisions)).toBe(1);
+      expect(
+        await n("SELECT count(*) AS n FROM cocurrent_deletions WHERE subject_id = $1 AND replay"),
+      ).toBe(1);
+      await runDeletion(older, { action: "replay", apply: true, dataDir: fx.dataDir });
+      expect(await n(revisions)).toBe(0);
+    } finally {
+      await older.end();
+      await live.end();
+    }
+  }, 60_000);
 });

@@ -162,7 +162,10 @@ backup() {
   # the volume copy are one instant; it is started again however this ends. A failed run leaves
   # only <set>.partial, which is never a recovery point.
   compose stop pilot
-  trap 'compose start --wait pilot || echo "WARNING: the pilot did not restart" >&2' EXIT
+  # `up` rather than `start --wait`: Compose releases in use (2.38) have no --wait on `start`, and
+  # the backup then failed with the pilot left stopped. --no-recreate starts the same container.
+  restart() { compose up -d --wait --no-deps --no-recreate pilot; }
+  trap 'restart || echo "WARNING: the pilot did not restart" >&2' EXIT
   paused=$(date +%s)
   captured_epoch=$paused
   captured=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -181,7 +184,7 @@ backup() {
     die "FAILED: the database references files the volume does not hold; $partial is not a backup"
   [ "$(fingerprint)" = "$(cat "$partial/tables.txt")" ] ||
     die "FAILED: the database changed during the backup (was an expiry running?); $partial is not a backup, run it again"
-  compose start --wait pilot
+  restart
   trap - EXIT
   paused=$(($(date +%s) - paused))
 

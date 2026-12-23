@@ -381,6 +381,9 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
       return [res.statusCode, (res.json() as any).error?.message];
     };
     await mark("person", fx.ids.twoCo);
+    // Disabled, whatever else hides it.
+    const off = "SELECT count(*) AS n FROM pilot_users WHERE id = $1 AND disabled_at IS NOT NULL";
+    expect(await count(pool, off, [fx.ids.twoCo])).toBe(1);
     expect((await answer("GET", "/auth/me", { cookie: session })).status).toBe(401);
     for (const credential of [twoCoBilling, twoCoPayroll]) {
       expect((await fx.getAsDevice(credential, "/device/me")).status).toBe(401);
@@ -434,7 +437,9 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     try {
       await client.query("BEGIN");
       await client.query("SELECT cocurrent_allow_content_purge()");
-      await expect(client.query("DELETE FROM collab_spec_revisions")).rejects.toThrow("immutable");
+      await expect(
+        client.query("DELETE FROM collab_spec_revisions WHERE pilot_project_id = $1", [fx.billing]),
+      ).rejects.toThrow("immutable");
     } finally {
       await client.query("ROLLBACK");
       client.release();
@@ -442,10 +447,13 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     await age(pool, fx.billing);
     await expect(undo("project", fx.billing)).rejects.toThrow("30 days");
     const records = await pool.query<{ action: string; organization_id: string | null }>(
-      "SELECT action, organization_id FROM pilot_operator_actions WHERE action LIKE 'deletion.%'",
+      `SELECT o.action, o.organization_id FROM pilot_operator_actions o
+         JOIN cocurrent_deletions d ON d.id = o.deletion_id
+        WHERE d.subject_id = $1 AND d.undone_at IS NULL ORDER BY o.action`,
+      [fx.billing],
     );
-    expect(records.rows.length).toBeGreaterThan(5);
-    expect(records.rows.filter((r) => r.organization_id !== null)).toEqual([]);
+    // The standing mark has its own record, and no company's admins read it.
+    expect(records.rows).toEqual([{ action: "deletion.marked", organization_id: null }]);
   });
 });
 
@@ -590,6 +598,15 @@ describe.skipIf(DATABASE_URL === "")("access taken away while something is marke
     // Only an admin changes a company role.
     const other = `/companies/${fx.north}/members/${fx.ids.engineer}`;
     expect((await fx.send("pm", "PATCH", other, { role: "admin" })).status).toBe(403);
+  });
+
+  test("a PM of a marked project has no authority left there", async () => {
+    const theirs = await fx.device("engineer", fx.billing);
+    const id = await deviceId(theirs);
+    await mark("project", fx.billing);
+    expect((await fx.send("pm", "POST", `/devices/${id}/revoke`, {})).status).toBe(404);
+    await undo("project", fx.billing);
+    expect(await me(theirs)).toBe(200);
   });
 
   test("a hidden membership cannot be addressed, so no role is lowered unseen", async () => {
@@ -740,6 +757,13 @@ describe.skipIf(DATABASE_URL === "")("a purge", () => {
     // Every row of the other company is as it was.
     const now = new Set(after.map((r) => `${r.table} ${r.row}`));
     expect(others.filter((r) => !now.has(`${r.table} ${r.row}`))).toEqual([]);
+    // Each act once, as an operator action.
+    const acts = await pool.query<{ action: string }>(
+      `SELECT o.action FROM pilot_operator_actions o JOIN cocurrent_deletions d ON d.id = o.deletion_id
+        WHERE d.subject_id = $1 ORDER BY o.action`,
+      [north.org],
+    );
+    expect(acts.rows.map((r) => r.action)).toEqual(["deletion.marked", "deletion.purged"]);
     // Audit rows stay, without content.
     expect(
       await count(
@@ -855,6 +879,20 @@ describe.skipIf(DATABASE_URL === "")("a purge", () => {
     expect(readdirSync(join(root, "moved", "blobs")).length).toBeGreaterThan(0);
     unlinkSync(store);
     renameSync(join(root, "moved"), store);
+
+    // A linked parent folder: the rows go, and nothing is removed through the link.
+    const fourth = await seed(pool, dataDir, "fourth", shared);
+    await pool.query("UPDATE collab_rooms SET state = 'closed'");
+    await markOld("project", fourth.project);
+    const uploads = join(dataDir, "files");
+    renameSync(uploads, join(root, "uploads"));
+    symlinkSync(join(root, "uploads"), uploads);
+    const held = contents(join(root, "uploads"));
+    await expect(purge("project", fourth.project)).rejects.toThrow("were left");
+    expect(contents(join(root, "uploads"))).toEqual(held);
+    unlinkSync(uploads);
+    renameSync(join(root, "uploads"), uploads);
+    expect((await purge("project", fourth.project)).counts.filesRemoved).toBeGreaterThan(0);
     // Another company's writes do not wait while it runs.
     const state = { done: false };
     const running = purge("project", third.project).finally(() => (state.done = true));
