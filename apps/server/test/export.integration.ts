@@ -19,6 +19,15 @@ import { DATA_MAP } from "../src/data-map.js";
 import { exportData, type ExportManifest, type ExportOptions } from "../src/export-cli.js";
 import { migrate } from "../src/migrate.js";
 import { createPool } from "../src/pool.js";
+import {
+  fixtureRoom,
+  operation,
+  seedM4,
+  startServer,
+  type Device,
+  type M4Fixture,
+  type Server,
+} from "./support/m4-fixture.js";
 
 /**
  * CC-021 slice 3: the operator export. Two companies with one person in both, each with a row in
@@ -204,7 +213,11 @@ async function seed(pool: Pool, dataDir: string, tag: string, authorUser: string
       project_id: ws,
       ordinal: sequence,
     });
-    await insert(pool, "attempt_results", { ...bound, status: "passed", result: j({ log: w }) });
+    await insert(pool, "attempt_results", {
+      ...bound,
+      status: "passed",
+      result: j({ logs: `${w} runner log`, checks: [], setupReason: `${w} setup reason` }),
+    });
     if (mine) {
       await insert(pool, "project_attempt_cursor", {
         project_id: ws,
@@ -436,7 +449,17 @@ async function seed(pool: Pool, dataDir: string, tag: string, authorUser: string
       author_id: p.user,
       author_authority: "pm",
     });
-    for (const visibility of ["private", "shared"]) {
+    await insert(pool, "pilot_notes", {
+      id: randomUUID(),
+      project_id: project,
+      title: `${w} team share`,
+      body: `${w} team share body`,
+      audience_kind: "team",
+      audience_team_id: randomUUID(),
+      author_id: p.user,
+      author_authority: "engineer",
+    });
+    for (const visibility of ["private", "shared", "roles"]) {
       const id = randomUUID();
       const name = `${w}-${visibility}-name.txt`;
       const text = `${w} ${visibility} upload bytes\n`;
@@ -452,10 +475,11 @@ async function seed(pool: Pool, dataDir: string, tag: string, authorUser: string
         byte_size: text.length,
         sha256: sha(text),
         storage_name: storage,
-        visibility,
-        ...(visibility === "shared"
+        visibility: visibility === "private" ? "private" : "shared",
+        ...(visibility !== "private"
           ? {
-              audience_kind: "project",
+              audience_kind: visibility === "roles" ? "roles" : "project",
+              audience_role_keys: visibility === "roles" ? ["design"] : [],
               shared_by: p.user,
               shared_by_authority: "pm",
               shared_at: new Date(),
@@ -541,7 +565,10 @@ async function seed(pool: Pool, dataDir: string, tag: string, authorUser: string
     await insert(pool, "collab_check_profiles", {
       id: randomUUID(),
       ...scope,
-      profile: j({ w }),
+      profile: j({
+        profileId: `${w}.profile`,
+        commands: [{ checkId: `${w}.check`, argv: [`${w} check argv`] }],
+      }),
       profile_digest: hex(),
       submitted_by_user: p.user,
     });
@@ -771,7 +798,10 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     );
     expect(audit.rows).toHaveLength(2);
     expect(audit.rows[0].actor_label).toMatch(/^server operator \(.+\)$/);
-    expect(audit.rows[0].detail).toMatchObject({ scope: "company", scopeId: north.org });
+    // No counts: a row is read by one project's members, and totals would be the company's.
+    for (const row of audit.rows) {
+      expect(row.detail).toEqual({ scope: "company", scopeId: north.org });
+    }
     expect(JSON.stringify(audit.rows)).not.toContain("word");
   });
 
@@ -786,6 +816,51 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     expect(text).toContain(`${north.other.word} thread message`);
     expect(rowsOf(files, "pilot_company_members")).toEqual([]);
     expect(rowsOf(files, "pilot_organizations")).toEqual([]);
+  });
+
+  test("a company or project export holds back what a PM cannot read", async () => {
+    for (const [kind, id] of [
+      ["company", north.org],
+      ["project", north.project],
+    ] as const) {
+      const { files } = await run(kind, id);
+      const text = all(files);
+      for (const held of [
+        " reset",
+        " team share",
+        " runner log",
+        " check argv",
+        "-roles-name.txt",
+        " roles upload bytes",
+      ]) {
+        const phrase = `${north.author.word}${held}`;
+        expect([kind, held, text.includes(phrase)]).toEqual([kind, held, false]);
+      }
+      // What a PM does read stays.
+      expect(text).toContain(`${north.author.word} setup reason`);
+      expect(text).toContain(`${north.author.word}.check`);
+      expect(text).toContain(`${north.author.word} note body`);
+      expect(text).toContain(`${north.author.word} message`); // a message to the whole room
+    }
+    // The person's own export keeps all of theirs.
+    const mine = all((await run("person", shared)).files);
+    for (const kept of [" reset", " team share body", " check argv", " roles upload bytes"]) {
+      expect([kept, mine.includes(`${north.author.word}${kept}`)]).toEqual([kept, true]);
+    }
+  });
+
+  test("a person export leaves no database record, and says so", async () => {
+    const before = await rowHashes(pool);
+    const { manifest } = await run("person", shared);
+    expect(manifest.auditRecords).toBe(0);
+    expect(manifest.runBy).toMatch(/^server operator \(.+\)$/);
+    expect(manifest.scope).toEqual({ kind: "person", id: shared });
+    expect(manifest.snapshotAt).toMatch(/^\d{4}-/);
+    expect(await rowHashes(pool)).toEqual(before);
+    const out = target();
+    const command = cli(["--person", shared, "--out", out]);
+    expect(await command.exit).toBe(0);
+    expect(command.stderr()).toContain("leaves no record in the database");
   });
 
   test("a person export holds what they wrote where they still are, and no one else's words", async () => {
@@ -876,7 +951,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
       expect(text).not.toContain("private upload bytes");
       expect(text).not.toContain(sha(north.privateFile.text));
       expect(files.has(`files/${north.privateFile.id}`)).toBe(false);
-      expect(manifest.privateUploadsListedOnly).toBeGreaterThanOrEqual(2);
+      expect(manifest.uploadsListedOnly).toBeGreaterThanOrEqual(2);
       // Shared uploads are whole.
       expect(text).toContain(`${north.author.word} shared upload bytes`);
       expect(text).toContain(`${north.author.word}-shared-name.txt`);
@@ -884,7 +959,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     const mine = await run("person", shared);
     expect(mine.files.get(`files/${north.privateFile.id}`)).toBe(north.privateFile.text);
     expect(all(mine.files)).toContain(north.privateFile.name);
-    expect(mine.manifest.privateUploadsListedOnly).toBe(0);
+    expect(mine.manifest.uploadsListedOnly).toBe(0);
     const theirs = await run("person", north.other.user);
     expect(all(theirs.files)).not.toContain(north.author.word);
   });
@@ -933,12 +1008,14 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
         COCURRENT_DATABASE_URL: DATABASE_URL,
         COCURRENT_PILOT_DATA_DIR: dataDir,
       },
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
     });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     const exit = new Promise<number | string | null>((done) => {
       child.on("exit", (code, signal) => done(signal ?? code));
     });
-    return { child, exit };
+    return { child, exit, stderr: () => stderr };
   };
 
   test("the command: success, usage, an unknown id and an existing directory", async () => {
@@ -1038,5 +1115,152 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
       await pool.query("DELETE FROM pilot_thread_messages WHERE thread_id = $1", [thread]);
       await pool.query("DELETE FROM pilot_threads WHERE id = $1", [thread]);
     }
+  });
+});
+
+/** Content made through the product's own routes, so every copy the server keeps of it exists. */
+describe.skipIf(DATABASE_URL === "")("the operator export of content made by the product", () => {
+  let pool: Pool;
+  let fx: M4Fixture;
+  let server: Server;
+  let root: string;
+  let org: string;
+  let participants: Record<"p1" | "p2" | "p3", string>;
+
+  const DIRECT = "zebra-quartz-direct-phrase";
+  const ROLE = "zebra-quartz-role-phrase";
+  const ROOMWIDE = "zebra-quartz-roomwide-phrase";
+  const UPLOAD = "zebra-quartz-upload-phrase";
+  const UPLOAD_NAME = "zebra-quartz-upload-name.txt";
+
+  beforeAll(async () => {
+    const created = createPool(DATABASE_URL);
+    if (created === null) throw new Error("no database");
+    pool = created;
+    fx = await seedM4(pool);
+    server = await startServer(pool);
+    root = mkdtempSync(join(tmpdir(), "cc021-product-"));
+    org = (
+      await pool.query<{ organization_id: string }>(
+        "SELECT organization_id FROM pilot_projects WHERE id = $1",
+        [fx.project],
+      )
+    ).rows[0]!.organization_id;
+    const room = await fixtureRoom(pool, fx.project);
+    participants = { p1: "", p2: "", p3: "" };
+    for (const who of ["p1", "p2", "p3"] as const) {
+      const joined = await operation(server.origin, fx.devices[who], "project.join", {
+        projectId: room.ws,
+      });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      participants[who] = String(joined.json.data.binding.sessionId);
+    }
+    const send = async (from: Device, to: Record<string, unknown>, body: string) => {
+      const sent = await operation(server.origin, from, "message", {
+        action: "send",
+        to,
+        kind: "question",
+        body,
+        refs: { paths: [`${body}/**`] },
+      });
+      expect(sent.status, JSON.stringify(sent.json)).toBe(200);
+      return String(sent.json.data.message.messageId);
+    };
+    const direct = await send(
+      fx.devices.p1,
+      { kind: "participant", participantId: participants.p2 },
+      DIRECT,
+    );
+    await send(fx.devices.p1, { kind: "task_role", taskRole: "frontend" }, ROLE);
+    await send(fx.devices.p1, { kind: "room" }, ROOMWIDE);
+    // The answer to a resolve is stored too.
+    const resolved = await operation(server.origin, fx.devices.p2, "message", {
+      action: "resolve",
+      messageId: direct,
+      expectedRevision: 1,
+    });
+    expect(resolved.status, JSON.stringify(resolved.json)).toBe(200);
+    const uploaded = await fetch(`${server.origin}/pilot/v1/projects/${fx.project}/files`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${fx.devices.p1.secret}`,
+        "content-type": "text/plain",
+        "x-cocurrent-filename": UPLOAD_NAME,
+      },
+      body: `${UPLOAD}\n`,
+    });
+    expect(uploaded.status, await uploaded.clone().text()).toBe(201);
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.app.close();
+    if (root !== undefined) rmSync(root, { recursive: true, force: true });
+    await pool?.end();
+  }, 60_000);
+
+  const run = async (kind: ExportOptions["kind"], id: string, name: string) => {
+    const out = join(root, `${name}-${kind}`);
+    const manifest = await exportData(pool, { kind, id, out, dataDir: server.dataDir });
+    expect(manifest.problems).toEqual([]);
+    return contents(out);
+  };
+
+  test("a direct or role message is listed without its text, in every file", async () => {
+    // The product really did keep a second copy.
+    const copies = await pool.query(
+      "SELECT 1 FROM collab_request_ledger WHERE response::text LIKE $1",
+      [`%${DIRECT}%`],
+    );
+    expect(copies.rowCount).toBeGreaterThan(0);
+    for (const [kind, id] of [
+      ["company", org],
+      ["project", fx.project],
+    ] as const) {
+      const files = await run(kind, id, "messages");
+      for (const [path, body] of files) {
+        expect([path, body.includes(DIRECT), body.includes(ROLE)]).toEqual([path, false, false]);
+      }
+      expect(all(files)).toContain(ROOMWIDE);
+      const listed = rowsOf(files, "collab_messages").find(
+        (m) => m.to_kind === "participant",
+      ) as Record<string, any>;
+      expect(Object.keys(listed).toSorted()).toEqual(
+        [
+          "audience_participant_ids",
+          "created_at",
+          "from_participant_id",
+          "id",
+          "room_id",
+          "seq",
+          "to_kind",
+          "to_participant_id",
+          "to_task_role",
+        ].toSorted(),
+      );
+      expect(`pt.${String(listed.from_participant_id)}`).toBe(participants.p1);
+      expect(`pt.${String(listed.to_participant_id)}`).toBe(participants.p2);
+    }
+    const sender = all(await run("person", fx.devices.p1.userId, "messages"));
+    expect(sender).toContain(DIRECT);
+    expect(sender).toContain(ROLE);
+  });
+
+  test("an uploaded private file is listed without name or bytes, in every file", async () => {
+    for (const [kind, id] of [
+      ["company", org],
+      ["project", fx.project],
+    ] as const) {
+      const files = await run(kind, id, "uploads");
+      for (const [path, body] of files) {
+        expect([path, body.includes(UPLOAD), body.includes(UPLOAD_NAME)]).toEqual([
+          path,
+          false,
+          false,
+        ]);
+      }
+    }
+    const owner = all(await run("person", fx.devices.p1.userId, "uploads"));
+    expect(owner).toContain(UPLOAD);
+    expect(owner).toContain(UPLOAD_NAME);
   });
 });

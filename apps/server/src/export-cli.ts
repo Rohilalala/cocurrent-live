@@ -7,7 +7,7 @@
  * Rows come from one read-only repeatable-read transaction, one JSON-lines file per table of
  * data-map.ts. `manifest.json` is written last: a directory without it is an incomplete export.
  * Exit 0 complete, 1 failed (no manifest) or a stored file missing or altered (manifest lists it),
- * 2 usage. The only write to the database is the audit record.
+ * 2 usage. The only write to the database is the audit record, and a person export makes none.
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -24,7 +24,15 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Pool, PoolClient } from "pg";
-import { DATA_MAP, exportableColumn } from "./data-map.js";
+import {
+  ACTIVITY,
+  DATA_MAP,
+  HIDDEN_UPLOAD,
+  TENANT_HELD_BACK,
+  UPLOADS,
+  exportableColumn,
+  type HeldBack,
+} from "./data-map.js";
 import { recordActivity } from "./pilot/routes.js";
 import { createPool, rollback } from "./pool.js";
 
@@ -63,10 +71,12 @@ export interface ExportManifest {
   readonly rows: Readonly<Record<string, number>>;
   readonly notExported: readonly string[];
   readonly leftOutColumns: Readonly<Record<string, readonly string[]>>;
-  readonly privateUploadsListedOnly: number;
+  /** Rows per table with something a PM cannot read held back (data-map.ts). */
+  readonly heldBack: Readonly<Record<string, number>>;
+  readonly uploadsListedOnly: number;
   readonly files: readonly ExportedFile[];
   readonly problems: readonly ExportProblem[];
-  /** Projects whose activity log records this export. Zero: nowhere in the database to record it. */
+  /** Projects whose activity log records this export. Zero: the database holds no record. */
   readonly auditRecords: number;
 }
 
@@ -136,29 +146,34 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
   return `WITH ${sets.map(([name, sql]) => `${name} AS (${sql})`).join(",\n")}`;
 }
 
-/** Somebody's private upload, which not even a PM can read: listed, never named or copied. */
-const HIDDEN = "visibility = 'private' AND uploader_id NOT IN (SELECT id FROM x_own_users)";
-
-function rowQuery(sets: string, table: string, columns: readonly string[], where: string): string {
-  let select = columns.map((c) => `"${c}"`);
-  if (table === "pilot_activity") {
-    // The activity log repeats a private upload's filename.
-    select = columns.map((c) =>
-      c === "detail"
-        ? `CASE WHEN subject_ref IN (SELECT 'file:' || id::text FROM pilot_files WHERE ${HIDDEN})
-                THEN detail - 'filename' ELSE detail END AS detail`
-        : `"${c}"`,
-    );
+/** One JSON line per row, and whether something of it was held back. */
+function rowQuery(
+  sets: string,
+  table: string,
+  columns: readonly string[],
+  where: string,
+  rule: HeldBack | undefined,
+): string {
+  const from = (select: string) => `FROM (SELECT ${select} FROM "${table}" WHERE ${where}) src`;
+  const all = columns.map((c) => `"${c}"`).join(", ");
+  if (rule === undefined) {
+    return `${sets} SELECT row_to_json(src)::text AS line, false AS held ${from(all)}`;
   }
+  // `when` is decided on the stored row, before anything is rewritten.
+  const select = columns.map((c) => {
+    const to = rule.replace?.[c];
+    return to === undefined
+      ? `"${c}"`
+      : `CASE WHEN ${rule.when} THEN ${to} ELSE "${c}" END AS "${c}"`;
+  });
+  const kept = rule.keep?.map((c) => `'${c}', src."${c}"`).join(", ");
+  const whole = "to_jsonb(src) - 'held'";
   const line =
-    table === "pilot_files"
-      ? `CASE WHEN ${HIDDEN}
-              THEN json_build_object('id', id, 'project_id', project_id, 'byte_size', byte_size,
-                                     'uploader_id', uploader_id, 'visibility', visibility)
-              ELSE row_to_json(src) END`
-      : "row_to_json(src)";
-  return `${sets} SELECT ${line}::text AS line
-    FROM (SELECT ${select.join(", ")} FROM "${table}" WHERE ${where}) src`;
+    kept === undefined
+      ? `(${whole})::text`
+      : `(CASE WHEN src.held THEN jsonb_build_object(${kept}) ELSE ${whole} END)::text`;
+  return `${sets} SELECT ${line} AS line, src.held AS held
+    ${from(`${select.join(", ")}, COALESCE((${rule.when}), false) AS held`)}`;
 }
 
 async function each<Row extends object>(
@@ -244,7 +259,8 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
   const leftOutColumns: Record<string, string[]> = {};
   const files: ExportedFile[] = [];
   const problems: ExportProblem[] = [];
-  let privateUploadsListedOnly = 0;
+  const heldBack: Record<string, number> = {};
+  let uploadsListedOnly = 0;
   let projects: string[] = [];
   let snapshotAt = "";
 
@@ -306,23 +322,31 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
       if (left.length > 0) leftOutColumns[table] = left;
       const file = newFile(out, `tables/${table}.jsonl`);
       let count = 0;
-      await each<{ line: string }>(client, rowQuery(sets, table, exported, where), (page) => {
-        count += page.length;
-        file.write(Buffer.from(page.map((r) => `${r.line}\n`).join("")));
-      });
+      const tenantRule = kind === "person" ? undefined : TENANT_HELD_BACK[table];
+      const rule =
+        table === "pilot_files" ? UPLOADS : table === "pilot_activity" ? ACTIVITY : tenantRule;
+      await each<{ line: string; held: boolean }>(
+        client,
+        rowQuery(sets, table, exported, where, rule),
+        (page) => {
+          count += page.length;
+          for (const r of page) if (r.held) heldBack[table] = (heldBack[table] ?? 0) + 1;
+          file.write(Buffer.from(page.map((r) => `${r.line}\n`).join("")));
+        },
+      );
       rows[table] = count;
       files.push(file.end());
       await options.afterTable?.(table);
     }
 
-    const uploads = `${sets} SELECT id::text, storage_name, sha256, (${HIDDEN}) AS hidden FROM pilot_files
+    const uploads = `${sets} SELECT id::text, storage_name, sha256, COALESCE((${HIDDEN_UPLOAD}), false) AS hidden FROM pilot_files
       WHERE ${filter("pilot_files") ?? "false"}`;
     await each<{ id: string; storage_name: string; sha256: string; hidden: boolean }>(
       client,
       uploads,
       (page) => {
         for (const f of page) {
-          if (f.hidden) privateUploadsListedOnly += 1;
+          if (f.hidden) uploadsListedOnly += 1;
           else copy(`files/${f.id}`, join(dataDir, "files", f.storage_name), f.sha256);
         }
       },
@@ -360,9 +384,13 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
         }
       }
     }
-    projects = (
-      await client.query<{ id: string }>(`${sets} SELECT id::text FROM x_projects ORDER BY id`)
-    ).rows.map((r) => r.id);
+    // A person export is not recorded: every colleague reads a project's activity log, so a row
+    // there would tell them about it. An operator action name for it needs a migration.
+    if (kind !== "person") {
+      projects = (
+        await client.query<{ id: string }>(`${sets} SELECT id::text FROM x_projects ORDER BY id`)
+      ).rows.map((r) => r.id);
+    }
     await client.query("COMMIT");
   } catch (err) {
     broken = await rollback(client);
@@ -371,7 +399,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     client.release(broken);
   }
 
-  // One activity row in each project the export read: who, what and how much, never content.
+  // One activity row in each project read: who and what. No counts and no content.
   const runBy = `server operator (${osUser()})`;
   const audit = await pool.connect();
   try {
@@ -384,13 +412,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
         actorId: NOBODY, // the command has no signed-in user
         actorLabel: runBy,
         subjectRef: `export:${exportId}`,
-        detail: {
-          scope: kind,
-          scopeId: id,
-          rows: Object.values(rows).reduce((a, b) => a + b, 0),
-          files: files.length,
-          problems: problems.length,
-        },
+        detail: { scope: kind, scopeId: id },
       });
     }
     await audit.query("COMMIT");
@@ -412,7 +434,8 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     rows,
     notExported,
     leftOutColumns,
-    privateUploadsListedOnly,
+    heldBack,
+    uploadsListedOnly,
     files,
     problems,
     auditRecords: projects.length,
@@ -466,7 +489,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     );
     if (manifest.auditRecords === 0) {
       process.stderr.write(
-        "no project to record this export in: note it in your own records (manifest.json)\n",
+        "this export leaves no record in the database: note it in your own records (manifest.json)\n",
       );
     }
     if (manifest.complete) return 0;

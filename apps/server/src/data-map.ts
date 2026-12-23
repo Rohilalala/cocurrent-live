@@ -219,3 +219,80 @@ const NOT_VERIFIERS = new Set([
 
 export const exportableColumn = (table: string, column: string): boolean =>
   NOT_VERIFIERS.has(`${table}.${column}`) || !VERIFIER_NAME.test(column);
+
+/**
+ * What a company or project export holds back: content a PM of the project cannot read in the
+ * product. A person's own export holds only their own, so nothing of theirs is held back from it.
+ */
+export interface HeldBack {
+  /** The rows it applies to. */
+  readonly when: string;
+  /** The columns such a row keeps; every other, a new one included, is left out. */
+  readonly keep?: readonly string[];
+  /** Columns rewritten on such a row. */
+  readonly replace?: Readonly<Record<string, string>>;
+}
+
+/**
+ * A private upload, or one shared with some task roles only, that is not the person's own being
+ * exported. This one applies to a person export too (they see no one else's).
+ */
+export const HIDDEN_UPLOAD = `(visibility = 'private' OR audience_kind = 'roles')
+  AND uploader_id NOT IN (SELECT id FROM x_own_users)`;
+
+export const UPLOADS: HeldBack = {
+  when: HIDDEN_UPLOAD,
+  keep: ["id", "project_id", "byte_size", "uploader_id", "visibility"],
+};
+
+/** The activity log once repeated the filename of an upload that not everyone can see. */
+export const ACTIVITY: HeldBack = {
+  when: `subject_ref IN (SELECT 'file:' || id::text FROM pilot_files WHERE ${HIDDEN_UPLOAD})`,
+  replace: { detail: "detail - 'filename'" },
+};
+
+export const TENANT_HELD_BACK: Readonly<Record<string, HeldBack>> = {
+  // A message to one participant or one task role is read by its addressees and the approver.
+  collab_messages: {
+    when: "to_kind <> 'room'",
+    keep: [
+      "id",
+      "room_id",
+      "seq",
+      "from_participant_id",
+      "to_kind",
+      "to_participant_id",
+      "to_task_role",
+      "audience_participant_ids",
+      "created_at",
+    ],
+  },
+  // The stored answer to a send or a resolve repeats the message, and a short body can be
+  // guessed against the hash of the request.
+  collab_request_ledger: {
+    when: "operation = 'message' AND (response #>> '{message,to,kind}') IS DISTINCT FROM 'room'",
+    replace: {
+      body_hash: "NULL",
+      response: `jsonb_build_object('message', jsonb_build_object(
+        'messageId', response #> '{message,messageId}', 'from', response #> '{message,from}',
+        'to', response #> '{message,to}', 'createdAt', response #> '{message,createdAt}'))`,
+    },
+  },
+  // An engineer's share with their team; a PM's browser lists every PM and admin note.
+  pilot_notes: {
+    when: "audience_kind = 'team' AND author_authority = 'engineer'",
+    keep: ["id", "project_id", "author_id", "audience_kind", "audience_team_id", "created_at"],
+  },
+  // Shown only to the device that sent it.
+  collab_session_resets: { when: "true", replace: { reason: "NULL" } },
+  // Members see check results, never the runner's output.
+  attempt_results: { when: "true", replace: { result: "result - 'logs'" } },
+  // Members see check names, never the commands.
+  collab_check_profiles: {
+    when: "true",
+    replace: {
+      profile:
+        "jsonb_build_object('checkIds', jsonb_path_query_array(profile, '$.commands[*].checkId'))",
+    },
+  },
+};
