@@ -264,7 +264,8 @@ Change your declaration later with `cocurrent_change`.
 ### 4. Save, and 5. the verification result: not available on a production server yet
 
 On a server started from the shipped entry point (`pilot-serve-cli.js`), rooms opened from the
-dashboard pin no baseline and no check profile, and no runner is configured (CC-005). In practice:
+dashboard pin no baseline and no check profile, and no route pins them. The server runs a runner
+when one is configured; the product and staging compose stacks turn verification off. In practice:
 
 - `node "$CLI" companion --room ws.<uuid>`, the process that captures your saved files, stops at
   once with `cocurrent-pilot: the room pins no epoch and baseline`.
@@ -274,14 +275,15 @@ dashboard pin no baseline and no check profile, and no runner is configured (CC-
   nothing here is verified."
 
 So today a production room gives you approved context, declared scope and conflict refusal, but
-**no combined check**. Nothing about your work is verified until CC-005 lands. The rest of this
+**no combined check**. Nothing about your work is verified until a room can be pinned. The rest of this
 section describes what a room shows once verification is configured; so far that has happened only
 on rooms the team configured as test fixtures.
 
 When a room is configured, run the companion in your workspace after joining and leave it running.
 It watches only that worktree and uploads every saved file except: anything under `.git`,
 `node_modules`, `.cocurrent-local`, `dist` or `coverage`; any file named `HEAD`; and every `.env*`
-file except `.env.example`. It does **not** read `.gitignore`. The server then checks everyone's
+file except `.env.example`; credential locations such as `.npmrc`, `.aws` or `.ssh`; and a file holding
+a recognised credential ([../SECURITY.md](../SECURITY.md)). It does **not** read `.gitignore`. The server then checks everyone's
 latest saved work together and reports the result in `cocurrent_status` and on the room page.
 
 ## Reading the states
@@ -402,12 +404,11 @@ note for you to review. It moves no claims.
 
 ## Known limitations
 
-- **No combined verification in production.** Room pinning and runner wiring are pending
-  (CC-005). Without them there is no save, no verification result, no handoff and no finish on a
+- **No combined verification in production.** No route pins a room's baseline and check profile,
+  and the packaged compose stacks run no runner. Without them there is no save, no verification result, no handoff and no finish on a
   production server.
-- **Credential-like files can be uploaded.** In a configured room the companion excludes `.env*`
-  but not `.npmrc`, `.aws/credentials`, `.ssh/id_*` or `.codex/auth.json` if they sit inside your
-  worktree. Keep them out of the worktree until the fix (PR #13) lands.
+- **Secret detection is partial.** The companion does not upload listed credential files or a file
+  holding a listed provider credential shape; other secrets pass ([../SECURITY.md](../SECURITY.md)).
 - **No pairing page in the dashboard.** Approval goes through the API, as shown above.
 - **Codex needs a standalone clone** for hooks; a linked worktree silently delivers nothing between
   prompts. `doctor` on `uat` still reports such an installation as `OK`.
@@ -494,9 +495,6 @@ These are not on `uat` yet. When they merge, this guide needs the matching updat
   linked or subdirectory), folder trust, hooks active and session delivery. A Codex linked worktree
   will be reported, with the standalone-clone instruction, instead of `OK`. The Codex installer
   will stop saying context "is delivered".
-- **#13 (CC-004), credential exclusion.** The companion will stop opening, and the server will
-  refuse, native-client state, cloud and SSH credentials, package-manager auth files and key files
-  (refused as `SNAPSHOT_PATH_REFUSED`). The repository's own `.npmrc` will no longer be uploaded.
 - **#16 (CC-008), input refusal.** Every model-facing tool will refuse unknown or malformed
   arguments with `INVALID_INPUT` before sending anything. Today some tools drop unknown arguments
   silently.
