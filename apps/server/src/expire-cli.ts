@@ -63,7 +63,7 @@ export interface ExpiryReport {
 export const EXPIRED_OUTPUT = "[runner output expired]";
 
 /** Rows a transaction and files a room lock: what bounds how long a running server waits. */
-const ROWS = 500;
+const ROWS = 200;
 const FILES = 200;
 const NOBODY = "00000000-0000-0000-0000-000000000000";
 const BLOB = /^[a-f0-9]{64}$/;
