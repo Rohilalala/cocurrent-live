@@ -617,8 +617,8 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     }
     return s;
   };
-  const warmed = async (label: string) => {
-    const r = await companionRoom(label);
+  const warmed = async (label: string, cadence?: { heartbeatMs?: number; pollMs?: number }) => {
+    const r = await companionRoom(label, undefined, cadence);
     r.write("src/a.ts", "export const a = 1;\n");
     await admitted(r, (m) => sizeOf(m, "src/a.ts") === 20);
     expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
@@ -972,7 +972,8 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     ]);
 
   test("requests hang for 8 s with a save meanwhile: the head arrives within 2 s of the end and the old result cannot be finished", async () => {
-    const r = await warmed("hang");
+    // The shipped cadence: no periodic heartbeat or poll is near enough to rescue this.
+    const r = await warmed("hang", {});
     const old = (await statusOf(r.room.id, r.b)).verification.candidate.attemptId as string;
     const next = "export const a = 2; // during the hang\n";
     let hang = true;
