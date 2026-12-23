@@ -2,7 +2,7 @@
 
 CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019). Prepared 2026-10-06, corrected 2026-12-23.
 
-This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. **Today nothing deletes saved source, uploaded files or notes**, on the server or in its database, however old they are. Retiring a note or removing a person leaves the rows. No retention period has been decided for customers: every period marked Proposed is a proposal and no promise. Nothing in this change deletes, exports or expires data. Retention numbers, deletion/export workflows and blob collection are owner decisions (section 8) and are not implemented.
+This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. **Today nothing deletes saved source, uploaded files or notes**, on the server or in its database, however old they are. Retiring a note or removing a person leaves the rows. No retention period has been decided for customers: every period marked Proposed is a proposal and no promise. Nothing deletes or expires data. An operator can export a project, company or person (section 7a). Retention numbers, a deletion workflow and blob collection are owner decisions (section 8) and are not implemented.
 
 `apps/server/test/data-inventory.test.ts` keeps this file honest: it fails when a migration adds a table or view that is not listed in section 2, when section 2 lists a table no migration creates, when the columns a migration leaves on any table differ from section 2a, or when a credential verifier column shows up outside the auth modules listed in section 6.
 
@@ -60,7 +60,7 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `pilot_files` | Upload metadata: filename, sha256, `storage_name`, visibility, audience (CTX) | `pilot/project-routes.ts` (`POST .../files`, `.../share`) | `pilot/project-routes.ts`, `pilot/context.ts` | Indefinite; no delete route; bytes on disk (section 3.1) | None proposed | Push: shared files as a 1,200-character excerpt. Pull: whole file via `cocurrent_pilot_file` for the uploader's own private files and shared files in audience |
 | `pilot_context_deliveries` | Issued bundle hash, task role, revision, generation per device (EVT) | `pilot/project-routes.ts` | `pilot/project-routes.ts` | Indefinite (one row per distinct bundle per device) | P-FND 7 d | No |
 | `pilot_session_activity` | Device, opaque session key, client name, lifecycle timestamps, prepared bundle (EVT) | `pilot/project-routes.ts` (`POST /sessions/events`) | `pilot/project-routes.ts` (dashboard presence) | Indefinite | P-FND 7 d | No |
-| `pilot_activity` | Project audit log: action, actor, `actor_label` (username, display name or device name), subject, scalar `detail`. `detail` includes project, device, room and thread names, the **filename** of a file the whole project can see when the row is written (a project-wide share and later downloads; never an upload or a role share) and the free-text **reason** (up to 500 characters) of a participant release (`company/rooms.ts`). Rows written before this rule still carry private and role-shared filenames (AUD, MSG) | `recordActivity` (`pilot/routes.ts:783`), called from 9 modules | `pilot/project-routes.ts`, `company/overview.ts`, `company/knowledge.ts` | Indefinite | P-EVID 90 d compact audit | No |
+| `pilot_activity` | Project audit log: action, actor, `actor_label` (username, display name or device name), subject, scalar `detail`. `detail` includes project, device, room and thread names, the **filename** of a file the whole project can see when the row is written (a project-wide share and later downloads; never an upload or a role share) and the free-text **reason** (up to 500 characters) of a participant release (`company/rooms.ts`), and one `data.exported` row per project a company or project export read, with scope and id only (section 7a). Rows written before this rule still carry private and role-shared filenames (AUD, MSG) | `recordActivity` (`pilot/routes.ts:783`), called from 10 modules | `pilot/project-routes.ts`, `company/overview.ts`, `company/knowledge.ts` | Indefinite | P-EVID 90 d compact audit | No |
 | `pilot_rate_limits` | Fixed-window counters (ID, OPS). The bucket key holds personal data: `login:<username as typed>:<client address>`, `pairing-create:<client address>`, and keys with a user, browser session or device id | `pilot/auth.ts` | `pilot/auth.ts` | A `login:` row is deleted by the next successful sign-in with that name from that address, a password-check row by the next correct password (`auth.ts:153`); otherwise, and always for pairing and session-event buckets, **kept forever** | Purge after window | No |
 | `pilot_proposals` | Knowledge change request: text, rationale, questions, review mirror (CTX, MSG) | `pilot/proposal-routes.ts` | `pilot/proposal-routes.ts` | Indefinite | None proposed | Device-readable (`GET .../proposals`, own proposals unless PM) but no MCP tool wraps it |
 | `pilot_proposal_reviews` | Every review decision and reason (AUD, MSG) | `pilot/proposal-routes.ts` | `pilot/proposal-routes.ts` | Indefinite, append-only | P-FND: audit retained | As above (review mirror on the proposal) |
@@ -254,6 +254,34 @@ What backup and restore write, all on the operator's host or wherever the operat
 
 Staging also keeps Caddy's certificates and ACME account in the `caddydata` volume; it is outside the backup.
 
+## 7a. Operator export
+
+`apps/server/src/export-cli.ts` ([OPERATIONS.md](OPERATIONS.md) "Operator export") copies one project's, company's or person's data into a new directory (0700, files 0600) wherever the operator points it: rows as `tables/<table>.jsonl`, uploaded files, retained source blobs and `manifest.json`. **It holds customer source and personal data in the clear.** No route serves it and nothing expires it; the operator removes it (source only for that). `apps/server/src/data-map.ts` says which rows belong to each scope; `test/export.integration.ts` proves the rules below.
+
+- One read-only repeatable-read transaction, so the rows agree with each other. The only write is for a company or project export: an audit row in each project read (scope and its id, the operating-system user, no counts), which every member of that project can read. A **person export leaves no database record**, because that log would tell colleagues about it and no operator action name exists for it (adding one needs a migration); nor does an export of a company with no project. The command says so and the manifest records the operator, scope and time with `auditRecords: 0`. A run that fails or is killed records nothing and leaves no manifest.
+- Columns whose name could be a verifier's are never read into the output (password, session, device and pairing verifiers and the pairing code among them); `manifest.json` lists them per table.
+- A company or project export holds back what a PM of the project cannot read in the product. `manifest.json` counts the rows per table under `heldBack`:
+
+| Held back | What the row keeps |
+|---|---|
+| Uploads that are private, or shared with some task roles only (name, bytes, hash, type) | id, project, size, uploader, visibility |
+| Messages to one participant or one task role (text, references, kind, state) | id, room, sequence, sender, recipients, time |
+| The stored answer to sending or resolving such a message, its request hash and id, and the device that asked | room, operation, time |
+| The room events of such a message (that it was posted or resolved, and its kind) | room, sequence, time |
+| An engineer's note shared with their team (title, text) | id, project, author, team, time |
+| Session reset reasons | everything else |
+| Runner output (`attempt_results.result.logs`) | status, checks, setup reason |
+| The check profile: commands, limits, runner image and fixture digests | the check ids |
+| Filenames of the uploads above in older activity rows | the rest of the row |
+
+- A company or project export **does hold** saved source (manifests and blobs), which in the product only its owner's device reads: the export exists to hand it over. It also holds messages to a whole room, superseded and rejected intent requests, retired notes and discarded drafts (each was readable when written), company operator actions (read by company admins) and each person's thread read times.
+- A person export holds their account, what they wrote and their uploads (private ones whole) in projects where they are **currently** a member. From a project they were removed from, only their membership record, access requests, company and team rows, and other rows that carry no project content remain. It leaves out room events, stored request responses and combined verification results, which carry other people's content.
+- A runner image digest stays in `runner_jobs`, which records what each attempt was dispatched with: the digests of the profile and image, no command.
+- Where a row names someone who is not an exported member (removed from the company, the operator), a company or project export adds that person's id and display name to `pilot_users`, never the username: someone outside the member list may be the operator. A person export names nobody else.
+- Not exported: the migration ledger; the `cocurrent_restore_overrides` table a restore makes (section 7, listed in `notExported`); verifier columns; `session_snapshots.blobs_dir`, a path on the server; container logs; participants' machines; runner directories. Browser sessions, sign-in rate-limit buckets and personal settings are in a person export only. A table that `data-map.ts` does not list fails the run by name.
+- A stored file that is missing, does not hash to its record, is not a regular file (a link, a directory) or resolves outside the data directory is left out and listed under `problems`; `complete` is then false and the exit status 1. A data directory that does not exist is refused before anything is written.
+- Before anything is written, each room in scope must have its blob store at `<data dir>/collab/<room>/blobs` (the data directory itself may be reached through a link, nothing below it), and every exported snapshot's recorded `blobs_dir` must be that directory; otherwise the run fails. `infra/backup.sh restore` puts the volume back at the same path and leaves `blobs_dir` as dumped, so a restored stack passes. A room with retained uploads and no snapshot records no path, so a wrong data directory is not detected from it alone.
+
 ## 8. Gaps and owner decisions
 
 | # | Gap (current code) | Store | Owner decision needed |
@@ -266,7 +294,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 | G6 | Verification evidence (`attempt_results`, `runner_jobs`, selections) has no expiry and raw logs are unredacted | §2.1, §2.3 | D1 (P-EVID 30/90 d?), D6 |
 | G7 | Participant-side state (companion inbox, manifests, blob copies, session files) is never cleaned, and logout leaves it behind | §4 | D5 |
 | G8 | No deletion workflow: no route deletes a user, project, company, note, file, message or thread. User removal is a disable flag; membership removal is a soft mark. Several tables forbid delete by trigger | all | D2 |
-| G9 | No export workflow for a company or project | all | D2 |
+| G9 | Export is an operator command only (section 7a): no self-service request, no record outside a project's activity log | §7a | D2 |
 | G10 | Container logs are limited by size only; nothing expires them by age | §5 | D4 |
 | G11 | No scheduled or off-host backup and no deletion ledger for restores to re-apply (P-BKP prerequisite); `infra/backup.sh` re-applies only the current database's revocation marks | §7 | D7 |
 | G12 | Human-written context is model-visible verbatim; only listed provider credential shapes are refused at write, and stored text is never rescanned | §6 | D6 |
