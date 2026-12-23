@@ -403,7 +403,8 @@ export async function runCompanion({
       // of ours, means a lost state directory: number past it and beat again at once.
       if (order === newestOrder || heldOrder > newestOrder) {
         orderFloor = heldOrder;
-        if (!stopping) void beat();
+        // Awaited as part of this one: the start-up resend waits for an acknowledgement.
+        if (!stopping) return beat();
       }
       return;
     }

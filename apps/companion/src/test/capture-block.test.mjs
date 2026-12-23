@@ -170,7 +170,7 @@ const finishedAnswer = () => new Response(JSON.stringify({
 const PT = 'pt.00000000-0000-4000-8000-000000000001';
 
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0, sessionId = PT } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0, sessionId = PT, gate = null } = {}) {
   // What the real server keeps of a heartbeat's capture fields: a number not greater than the
   // stored one changes nothing. `admissions` records the head held when each manifest arrived.
   const stored = { order: storedOrder, head: null };
@@ -187,6 +187,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     if (fail[kind].length === 0) return null;
     const status = fail[kind].shift();
     if (status === 0) throw new TypeError('fetch failed');
+    // ponytail: {foreign: 200} stands for a captive portal.
     if (status.foreign) return new Response('<html>blocked</html>', { status: status.foreign });
     return new Response(JSON.stringify({ ok: false, error: { code: 'REFUSED', message: 'no', details: [] } }), { status });
   };
@@ -203,6 +204,9 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
   const fetchImpl = async (url, init) => {
     const route = new URL(url).pathname.replace('/pilot/v1', '');
     requests.push({ route, body: init.body });
+    // A test may hold a request on the way (it ends with the request's own timeout), or answer it.
+    const early = await gate?.(route, init);
+    if (early) return early;
     if (route.endsWith('/snapshots/latest')) {
       pinReads += 1;
       const failed = failing('latest');
@@ -961,12 +965,12 @@ test('408, 425 and 429 leave the manifest pending, and it is delivered', async (
     await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
     let n = 1;
     for (const kind of ['blob', 'snapshot']) {
-      for (const status of [408, 425, 429]) {
+      for (const status of [408, 425, 429, { foreign: 403 }, { foreign: 200 }]) {
         const admitted = c.server.admissions.length;
         c.server.fail[kind].push(status);
         n += 1;
         writeFileSync(path.join(c.root, 'src/ordinary.ts'), `export const ordinary = ${String(n)};\n`);
-        await waitFor(() => c.server.admissions.length > admitted, `${kind} ${String(status)}: delivered`);
+        await waitFor(() => c.server.admissions.length > admitted, `${kind} ${JSON.stringify(status)}: delivered`);
       }
     }
     assert.deepEqual(c.logs.filter((l) => l.event === 'snapshot_refused'), []);
@@ -993,7 +997,7 @@ const atRest = async (c) => {
 };
 
 test('an unacknowledged heartbeat is retried about once a second, and stops once acknowledged', async () => {
-  for (const status of [0, 503]) {
+  for (const status of [0, 503, { foreign: 403 }]) {
     // A long poll: the retries under test are the heartbeat's own, not the pending upload's.
     const c = await started({ heartbeatMs: 60_000, pollMs: 60_000 });
     try {
@@ -1248,4 +1252,277 @@ test('a participant id that is not the wire form is refused before it reaches a 
   for (const sessionId of [PT, next]) await (await run(sessionId)).stop();
   assert.deepEqual(readdirSync(stateDir).filter((f) => f.endsWith('.sqlite') || f.includes('.sqlite.pt')).toSorted(),
     ['transport.sqlite', `transport.sqlite.${next}`]);
+});
+
+// ---- requests that hang: no answer and no error ---------------------------------------------
+
+/** Holds a request until `open()`; its own timeout or a stop ends it, as fetch would. */
+const hold = (init, opened = new Promise(() => {})) => Promise.race([
+  opened,
+  new Promise((_, reject) => {
+    if (init.signal.aborted) reject(init.signal.reason);
+    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+  }),
+]);
+const BEAT = '/participants/heartbeat';
+/** Heartbeats and pin reads of the save are under test, not the poll or the period. */
+const QUIET = { heartbeatMs: 60_000, pollMs: 60_000 };
+/** The clock the companion measures its intervals with, moved on by hand. */
+function clock() {
+  const real = performance.now.bind(performance);
+  let offset = 0;
+  performance.now = () => real() + offset;
+  return { pass: (ms) => { offset += ms; }, restore: () => { performance.now = real; } };
+}
+const quiet = (c) => assert.deepEqual(c.logs.filter((l) => l.event === 'loop_error'), []);
+
+test('an unanswered heartbeat never holds back the next: about one a second while the head is unacknowledged, few waiting', async () => {
+  let hang = false;
+  let waiting = 0;
+  let most = 0;
+  const gate = async (route, init) => {
+    if (!hang || route !== BEAT) return;
+    most = Math.max(most, (waiting += 1));
+    try { await hold(init); } finally { waiting -= 1; }
+  };
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    const old = c.server.stored.head;
+    const before = c.server.requests.filter((r) => r.route === BEAT).length;
+    const times = [];
+    hang = true;
+    const saved = Date.now();
+    saveAs(c, 2);
+    let seen = before;
+    while (Date.now() - saved < 11_000) {
+      const n = c.server.requests.filter((r) => r.route === BEAT).length;
+      for (; seen < n; seen += 1) times.push(Date.now() - saved);
+      await sleep(20);
+    }
+    assert.ok(times[0] < 1_000, `the head left after ${String(times[0])} ms`);
+    assert.ok(times.length >= 7 && times.length <= 11, `${String(times.length)} in 11 s: ${times.join(' ')}`);
+    assert.ok(times.every((t, i) => i === 0 || t - times[i - 1] >= 900), times.join(' '));
+    assert.ok(most <= 6, `${String(most)} waiting at once`);
+    assert.equal(c.server.posted.length, 1, 'nothing uploaded unacknowledged');
+    hang = false;
+    const back = Date.now();
+    await waitFor(() => c.server.stored.head !== old, 'told once requests get through');
+    assert.ok(Date.now() - back < 1_700, String(Date.now() - back));
+    await waitFor(() => c.server.posted.length > 1, 'and delivered');
+  } finally { await c.companion.stop(); }
+});
+
+test('a server slower than the short heartbeat timeout is still heard', async () => {
+  let slow = false;
+  const gate = async (route, init) => { if (slow && route === BEAT) await hold(init, sleep(7_000)); };
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    slow = true;
+    saveAs(c, 2);
+    await waitFor(() => c.server.posted.length > 1, 'delivered through answers 7 s late');
+  } finally { await c.companion.stop(); }
+});
+
+test('an ignored newest heartbeat, or a number above all of ours, is passed at once; an older one overtaken is not', async () => {
+  let delay = 0;
+  const gate = async (route, init) => {
+    if (route !== BEAT || delay === 0) return;
+    const ms = delay;
+    delay = 0;
+    await hold(init, sleep(ms));
+  };
+  const beats = (c) => c.server.requests.filter((r) => r.route === BEAT).length;
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    // The first heartbeat of the save is held, so the later ones overtake it.
+    delay = 2_500;
+    const before = beats(c);
+    saveAs(c, 2);
+    await waitFor(() => c.server.posted.length > 1, 'delivered by a later heartbeat');
+    await sleep(2_000);
+    const after = beats(c);
+    await sleep(1_500);
+    assert.equal(beats(c), after, 'the overtaken answer started nothing');
+    assert.ok(after - before <= 3, String(after - before));
+  } finally { await c.companion.stop(); }
+  // A lost state directory: at once, not after the retry pause.
+  const lost = await started({ ...QUIET, storedOrder: 500 });
+  try {
+    await waitFor(() => lost.server.beats.length >= 2, 'a second heartbeat');
+    assert.ok(lost.server.beatTimes[1] - lost.server.beatTimes[0] < 500);
+    assert.equal(JSON.parse(lost.server.beats[1]).captureOrder, 501);
+  } finally { await lost.companion.stop(); }
+  // And with answers slower than the retry pause, where no answer is ever to the newest.
+  const slow = await started({ ...QUIET, storedOrder: 500, gate: async (route, init) => { if (route === BEAT) await hold(init, sleep(1_800)); } });
+  try {
+    await waitFor(() => slow.server.accepted() > 0, 'delivered');
+  } finally { await slow.companion.stop(); }
+});
+
+test('a hanging upload does not delay the next save, and the superseded manifest is never posted', async () => {
+  let armed = false;
+  let release;
+  const gate = async (route, init) => {
+    if (!armed || !route.includes('/blobs/')) return;
+    armed = false;
+    await hold(init, new Promise((r) => { release = r; }));
+  };
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    armed = true;
+    saveAs(c, 2);
+    await waitFor(() => release !== undefined, 'the upload hangs');
+    const hanging = c.server.stored.head;
+    const saved = Date.now();
+    saveAs(c, 3);
+    await waitFor(() => c.server.stored.head !== hanging, 'the next head');
+    assert.ok(Date.now() - saved < 1_500, String(Date.now() - saved));
+    await waitFor(() => prepared(c).length >= 3, 'the next manifest is prepared');
+    assert.equal(c.server.posted.length, 1);
+    release();
+    await waitFor(() => c.server.posted.length > 1, 'the newest is delivered');
+    await sleep(500);
+    assert.equal(c.server.posted.length, 2, 'the superseded manifest was never posted');
+    assert.equal(c.server.admissions.at(-1).digest, c.server.stored.head);
+  } finally { await c.companion.stop(); }
+});
+
+test('a superseded upload that is then refused does not block the newer capture', async () => {
+  let armed = false;
+  let release;
+  const gate = async (route, init) => {
+    if (!armed || !route.includes('/blobs/')) return;
+    armed = false;
+    await hold(init, new Promise((r) => { release = r; }));
+    return new Response(JSON.stringify({ ok: false, error: { code: 'INVALID_INPUT', message: 'no', details: ['BLOB_CREDENTIAL_REFUSED'] } }), { status: 400 });
+  };
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    armed = true;
+    saveAs(c, 2);
+    await waitFor(() => release !== undefined, 'the upload hangs');
+    saveAs(c, 3);
+    await waitFor(() => prepared(c).length >= 3, 'the next manifest is prepared');
+    release();
+    await waitFor(() => c.server.posted.length > 1, 'the newer one is delivered');
+    await sleep(1_300);
+    assert.ok(c.server.beats.every((b) => JSON.parse(b).captureBlocked === undefined));
+    assert.equal(c.logs.filter((l) => l.event === 'snapshot_refused').length, 1);
+  } finally { await c.companion.stop(); }
+});
+
+test('an undelivered head is sent again no more than once in 30 s, and again after that', async () => {
+  const time = clock();
+  const c = await started({ heartbeatMs: 100, pollMs: 60_000 });
+  try {
+    await atRest(c);
+    c.server.held.digest = 'f'.repeat(64); // the server claims a snapshot that is never ours
+    await waitFor(() => c.server.posted.length === 2, 'sent again');
+    await sleep(700);
+    assert.equal(c.server.posted.length, 2);
+    time.pass(31_000);
+    await waitFor(() => c.server.posted.length === 3, 'and again 30 s later');
+    await sleep(700);
+    assert.equal(c.server.posted.length, 3);
+    assert.equal(c.logs.filter((l) => l.event === 'not_delivered').length, 1);
+  } finally { time.restore(); await c.companion.stop(); }
+});
+
+test('source the server refused for what it is is never uploaded again; a refusal that may pass is tried less and less often', async () => {
+  for (const [reason, uploads] of [['BLOB_CREDENTIAL_REFUSED', [1, 1, 1, 1]], ['BLOB_DIGEST_MISMATCH', [2, 3, 3, 4]]]) {
+    const time = clock();
+    const c = await started({ heartbeatMs: 100, pollMs: 60_000, refuseBlobs: { reason } });
+    const puts = () => c.server.requests.filter((r) => r.route.includes('/blobs/')).length;
+    try {
+      await waitFor(() => puts() >= 1, 'refused');
+      const seen = [];
+      for (const wait of [0, 31_000, 31_000, 31_000]) {
+        time.pass(wait);
+        await sleep(700);
+        // The 30 s sweep, on top of the delivered check.
+        seen.push(puts());
+      }
+      assert.deepEqual(seen, uploads, reason);
+      assert.equal(c.blockedAs(), 'blob_refused');
+    } finally { time.restore(); await c.companion.stop(); }
+  }
+});
+
+test('finished before the loops exist: it stops cleanly', async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const server = fakeServer(fixture);
+  server.gone.on = true;
+  const logs = [];
+  const companion = await runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: fixture.worktrees.a, stateDir, fetchImpl: server.fetchImpl,
+    log: (event, fields) => logs.push({ event, ...fields }),
+  });
+  const why = await Promise.race([companion.done, sleep(8_000).then(() => 'never')]);
+  assert.equal(why, 'participant_finished', JSON.stringify(logs));
+  assert.deepEqual(logs.filter((l) => l.event === 'loop_error' || l.event === 'started'), []);
+});
+
+test('stop ends within its bound in the middle of any hang, and never uses the closed store', async () => {
+  for (const stuck of ['/snapshots/latest', '/blobs/', BEAT, '/events']) {
+    let hang = false;
+    const gate = async (route, init) => { if (hang && route.includes(stuck)) await hold(init); };
+    const c = await started({ heartbeatMs: 200, pollMs: 200, gate });
+    await atRest(c);
+    hang = true;
+    saveAs(c, 2);
+    await sleep(900);
+    const from = Date.now();
+    await c.companion.stop();
+    assert.ok(Date.now() - from < 10_500, `${stuck}: ${String(Date.now() - from)}`);
+    const lines = c.logs.length;
+    await sleep(500);
+    assert.equal(c.logs.length, lines, `${stuck}: something ran after the stop`);
+    // An aborted event page is a failed loop tick, not a use of the closed store.
+    assert.deepEqual(c.logs.filter((l) => l.event === 'loop_error' && l.code !== 'UNREACHABLE'), [], stuck);
+  }
+});
+
+test('a capture that keeps failing is taken again less and less often', async () => {
+  let down = false;
+  const gate = async (route) => (down && route.endsWith('/snapshots/latest') ? new Response('{}', { status: 503 }) : undefined);
+  const c = await started({ ...QUIET, gate });
+  try {
+    await atRest(c);
+    down = true;
+    const reads = () => c.server.requests.filter((r) => r.route.endsWith('/snapshots/latest')).length;
+    const before = reads();
+    saveAs(c, 2);
+    await sleep(9_000); // the save, then 2 s and 4 s later: not every 2 s
+    assert.equal(reads() - before, 3);
+    quiet(c);
+  } finally { await c.companion.stop(); }
+});
+
+test('a body that never arrives is no answer', async () => {
+  const real = AbortSignal.timeout;
+  const asked = [];
+  AbortSignal.timeout = (ms) => {
+    asked.push(ms);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), 10);
+    return controller.signal;
+  };
+  try {
+    const transport = createTransport({
+      origin: 'http://127.0.0.1:1', credential: 'fixture-credential',
+      fetchImpl: async (_url, init) => ({ status: 200, json: () => hold(init) }),
+    });
+    await assert.rejects(transport.events('r', 0, 1), { code: 'UNREACHABLE' });
+    await assert.rejects(transport.events('r', 0, 1), { code: 'UNREACHABLE' });
+    assert.deepEqual(asked, [5_000, 10_000]);
+  } finally { AbortSignal.timeout = real; }
 });
