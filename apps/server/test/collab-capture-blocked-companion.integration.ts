@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -1050,6 +1051,35 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await notCurrent(r);
     open = true;
     await recovers(r, two);
+    await r.companion.stop();
+  }, 180_000);
+
+  test("a credential in a file name is posted once, stays excluded over a sweep and a resend period, and recovers on rename", async () => {
+    const r = await warmed("named");
+    // A token-shaped name built at run time; no token literal is committed.
+    const token = `ghp_${sha("named").slice(0, 36)}`;
+    const posts = () => r.wire.uploads.filter((u) => u.kind === "snapshot").length;
+    const before = posts();
+    const since = r.logs.length;
+    r.write(`src/${token}.ts`, "export const named = 1;\n");
+    await until(
+      () => blockOf(r.aPt),
+      (v) => v !== null,
+    );
+    // The 30 s sweep and the delivered check's own 30 s both come round.
+    await sleep(35_000);
+    expect(posts() - before).toBe(1);
+    expect(await blockOf(r.aPt)).toBe("snapshot_refused");
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await finishRefused(r))).toBe("incomplete");
+    const refusals = r.logs.slice(since).filter((l) => l.event === "snapshot_refused");
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]?.message).toContain("src");
+    expect(JSON.stringify(r.logs)).not.toContain(token);
+    renameSync(join(r.wt, `src/${token}.ts`), join(r.wt, "src/named.ts"));
+    await admitted(r, (m) => sizeOf(m, "src/named.ts") === 24);
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r))).toBe("complete_passed");
     await r.companion.stop();
   }, 180_000);
 

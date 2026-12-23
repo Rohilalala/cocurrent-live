@@ -14,7 +14,7 @@ import { COMPANION_REASONS, createCaptureBlock } from '../capture-block.mjs';
 import { CAPTURE_UNDETERMINED, captureDigest } from '../../../../packages/contracts/dist/capture.js';
 import { oversized, runCompanion } from '../companion.mjs';
 import { openTransportStore } from '../store.mjs';
-import { createTransport } from '../transport.mjs';
+import { createTransport, verdict } from '../transport.mjs';
 
 const ineligible = (...unsupported) => Object.assign(new Error('capture is not eligible'), {
   code: 'overlay_ineligible', unsupported, refusals: [],
@@ -1219,6 +1219,15 @@ test('each kind of request has its own timeout: the pin read a fixed one, the ot
   } finally { AbortSignal.timeout = real; }
 });
 
+test('only the server\'s own answers count: anything said in its place is a fault', () => {
+  const own = { ok: false, error: { code: 'CONFLICT' } };
+  for (const [status, body, expected] of [
+    [200, { ok: true, data: {} }, 'ok'], [200, null, 'fault'], [200, {}, 'fault'],
+    [403, own, 'refused'], [409, own, 'refused'], [403, null, 'fault'], [404, {}, 'fault'], [403, { message: 'no' }, 'fault'],
+    [408, own, 'fault'], [425, own, 'fault'], [429, own, 'fault'], [500, own, 'fault'], [503, null, 'fault'],
+  ]) assert.equal(verdict({ status, body }), expected, `${String(status)} ${JSON.stringify(body)}`);
+});
+
 test('stop ends the requests still waiting', async () => {
   const transport = createTransport({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential',
@@ -1346,7 +1355,7 @@ test('an ignored newest heartbeat, or a number above all of ours, is passed at o
     const after = beats(c);
     await sleep(1_500);
     assert.equal(beats(c), after, 'the overtaken answer started nothing');
-    assert.ok(after - before <= 3, String(after - before));
+    assert.equal(after - before, 2, 'the held one and the one that overtook it');
   } finally { await c.companion.stop(); }
   // A lost state directory: at once, not after the retry pause.
   const lost = await started({ ...QUIET, storedOrder: 500 });
@@ -1355,6 +1364,16 @@ test('an ignored newest heartbeat, or a number above all of ours, is passed at o
     assert.ok(lost.server.beatTimes[1] - lost.server.beatTimes[0] < 500);
     assert.equal(JSON.parse(lost.server.beats[1]).captureOrder, 501);
   } finally { await lost.companion.stop(); }
+  // Ignored with no capture coming behind it: the second one still follows at once.
+  const behind = await started(QUIET);
+  try {
+    await atRest(behind);
+    behind.server.stored.order = 10_000;
+    const n = behind.server.beats.length;
+    saveAs(behind, 2);
+    await waitFor(() => behind.server.beats.length >= n + 2, 'told again');
+    assert.ok(behind.server.beatTimes[n + 1] - behind.server.beatTimes[n] < 500);
+  } finally { await behind.companion.stop(); }
   // And with answers slower than the retry pause, where no answer is ever to the newest.
   const slow = await started({ ...QUIET, storedOrder: 500, gate: async (route, init) => { if (route === BEAT) await hold(init, sleep(1_800)); } });
   try {
