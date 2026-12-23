@@ -37,6 +37,8 @@ import {
   RELATION_RULES,
   validateProposal,
 } from '../src/index.js';
+import { NODE_KINDS, RELATION_TYPES } from '../src/relations.js';
+import { tasksDelivering } from '../src/select.js';
 import type { ApprovedSpecRef, ContextBundle, ImpactResult, RequirementsGraph, SourceManifest } from '../src/types.js';
 import type { DemoResolution } from '../src/demo.js';
 import { approvedRefProblems, graphContentHash, graphContentPreImage } from '@cocurrent/contracts';
@@ -2820,4 +2822,134 @@ function selectNothing(graph: ReturnType<typeof fanIn>) {
 
 test('indexing takes time in proportion to the edges, however many meet at one record', () => {
   assert.ok(growth(fanIn, selectNothing, 8000) < 8);
+});
+
+/** A node and an edge with nothing in them but what the algorithms read. */
+function plainNode(id: string, kind: string) {
+  return { id, kind, title: 't', description: 'd', sourceRefs: [], paths: [], tags: [] as string[], priority: 'must',
+    verification: 'manual', details: { contractText: '', checkProfileId: '', acceptanceText: '' } };
+}
+function plainEdge(from: string, type: string, to: string) {
+  return { from, type, to, rationale: 'r', sourceRefs: [] };
+}
+
+/** Tasks that share a component and a requirement, each with a rule beside the requirement. */
+function sharedWork(tasks: number): [RequirementsGraph, RequirementsGraph] {
+  const ids = Array.from({ length: tasks }, (_, i) => i);
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: [plainNode('comp', 'component'), plainNode('req', 'requirement'), ...ids.flatMap((i) => [plainNode(`t${i}`, 'task'), plainNode(`d${i}`, 'decision')])],
+    edges: ids.flatMap((i) => [plainEdge(`t${i}`, 'implements', 'req'), plainEdge(`t${i}`, 'affects', 'comp'), plainEdge('req', 'governed_by', `d${i}`)]),
+  } as unknown as RequirementsGraph;
+  // A record nothing is connected to: every task has to be answered, and none is affected.
+  return [graph, { ...graph, nodes: [...graph.nodes, plainNode('z', 'decision') as never] }];
+}
+
+/** The same work, with one record that governs further, against the relation rules. */
+function ruleBreakingWork(tasks: number): [RequirementsGraph, RequirementsGraph] {
+  const [graph] = sharedWork(tasks);
+  const broken = {
+    ...graph,
+    nodes: [...graph.nodes, plainNode('r2', 'requirement'), plainNode('c', 'constraint'), plainNode('x', 'constraint')],
+    edges: [...graph.edges, plainEdge('r2', 'affects', 'comp'), plainEdge('r2', 'governed_by', 'c'), plainEdge('c', 'governed_by', 'x')],
+  } as unknown as RequirementsGraph;
+  return [broken, { ...broken, nodes: broken.nodes.map((n) => (n.id === 'x' ? { ...n, title: 'changed' } : n)) }];
+}
+
+// Sizes in tasks: about 256 KB of graph against 1 MB, then 1 MB against 4 MB.
+for (const work of [sharedWork, ruleBreakingWork]) {
+  test(`impact takes time in proportion to the graph: ${work.name}`, { timeout: 600_000 }, () => {
+    for (const tasks of [400, 1600]) {
+      assert.ok(growth(work, ([previous, next]) => computeImpact(previous, next), tasks) < 8, `${tasks} tasks`);
+    }
+  });
+}
+
+// `tasksDelivering` is the closure and ranking of `selectContext` run backwards. This holds the
+// two together: for random graphs it names every task whose own unlimited selection holds a
+// changed record, and no other when the graph follows the relation rules.
+test('impact reaches a task when its selection delivers a changed record', () => {
+  let seed = 1;
+  const random = (n: number): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * n);
+  };
+  const pick = <T,>(items: readonly T[]): T => items[random(items.length)] as T;
+  for (let run = 0; run < 3000; run += 1) {
+    const nodes = Array.from({ length: 2 + random(18) }, (_, i) => ({
+      ...plainNode(`n${i}`, pick([...NODE_KINDS, 'task', 'task'])),
+      tags: random(8) ? [] : ['global'],
+    }));
+    const edges = new Map<string, object>();
+    for (let i = random(nodes.length * 2 + 4); i > 0; i -= 1) {
+      const type = pick(RELATION_TYPES);
+      const from = nodes.filter((n) => run % 2 === 1 || RELATION_RULES[type].from.includes(n.kind as never));
+      const to = nodes.filter((n) => run % 2 === 1 || RELATION_RULES[type].to.includes(n.kind as never));
+      if (from.length === 0 || to.length === 0) continue;
+      const edge = plainEdge(pick(from).id, type, pick(to).id);
+      edges.set(`${edge.from} ${type} ${edge.to}`, edge);
+    }
+    const graph = { schemaVersion: '0.2.0', projectId: 'p', nodes, edges: [...edges.values()] } as unknown as RequirementsGraph;
+    const changed = new Set(Array.from({ length: 1 + random(3) }, () => pick(nodes).id));
+    const delivering = tasksDelivering(graph, changed);
+    for (const task of nodes.filter((n) => n.kind === 'task')) {
+      const own = selectContext(graph, { taskIds: [task.id] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+      const delivered = [...own.includedIds, ...own.deferredIds, ...own.prerequisiteTaskIds].some((id) => changed.has(id));
+      // Odd runs break the relation rules, where naming more is allowed.
+      if (run % 2 === 1 && !delivered) continue;
+      assert.equal(delivering.has(task.id), delivered, `run ${run} task ${task.id}`);
+    }
+  }
+});
+
+test('a long dependency cycle is named once and shortly, however many edges close it', () => {
+  const ids = Array.from({ length: 200 }, (_, i) => `t${i}`);
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: ids.map((id) => plainNode(id, 'task')),
+    edges: ids.slice(1).map((id, i) => plainEdge(ids[i] as string, 'depends_on', id)).concat(plainEdge('t199', 'depends_on', 't0')),
+  } as unknown as RequirementsGraph;
+  const [cycle, ...others] = validateProposal(graph).diagnostics.filter((d) => d.code === 'TASK_CYCLE');
+  assert.equal(others.length, 0);
+  assert.equal(cycle?.ids.length, 21);
+  assert.match(cycle?.message ?? '', /cycle: t0 -> t1 -> .* -> t19 -> \(180 more\) -> t0\.$/);
+});
+
+// `c` governs further, against the rules. It is rendered as the support of the higher ranked `r`
+// and then skipped, so `x` never reaches the task, and impact names the task all the same.
+test('impact over-reports, without selecting, for a record that governs further', () => {
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: [plainNode('t', 'task'), plainNode('comp', 'component'), plainNode('r', 'requirement'), plainNode('c', 'constraint'), plainNode('x', 'constraint')],
+    edges: [plainEdge('t', 'affects', 'comp'), plainEdge('r', 'affects', 'comp'), plainEdge('r', 'governed_by', 'c'), plainEdge('c', 'governed_by', 'x')],
+  } as unknown as RequirementsGraph;
+  const next = { ...graph, nodes: graph.nodes.map((n) => (n.id === 'x' ? { ...n, title: 'changed' } : n)) };
+
+  const own = selectContext(graph, { taskIds: ['t'] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+  assert.ok(!own.includedIds.includes('x') && !own.deferredIds.includes('x'));
+  assert.deepEqual(computeImpact(graph, next).affectedTaskIds, ['t']);
+});
+
+test('a chain of 20,000 tasks is validated, and its cycle reported, without overflowing', () => {
+  const ids = Array.from({ length: 20_000 }, (_, i) => `t${i}`);
+  const chain = ids.slice(1).map((id, i) => plainEdge(ids[i] as string, 'depends_on', id));
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: ids.map((id) => plainNode(id, 'task')),
+    edges: chain,
+  } as unknown as RequirementsGraph;
+  const cycles = (edges: object[]) =>
+    validateProposal({ ...graph, edges } as RequirementsGraph).diagnostics.filter((d) => d.code === 'TASK_CYCLE');
+  assert.equal(cycles(chain).length, 0);
+  assert.equal(cycles([...chain, plainEdge('t19999', 'depends_on', 't0')]).length, 1);
+});
+
+test('dependencies are walked in id order, whatever order the edges are written in', () => {
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: ['a', 'b', 'c'].map((id) => plainNode(id, 'task')),
+    edges: [['a', 'c'], ['c', 'b'], ['a', 'b'], ['b', 'c']].map(([from, to]) => plainEdge(from as string, 'depends_on', to as string)),
+  } as unknown as RequirementsGraph;
+  const cycles = validateProposal(graph).diagnostics.filter((d) => d.code === 'TASK_CYCLE');
+  assert.deepEqual(cycles.map((d) => d.message), ['Relation depends_on forms a cycle: b -> c -> b.']);
 });

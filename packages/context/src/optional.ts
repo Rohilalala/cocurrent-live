@@ -11,7 +11,7 @@
 import type { GraphNode, RequirementsGraph } from './types.js';
 
 /** Tasks, components and contracts are never optional candidates (README). */
-const CANDIDATE_KINDS: GraphNode['kind'][] = [
+export const CANDIDATE_KINDS: GraphNode['kind'][] = [
   'requirement',
   'constraint',
   'decision',

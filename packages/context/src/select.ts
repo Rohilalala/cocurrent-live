@@ -11,7 +11,7 @@
  */
 import { createHash } from 'node:crypto';
 import { canonicalJson } from './canonical.js';
-import { rankOptionalCandidates } from './optional.js';
+import { CANDIDATE_KINDS, MAX_CANDIDATE_DISTANCE, rankOptionalCandidates } from './optional.js';
 import type { OptionalCandidate } from './optional.js';
 import { isSafePath } from './validate.js';
 import type {
@@ -75,6 +75,106 @@ function kindOf(index: GraphIndex, id: string): GraphNode['kind'] | null {
 
 function sortedIds(ids: Iterable<string>): string[] {
   return [...new Set(ids)].toSorted();
+}
+
+/**
+ * The edges a task's mandatory closure follows, by the role a record has been reached in. The
+ * same walk as `selectContext`, written as data so it can be run backwards; change them together.
+ */
+const CLOSURE_STEPS = {
+  task: [['implements', 'requirement'], ['affects', 'component'], ['governed_by', 'rule']],
+  requirement: [['accepted_by', 'acceptance'], ['governed_by', 'rule']],
+  component: [['provides', 'contract'], ['consumes', 'contract'], ['governed_by', 'rule']],
+  contract: [['governed_by', 'rule']],
+  acceptance: [['verified_by', 'check']],
+  check: [],
+  rule: [['governed_by', 'rule']],
+} as const satisfies Record<string, readonly (readonly [GraphEdge['type'], string])[]>;
+
+type Role = keyof typeof CLOSURE_STEPS;
+
+/** Every task whose mandatory closure holds one of `records`: one walk back from all of them. */
+function tasksClosingOver(index: GraphIndex, records: Iterable<string>): Set<string> {
+  const roles = Object.keys(CLOSURE_STEPS) as Role[];
+  const reached = new Map<Role, Set<string>>(roles.map((role) => [role, new Set<string>()]));
+  const queue: [string, Role][] = [];
+  const reach = (id: string, role: Role): void => {
+    const ids = reached.get(role) as Set<string>;
+    if (ids.has(id)) return;
+    ids.add(id);
+    queue.push([id, role]);
+  };
+  for (const id of records) for (const role of roles) reach(id, role);
+  // The queue grows while it is read.
+  for (const [id, role] of queue) {
+    for (const from of roles) {
+      for (const [type, to] of CLOSURE_STEPS[from]) {
+        if (to === role) for (const source of origins(index, id, type)) reach(source, from);
+      }
+    }
+  }
+  return new Set([...(reached.get('task') as Set<string>)].filter((id) => kindOf(index, id) === 'task'));
+}
+
+/**
+ * Which tasks a selection at an unlimited budget would deliver one of `changed` to, without
+ * selecting for each. Exact for a graph that follows the relation rules. It over-reports for one
+ * whose `governed_by` edges break them (a rule that governs further, or a governing record that is
+ * never an optional candidate): whether such a record arrives depends on one task's rank order, so
+ * every task that could receive it is named. Validation refuses to approve such a graph.
+ */
+export function tasksDelivering(graph: RequirementsGraph, changed: ReadonlySet<string>): Set<string> {
+  const index = indexGraph(graph);
+  const isCandidate = (id: string): boolean => {
+    const kind = kindOf(index, id);
+    return kind !== null && CANDIDATE_KINDS.includes(kind);
+  };
+
+  const neighbours = new Map<string, string[]>();
+  const link = (from: string, to: string): void => {
+    const bucket = neighbours.get(from);
+    if (bucket) bucket.push(to);
+    else neighbours.set(from, [to]);
+  };
+  const governing = graph.edges.filter(
+    (edge) => edge.type === 'governed_by' && index.nodes.has(edge.from) && index.nodes.has(edge.to),
+  );
+  for (const edge of graph.edges) {
+    if (!index.nodes.has(edge.from) || !index.nodes.has(edge.to)) continue;
+    link(edge.from, edge.to);
+    link(edge.to, edge.from);
+  }
+  /** `seeds` and every record close enough to one to make it an optional candidate. */
+  const around = (seeds: Iterable<string>): Set<string> => {
+    const found = new Set(seeds);
+    let frontier = [...found];
+    for (let distance = 1; distance <= MAX_CANDIDATE_DISTANCE; distance += 1) {
+      const next: string[] = [];
+      for (const id of frontier) {
+        for (const neighbour of neighbours.get(id) ?? []) {
+          if (found.has(neighbour)) continue;
+          found.add(neighbour);
+          next.push(neighbour);
+        }
+      }
+      frontier = next;
+    }
+    return found;
+  };
+
+  // The candidates a changed governing record supports, wherever they are close enough.
+  const supported = governing.filter((edge) => changed.has(edge.to) && isCandidate(edge.from)).map((edge) => edge.from);
+  const hot = new Set([...changed, ...around([...[...changed].filter(isCandidate), ...supported])]);
+  const tasks = [...index.nodes.values()].filter((node) => node.kind === 'task').map((node) => node.id);
+  // A global rule is in every closure.
+  const global = [...index.nodes.values()].some(
+    (node) => node.kind === 'constraint' && node.tags.includes('global') && hot.has(node.id),
+  );
+  const delivering = global ? new Set(tasks) : tasksClosingOver(index, hot);
+  for (const id of tasks) {
+    if (targets(index, id, 'depends_on').some((other) => other !== id && changed.has(other))) delivering.add(id);
+  }
+  return delivering;
 }
 
 function renderNodeHeader(node: GraphNode): string {
