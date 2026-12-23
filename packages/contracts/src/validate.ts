@@ -37,6 +37,60 @@ const ajv = new Ajv2020({
   useDefaults: false,
 });
 addFormats(ajv, ["date-time", "uri", "uri-reference", "email", "regex"]);
+
+/** Equal JSON values give equal text, whatever their key order. A loop: input may nest deeply. */
+function identity(value: unknown): string {
+  let out = "";
+  const todo: ({ text: string } | { value: unknown })[] = [{ value }];
+  for (let next = todo.pop(); next !== undefined; next = todo.pop()) {
+    if ("text" in next) {
+      out += next.text;
+    } else if (typeof next.value === "object" && next.value !== null) {
+      const object = next.value as Record<string, unknown>;
+      const array = Array.isArray(object);
+      out += array ? "[" : "{";
+      todo.push({ text: array ? "]" : "}" });
+      for (const key of Object.keys(object).toSorted().toReversed()) {
+        todo.push({ text: "," }, { value: object[key] });
+        if (!array) todo.push({ text: `${JSON.stringify(key)}:` });
+      }
+    } else {
+      out += typeof next.value === "string" ? JSON.stringify(next.value) : String(next.value);
+    }
+  }
+  return out;
+}
+
+// Ajv compares a list of objects pair by pair, and runs before any membership check: one body
+// within the limit held the process for minutes. Same answers and same message, one pass.
+ajv.removeKeyword("uniqueItems");
+ajv.addKeyword({
+  keyword: "uniqueItems",
+  type: "array",
+  schemaType: "boolean",
+  before: "prefixItems",
+  errors: true,
+  validate: function unique(required: boolean, items: unknown[]): boolean {
+    if (!required) return true;
+    const seen = new Map<string, number>();
+    let pair: { i: number; j: number } | undefined;
+    for (const [i, item] of items.entries()) {
+      const key = identity(item);
+      const j = seen.get(key);
+      if (j !== undefined) pair = { i, j };
+      seen.set(key, i);
+    }
+    if (pair === undefined) return true;
+    (unique as { errors?: Partial<ErrorObject>[] }).errors = [
+      {
+        keyword: "uniqueItems",
+        params: pair,
+        message: `must NOT have duplicate items (items ## ${String(pair.j)} and ${String(pair.i)} are identical)`,
+      },
+    ];
+    return false;
+  },
+});
 ajv.addSchema(protocolSchema, PROTOCOL_SCHEMA_ID);
 
 const compiled = new Map<string, ValidateFunction>();

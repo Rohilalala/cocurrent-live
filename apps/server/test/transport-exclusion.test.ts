@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { isTransportExcludedPath } from "@cocurrent/contracts";
 import { isExcludedPath } from "../../companion/proof/lib/capture.mjs";
+import { growth } from "../../../packages/contracts/test/growth.js";
 
 /**
  * Review 32: the paths source transport never carries (docs/PRODUCT-RULES.md R12,
@@ -213,6 +214,15 @@ describe("isTransportExcludedPath", () => {
     }
     for (const path of SENSITIVE_NEAR) {
       expect([path, isTransportExcludedPath(path)]).toEqual([path, false]);
+    }
+  });
+
+  test("takes time in proportion to the path, runs of dots and spaces included, in both copies", () => {
+    for (const rule of [isTransportExcludedPath, isExcludedPath]) {
+      for (const fill of [" ", ".", ". "]) {
+        const path = (n: number) => `src/${fill.repeat(n / fill.length)}x`;
+        expect([rule.name, fill, growth(path, rule, 4096) < 8]).toEqual([rule.name, fill, true]);
+      }
     }
   });
 

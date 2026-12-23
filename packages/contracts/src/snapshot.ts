@@ -88,9 +88,10 @@ const TRANSPORT_EXCLUDED_SEGMENTS = new Set([
  * The name a Windows receiver resolves a path component to: it drops trailing dots and spaces from
  * every component, and `name:stream` opens a stream of `name` on NTFS. Compared this way, `.git.`
  * and `.git::$INDEX_ALLOCATION` are the `.git` directory they would be written as there.
+ * The lookbehind keeps it linear: without it every start inside a run rescans the run.
  */
 export function transportName(segment: string): string {
-  return (segment.split(":")[0] ?? "").replace(/[. ]+$/, "");
+  return (segment.split(":")[0] ?? "").replace(/(?<![. ])[. ]+$/, "");
 }
 
 const SENSITIVE_PATHS = sensitivePaths.paths.map((p) => p.split("/"));
