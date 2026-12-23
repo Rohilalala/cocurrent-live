@@ -39,8 +39,8 @@ A member who rejoins the room is a new participant in the same state directory a
   a proxy delivers after the client gave up, can still land after it. Only the delivered check
   below covers that. An oversized capture is decided before anything is superseded (in `onSnapshot`
   and in `upload`), so it never throws away an older pending manifest.
-- Uploading never holds back the next capture: `onSnapshot` stores the manifest (`prepared`) and
-  returns; `upload` sends the newest pending one, running beside the captures. It gives up between
+- Uploading never holds back the next capture: `onSnapshot` stores the manifest (`prepared`; not
+  one identical to the newest still pending) and returns; `upload` sends the newest pending one, running beside the captures. It gives up between
   requests once superseded, and a refusal of a superseded manifest sets no block.
 - The delivered check (owner decision 2026-11-28), the backstop under every rule here: every
   heartbeat carries `captureHead`, the `captureDigest` (packages/contracts `capture.ts`, imported from

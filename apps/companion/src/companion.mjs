@@ -553,6 +553,16 @@ export async function runCompanion({
           log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
           return;
         }
+        // The same source is already waiting for its answer (the upload runs beside the captures).
+        const [queued] = store.pending().slice(-1);
+        if (queued !== undefined && unchangedFrom(queued.manifest, manifest)) {
+          store.abandon(manifest.sequence);
+          block.captured(queued.sequence);
+          resend = false;
+          counters.unchanged += 1;
+          void upload();
+          return;
+        }
         // An older manifest still pending is never sent after this one. It may have been admitted
         // unseen (a lost answer), so the last accepted manifest no longer says what the server holds.
         const superseded = store.supersede(manifest.sequence);

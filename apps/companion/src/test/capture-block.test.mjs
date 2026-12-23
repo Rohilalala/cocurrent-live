@@ -1402,6 +1402,10 @@ test('a hanging upload does not delay the next save, and the superseded manifest
     assert.ok(Date.now() - saved < 1_500, String(Date.now() - saved));
     await waitFor(() => prepared(c).length >= 3, 'the next manifest is prepared');
     assert.equal(c.server.posted.length, 1);
+    // Saved again with the same content: what is waiting stands, nothing more is queued.
+    saveAs(c, 3);
+    await sleep(900);
+    assert.equal(prepared(c).length, 3);
     release();
     await waitFor(() => c.server.posted.length > 1, 'the newest is delivered');
     await sleep(500);
