@@ -582,6 +582,25 @@ export type ResultAck =
       error: Error;
     };
 /**
+ * Why a participant's latest capture did not reach the server: an unsupported-source reason from the companion's capture; a persistent capture failure (baseline_mismatch, overlay_cap_exceeded, or overlay_incomplete on two captures in a row); an upload the server refused for its content (blob_refused, snapshot_refused); or, shown by the server only, not_delivered: the companion's reported captureHead is not the latest admitted snapshot and no more specific reason is held. A code only, never a path, a file name or content.
+ *
+ * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
+ * via the `definition` "CaptureBlockedReason".
+ */
+export type CaptureBlockedReason =
+  | "baseline_symlink"
+  | "binary"
+  | "credential_content"
+  | "file_too_large"
+  | "submodule"
+  | "symlink"
+  | "blob_refused"
+  | "snapshot_refused"
+  | "baseline_mismatch"
+  | "overlay_cap_exceeded"
+  | "overlay_incomplete"
+  | "not_delivered";
+/**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema
  * via the `definition` "Result_handoff_accept".
  */
@@ -1776,6 +1795,22 @@ export interface RoomState {
        */
       presence: "observed" | "stale" | "absent";
       lastHeartbeatAt: null | string;
+      /**
+       * Present while the participant's capture is blocked (reported by its companion, or a refused upload the server recorded) and that block still counts; its snapshot is then excluded as capture_blocked. Sent only to a client whose request carries the header `cocurrent-features: capture-blocked`; others get the status shape without it, with capture_blocked reported as no_snapshot.
+       */
+      captureBlocked?:
+        | "baseline_symlink"
+        | "binary"
+        | "credential_content"
+        | "file_too_large"
+        | "submodule"
+        | "symlink"
+        | "blob_refused"
+        | "snapshot_refused"
+        | "baseline_mismatch"
+        | "overlay_cap_exceeded"
+        | "overlay_incomplete"
+        | "not_delivered";
     };
     contribution?: {
       state: "required";
@@ -1923,7 +1958,8 @@ export interface RoomCandidate {
       | "stale_intent_revision"
       | "stale_context"
       | "epoch_mismatch"
-      | "retained_epoch_mismatch";
+      | "retained_epoch_mismatch"
+      | "capture_blocked";
   }[];
   /**
    * True when a required contribution was excluded: nothing it observed is authoritative coverage, and it clears no failure.
@@ -2344,6 +2380,30 @@ export interface Heartbeat {
   specRevision: number;
   intentRevision: number;
   lastSnapshotSequence: number;
+  /**
+   * Present while the latest capture was refused; absent once a capture reaches the server. A heartbeat without it clears the stored state, so an older companion is never blocked.
+   */
+  captureBlocked?:
+    | "baseline_symlink"
+    | "binary"
+    | "credential_content"
+    | "file_too_large"
+    | "submodule"
+    | "symlink"
+    | "blob_refused"
+    | "snapshot_refused"
+    | "baseline_mismatch"
+    | "overlay_cap_exceeded"
+    | "overlay_incomplete"
+    | "not_delivered";
+  /**
+   * The content digest (captureDigest) of the capture the companion considers the participant's state, sent or not, or undetermined when it could not determine the saved state. While it differs from the latest admitted snapshot's digest the participant is excluded as capture_blocked. Absent: the participant is judged by the other rules only (an older companion).
+   */
+  captureHead?: string;
+  /**
+   * Increases with every heartbeat of a companion. captureHead and captureBlocked of a heartbeat whose number is not greater than the stored one are ignored (presence still counts). The answer to a client that sends `cocurrent-features: capture-order` carries the stored number, and `captureIgnored: true` when this heartbeat's capture fields were ignored. Absent: applied as it arrives (an older companion).
+   */
+  captureOrder?: number;
 }
 /**
  * This interface was referenced by `CocurrentWireDefinitionsV02`'s JSON-Schema

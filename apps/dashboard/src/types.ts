@@ -495,6 +495,8 @@ export interface RoomView {
     readonly removed: boolean;
     readonly presence: "observed" | "stale" | "absent";
     readonly lastHeartbeatAt: string | null;
+    /** The companion's latest capture did not reach the server: a reason code, never a path. */
+    readonly captureBlocked: string | null;
     readonly claims: readonly {
       readonly kind: string;
       readonly mode: string;

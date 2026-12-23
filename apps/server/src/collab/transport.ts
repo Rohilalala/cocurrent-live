@@ -5,10 +5,12 @@ import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
   assertCanonicalManifest,
+  captureDigest,
   describeIssues,
   findCredentials,
   isTransportExcludedPath,
   manifestHash,
+  transportLimits,
   validateDef,
   validateSnapshot,
   type EventPage as WireEventPage,
@@ -43,7 +45,8 @@ import type { CollabVerification } from "./verification.js";
 export const MAX_BLOB_BYTES = 1_048_576;
 /** docs/SNAPSHOTS.md: the included changed bytes of one overlay. */
 export const MAX_OVERLAY_BYTES = 20 * 1_048_576;
-const MAX_MANIFEST_BODY = 1_048_576;
+/** specs/transport-limits.json: the companion never sends a larger manifest. */
+const MAX_MANIFEST_BODY = transportLimits.maxManifestBytes;
 const MAX_EVENT_PAGE = 200;
 const SHA256 = /^[a-f0-9]{64}$/;
 /** The protocol's registry id; a room selector outside it (a NUL byte, say) never reaches SQL. */
@@ -84,7 +87,8 @@ async function roomParticipant(
        FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
       WHERE r.project_id = $1 AND r.pilot_project_id = $2 AND p.device_id = $3
         AND ($4::boolean OR p.state <> 'left')
-      ORDER BY p.joined_at DESC, p.id DESC LIMIT 1${lock ? " FOR UPDATE OF p" : ""}`,
+      ORDER BY (p.state NOT IN ('finished', 'left')) DESC, p.joined_at DESC, p.id DESC
+      LIMIT 1${lock ? " FOR UPDATE OF p" : ""}`,
     [selector, actor.projectId, actor.deviceId, includeLeft],
   );
   const row = res.rows[0];
@@ -109,6 +113,67 @@ const finishedRefusal = () =>
     "this participant finished or left; its retained contribution is fixed and no later source is admitted",
   );
 const ended = (state: string) => state === "finished" || state === "left";
+
+/**
+ * Owner decision: a refused upload is recorded as the participant's capture block by the server
+ * itself, under the room lock and the same state guard as the heartbeat. Only a later admitted
+ * snapshot clears these two reasons: one with a higher sequence than the refused manifest's, when
+ * that is known (`capture_blocked_sequence`). A heartbeat never clears them; it may restate one
+ * over no block (a companion whose refused upload an older admission cleared).
+ */
+const SERVER_BLOCKS = "('blob_refused', 'snapshot_refused')";
+const SERVER_CODES = new Set(["blob_refused", "snapshot_refused"]);
+/** specs/transport-limits.json: the companion reports exactly these as snapshot_refused. */
+const RECORDED_SNAPSHOT_REFUSALS = new Set(transportLimits.recordedRefusals.snapshot);
+/**
+ * `sequence`: the refused manifest's, when it has one. A refused resend of a manifest no newer than
+ * one already admitted says nothing about the current source, so it records nothing. The highest
+ * refused sequence known is kept: a later refusal without one (a blob) never lowers it.
+ */
+async function recordRefusal(
+  pool: Pool,
+  room: RoomRow,
+  participantId: string,
+  reason: string,
+  sequence: number | null = null,
+) {
+  await withRoomLock(pool, room.id, (db) =>
+    db.query(
+      `UPDATE collab_participants
+          SET capture_blocked = $2,
+              capture_blocked_sequence = GREATEST(capture_blocked_sequence, $3::bigint)
+        WHERE id = $1 AND state NOT IN ('finished', 'left')
+          AND ($3::bigint IS NULL OR NOT EXISTS (
+                SELECT 1 FROM session_snapshots
+                 WHERE project_id = $4 AND session_id = $5 AND sequence >= $3))`,
+      [participantId, reason, sequence, room.project_id, wireId.participant(participantId)],
+    ),
+  );
+}
+
+/**
+ * A refused manifest becomes `snapshot_refused` on the device's active participation. Only a JSON
+ * object is a manifest upload at all (text or bytes sent to this route record nothing). One that
+ * names another participation (a late upload of an older one of this device) records nothing; one
+ * that names none (malformed, or `null` when the body was over the limit and never parsed) is the
+ * device's current upload.
+ */
+async function recordSnapshotRefusal(
+  pool: Pool,
+  actor: DeviceActor,
+  roomId: string,
+  manifest: unknown,
+) {
+  if (manifest !== null && Object.getPrototypeOf(manifest) !== Object.prototype) return;
+  const at = await roomParticipant(pool, actor, roomId).catch(() => null);
+  if (at === null) return;
+  const m = (manifest ?? {}) as { sessionId?: unknown; sequence?: unknown };
+  if (typeof m.sessionId === "string" && m.sessionId !== wireId.participant(at.participant.id)) {
+    return;
+  }
+  const sequence = Number.isSafeInteger(m.sequence) ? (m.sequence as number) : null;
+  await recordRefusal(pool, at.room, at.participant.id, "snapshot_refused", sequence);
+}
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
 async function storeBlob(
@@ -180,7 +245,7 @@ export async function admitSnapshot(
     specRevision: number;
     intentRevision: number;
     manifestHash: string;
-    files: { path: string; operation: string; sha256: string | null; size: number }[];
+    files: { path: string; operation: string; sha256: string | null; size: number; mode: string }[];
   };
   try {
     assertCanonicalManifest(manifest as never);
@@ -303,6 +368,7 @@ export async function admitSnapshot(
       );
     }
     const dir = roomBlobDir(blobRoot, room.project_id);
+    const delivered = captureDigest(m);
     const blobs = await verifyBlobs(manifest as never, dir);
     if (blobs.length > 0) {
       throw refuse(
@@ -315,8 +381,8 @@ export async function admitSnapshot(
     await db.query(
       `INSERT INTO session_snapshots
          (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit,
-          spec_revision, intent_revision, manifest, blobs_dir)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10)`,
+          spec_revision, intent_revision, manifest, blobs_dir, capture_digest)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11)`,
       [
         room.project_id,
         sessionId,
@@ -328,7 +394,17 @@ export async function admitSnapshot(
         m.intentRevision,
         JSON.stringify(manifest),
         dir,
+        delivered,
       ],
+    );
+    // An older manifest admitted late (a pending upload re-sent) never clears a newer refusal; one
+    // that is the companion's reported head proves the participant delivered, whatever its number.
+    await db.query(
+      `UPDATE collab_participants SET capture_blocked = NULL, capture_blocked_sequence = NULL
+        WHERE id = $1 AND capture_blocked IN ${SERVER_BLOCKS}
+          AND (capture_blocked_sequence IS NULL OR capture_blocked_sequence < $2
+               OR capture_head = $3)`,
+      [participant.id, String(m.sequence), delivered],
     );
     await appendEvent(db, room.id, {
       type: "snapshot.accepted",
@@ -381,6 +457,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         const { participant, room } = await roomParticipant(pool, actor, roomId, false, true);
         if (ended(participant.state)) throw finishedRefusal();
         if (createHash("sha256").update(body).digest("hex") !== sha256) {
+          await recordRefusal(pool, room, participant.id, "blob_refused");
           throw refuse(
             "INVALID_INPUT",
             "BLOB_DIGEST_MISMATCH",
@@ -390,6 +467,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         // R12, defence in depth behind the companion's capture gate: never store a credential.
         const credential = findCredentials(body).find((f) => f.block);
         if (credential !== undefined) {
+          await recordRefusal(pool, room, participant.id, "blob_refused");
           // A finding in the NUL-free (UTF-16/32) view has no line: say so, never "line 0".
           const line = credential.line === null ? [] : [`line ${String(credential.line)}`];
           throw refuse(
@@ -406,10 +484,34 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
 
     scope.post<{ Params: { roomId: string } }>(
       "/rooms/:roomId/snapshots",
-      { bodyLimit: MAX_MANIFEST_BODY },
+      {
+        bodyLimit: MAX_MANIFEST_BODY,
+        // Over the body limit Fastify refuses before the handler; an older companion that does not
+        // measure its manifest is still recorded. Every other pre-handler refusal (media type,
+        // unparseable JSON, no credential) says nothing about the source and records nothing.
+        onError: async (req, _reply, error) => {
+          if (error.code !== "FST_ERR_CTP_BODY_TOO_LARGE") return;
+          const actor = await requireDevice(pool, req).catch(() => null);
+          if (actor !== null) await recordSnapshotRefusal(pool, actor, req.params.roomId, null);
+        },
+      },
       async (req, reply) => {
         const actor = await requireDevice(pool, req);
-        const admitted = await admitSnapshot(pool, blobRoot, actor, req.params.roomId, req.body);
+        const admitted = await admitSnapshot(
+          pool,
+          blobRoot,
+          actor,
+          req.params.roomId,
+          req.body,
+        ).catch(async (cause: unknown) => {
+          if (
+            cause instanceof PilotError &&
+            RECORDED_SNAPSHOT_REFUSALS.has(cause.details[0] ?? "")
+          ) {
+            await recordSnapshotRefusal(pool, actor, req.params.roomId, req.body);
+          }
+          throw cause;
+        });
         if (!admitted.admission.replayed) {
           deps.verification?.admitted(
             admitted.roomId,
@@ -471,27 +573,121 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       const body: unknown = req.body;
       const shape = validateDef("Heartbeat", body);
       if (!shape.ok) throw invalid("not a valid heartbeat", describeIssues(shape.issues, 5));
-      const beat = body as { projectId: string; sessionId: string };
+      const beat = body as {
+        projectId: string;
+        sessionId: string;
+        captureBlocked?: string;
+        captureHead?: string;
+        captureOrder?: number;
+      };
       const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
         throw notFound("no such participant in a room of this project");
       }
       if (ended(participant.state)) throw finishedRefusal();
       // The state is re-checked in the write: a release or leave can commit after the read above.
-      const res = await pool.query<{ observed_at: Date }>(
-        `UPDATE collab_participants SET last_heartbeat_at = now()
-          WHERE id = $1 AND state NOT IN ('finished', 'left')
-         RETURNING last_heartbeat_at AS observed_at`,
-        [participant.id],
+      // The reported head is restated like presence (a heartbeat without it clears it); selection
+      // compares it with the latest admitted snapshot each time it runs, so it needs no lock.
+      // A numbered heartbeat that is not newer than the stored one was overtaken (or replayed):
+      // it counts as presence, but its head and block are stale and ignored. `prior` locks the
+      // row so that judgement and the write are one.
+      const order = beat.captureOrder ?? null;
+      const res = await pool.query<{
+        observed_at: Date;
+        capture_blocked: string | null;
+        snapshot_digest: string | null;
+        capture_order: string | null;
+        current: boolean;
+        previous_head: string | null;
+      }>(
+        `WITH prior AS (
+           SELECT id, $5::bigint IS NULL OR capture_order IS NULL OR $5::bigint > capture_order
+                  AS current, capture_head AS previous_head
+             FROM collab_participants WHERE id = $1 FOR UPDATE)
+         UPDATE collab_participants p
+            SET last_heartbeat_at = now(),
+                capture_head = CASE WHEN prior.current THEN $2 ELSE p.capture_head END,
+                capture_order = GREATEST(p.capture_order, $5::bigint)
+           FROM prior
+          WHERE p.id = prior.id AND p.state NOT IN ('finished', 'left')
+         RETURNING last_heartbeat_at AS observed_at, capture_blocked, capture_order, prior.current,
+                   prior.previous_head,
+                   (SELECT s.capture_digest FROM session_snapshots s
+                     WHERE s.project_id = $3 AND s.session_id = $4
+                     ORDER BY s.sequence DESC LIMIT 1) AS snapshot_digest`,
+        [participant.id, beat.captureHead ?? null, room.project_id, beat.sessionId, order],
       );
-      if (res.rows[0] === undefined) throw finishedRefusal();
-      deps.verification?.poke(room.id, "heartbeat");
+      const row = res.rows[0];
+      if (row === undefined) throw finishedRefusal();
+      // Every heartbeat restates whether the latest capture was refused; one without the field (an
+      // older companion, or a capture that reached the server) clears it, except a refused upload
+      // the server recorded itself, which no heartbeat clears. A restated server code is set only
+      // over no block (an older admission cleared the server's record of a refusal it could not
+      // order). Only a CHANGE takes the room lock, as it changes which snapshot selection may use;
+      // its state guard refuses a participant that ended while it waited.
+      const wanted = beat.captureBlocked ?? null;
+      let held = row.capture_blocked;
+      const restatesServerCode = SERVER_CODES.has(wanted ?? "");
+      if (
+        row.current &&
+        wanted !== held &&
+        !SERVER_CODES.has(held ?? "") &&
+        (held === null || !restatesServerCode)
+      ) {
+        const set = await withRoomLock(pool, room.id, (db) =>
+          db.query<{ capture_blocked: string | null }>(
+            `UPDATE collab_participants
+                SET capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}
+                                             OR (capture_blocked IS NOT NULL AND $3)
+                                           THEN capture_blocked ELSE $2 END
+              WHERE id = $1 AND state NOT IN ('finished', 'left')
+                -- A newer heartbeat may have arrived while this one waited for the room.
+                AND ($4::bigint IS NULL OR capture_order = $4::bigint)
+             RETURNING capture_blocked`,
+            [participant.id, wanted, restatesServerCode, order],
+          ),
+        );
+        // No row: overtaken (the held block stands), or ended meanwhile.
+        if (set.rows[0] !== undefined) held = set.rows[0].capture_blocked;
+        else {
+          const still = await pool.query(
+            "SELECT 1 FROM collab_participants WHERE id = $1 AND state NOT IN ('finished', 'left')",
+            [participant.id],
+          );
+          if (still.rowCount === 0) throw finishedRefusal();
+        }
+      }
+      // A companion announcing a capture it is about to upload: the admission pokes, and if none
+      // comes the next heartbeat (the same head) does. Verifying now would only prepare an
+      // incomplete candidate for every save. status and finish select when read, not from this.
+      const head = beat.captureHead ?? null;
+      const announcement =
+        row.current &&
+        head !== null &&
+        head !== row.previous_head &&
+        head !== row.snapshot_digest &&
+        held === row.capture_blocked;
+      if (!announcement) deps.verification?.poke(room.id, "heartbeat");
+      // Only a companion that says it reads them: whether its head and block were ignored, and the
+      // number it must then get past.
+      const announced = String(req.headers["cocurrent-features"] ?? "")
+        .split(",")
+        .map((f) => f.trim())
+        .includes("capture-order");
       return reply.code(200).send({
         ok: true,
         data: {
-          observedAt: res.rows[0]?.observed_at.toISOString(),
+          observedAt: row.observed_at.toISOString(),
           presence: "observed",
           meaning: "the server received this heartbeat; it does not show that an agent is running",
+          // The block the server holds now, so a companion can see one it does not (a refusal
+          // the server recorded for an upload whose source the person has since undone).
+          ...(held !== null && { captureBlocked: held }),
+          // The digest of the latest admitted snapshot, for the companion to compare with its head.
+          snapshotDigest: row.snapshot_digest,
+          ...(announced &&
+            row.capture_order !== null && { captureOrder: Number(row.capture_order) }),
+          ...(announced && !row.current && { captureIgnored: true }),
         },
       });
     });
