@@ -37,6 +37,8 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
 - A capture identical to the last accepted manifest at the same pins is not sent (the 30 s sweep
   would otherwise create a new candidate every sweep); its reserved number is abandoned.
+- CC-021: a manifest refused for a credential in a file name is remembered in memory and not re-sent
+  until its files or pins change, or the 30 s sweep would post it for ever.
 - M7: a `left` participant is refused at startup like a finished one, and the server refuses its
   uploads and heartbeats (PARTICIPANT_FINISHED), which stops a running companion. After a handoff
   the intent revision moves, so the next sweep re-sends the same files under the new revision.

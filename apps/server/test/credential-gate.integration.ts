@@ -1,6 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { runCompanion } from "../../companion/src/companion.mjs";
 import { createPool } from "../src/pool.js";
 import { companyFixture, HOST, type CompanyFixture, type Res } from "./support/company-fixture.js";
 import { fingerprint } from "./support/fingerprint.js";
@@ -105,6 +110,89 @@ describe.skipIf(DATABASE_URL === "")(
       await server?.app.close();
       await pool?.end();
     });
+
+    test("a file name in a snapshot is refused by the route, without repeating it", async () => {
+      const path = `src/config/${TOKEN}.json`;
+      const before = await fingerprint(pool, server.dataDir);
+      for (const extra of [path, `.env.${TOKEN}`]) {
+        const saved = await saveSnapshot(server.origin, party.p2.device, room.ws, pins, [
+          [extra, null],
+        ]);
+        expect(saved.posted.status).toBe(400);
+        expect(saved.posted.json.error.details).toEqual([
+          "SNAPSHOT_PATH_REFUSED",
+          "CREDENTIAL_REFUSED",
+          "github",
+          extra === path ? "src/config" : "the worktree root",
+        ]);
+        expect(JSON.stringify(saved.posted.json)).not.toContain(TOKEN.slice(4, 16));
+      }
+      expect(await fingerprint(pool, server.dataDir)).toBe(before);
+      const clean = await saveSnapshot(server.origin, party.p2.device, room.ws, pins, [
+        [`src/config/ghp_${"x".repeat(36)}.json`, null],
+      ]);
+      expect(clean.posted.status, JSON.stringify(clean.posted.json)).toBe(200);
+    });
+
+    test("the companion posts such a file once, says why, and sends again after a rename", async () => {
+      const repo = realpathSync(mkdtempSync(join(tmpdir(), "cc021-companion-")));
+      const worktree = join(repo, "work");
+      mkdirSync(join(worktree, "src"), { recursive: true });
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-C", worktree, "-c", "user.name=t", "-c", "user.email=t@t", ...args])
+          .toString()
+          .trim();
+      git("init", "-q");
+      writeFileSync(join(worktree, "README.md"), "base\n");
+      git("add", "-A");
+      git("commit", "-qm", "base");
+      const own = await fixtureRoom(pool, fx.project, {
+        epochId: pins.epochId,
+        baseCommit: git("rev-parse", "HEAD"),
+        profileId: fx.profileId,
+      });
+      const device = await member(pool, fx.project, "backend", "cc021-companion");
+      await operation(server.origin, device, "project.join", { projectId: own.ws });
+      await operation(server.origin, device, "define", {
+        intent: intentFor("task.api", ["src/**"]),
+      });
+      const named = join(worktree, "src", `${TOKEN}.txt`);
+      writeFileSync(named, "content\n");
+
+      const events: [string, Record<string, unknown>][] = [];
+      let posts = 0;
+      const companion = await runCompanion({
+        origin: server.origin,
+        credential: device.secret,
+        roomId: own.ws,
+        worktree,
+        stateDir: join(repo, "state"),
+        log: (event: string, fields: Record<string, unknown>) => void events.push([event, fields]),
+        fetchImpl: (url: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === "POST" && String(url).endsWith("/snapshots")) posts += 1;
+          return fetch(url, init);
+        },
+      });
+      const seen = (event: string) => events.filter(([name]) => name === event);
+      try {
+        await vi.waitFor(() => expect(seen("snapshot_refused")).toHaveLength(1), 20_000);
+        expect(seen("snapshot_refused")[0]?.[1]).toMatchObject({
+          reason: "SNAPSHOT_PATH_REFUSED",
+          message: "a file name under src holds a github credential; rename it and save again",
+        });
+        // Saved again with the same content: captured, recognised and not posted.
+        const unchanged = () => companion.state().counters.unchanged as number;
+        writeFileSync(named, "content\n");
+        await vi.waitFor(() => expect(unchanged()).toBeGreaterThan(0), 20_000);
+        expect(posts).toBe(1);
+        renameSync(named, join(worktree, "src", "notes.txt"));
+        await vi.waitFor(() => expect(seen("snapshot_accepted")).toHaveLength(1), 20_000);
+        expect(JSON.stringify(events)).not.toContain(TOKEN.slice(4, 16));
+      } finally {
+        await companion.stop();
+        rmSync(repo, { recursive: true, force: true });
+      }
+    }, 90_000);
 
     test("an intent", async () => {
       await gate(

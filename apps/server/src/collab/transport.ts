@@ -15,6 +15,7 @@ import {
 } from "@cocurrent/contracts";
 import { decideSequence, verifyBlobs } from "../demo-runtime.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
+import { credentialInPaths } from "../pilot/credential-gate.js";
 import { PilotError, invalid, notFound } from "../pilot/errors.js";
 import { appendEvent, readEventPage } from "./events.js";
 import {
@@ -181,6 +182,16 @@ export async function admitSnapshot(
     assertCanonicalManifest(manifest as never);
   } catch {
     throw refuse("INVALID_INPUT", "SNAPSHOT_NOT_CANONICAL", "the manifest is not canonical");
+  }
+  // CC-021: a path reaches a teammate. Checked first, because the refusal below lists paths.
+  const held = credentialInPaths(m.files.map((f) => f.path));
+  if (held !== undefined) {
+    throw refuse(
+      "INVALID_INPUT",
+      "SNAPSHOT_PATH_REFUSED",
+      `a file name under ${held.directory} holds a ${held.id} credential; rename it and save again`,
+      ["CREDENTIAL_REFUSED", held.id, held.directory],
+    );
   }
   // Re-checked here, not trusted from the companion: a participant can post a manifest directly.
   const excluded = m.files.map((f) => f.path).filter((p) => isTransportExcludedPath(p));

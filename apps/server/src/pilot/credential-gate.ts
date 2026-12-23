@@ -1,20 +1,32 @@
 import type { FastifyRequest } from "fastify";
-import { findCredentials } from "@cocurrent/contracts";
+import { findCredentials, type CredentialFinding } from "@cocurrent/contracts";
+import { resolveCaller, type Db } from "./auth.js";
 import { PilotError } from "./errors.js";
 
 /**
  * CC-021: written text holding a blocking credential signature is refused before any handler
  * runs, so nothing is stored, ledgered or logged. One preHandler on the whole /pilot/v1 scope
  * (registerPilot): a new write route is covered unless it is listed here.
+ *
+ * Only a caller whose session or device credential resolves is scanned. Anyone else is left to
+ * the handler's refusal, so an unsigned request costs no scan; ANONYMOUS_WRITES are the
+ * exception and are kept small.
  */
 export const CREDENTIAL_CHECK_EXEMPT: ReadonlySet<string> = new Set([
   // Runs the same check itself on the bytes (collab/transport.ts, BLOB_CREDENTIAL_REFUSED).
   "PUT /pilot/v1/rooms/:roomId/blobs/:sha256",
-  // A manifest of paths and hashes; the contents arrive through the blob route.
+  // A manifest of paths and hashes; its paths are checked by the route (credentialInPaths).
   "POST /pilot/v1/rooms/:roomId/snapshots",
   // Ids and counters; stores only the time it was received.
   "POST /pilot/v1/participants/heartbeat",
 ]);
+
+/** Write routes that need no sign-in: always scanned, and each takes ANONYMOUS_BODY_LIMIT. */
+export const ANONYMOUS_WRITES: ReadonlySet<string> = new Set([
+  "POST /pilot/v1/auth/login",
+  "POST /pilot/v1/device-pairings",
+]);
+export const ANONYMOUS_BODY_LIMIT = 8_192;
 
 /** Sign-in and password fields (top level only): carrying a secret is their job. */
 const PASSWORD_FIELDS: ReadonlySet<string> = new Set(["password", "newPassword"]);
@@ -22,7 +34,21 @@ const PASSWORD_FIELDS: ReadonlySet<string> = new Set(["password", "newPassword"]
 /** A key safe to repeat in a message: our own field names, never something token-shaped. */
 const FIELD_NAME = /^[a-z][A-Za-z]{0,30}$/;
 
-const blocking = (bytes: Buffer) => findCredentials(bytes).find((f) => f.block);
+/**
+ * Between two strings of one request. No signature, key-material rule or token boundary reaches
+ * across it, so one scan of the joined text finds what a scan of each string would.
+ */
+const SEPARATOR = "\n\u0001\n";
+
+/** A field path as long as the caller cares to nest it would make the answer as large. */
+const clip = (path: string) => (path.length > 100 ? `${path.slice(0, 100)}...` : path);
+
+const blocking = (text: string | Buffer) =>
+  findCredentials(typeof text === "string" ? Buffer.from(text) : text).find((f) => f.block);
+
+/** Whether `value` is a string that itself holds a blocking credential. */
+export const holdsCredential = (value: unknown): boolean =>
+  typeof value === "string" && blocking(value) !== undefined;
 
 /** Every string in a parsed request, object keys included, with where it sits. */
 function strings(req: FastifyRequest, body: unknown): [where: string, text: string][] {
@@ -38,55 +64,100 @@ function strings(req: FastifyRequest, body: unknown): [where: string, text: stri
     const [path, value] = queue[i] as [string, unknown];
     if (typeof value === "string") found.push([path || "the request body", value]);
     else if (Array.isArray(value)) {
-      value.forEach((item, n) => queue.push([`${path}[${String(n)}]`, item]));
+      value.forEach((item, n) => queue.push([clip(`${path}[${String(n)}]`), item]));
     } else if (typeof value === "object" && value !== null) {
       for (const [key, item] of Object.entries(value)) {
         if (value === body && PASSWORD_FIELDS.has(key)) continue;
         found.push([`a field name in ${path || "the request body"}`, key]);
         const name = FIELD_NAME.test(key) ? key : "?";
-        queue.push([path === "" ? name : `${path}.${name}`, item]);
+        queue.push([clip(path === "" ? name : `${path}.${name}`), item]);
       }
     }
   }
   return found;
 }
 
+/**
+ * The string of the joined text that `hit` starts in, and its line there. A finding with no line
+ * was made with NUL bytes removed, so its offset counts them out.
+ */
+function locate(
+  texts: readonly [string, string][],
+  hit: CredentialFinding,
+): { where: string; line: number | null } {
+  let start = 0;
+  for (const [where, raw] of texts) {
+    const text = hit.line === null ? raw.replaceAll("\0", "") : raw;
+    const end = start + Buffer.byteLength(text);
+    if (hit.offset < end) {
+      const before = Buffer.from(text)
+        .subarray(0, hit.offset - start)
+        .toString("latin1");
+      return { where, line: hit.line === null ? null : before.split("\n").length };
+    }
+    start = end + SEPARATOR.length;
+  }
+  return { where: "the request", line: null };
+}
+
 function refusal(where: string, id: string, line: number | null): PilotError {
   const at = line === null ? "(line unknown)" : `at line ${String(line)}`;
   // INVALID_INPUT with a stable first detail, as BLOB_CREDENTIAL_REFUSED is: no contract change,
-  // so clients that predate this rule show the message. Nothing derived from the value.
+  // so clients that predate this rule show the message. Nothing derived from the value. A retry
+  // of a request accepted before this rule is refused too, so it never says nothing was saved.
   return new PilotError(
     "INVALID_INPUT",
-    `${where} holds a ${id} credential ${at}, so nothing was saved; remove it and send it again`,
+    `${where} holds a ${id} credential ${at}, so this request was not accepted; remove it and send it again`,
     ["CREDENTIAL_REFUSED", id, where, ...(line === null ? [] : [`line ${String(line)}`])],
   );
 }
 
-export async function refuseCredentials(req: FastifyRequest): Promise<void> {
-  if (req.method === "GET" || req.method === "HEAD") return;
-  if (CREDENTIAL_CHECK_EXEMPT.has(`${req.method} ${req.routeOptions.url ?? ""}`)) return;
-
+function refuse(req: FastifyRequest): void {
   // An uploaded file arrives as raw bytes and is checked as it would be stored.
-  if (Buffer.isBuffer(req.body)) {
-    const hit = blocking(req.body);
-    if (hit !== undefined) {
-      const name = req.headers["x-cocurrent-filename"];
-      const safe = typeof name === "string" && findCredentials(Buffer.from(name)).length === 0;
-      throw refusal(
-        safe ? `the uploaded file ${name.slice(0, 120)}` : "the uploaded file",
-        hit.id,
-        hit.line,
-      );
-    }
+  const bytes = Buffer.isBuffer(req.body) ? req.body : null;
+  const inFile = bytes === null ? undefined : blocking(bytes);
+  if (inFile !== undefined) {
+    const name = req.headers["x-cocurrent-filename"];
+    const safe = typeof name === "string" && !holdsCredential(name);
+    throw refusal(
+      safe ? `the uploaded file ${name.slice(0, 120)}` : "the uploaded file",
+      inFile.id,
+      inFile.line,
+    );
   }
 
-  const texts = strings(req, Buffer.isBuffer(req.body) ? undefined : req.body);
-  // One scan of everything first; only a hit is then located string by string.
-  if (blocking(Buffer.from(texts.map(([, text]) => text).join("\n"))) === undefined) return;
-  for (const [where, text] of texts) {
-    const hit = blocking(Buffer.from(text));
-    if (hit !== undefined) {
-      throw refusal(where, hit.id, hit.line);
-    }
+  const texts = strings(req, bytes === null ? req.body : undefined);
+  const hit = blocking(texts.map(([, text]) => text).join(SEPARATOR));
+  if (hit === undefined) return;
+  const { where, line } = locate(texts, hit);
+  throw refusal(where, hit.id, line);
+}
+
+export const refuseCredentials = (db: Db) => async (req: FastifyRequest) => {
+  if (req.method === "GET" || req.method === "HEAD") return;
+  // No route: the answer is 404 and nothing is read.
+  const url = req.routeOptions.url;
+  if (url === undefined) return;
+  const route = `${req.method} ${url}`;
+  if (CREDENTIAL_CHECK_EXEMPT.has(route)) return;
+  if (!ANONYMOUS_WRITES.has(route) && !(await resolveCaller(db, req))) return;
+  refuse(req);
+};
+
+/**
+ * A snapshot path holding a credential: it would reach a teammate through a handoff's
+ * `differingPaths`. `directory` is the part before it, safe to repeat.
+ */
+export function credentialInPaths(
+  paths: readonly string[],
+): { id: string; directory: string } | undefined {
+  if (blocking(paths.join("\n")) === undefined) return undefined;
+  for (const path of paths) {
+    const hit = blocking(path);
+    if (hit === undefined) continue;
+    const parts = path.split("/");
+    const at = parts.findIndex((_, n) => holdsCredential(parts.slice(0, n + 1).join("/")));
+    return { id: hit.id, directory: clip(parts.slice(0, at).join("/")) || "the worktree root" };
   }
+  return undefined;
 }

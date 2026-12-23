@@ -96,6 +96,9 @@ export async function runCompanion({
   };
   let stopping = false;
   let capture = null;
+  // The last manifest refused for a credential in a file name: the 30 s sweep would otherwise
+  // post it again for ever. A rename or new pins differ from it, and are sent.
+  let refusedNames = null;
   const done = Promise.withResolvers();
 
   /** Upload one prepared manifest; only the server's answer settles it. */
@@ -137,7 +140,10 @@ export async function runCompanion({
     const reason = refusalReason(answer);
     store.settle(manifest.sequence, 'refused', { status: answer.status, reason });
     counters.refused += 1;
-    log('snapshot_refused', { sequence: manifest.sequence, reason });
+    // The server's sentence names the directory and the provider, never the file name.
+    const named = answer.body?.error?.details?.[1] === 'CREDENTIAL_REFUSED';
+    if (named) refusedNames = manifest;
+    log('snapshot_refused', { sequence: manifest.sequence, reason, ...(named && { message: answer.body.error.message }) });
     if (reason === 'PARTICIPANT_FINISHED') void stop('participant_finished');
     return 'settled';
   }
@@ -165,7 +171,7 @@ export async function runCompanion({
       return store.reserve(latest.sequence ?? 0);
     },
     onSnapshot: async ({ manifest, blobsDir }) => {
-      if (unchangedFrom(store.lastAccepted(), manifest)) {
+      if (unchangedFrom(store.lastAccepted(), manifest) || unchangedFrom(refusedNames, manifest)) {
         store.abandon(manifest.sequence);
         counters.unchanged += 1;
         return;

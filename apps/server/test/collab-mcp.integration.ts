@@ -495,7 +495,7 @@ describe.skipIf(DATABASE_URL === "")("stdio MCP bridge (M3)", () => {
       const reply = await p1.tool(name, args);
       expect(reply.isError, name).toBe(true);
       expect(reply.text, name).toContain(
-        `${field} holds a github credential at line 1, so nothing was saved`,
+        `${field} holds a github credential at line 1, so this request was not accepted`,
       );
       expect(reply.text, name).not.toContain(TOKEN.slice(4, 16));
     }

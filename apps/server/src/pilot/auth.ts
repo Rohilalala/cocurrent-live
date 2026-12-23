@@ -6,7 +6,14 @@ import {
   type PilotPublisherAuthority,
 } from "@cocurrent/contracts";
 import { credentialDigest, verifyPassword } from "./crypto.js";
-import { forbidden, invalid, notFound, rateLimited, unauthenticated } from "./errors.js";
+import {
+  PilotError,
+  forbidden,
+  invalid,
+  notFound,
+  rateLimited,
+  unauthenticated,
+} from "./errors.js";
 
 export type Db = Pool | PoolClient;
 
@@ -199,11 +206,42 @@ export interface BrowserActor {
 }
 
 /**
+ * Who `resolveCaller` found, kept for the handler's own first lookup of the same request so a
+ * write still resolves once. Taken, not read: any later lookup goes to the database again.
+ */
+const resolvedAhead = new WeakMap<FastifyRequest, BrowserActor | DeviceActor>();
+
+function takeResolved<K extends "user" | "device">(req: FastifyRequest, kind: K) {
+  const actor = resolvedAhead.get(req);
+  if (actor?.kind !== kind) return undefined;
+  resolvedAhead.delete(req);
+  return actor as Extract<BrowserActor | DeviceActor, { kind: K }>;
+}
+
+/**
+ * Whether the request's device credential or session resolves. Both are tried: a route that reads
+ * only the cookie accepts it whatever the authorization header says. Refuses nothing itself.
+ */
+export async function resolveCaller(db: Db, req: FastifyRequest): Promise<boolean> {
+  for (const lookup of [requireDevice, requireBrowserUser]) {
+    try {
+      resolvedAhead.set(req, await lookup(db, req));
+      return true;
+    } catch (cause) {
+      if (!(cause instanceof PilotError && cause.code === "UNAUTHENTICATED")) throw cause;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve the browser session from the cookie. The session row is re-read on
  * EVERY request, so a logout, an expiry or a revocation takes effect on the
  * very next call rather than at the next token refresh.
  */
 export async function requireBrowserUser(db: Db, req: FastifyRequest): Promise<BrowserActor> {
+  const ahead = takeResolved(req, "user");
+  if (ahead !== undefined) return ahead;
   const token = readCookie(req, PILOT_SESSION_COOKIE);
   if (token === null || token === "") throw unauthenticated("a signed-in session is required");
 
@@ -277,6 +315,8 @@ export interface DeviceActor {
  * that UPDATE repeats the condition so concurrent requests write it once.
  */
 export async function requireDevice(db: Db, req: FastifyRequest): Promise<DeviceActor> {
+  const ahead = takeResolved(req, "device");
+  if (ahead !== undefined) return ahead;
   const header = req.headers.authorization;
   const match = typeof header === "string" ? /^Bearer\s+(\S+)$/.exec(header) : null;
   if (match?.[1] === undefined) throw unauthenticated("a device credential is required");
