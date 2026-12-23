@@ -25,13 +25,17 @@ export class CompanionRefusal extends Error {
   }
 }
 
-/** A failed heartbeat is followed by the next one no sooner than this, and no later. */
+/** While the head is unacknowledged a failed heartbeat is repeated after 1 to 1.5 s: at most one a
+ * second, and companions that lost the same server do not come back to it in step. */
 const HEARTBEAT_RETRY_MS = 1_000;
+const HEARTBEAT_JITTER_MS = 500;
 /** The clean stop's last heartbeat does not wait long for an answer. */
 const LAST_HEARTBEAT_MS = 2_000;
 /** A capture that failed through a fault is taken again after this, doubling until the 30 s sweep. */
 const RECAPTURE_MS = 2_000;
 const SWEEP_MS = 30_000;
+// `wireId.participant` (server collab/participants.ts): `pt.` plus the row's UUID.
+const PARTICIPANT_ID = /^pt\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Capture failures that say something about the source: trying again changes nothing by itself. */
 const settledBySource = (error) => error?.unsupported?.length > 0 || error?.refusals?.length > 0
   || ['baseline_mismatch', 'overlay_cap_exceeded'].includes(error?.code);
@@ -109,6 +113,11 @@ export async function runCompanion({
   if (pins.epochId === null || pins.baseCommit === null) {
     throw new CompanionRefusal('ROOM_NOT_CONFIGURED', 'the room pins no epoch and baseline');
   }
+  // The server's value names a local file (a rejoin's store), so only its exact wire form is used.
+  if (typeof pins.sessionId !== 'string' || !PARTICIPANT_ID.test(pins.sessionId)) {
+    throw new CompanionRefusal('BAD_SESSION_ID',
+      'the server sent a participant id in an unknown form; nothing was written. Check that this device is paired with your Cocurrent server');
+  }
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), {
     roomId,
@@ -147,9 +156,9 @@ export async function runCompanion({
   let ackedHead = null;
   // The captureOrder the server held when it last ignored one of ours.
   let orderFloor = 0;
-  // When the last heartbeat got no acknowledgement (0: it got one), and whether the server said
-  // this participant finished or left.
-  let failedAt = 0;
+  // The earliest the next heartbeat may leave after one got no acknowledgement (0: it got one),
+  // and whether the server said this participant finished or left.
+  let retryAt = 0;
   let ended = false;
   let pollNow = null;
   let recaptureTimer = null;
@@ -333,15 +342,17 @@ export async function runCompanion({
 
   /** One heartbeat. True when the server ignored its number, so another is wanted at once. */
   async function beat(options) {
-    const wait = failedAt + HEARTBEAT_RETRY_MS - performance.now();
-    if (failedAt !== 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
+    const wait = retryAt - performance.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     let acked = false;
     try {
       const reported = head;
       reportedHead = reported;
       const order = store.nextBeat(orderFloor);
       const accepted = counters.accepted;
-      ackedHead = null;
+      // Another head on the wire: what the server holds is unknown until it answers. Losing a
+      // heartbeat that repeats the acknowledged one changes nothing there.
+      if (ackedHead !== reported) ackedHead = null;
       const answer = await transport.heartbeat({
         projectId: roomId,
         sessionId: binding.sessionId,
@@ -366,11 +377,8 @@ export async function runCompanion({
         }
         ackedHead = reported;
         acked = true;
-        if (failedAt !== 0) {
-          // Contact is back: send what is pending, and take again what a fault kept from us.
-          pollNow?.();
-          if (recaptureTimer !== null) capture?.recapture();
-        }
+        // Contact is back: send what is pending now rather than on the next poll.
+        if (retryAt !== 0) pollNow?.();
         // The server holds a block this companion does not: it refused an earlier upload whose
         // source has since been undone, so nothing new would be sent. Or the server's latest
         // snapshot is not the reported head and no upload of it is pending (a lost or superseded
@@ -404,9 +412,9 @@ export async function runCompanion({
     } catch (error) {
       if (!(error instanceof TransportUnavailable)) throw error;
     } finally {
-      failedAt = acked ? 0 : performance.now();
-      // Until one is acknowledged, the next follows this one; `beat` spaces them.
-      if (!acked && !ended) heartbeatNow?.();
+      retryAt = acked ? 0 : performance.now() + HEARTBEAT_RETRY_MS + Math.random() * HEARTBEAT_JITTER_MS;
+      // Only a head the server has not acknowledged is retried; anything else waits its period.
+      if (!acked && !ended && ackedHead !== head) heartbeatNow?.();
     }
     return false;
   }

@@ -65,6 +65,12 @@ in the state directory holds `reservations` (sequence, state, manifest), `inbox`
   re-resolves through `context` and `change`; the companion never edits the intent.
 - The transport receipt is sent only AFTER the page is committed to the inbox. It means "this
   machine holds these events", never that a session saw them (M5 owns session output).
+- The participant id from `snapshots/latest` names a local file (a rejoin's store is
+  `transport.sqlite.<id>`), so `runCompanion` refuses anything but the exact wire form
+  (`PARTICIPANT_ID`) before it writes. No other value from the server reaches a path: the room id is
+  hashed into the state directory name, blob names are digests computed locally, and the epoch and
+  baseline go to git as arguments or into request bodies.
+- A failed heartbeat is repeated after 1 to 1.5 s only while the head is unacknowledged.
 - Presence is a heartbeat the server received; nothing here claims an agent is running.
 - `captureBlocked` (src/capture-block.mjs, rule in its header): while the latest capture did not reach
   the server every heartbeat carries that reason CODE, never a path, name or content. At once for

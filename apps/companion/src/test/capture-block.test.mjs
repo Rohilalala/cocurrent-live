@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -167,8 +167,10 @@ const finishedAnswer = () => new Response(JSON.stringify({
   ok: false, error: { code: 'CONFLICT', message: 'ended', details: ['PARTICIPANT_FINISHED'] },
 }), { status: 409 });
 
+const PT = 'pt.00000000-0000-4000-8000-000000000001';
+
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
-function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0 } = {}) {
+function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0, sessionId = PT } = {}) {
   // What the real server keeps of a heartbeat's capture fields: a number not greater than the
   // stored one changes nothing. `admissions` records the head held when each manifest arrived.
   const stored = { order: storedOrder, head: null };
@@ -203,7 +205,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       const failed = failing('latest');
       if (failed) return failed;
       return reply({
-        sessionId: 'pt.one', participantState: 'active', epochId: 'epoch.demo',
+        sessionId, participantState: 'active', epochId: 'epoch.demo',
         baseCommit: fixture.baseCommit, specRevision: 1, intentSpecRevision: 1, intentRevision: 1,
         sequence,
       });
@@ -343,7 +345,7 @@ async function started(options = {}, prepare = () => {}) {
   const logs = [];
   const companion = await runCompanion({
     origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
-    worktree: root, stateDir, heartbeatMs: options.heartbeatMs ?? 40, pollMs: 40, fetchImpl: server.fetchImpl,
+    worktree: root, stateDir, heartbeatMs: options.heartbeatMs ?? 40, pollMs: options.pollMs ?? 40, fetchImpl: server.fetchImpl,
     log: (event, fields) => logs.push({ event, ...fields }),
   });
   const blockedAs = () => JSON.parse(server.beats.at(-1) ?? '{}').captureBlocked;
@@ -573,11 +575,11 @@ test('a store left with several pending manifests sends only the newest', async 
   fixtures.push(fixture);
   const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
   stateDirs.push(stateDir);
-  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: PT });
   for (let i = 0; i < 2; i += 1) {
     const sequence = store.reserve(0);
     store.prepare(sequence, {
-      protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+      protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: PT, epochId: 'epoch.demo',
       baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: `h${String(sequence)}`,
     });
   }
@@ -738,9 +740,9 @@ test('a store whose newest pending manifest is oversized still delivers the olde
   fixtures.push(fixture);
   const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
   stateDirs.push(stateDir);
-  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: PT });
   const manifestOf = (sequence, files) => ({
-    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: PT, epochId: 'epoch.demo',
     baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files, manifestHash: `h${String(sequence)}`,
   });
   const older = store.reserve(0);
@@ -846,10 +848,10 @@ for (const storedOrder of [1, 500]) test(`the first heartbeat is undetermined an
   fixtures.push(fixture);
   const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
   stateDirs.push(stateDir);
-  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: 'pt.one' });
+  const store = openTransportStore(path.join(stateDir, 'transport.sqlite'), { roomId: 'ws.room', sessionId: PT });
   const sequence = store.reserve(0);
   store.prepare(sequence, {
-    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: 'pt.one', epochId: 'epoch.demo',
+    protocolVersion: '0.2.0', projectId: 'ws.room', sessionId: PT, epochId: 'epoch.demo',
     baseCommit: fixture.baseCommit, sequence, specRevision: 1, intentRevision: 1, files: [], manifestHash: 'h1',
   });
   store.close();
@@ -992,6 +994,48 @@ test('an unacknowledged heartbeat is retried about once a second, and stops once
   }
 });
 
+test('retries are spread, so companions do not return to a restarted server in step', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  const random = Math.random;
+  try {
+    await atRest(c);
+    const before = c.server.beats.length;
+    Math.random = () => 0.999;
+    c.server.fail.beat.push(...Array(100).fill(503));
+    saveAs(c, 2);
+    await waitFor(() => c.server.beats.length >= before + 3, 'three attempts');
+    const [a, b, d] = c.server.beatTimes.slice(before);
+    assert.ok(b - a >= 1_400 && d - b >= 1_400, `${String(b - a)} ${String(d - b)}`);
+  } finally { Math.random = random; c.server.fail.beat.length = 0; await c.companion.stop(); }
+});
+
+test('a lost heartbeat repeating the acknowledged head waits its period: no fast retries through an outage', async () => {
+  const c = await started({ heartbeatMs: 3_000 });
+  try {
+    await atRest(c);
+    const before = c.server.beats.length;
+    c.server.fail.beat.push(...Array(100).fill(503));
+    await waitFor(() => c.server.beats.length > before, 'the periodic heartbeat, which fails');
+    await sleep(2_400);
+    assert.equal(c.server.beats.length, before + 1);
+  } finally { c.server.fail.beat.length = 0; await c.companion.stop(); }
+});
+
+test('a manifest left pending by a lost announcement is sent as soon as contact returns, not on the next poll', async () => {
+  const c = await started({ heartbeatMs: 60_000, pollMs: 60_000 });
+  try {
+    await atRest(c);
+    const admitted = c.server.admissions.length;
+    c.server.fail.beat.push(...Array(100).fill(503));
+    saveAs(c, 2);
+    await waitFor(() => c.logs.some((l) => l.event === 'snapshot_pending'), 'the upload is pending');
+    c.server.fail.beat.length = 0;
+    const back = Date.now();
+    await waitFor(() => c.server.admissions.length > admitted, 'delivered');
+    assert.ok(Date.now() - back < 2_500, String(Date.now() - back));
+  } finally { c.server.fail.beat.length = 0; await c.companion.stop(); }
+});
+
 test('a pin read lost in the same blip is taken again soon after contact returns', async () => {
   const c = await started({ heartbeatMs: 60_000 });
   try {
@@ -1120,4 +1164,29 @@ test('small requests give up at 5 s and the manifest at 10 s, doubling up to 30 
     await run(() => transport.postSnapshot('r', {}));
     assert.deepEqual([await run(() => transport.latest('r')), await run(() => transport.postSnapshot('r', {}))], [5_000, 10_000]);
   } finally { AbortSignal.timeout = real; }
+});
+
+test('a participant id that is not the wire form is refused before it reaches a path', async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const parent = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(parent);
+  const stateDir = path.join(parent, 'state');
+  const run = (sessionId) => runCompanion({
+    origin: 'http://127.0.0.1:1', credential: 'fixture-credential', roomId: 'ws.room',
+    worktree: fixture.worktrees.a, stateDir, heartbeatMs: 60_000, pollMs: 60_000,
+    fetchImpl: fakeServer(fixture, { sessionId }).fetchImpl,
+  });
+  for (const bad of [
+    `${PT}/x`, `pt./../../escape`, '..', `${PT}..`, `${PT}\\x`, `${PT}\0`, `${PT}x`, `${PT}\n`,
+    `x${PT}`, PT.toUpperCase(), 'pt.one', '', 7, null, [PT],
+  ]) {
+    await assert.rejects(run(bad), (error) => error.code === 'BAD_SESSION_ID', JSON.stringify(bad));
+    assert.deepEqual(readdirSync(parent), [], JSON.stringify(bad));
+  }
+  // A real id works, and so does the next one in the same directory: a rejoin.
+  const next = PT.replace(/1$/, '2');
+  for (const sessionId of [PT, next]) await (await run(sessionId)).stop();
+  assert.deepEqual(readdirSync(stateDir).filter((f) => f.endsWith('.sqlite') || f.includes('.sqlite.pt')).toSorted(),
+    ['transport.sqlite', `transport.sqlite.${next}`]);
 });

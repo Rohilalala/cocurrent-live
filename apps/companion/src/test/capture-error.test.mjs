@@ -23,7 +23,7 @@ async function captureError(write) {
     const route = new URL(url).pathname;
     if (route.endsWith('/snapshots/latest')) {
       return reply({
-        sessionId: 'pt.one', participantState: 'active', epochId: 'epoch.demo', baseCommit: fixture.baseCommit,
+        sessionId: 'pt.00000000-0000-4000-8000-000000000001', participantState: 'active', epochId: 'epoch.demo', baseCommit: fixture.baseCommit,
         specRevision: 1, intentSpecRevision: 1, intentRevision: 1, sequence: 0,
       });
     }
