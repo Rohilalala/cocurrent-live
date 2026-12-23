@@ -1567,6 +1567,14 @@ test('only EINVAL from setTypeOfService is ignored; any other error from it is s
   socket._handle = null;
 });
 
+test('on a Node without setTypeOfService the guard installs nothing', () => {
+  const guard = new URL('../../../../packages/contracts/dist/socket-guard.js', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `import net from 'node:net';
+    delete net.Socket.prototype.setTypeOfService;
+    await import(${JSON.stringify(guard)});
+    if ('setTypeOfService' in net.Socket.prototype) process.exit(1);`]);
+});
+
 /** A real companion in its own process, with the real fetch and no error handler of its own.
  * `UNRELATED_AFTER` throws an unrelated uncaught error that long after it started. */
 const CHILD = `

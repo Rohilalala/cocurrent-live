@@ -11,15 +11,18 @@
 import { Socket } from "node:net";
 
 type SetTypeOfService = (this: Socket, tos: number) => Socket;
-const proto = Socket.prototype as unknown as { setTypeOfService: SetTypeOfService };
+const proto = Socket.prototype as unknown as { setTypeOfService?: SetTypeOfService };
 const set = proto.setTypeOfService;
 
-proto.setTypeOfService = function (tos) {
-  try {
-    return set.call(this, tos);
-  } catch (error) {
-    const { code, syscall } = error as NodeJS.ErrnoException;
-    if (code !== "EINVAL" || syscall !== "setTypeOfService") throw error;
-    return this;
-  }
-};
+// Only where Node has the method: a library that looks for it must not find ours on a Node without it.
+if (set !== undefined) {
+  proto.setTypeOfService = function (tos) {
+    try {
+      return set.call(this, tos);
+    } catch (error) {
+      const { code, syscall } = error as NodeJS.ErrnoException;
+      if (code !== "EINVAL" || syscall !== "setTypeOfService") throw error;
+      return this;
+    }
+  };
+}
