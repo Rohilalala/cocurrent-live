@@ -400,6 +400,27 @@ test('an old server refusing the field: the refusal is logged as a code and the 
   } finally { await c.companion.stop(); }
 });
 
+for (const status of [401, 400]) {
+  test(`a heartbeat refused with ${String(status)} waits for the next period, which then delivers the save`, async () => {
+    const c = await started({ heartbeatMs: 8_000, pollMs: 60_000 });
+    try {
+      await waitFor(() => c.server.accepted() > 0, 'the first capture is accepted');
+      const accepted = c.server.accepted();
+      c.server.fail.beat.push(...Array(50).fill(status));
+      writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+      // The save is announced, then asked about again before its upload; both are refused.
+      await waitFor(() => c.logs.some((l) => l.event === 'snapshot_pending'), 'the upload is held back');
+      const refused = c.server.beats.length;
+      await new Promise((r) => setTimeout(r, 3_000));
+      assert.equal(c.server.beats.length - refused, 0, 'heartbeats repeated after a refusal');
+      assert.equal(c.server.accepted(), accepted, 'nothing uploaded');
+      c.server.fail.beat.length = 0;
+      await waitFor(() => c.server.accepted() > accepted, 'the next period delivers the head, then the upload');
+      assert.equal(c.server.admissions.at(-1).head, c.server.admissions.at(-1).digest);
+    } finally { await c.companion.stop(); }
+  });
+}
+
 test('a restarted companion is undetermined until its start-up capture, then carries the block', async () => {
   const c = await started({}, (root) => writeFileSync(path.join(root, 'bin.dat'), Buffer.from([0, 1, 2])));
   try {

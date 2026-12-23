@@ -345,6 +345,8 @@ export async function runCompanion({
     const wait = retryAt - performance.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     let acked = false;
+    // The server answered with a refusal that repeating will not change (401, 403, 404, 400).
+    let definitive = false;
     try {
       const reported = head;
       reportedHead = reported;
@@ -404,6 +406,7 @@ export async function runCompanion({
           capture.recapture();
         }
       } else {
+        definitive = !transient(answer.status);
         // The code only: a refusal's details may name a property. Never retried without
         // captureBlocked, which would let the server treat a stale snapshot as current again.
         log('heartbeat_refused', { status: answer.status, code: answer.body?.error?.code ?? null });
@@ -413,8 +416,8 @@ export async function runCompanion({
       if (!(error instanceof TransportUnavailable)) throw error;
     } finally {
       retryAt = acked ? 0 : performance.now() + HEARTBEAT_RETRY_MS + Math.random() * HEARTBEAT_JITTER_MS;
-      // Only a head the server has not acknowledged is retried; anything else waits its period.
-      if (!acked && !ended && ackedHead !== head) heartbeatNow?.();
+      // Only a head the server has not acknowledged is retried, after a fault; anything else waits.
+      if (!acked && !definitive && !ended && ackedHead !== head) heartbeatNow?.();
     }
     return false;
   }

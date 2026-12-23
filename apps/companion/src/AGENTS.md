@@ -72,9 +72,10 @@ A member who rejoins the room is a new participant in the same state directory a
   (`PARTICIPANT_ID`) before it writes. No other value from the server reaches a path: the room id is
   hashed into the state directory name, blob names are digests computed locally, and the epoch and
   baseline go to git as arguments or into request bodies.
-- Faults at the moment of a save (PR #42). While the head is unacknowledged a failed heartbeat is
-  repeated after 1 to 1.5 s (jittered, one in flight); a lost heartbeat that repeats the
-  acknowledged head waits its period. Small requests time out at 5 s and the manifest post at 10 s,
+- Faults at the moment of a save (PR #42). While the head is unacknowledged a heartbeat that got no
+  answer, or a transient one (5xx, 408, 425, 429), is repeated after 1 to 1.5 s (jittered, one in
+  flight); after any other refusal the next one waits the heartbeat period (or the poll, when a
+  manifest is pending). A lost heartbeat that repeats the acknowledged head waits its period. Small requests time out at 5 s and the manifest post at 10 s,
   doubling per consecutive timeout up to 30 s and back on any answer (`transport.mjs`); blob uploads
   keep 30 s. A capture lost to a fault (not one the source explains) is taken again after 2 s,
   backing off to the 30 s sweep. Contact coming back sends the pending manifest at once. A clean
