@@ -971,7 +971,8 @@ const atRest = async (c) => {
 
 test('an unacknowledged heartbeat is retried about once a second, and stops once acknowledged', async () => {
   for (const status of [0, 503]) {
-    const c = await started({ heartbeatMs: 60_000 });
+    // A long poll: the retries under test are the heartbeat's own, not the pending upload's.
+    const c = await started({ heartbeatMs: 60_000, pollMs: 60_000 });
     try {
       await atRest(c);
       const old = c.server.stored.head;
@@ -1033,7 +1034,7 @@ test('an undo after a heartbeat whose answer was lost is retried: the server may
     saveAs(c, 2);
     await waitFor(() => c.server.stored.head !== old, 'the newer head arrived, unanswered');
     saveAs(c, 1); // back to what was acknowledged before
-    await sleep(2_000);
+    await sleep(4_500); // longer than any heartbeat already queued for the undo
     c.server.fail.beat.length = 0;
     const back = Date.now();
     await waitFor(() => c.server.stored.head === old, 'the server is told again');
@@ -1116,7 +1117,8 @@ test('a clean stop tells a head the server has not acknowledged', async () => {
     const seen = c.server.beats.length;
     slow = true;
     await waitFor(() => c.server.beats.length > seen, 'a regular heartbeat is in flight');
-    saveAs(c, 2);
+    // Unsupported source: a new head with no upload, so only a heartbeat can carry it.
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
     await sleep(800);
     slow = false;
     await c.companion.stop();
