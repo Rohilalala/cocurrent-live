@@ -2,10 +2,12 @@
 // (a reason code only). The state machine, its pin to the wire enum, and the real heartbeat body a
 // companion sends over a fixture worktree whose capture is refused and then recovers.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { createServer as createHttpServer } from 'node:http';
+import net from 'node:net';
+import { constants, tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { UNSUPPORTED_REASONS } from '../../proof/lib/capture.mjs';
@@ -1548,4 +1550,222 @@ test('a body that never arrives is no answer', async () => {
     await assert.rejects(transport.events('r', 0, 1), { code: 'UNREACHABLE' });
     assert.deepEqual(asked, [5_000, 10_000]);
   } finally { AbortSignal.timeout = real; }
+});
+
+// ---- a peer that resets the connection -------------------------------------------------------
+
+test('only EINVAL from setTypeOfService is ignored; any other error from it is still thrown', () => {
+  const socket = new net.Socket();
+  // Node's own name for the socket's native handle.
+  // oxlint-disable-next-line no-underscore-dangle
+  const withErrno = (errno) => { socket._handle = { setTypeOfService: () => errno }; };
+  withErrno(constants.errno.EINVAL * -1);
+  assert.doesNotThrow(() => socket.setTypeOfService(0));
+  withErrno(constants.errno.EPERM * -1);
+  assert.throws(() => socket.setTypeOfService(1), { code: 'EPERM', syscall: 'setTypeOfService' });
+  // oxlint-disable-next-line no-underscore-dangle
+  socket._handle = null;
+});
+
+test('on a Node without setTypeOfService the guard installs nothing', () => {
+  const guard = new URL('../../../../packages/contracts/dist/socket-guard.js', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `import net from 'node:net';
+    delete net.Socket.prototype.setTypeOfService;
+    await import(${JSON.stringify(guard)});
+    if ('setTypeOfService' in net.Socket.prototype) process.exit(1);`]);
+});
+
+/** A real companion in its own process, with the real fetch and no error handler of its own.
+ * `UNRELATED_AFTER` throws an unrelated uncaught error that long after it started. */
+const CHILD = `
+  const { runCompanion } = await import(process.env.COMPANION);
+  const companion = await runCompanion({ ...JSON.parse(process.env.OPTIONS), log: (event) => console.log(event) });
+  if (process.env.UNRELATED_AFTER) setTimeout(() => { throw new Error('unrelated failure'); }, Number(process.env.UNRELATED_AFTER));
+  await companion.done;
+`;
+
+/** The stand-in server on a real socket, which can reset every connection as it accepts it. */
+async function realProcess(env = {}) {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  const stateDir = mkdtempSync(path.join(tmpdir(), 'cc-capture-block-'));
+  stateDirs.push(stateDir);
+  const server = fakeServer(fixture);
+  const peer = { resetting: false, resets: 0 };
+  const web = createHttpServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const answer = await server.fetchImpl(`http://127.0.0.1${req.url}`, { headers: req.headers, body: Buffer.concat(chunks).toString() });
+    res.writeHead(answer.status).end(await answer.text());
+  });
+  // Connections already open, closed when the resets start so that every request needs a new one.
+  const open = new Set();
+  const listener = net.createServer((socket) => {
+    socket.on('error', () => {});
+    if (!peer.resetting) {
+      open.add(socket);
+      return void web.emit('connection', socket);
+    }
+    peer.resets += 1;
+    socket.resetAndDestroy();
+  });
+  await new Promise((done) => listener.listen(0, '127.0.0.1', done));
+  const child = spawn(process.execPath, ['--input-type=module', '-e', CHILD], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env, ...env,
+      COMPANION: new URL('../companion.mjs', import.meta.url).href,
+      OPTIONS: JSON.stringify({
+        origin: `http://127.0.0.1:${String(listener.address().port)}`, credential: 'fixture-credential', roomId: 'ws.room',
+        worktree: fixture.worktrees.a, stateDir, heartbeatMs: 200, pollMs: 50,
+      }),
+    },
+  });
+  const output = { out: '', err: '' };
+  child.stdout.on('data', (d) => { output.out += d; });
+  child.stderr.on('data', (d) => { output.err += d; });
+  const exited = new Promise((done) => child.on('exit', done));
+  const cut = () => { for (const socket of open) socket.destroy(); };
+  const close = async () => {
+    child.kill('SIGKILL');
+    await exited;
+    listener.close();
+    cut();
+  };
+  return { root: fixture.worktrees.a, server, peer, cut, child, output, exited, close };
+}
+
+test('a peer that resets every new connection does not end the companion; the save then gets through', async () => {
+  const c = await realProcess();
+  const heads = () => c.server.beats.map((b) => JSON.parse(b).captureHead);
+  try {
+    await waitFor(() => c.output.out.includes('started'), 'the companion started');
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 1;\n');
+    await waitFor(() => c.server.accepted() > 0, 'the first save is accepted');
+    const before = c.server.accepted();
+    const oldHead = heads().at(-1);
+    c.peer.resetting = true;
+    c.cut();
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await new Promise((r) => setTimeout(r, 3_000));
+    assert.equal(c.child.exitCode, null, c.output.err);
+    assert.ok(c.peer.resets > 2, `the peer reset ${String(c.peer.resets)} connections`);
+    c.peer.resetting = false;
+    const back = Date.now();
+    await waitFor(() => heads().at(-1) !== oldHead && heads().at(-1) !== CAPTURE_UNDETERMINED, 'the save is announced');
+    assert.ok(Date.now() - back < 2_000, `announced after ${String(Date.now() - back)} ms`);
+    await waitFor(() => c.server.accepted() > before, 'the save is delivered');
+  } finally {
+    await c.close();
+  }
+});
+
+test('an unrelated uncaught error still ends the companion, with its message', async () => {
+  const c = await realProcess({ UNRELATED_AFTER: '100' });
+  try {
+    assert.equal(await c.exited, 1);
+    assert.match(c.output.err, /Error: unrelated failure/);
+  } finally {
+    await c.close();
+  }
+});
+
+// ---- one line each of companion.mjs that nothing else holds ------------------------------------
+
+/** Holds what it is given until `open`. */
+function barrier() {
+  const waiting = [];
+  const gate = { closed: false, arrived: [], open: (i) => waiting[i]?.(), openAll: () => { gate.closed = false; for (const go of waiting) go(); } };
+  gate.wait = async (body) => {
+    if (!gate.closed) return;
+    gate.arrived.push(body);
+    await new Promise((go) => waiting.push(go));
+  };
+  return gate;
+}
+
+test('the answer to an overtaken heartbeat does not acknowledge the head, even the same head again', async () => {
+  const beats = barrier();
+  const c = await started({ heartbeatMs: 60_000, gate: async (route, init) => { if (route === '/participants/heartbeat') await beats.wait(init.body); } });
+  const save = (text) => writeFileSync(path.join(c.root, 'src/ordinary.ts'), text);
+  const sent = (head) => beats.arrived.filter((b) => JSON.parse(b).captureHead === head).length;
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first save is accepted');
+    beats.closed = true;
+    save('export const ordinary = 2;\n');
+    await waitFor(() => beats.arrived.length > 0, 'a heartbeat with the second save');
+    const second = JSON.parse(beats.arrived[0]).captureHead;
+    save('export const ordinary = 3;\n');
+    await waitFor(() => beats.arrived.some((b) => JSON.parse(b).captureHead !== second), 'a heartbeat with the third save');
+    const again = sent(second);
+    save('export const ordinary = 2;\n');
+    await waitFor(() => sent(second) > again, 'a heartbeat with the second save again');
+    const posted = c.server.posted.length;
+    beats.open(0); // the first one's answer: the server may hold the third head by now
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(c.server.posted.length, posted, 'nothing is uploaded on an overtaken answer');
+    beats.openAll();
+    await waitFor(() => c.server.posted.length > posted, 'the current answer starts the upload');
+  } finally {
+    beats.openAll();
+    await c.companion.stop();
+  }
+});
+
+test('heartbeats are paced to about one a second while the server is failing', async () => {
+  const c = await started();
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first save is accepted');
+    c.server.fail.beat.push(...Array(200).fill(503));
+    const from = c.server.beats.length;
+    await waitFor(() => c.server.beats.length > from, 'the first failed heartbeat');
+    await new Promise((r) => setTimeout(r, 1_500));
+    const count = c.server.beats.length - from;
+    assert.ok(count <= 4, `${String(count)} heartbeats in 1.5 s with a 40 ms period`);
+  } finally {
+    c.server.fail.beat.length = 0;
+    await c.companion.stop();
+  }
+});
+
+test('a clean stop sends the upload that is still pending', async () => {
+  const c = await started({ heartbeatMs: 60_000, pollMs: 60_000 });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first save is accepted');
+    const before = c.server.accepted();
+    const posted = c.server.posted.length;
+    c.server.fail.snapshot.push(503);
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => c.server.posted.length > posted, 'the upload that fails');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(c.server.accepted(), before);
+    await c.companion.stop();
+    assert.ok(c.server.accepted() > before, 'the stop delivered it');
+  } finally {
+    await c.companion.stop();
+  }
+});
+
+test('a capture identical to the queued one still clears a block set in between', async () => {
+  const uploads = barrier();
+  const c = await started({ beforeUpload: async (route) => { if (route.endsWith('/snapshots')) await uploads.wait(route); } });
+  try {
+    await waitFor(() => c.server.accepted() > 0, 'the first save is accepted');
+    uploads.closed = true;
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 2;\n');
+    await waitFor(() => uploads.arrived.length > 0, 'the second save is queued, its upload held');
+    const prepares = () => c.logs.filter((l) => l.event === 'snapshot_prepared').length;
+    const queued = prepares();
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.blockedAs() === 'binary', 'blocked');
+    const unchanged = c.companion.state().counters.unchanged;
+    rmSync(path.join(c.root, 'bin.dat'));
+    await waitFor(() => c.companion.state().counters.unchanged > unchanged, 'the identical capture');
+    assert.equal(prepares(), queued);
+    uploads.openAll();
+    await waitFor(() => c.blockedAs() === undefined, 'the queued upload clears the block');
+  } finally {
+    uploads.openAll();
+    await c.companion.stop();
+  }
 });

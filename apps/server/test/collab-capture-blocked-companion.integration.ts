@@ -308,7 +308,12 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
           [aPt],
         )
       ).rows[0];
-    const write = (path: string, content: string) => writeFileSync(join(wt, path), content);
+    /** Every content saved to `src/a.ts`, oldest first. */
+    const saves: string[] = [];
+    const write = (path: string, content: string) => {
+      if (path === "src/a.ts") saves.push(content);
+      writeFileSync(join(wt, path), content);
+    };
     const restart = async () => {
       await companion.stop();
       companion = await start();
@@ -329,6 +334,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
       restart,
       latestA,
       write,
+      saves,
     };
   }
   type Room = Awaited<ReturnType<typeof companionRoom>>;
@@ -613,6 +619,24 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
         [pt.slice(3)],
       )
     ).rows[0] ?? { head: null, digest: null };
+  /** Which of A's saves an attempt holds: on a wrong 200 this tells old source from new. */
+  const heldByAttempt = async (r: Room, attemptId: string) => {
+    const held = (
+      await pool.query<{ digest: string | null }>(
+        `SELECT s.capture_digest AS digest
+           FROM collab_candidate_selections c
+           CROSS JOIN LATERAL jsonb_array_elements(c.included) i
+           JOIN session_snapshots s
+             ON s.session_id = i->>'sessionId' AND s.sequence = (i->>'sequence')::bigint
+          WHERE c.attempt_id = $1 AND i->>'sessionId' = $2`,
+        [attemptId, r.aPt],
+      )
+    ).rows[0]?.digest;
+    const save = r.saves.findLastIndex((content) => headWith(content) === held);
+    if (save < 0) return `snapshot of A ${String(held)}, which is no single-file save of src/a.ts`;
+    const which = save === r.saves.length - 1 ? "the NEWEST" : "an OLDER";
+    return `${which} src/a.ts of A (save ${String(save + 1)} of ${String(r.saves.length)})`;
+  };
   /** Every attempt the room has: none of them can be finished on. */
   const finishRefused = async (r: Room) => {
     const s = await statusOf(r.room.id, r.b);
@@ -623,7 +647,11 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     for (const candidateId of ids) {
       for (const who of [r.a, r.b]) {
         const fin = await operation(server.origin, who, "finish", { candidateId });
-        expect([candidateId, fin.status]).not.toEqual([candidateId, 200]);
+        if (fin.status !== 200) continue;
+        const by = who === r.a ? "A" : "B";
+        throw new Error(
+          `finish by ${by} returned 200 on ${candidateId}, which holds ${await heldByAttempt(r, candidateId)}`,
+        );
       }
     }
     return s;
@@ -922,15 +950,25 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const next = "export const a = 2; // newer work\n";
     const path = process.env["PATH"];
     const mark = r.logs.length;
+    let held = true;
+    r.wire.hook = async (_u, init) => {
+      if (held && init.method === "PUT") throw new Error("simulated network failure");
+      return undefined;
+    };
     try {
       process.env["PATH"] = join(scratch, "no-such-dir");
       r.write("src/a.ts", next);
       expect(await failure(r, mark)).toBeDefined();
+      // Judged while git is still missing: nothing newer can be captured, so a 200 is a fault.
+      await sleep(1_500);
+      await notCurrent(r);
     } finally {
       process.env["PATH"] = path;
     }
-    await sleep(1_500);
+    // And again with the server's own git back. The uploads are still held: the companion takes
+    // the capture again by itself and, on a slow machine, would otherwise have delivered it.
     await notCurrent(r);
+    held = false;
     await recovers(r, next); // the 30 s sweep
     await r.companion.stop();
   }, 180_000);
@@ -1088,20 +1126,27 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     const r = await warmed("slow-upload");
     const next = "export const a = 2; // slow\n";
     let uploading = false;
+    // Held until the room has been judged: a fixed delay could run out on a slow machine.
+    let release!: () => void;
+    const released = new Promise<void>((done) => (release = done));
     r.wire.hook = async (_u, init) => {
       if (init.method === "PUT") {
         uploading = true;
-        await sleep(8_000);
+        await released;
       }
       return undefined;
     };
-    r.write("src/a.ts", next);
-    await until(
-      async () => uploading,
-      (v) => v,
-    );
-    await notCurrent(r);
-    expect(shasIn(await r.latestA())).not.toBe(sha(next)); // still on the wire when judged
+    try {
+      r.write("src/a.ts", next);
+      await until(
+        async () => uploading,
+        (v) => v,
+      );
+      await notCurrent(r);
+      expect(shasIn(await r.latestA())).not.toBe(sha(next)); // still on the wire when judged
+    } finally {
+      release();
+    }
     await recovers(r, next);
     await r.companion.stop();
   }, 180_000);

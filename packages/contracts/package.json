@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./socket-guard": {
+      "types": "./dist/socket-guard.d.ts",
+      "default": "./dist/socket-guard.js"
     }
   },
   "scripts": {

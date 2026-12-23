@@ -1,3 +1,4 @@
+import "@cocurrent/contracts/socket-guard";
 import { readFile, stat } from "node:fs/promises";
 
 /**

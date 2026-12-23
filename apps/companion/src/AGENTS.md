@@ -91,6 +91,10 @@ A member who rejoins the room is a new participant in the same state directory a
   or portal page, any of those statuses, no answer) is a fault: the manifest stays pending and an
   unacknowledged heartbeat is repeated. After a real refusal of a heartbeat the next waits for the
   period (or the poll, when a manifest is pending).
+- A peer that resets a new connection (proxy, VPN, restarting balancer) used to end the process:
+  `setTypeOfService EINVAL`, thrown by undici outside `fetch`'s promise. `transport.mjs` imports
+  `@cocurrent/contracts`' `socket-guard`; so does every adapters module that calls `fetch`. A new
+  entry point that calls `fetch` needs that import. Never an `uncaughtException` handler.
 - Timeouts (`transport.mjs`): the pin read 5 s, fixed, so a capture stuck there delays the next
   save's read by at most that (a server slower than 5 s on that read gets no captures). The manifest
   post 10 s, events and receipts 5 s, each doubling on its own per consecutive timeout up to 30 s.
