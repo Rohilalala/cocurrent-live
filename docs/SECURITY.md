@@ -5,6 +5,8 @@ This is a private-network, trusted-team pilot. It processes real project source 
 ## Credentials and access
 Native Claude/Codex credentials stay with native clients. Pair the local companion using a one-time operator invite via a local non-model-visible setup flow. Store only hashed server credential verifiers; transmit device credentials over HTTPS; rotate/revoke devices. Role checks happen server-side. The five development names grant no runtime authorization. Never print bearer/invite codes into model context, logs or reports. Project IDs and content hashes never substitute for access checks.
 
+Every project member, viewers included, reads the project activity log, so a row names a file or note only when the whole project can see it at that moment. Otherwise it keeps who, what, when and the object id (`pilot/project-routes.ts` `activityName`; note rows carry no title). Room and thread titles are visible to every member, and a PM's reason for releasing a participant is recorded there for them to read. Rows written before this rule are not rewritten: they still name private and role-shared files.
+
 ## Source admission
 Allowlist project text source and explicit contract files. Deny .git, .env*, native histories, SSH/cloud credentials, node_modules, caches and local state. Normalize and reject absolute/parent/NUL paths, symlinks, submodules, binary/oversized files. Re-check server-side. Source allowlists reduce accidental transfer but are not a perfect secret detector; documented lead review is required for additional paths.
 
