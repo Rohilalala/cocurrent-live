@@ -43,11 +43,6 @@ jobs:
 
   database:
     name: Database integration (PostgreSQL 17)
-    # TEMPORARY, removed before the end: six parallel jobs, three runs of one file each.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -76,19 +71,7 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: |
-          set +e
-          cd apps/server
-          failed=0
-          run() { pnpm exec vitest run --project integration test/collab-capture-blocked-companion.integration.ts > /tmp/r.log 2>&1
-            code=$?; [ $code = 0 ] || failed=1; echo "RESULT shard ${{ matrix.shard }} run $1 $2 exit=$code"
-            grep -E "FAIL |returned 200|Tests |AssertionError|Error:" /tmp/r.log | head -12; }
-          for i in $(seq $((3 * $(nproc)))); do timeout 3000 sh -c 'while :; do :; done' & done
-          run 1 loaded
-          for p in $(jobs -p); do kill $p; done
-          run 2 idle
-          run 3 idle
-          exit $failed
+      - run: pnpm test:integration
 
   runner-containers:
     name: Runner real-container tests (Docker, linux/arm64)
