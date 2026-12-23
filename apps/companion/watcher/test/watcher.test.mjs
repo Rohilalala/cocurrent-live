@@ -18,7 +18,7 @@
 // capture interval, not one instant.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, describe } from 'node:test';
@@ -605,6 +605,7 @@ function openFake(fsWatch, options) {
   return { source, seen };
 }
 const pause = () => new Promise((r) => setTimeout(r, 80));
+const block = (ms) => { const until = Date.now() + ms; while (Date.now() < until); };
 
 describe('macOS event source: what FSEvents reports differently', () => {
   test('names are hints under the root, ignored ones are dropped', async () => {
@@ -666,6 +667,77 @@ describe('macOS event source: what FSEvents reports differently', () => {
     t.after(() => source.close()); // the probe timer would keep a failed run alive
     await waitFor(() => seen.includes('ready'), 'ready');
     assert.deepEqual(seen, ['error:the FSEvents watch did not start', 'ready']);
+  });
+
+  test('a watch that never starts has a stable error code', async (t) => {
+    const { source } = openFake(fakeFsWatch().watch, { startMs: 40 });
+    t.after(() => source.close());
+    const error = await new Promise((r) => source.on('error', r));
+    assert.equal(error.code, 'WATCHER_START_TIMEOUT');
+  });
+
+  // A busy loop or a sleeping Mac is not a dead stream.
+  test('a blocked event loop does not use up the start deadline', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch, { startMs: 300 });
+    t.after(() => source.close());
+    block(400);
+    await new Promise((r) => setTimeout(r, 40));
+    fake.live();
+    assert.deepEqual(seen, ['ready']);
+  });
+
+  test('a report already waiting when the deadline passes wins over the deadline', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch, { startMs: 0 });
+    t.after(() => source.close());
+    // Same delay as the probe timer and added after it, so both are due in one pass of the loop.
+    setTimeout(fake.live, 20);
+    block(50);
+    await pause();
+    assert.deepEqual(seen, ['ready']);
+  });
+
+  test('the probe is written until its watch reports, and not after', async (t) => {
+    const fake = fakeFsWatch();
+    const { source } = openFake(fake.watch);
+    t.after(() => source.close());
+    const dir = fake.dirs[1];
+    const probe = path.join(dir, 'probe');
+    await waitFor(() => existsSync(probe), 'the first probe write');
+    rmSync(probe);
+    await waitFor(() => existsSync(probe), 'another probe write');
+    fake.live();
+    mkdirSync(dir); // were the timer still running, it would now write into this
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    await pause();
+    assert.equal(existsSync(probe), false);
+  });
+
+  test('a probe directory that cannot be removed does not matter', async (t) => {
+    const temp = mkdtempSync(path.join(tmpdir(), 'cocurrent-locked-'));
+    const fake = fakeFsWatch();
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = temp;
+    let opened;
+    try {
+      opened = openFake(fake.watch);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    }
+    const { source, seen } = opened;
+    t.after(async () => {
+      chmodSync(temp, 0o700);
+      await source.close();
+      rmSync(temp, { recursive: true, force: true });
+    });
+    assert.equal(path.dirname(fake.dirs[1]), temp);
+    chmodSync(temp, 0o500);
+    fake.live();
+    assert.deepEqual(seen, ['ready']);
+    await source.close();
+    assert.equal(fake.closed, 2);
   });
 
   test('a root that cannot be watched is an error and then ready, never a hang', async () => {

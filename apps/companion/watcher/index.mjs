@@ -39,7 +39,11 @@ export function watchRecursive(root, { ignored }, { fsWatch = watch, startMs = 1
   let closed = false;
   const dropProbe = () => {
     clearInterval(probing);
-    if (probeDir !== null) rmSync(probeDir, { recursive: true, force: true });
+    // `force` still throws on EACCES, and this runs inside an fs.watch callback. A directory left
+    // in the temp folder is harmless.
+    try {
+      if (probeDir !== null) rmSync(probeDir, { recursive: true, force: true });
+    } catch { /* left behind */ }
   };
   // As with chokidar, a failure to watch is an `error` followed by `ready`.
   const ready = (failure) => {
@@ -64,10 +68,17 @@ export function watchRecursive(root, { ignored }, { fsWatch = watch, startMs = 1
     probeDir = mkdtempSync(path.join(tmpdir(), 'cocurrent-watch-'));
     open(probeDir, () => ready());
     const probe = path.join(probeDir, 'probe');
-    const deadline = Date.now() + startMs;
+    // The deadline counts probe writes, not the clock: a blocked loop or a sleeping Mac uses up
+    // none of it. The failure waits one more turn, so a report already pending is read first.
+    let writesLeft = Math.ceil(startMs / 20);
     probing = setInterval(() => {
       try {
-        if (Date.now() >= deadline) throw new Error('the FSEvents watch did not start');
+        if (writesLeft-- <= 0) {
+          const late = new Error('the FSEvents watch did not start');
+          late.code = 'WATCHER_START_TIMEOUT';
+          setImmediate(ready, late);
+          return;
+        }
         writeFileSync(probe, '');
       } catch (error) {
         ready(error);
