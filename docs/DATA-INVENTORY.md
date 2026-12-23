@@ -1,10 +1,10 @@
 # Data inventory, retention and model visibility
 
-CC-021, documentation scope. Source revision: `uat` at 94ae486 (migrations 0001-0017). Prepared 2026-10-06.
+CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019). Prepared 2026-10-06, corrected 2026-12-23.
 
-This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. Nothing in this change deletes, exports or expires data. Retention numbers, deletion/export workflows and blob collection are owner decisions (section 8) and are not implemented.
+This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. **Today nothing deletes saved source, uploaded files or notes**, on the server or in its database, however old they are. Retiring a note or removing a person leaves the rows. No retention period has been decided for customers: every period marked Proposed is a proposal and no promise. Nothing in this change deletes, exports or expires data. Retention numbers, deletion/export workflows and blob collection are owner decisions (section 8) and are not implemented.
 
-`apps/server/test/data-inventory.test.ts` keeps this file honest: it fails when a migration adds a table or view that is not listed in section 2, when section 2 lists a table no migration creates, or when a credential verifier column shows up outside the auth modules listed in section 6.
+`apps/server/test/data-inventory.test.ts` keeps this file honest: it fails when a migration adds a table or view that is not listed in section 2, when section 2 lists a table no migration creates, when the columns a migration leaves on any table differ from section 2a, or when a credential verifier column shows up outside the auth modules listed in section 6.
 
 ## 1. Legend
 
@@ -60,8 +60,8 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `pilot_files` | Upload metadata: filename, sha256, `storage_name`, visibility, audience (CTX) | `pilot/project-routes.ts` (`POST .../files`, `.../share`) | `pilot/project-routes.ts`, `pilot/context.ts` | Indefinite; no delete route; bytes on disk (section 3.1) | None proposed | Push: shared files as a 1,200-character excerpt. Pull: whole file via `cocurrent_pilot_file` for the uploader's own private files and shared files in audience |
 | `pilot_context_deliveries` | Issued bundle hash, task role, revision, generation per device (EVT) | `pilot/project-routes.ts` | `pilot/project-routes.ts` | Indefinite (one row per distinct bundle per device) | P-FND 7 d | No |
 | `pilot_session_activity` | Device, opaque session key, client name, lifecycle timestamps, prepared bundle (EVT) | `pilot/project-routes.ts` (`POST /sessions/events`) | `pilot/project-routes.ts` (dashboard presence) | Indefinite | P-FND 7 d | No |
-| `pilot_activity` | Project audit log: action, actor, subject, scalar `detail` (AUD) | `recordActivity` (`pilot/routes.ts:783`), called from 9 modules | `pilot/project-routes.ts`, `company/overview.ts`, `company/knowledge.ts` | Indefinite | P-EVID 90 d compact audit | No |
-| `pilot_rate_limits` | Fixed-window counters keyed by bucket (OPS) | `pilot/auth.ts` | `pilot/auth.ts` | Deleted on the next success for that bucket (`auth.ts:153`); otherwise **kept forever** | Purge after window | No |
+| `pilot_activity` | Project audit log: action, actor, `actor_label` (username, display name or device name), subject, scalar `detail`. `detail` includes project, device, room and thread names, **filenames** (private uploads too) and the free-text **reason** (up to 500 characters) of a participant release (`company/rooms.ts`) (AUD, MSG) | `recordActivity` (`pilot/routes.ts:783`), called from 9 modules | `pilot/project-routes.ts`, `company/overview.ts`, `company/knowledge.ts` | Indefinite | P-EVID 90 d compact audit | No |
+| `pilot_rate_limits` | Fixed-window counters (ID, OPS). The bucket key holds personal data: `login:<username as typed>:<client address>`, `pairing-create:<client address>`, and keys with a user, browser session or device id | `pilot/auth.ts` | `pilot/auth.ts` | A `login:` row is deleted by the next successful sign-in with that name from that address, a password-check row by the next correct password (`auth.ts:153`); otherwise, and always for pairing and session-event buckets, **kept forever** | Purge after window | No |
 | `pilot_proposals` | Knowledge change request: text, rationale, questions, review mirror (CTX, MSG) | `pilot/proposal-routes.ts` | `pilot/proposal-routes.ts` | Indefinite | None proposed | Device-readable (`GET .../proposals`, own proposals unless PM) but no MCP tool wraps it |
 | `pilot_proposal_reviews` | Every review decision and reason (AUD, MSG) | `pilot/proposal-routes.ts` | `pilot/proposal-routes.ts` | Indefinite, append-only | P-FND: audit retained | As above (review mirror on the proposal) |
 
@@ -108,7 +108,75 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `pilot_threads` | Conversation title and subject ref (MSG) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | Pull (`cocurrent_threads`, read only); never pushed |
 | `pilot_thread_messages` | Message body, 8,000 chars (MSG) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | Pull (`cocurrent_threads`, `cocurrent_search`) |
 | `pilot_thread_reads` | Last-read timestamp per person (EVT) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | No |
-| `pilot_operator_actions` | Operator support act, actor, target (AUD) | `company/operator.ts`, `pilot/routes.ts` | `company/operator.ts` (company admins and operator) | Indefinite | P-EVID 90 d audit | No |
+| `pilot_operator_actions` | Operator support act, actor, target (AUD) | `company/operator.ts`, `pilot/routes.ts` | `company/operator.ts`: that company's admins only, not the operator. An act on a person in no company is stored with no company and no route returns it; `infra/backup.sh` reads `password.reset` rows, with or without one | Indefinite | P-EVID 90 d audit | No |
+
+## 2a. Columns, readers and deletion
+
+Every column of every table the migrations leave; sensitive ones (content, personal data, verifiers) in **bold**. A column a migration adds fails the test until it is named here. The harness ledger `cocurrent_migrations` is left out.
+
+**Who can read** means through the server's routes, in the browser or with a device acting for that person; "project member" is a PM, engineer or viewer of that project. Whoever can reach the database, the volumes or a backup reads all of it.
+**Deleted by** is what exists today. **Shown by**: `source` means only reading the code shows it; `test` names the test in `apps/server/test` that proves the deletion or mark named.
+
+| Table | Columns | Who can read | Deleted by | Shown by |
+|---|---|---|---|---|
+| `projects` | `id`, `name`, `lead_member_id`, `active_spec_revision`, `configuration_revision`, `epoch_id`, `created_at`, `updated_at` | Server only | Nothing | source |
+| `attempts` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, `request_id`, `request_digest`, `created_at` | Project members, as attempt status | Nothing | source |
+| `project_attempt_cursor` | `project_id`, `last_ordinal`, `current_attempt_id`, `updated_at` | Server only | Nothing | source |
+| `runner_jobs` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, **`job`**, `job_digest`, `created_at` | Server only | Nothing | source |
+| `pending_dispatches` | `attempt_id`, `project_id`, `ordinal`, `created_at` | Server only | Nothing | source |
+| `session_snapshots` | `project_id`, `session_id`, `sequence`, `manifest_hash`, `epoch_id`, `base_commit`, `spec_revision`, `intent_revision`, **`manifest`**, **`blobs_dir`**, `admitted_at` | Manifest: the owner's device; a handoff's target, for the offered paths; the runner | Nothing | source |
+| `attempt_results` | `attempt_id`, `project_id`, `candidate_digest`, `ordinal`, `status`, **`result`**, **`projection`**, `recorded_at` | Status and check results: project members. Raw logs: no pilot route | Nothing | source |
+| `pilot_users` | `id`, **`username`**, **`username_key`**, **`display_name`**, **`password_hash`**, `is_product_admin`, `created_at`, `disabled_at` | Names: people in the same company or project; the operator lists all. Hash: no route | Nothing; disable is a mark | source |
+| `pilot_organizations` | `id`, **`name`**, **`name_key`**, `created_by`, `created_at` | Its company members; the operator | Nothing | source |
+| `pilot_projects` | `id`, `organization_id`, **`name`**, **`name_key`**, `context_revision`, `created_by`, `created_at` | Project members; company admins | Nothing | source |
+| `pilot_membership_records` | `id`, `project_id`, **`user_id`**, **`authority`**, **`task_role`**, `created_at`, `generation`, `removed_at`, **`removed_by`** | Project members; company admins | Nothing; removal is a mark | test: `company-members.integration.ts` |
+| `pilot_sessions` | `id`, `user_id`, **`token_sha256`**, `created_at`, `expires_at`, `last_seen_at`, `revoked_at` | No route | Nothing; logout, disable and reset mark it revoked | source |
+| `pilot_devices` | `id`, `project_id`, `user_id`, **`name`**, **`credential_sha256`**, `created_at`, **`last_seen_at`**, `revoked_at` | The owner, a PM of its project, the operator. Hash: no route | Nothing; revocation is a mark | source |
+| `pilot_device_pairings` | `id`, `project_id`, **`device_name`**, **`user_code`**, **`poll_secret_sha256`**, `state`, `approved_by`, `approved_at`, `device_id`, `claimed_at`, `expires_at`, `created_at` | A signed-in member who types the code; the connector holding the poll secret | Nothing | source |
+| `pilot_knowledge_revisions` | `id`, `project_id`, `revision`, **`title`**, **`document`**, `node_count`, `edge_count`, `published_by`, `published_authority`, `published_at` | Project members, filtered by task role; PMs whole | Nothing | source |
+| `pilot_notes` | `id`, `project_id`, **`title`**, **`body`**, `audience_kind`, `audience_role_keys`, `author_id`, `author_authority`, `created_at`, `audience_team_id`, `retired_at`, `retired_by` | Project members in its audience; a PM in the browser, every PM and admin note | Nothing; retiring is a mark | source |
+| `pilot_files` | `id`, `project_id`, **`filename`**, `media_type`, `byte_size`, `sha256`, **`storage_name`**, `visibility`, `audience_kind`, `audience_role_keys`, `uploader_id`, `uploaded_at`, `shared_by`, `shared_by_authority`, `shared_at` | The uploader; if shared, its audience | Nothing | source |
+| `pilot_context_deliveries` | `device_id`, `bundle_hash`, `member_id`, `task_role`, `context_revision`, `issued_at`, `member_generation` | Server only | Nothing | source |
+| `pilot_session_activity` | `device_id`, `session_key`, `project_id`, **`user_id`**, `member_id`, **`client`**, `started_at`, `last_event`, `last_event_received_at`, `last_observed_at`, `ended_at`, `prepared_bundle_hash`, `prepared_task_role`, `prepared_context_revision`, `prepared_at`, `prepared_member_generation` | The person; a PM, everyone's | Nothing | source |
+| `pilot_activity` | `id`, `project_id`, `action`, `actor_kind`, `actor_id`, **`actor_label`**, `subject_ref`, **`detail`**, `created_at` | Every project member in the browser, viewers included | Nothing | source |
+| `pilot_rate_limits` | **`bucket_key`**, `attempt_count`, `window_started_at`, `locked_until` | No route | A successful sign-in or password check, its own bucket only (section 2.2) | source |
+| `pilot_proposals` | `id`, `project_id`, `state`, **`title`**, **`requested_change`**, **`rationale`**, **`affected_source_refs`**, **`expected_impact`**, **`unresolved_questions`**, `author_id`, `author_member_id`, `author_task_role`, `submitted_via`, `created_at`, `base_context_revision`, `base_knowledge_revision`, `reviewer_id`, `reviewed_at`, `reviewed_against_context_revision`, `reviewed_against_knowledge_revision`, **`review_reason`**, `published_at`, `published_note_id`, `published_context_revision` | The author; a PM, all | Nothing | source |
+| `pilot_proposal_reviews` | `id`, `proposal_id`, `reviewer_id`, `reviewer_authority`, `decision`, **`reason`**, `reviewed_against_context_revision`, `reviewed_against_knowledge_revision`, `created_at` | As the proposal | Nothing | source |
+| `collab_rooms` | `id`, `project_id`, `pilot_project_id`, **`title`**, `state`, `revision`, `last_event_seq`, `retained_from_seq`, `created_at`, `spec_revision`, `epoch_id`, `base_commit`, `profile_id` | Any project member | Nothing; closing is a state | source |
+| `collab_events` | `room_id`, `seq`, `type`, `audience`, `audience_participant_ids`, `subject_ref`, `revision`, **`summary`**, **`payload`**, `created_at` | Room participants, by audience | No running code; `pruneEvents` has no caller | source; the function: `collab-delivery.integration.ts` |
+| `collab_request_ledger` | `actor_device_id`, `operation`, `request_id`, `room_id`, `body_hash`, **`response`**, `created_at`, `expires_at` | The device that sent the request | An expired row, only when its key is reused | test: `collab-primitives.integration.ts` |
+| `collab_project_leads` | `pilot_project_id`, **`lead_user_id`**, `recorded_at` | Project members; company admins | Clearing or replacing the approver; a restore re-applying a removal | test: `company-approver.integration.ts` |
+| `collab_spec_proposals` | `id`, `pilot_project_id`, `base_revision`, **`graph`**, `graph_hash`, **`source_manifest`**, `source_manifest_hash`, `proposal_digest`, `submitted_by_user`, `submitted_via`, `submitted_device_id`, `state`, `created_at`, `rejected_by`, `rejected_at`, **`rejection_reason`** | Any project member | Nothing (a trigger refuses deletion) | source |
+| `collab_spec_revisions` | `pilot_project_id`, `revision`, `proposal_id`, **`graph`**, `graph_hash`, **`source_manifest`**, `source_manifest_hash`, `proposal_digest`, `approved_by_user`, `approved_at`, `approval_surface`, `approval_session_id` | Any project member | Nothing (a trigger refuses deletion) | source |
+| `collab_check_profiles` | `id`, `pilot_project_id`, **`profile`**, `profile_digest`, `submitted_by_user`, `state`, `approved_by_user`, `approved_at`, `created_at` | Server only; project members see check names | Nothing (a trigger refuses deletion) | source |
+| `collab_participants` | `id`, `room_id`, **`device_id`**, **`member_id`**, `generation`, `state`, `joined_at`, `ended_at`, **`last_heartbeat_at`** | Any project member | Nothing; leaving is a state | source |
+| `collab_intent_requests` | `id`, `ordinal`, `participant_id`, `request_id`, `kind`, **`requested`**, **`outcome`**, **`conflicts`**, `based_on_revision`, `resulting_revision`, `created_at` | The participant; project members see the latest outcome | Nothing | source |
+| `collab_intents` | `participant_id`, `revision`, `lease_id`, `spec_revision`, `task_ids`, `requirement_ids`, `contract_ids`, `consumes_contract_ids`, **`planned_paths`**, **`interfaces`**, **`summary`**, `admitted_by_request`, `updated_at` | Any project member | Nothing | source |
+| `collab_claims` | `id`, `room_id`, `owner_participant_id`, `kind`, `mode`, **`value`**, **`shape`**, `state`, `revision`, `granted_by_request`, `granted_at`, `released_at`, **`release_reason`** | Any project member | Nothing; release is a state | source |
+| `collab_contributions` | `participant_id`, `room_id`, `state`, `project_id`, `session_id`, `final_sequence`, `final_manifest_hash`, `final_attempt_id`, `recorded_at`, **`transfers`**, **`withdrawals`**, `revision`, `retained_by` | Any project member | Nothing | source |
+| `collab_candidate_selections` | `attempt_id`, `room_id`, `selection_digest`, `required`, `included`, `excluded`, `created_at`, `transfers` | Any project member | Nothing | source |
+| `collab_transport_receipts` | `participant_id`, `through_seq`, `recorded_at` | Server only | Nothing | source |
+| `collab_session_outputs` | `device_id`, `session_key`, `participant_id`, `gen`, `member_generation`, `context_revision`, `spec_revision`, `room_revision`, `bundle_hash`, `fence`, `cursor`, `kind`, `recorded_at` | Server only | Nothing | source |
+| `collab_session_resets` | `id`, `device_id`, `session_key`, `gen`, **`reason`**, `member_generation`, `context_revision`, `spec_revision`, `room_revision`, `bundle_hash`, `fence`, `recorded_at` | Server only | Nothing | source |
+| `collab_acks` | `id`, `device_id`, `participant_id`, `session_key`, `through_seq`, `bundle_hash`, `message_ids`, `recorded_at` | Server only | Nothing | source |
+| `collab_messages` | `id`, `room_id`, `seq`, `from_participant_id`, `to_kind`, `to_participant_id`, `to_task_role`, `audience_participant_ids`, `kind`, **`body`**, **`refs`**, `in_reply_to`, `state`, `revision`, `resolved_by`, `resolved_at`, `created_at` | Sender and addressees (a room message: every participant); the approver | Nothing | source |
+| `collab_plan_steps` | `id`, `room_id`, `owner_participant_id`, **`title`**, `task_ids`, `claim_ids`, `state`, `ordinal`, `revision`, `created_at`, `updated_at` | Any project member | Nothing | source |
+| `collab_handoffs` | `id`, `room_id`, `from_participant_id`, `to_kind`, `to_participant_id`, `to_task_role`, `target_participant_ids`, `claim_ids`, **`scope_paths`**, `plan_step_ids`, `next_task_ids`, **`summary`**, `checkpoint_sequence`, `checkpoint_manifest_hash`, `checkpoint_scope_digest`, `checkpoint_base_commit`, `checkpoint_epoch_id`, `git_commit`, `state`, `revision`, `decided_by`, `decided_at`, `receiver_sequence`, `receiver_manifest_hash`, `created_at` | Any project member | Nothing | source |
+| `collab_contribution_views` | `view_hash`, `project_id`, `session_id`, `sequence`, `raw_manifest_hash`, **`removed_scopes`**, `created_at` | Server only | Nothing | source |
+| `pilot_company_members` | `organization_id`, **`user_id`**, **`role`**, `added_by`, `created_at` | Company members | Removing the person; a restore re-applying a removal | source |
+| `pilot_teams` | `id`, `organization_id`, `parent_id`, **`name`**, `position`, `created_at` | Company members | Removing the team | test: `company-teams.integration.ts` |
+| `pilot_team_members` | `team_id`, `organization_id`, **`user_id`**, `position` | Company members | Removing the team or the person; a restore re-applying a removal | source |
+| `pilot_team_managers` | `team_id`, `organization_id`, **`user_id`** | Company members | Removing the team or the person; a restore re-applying a removal | source |
+| `pilot_project_access_requests` | `id`, `project_id`, **`user_id`**, `requested_role`, **`message`**, `state`, `decided_by`, `decided_at`, `created_at` | Company admins and the project's PMs | Nothing | source |
+| `pilot_settings` | `scope`, `scope_id`, `settings`, `revision`, `updated_by`, `updated_at` | Project: its members and company admins. Company and team: company members | Nothing; a change overwrites the row | source |
+| `pilot_settings_history` | `id`, `scope`, `scope_id`, **`before`**, **`after`**, **`changed_by`**, `changed_at` | As the settings | Nothing | source |
+| `collab_lead_appointments` | `id`, `pilot_project_id`, **`lead_user_id`**, **`previous_lead_user_id`**, **`appointed_by`**, `reason`, `appointed_at` | Project members; company admins | Nothing | source |
+| `collab_spec_documents` | `pilot_project_id`, `sha256`, **`content`**, `byte_size`, `created_by`, `created_at` | Any project member | Nothing (a trigger refuses deletion) | source |
+| `collab_spec_drafts` | `id`, `pilot_project_id`, `author_user_id`, `base_revision`, **`title`**, **`graph`**, `state`, `proposal_id`, `created_at`, `updated_at`, `version` | Any project member (the MCP tool: the author only) | Nothing; discard is a state | source |
+| `pilot_threads` | `id`, `project_id`, **`title`**, `subject_ref`, `created_by`, `created_at`, `last_message_at` | Any project member | Nothing | source |
+| `pilot_thread_messages` | `id`, `thread_id`, `author_id`, **`body`**, `created_at` | Any project member | Nothing | source |
+| `pilot_thread_reads` | `thread_id`, `user_id`, **`last_read_at`** | The person | Nothing | source |
+| `pilot_operator_actions` | `id`, `organization_id`, **`actor_user_id`**, **`target_user_id`**, `action`, `created_at` | That company's admins, through the API; rows with no company, no API reader (section 2.4) | Nothing | source |
 
 ## 3. Files on the server host
 
@@ -126,13 +194,13 @@ Current retention: **never collected.** Nothing deletes a blob, referenced or no
 
 ### 3.3 Runner private area (when a runner is configured)
 
-`<privateRoot>/<attemptId>/` (`collab/verification.ts:1079`) holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts:627-628`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 2,000 files and 64 MiB, `demo-runner.ts:716`). Containers are removed after each run (`docker rm -f`, `demo-runner.ts:476`, `:496`). **The private Git store, index files and candidate tree are never removed.** `baselineRepository` and `trustedRoot` are operator inputs, read only.
+`<privateRoot>/<attemptId>-<random id>/`, one per run (`collab/verification.ts:1136`), holds `private.git` (a private Git object store with the imported baseline and one commit per admitted snapshot, `apps/runner/src/demo-runner.ts`), `admit-<n>.index` files and `candidate-<attemptId>/`, the materialized candidate tree (up to 2,000 files and 64 MiB). Containers are removed after each run (`docker rm -f`). **The whole run directory is removed when the run ends, however it ends** (`verification.ts:1158`; `test/operability.integration.ts`). That is best effort: a failed removal is ignored, and a process killed mid-run leaves the directory, which nothing collects later. `baselineRepository` and `trustedRoot` are operator inputs, read only.
 
-The shipped `pilot-serve-cli.ts` wires no runner (`COCURRENT_COLLAB_RUNNER_CONFIG` is read only by test harnesses), so in the product compose stack every room is `setup_required` and this area stays empty. It grows once per attempt as soon as a runner is wired.
+`pilot-serve-cli.ts` wires the runner when `COCURRENT_COLLAB_RUNNER_CONFIG` names a config, and must otherwise be told `COCURRENT_COLLAB_VERIFICATION=off`. `infra/compose.product.yaml` and `infra/compose.staging.yaml` set it off, so on those stacks nothing is run and this area does not exist.
 
 ## 4. Files on a participant's machine
 
-Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/adapters/src/pilot-client.ts:90`), directories 0700.
+Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/adapters/src/pilot-client.ts:90`), directories 0700. The server cannot reach or delete any of it; the machine's user (and anyone with that account or its disk) reads it. "Never deleted" rows are shown by source only; logout removing the credential is tested (`packages/adapters/test/pilot-connector.test.ts`).
 
 | Path | Data (class) | Writer | Current retention | Model-visible |
 |---|---|---|---|---|
@@ -153,7 +221,9 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | Pilot server (`pilot-serve-cli.ts`, `createOperability` in `operability.ts`, CC-016) | stdout (JSON lines only), stderr (start-up lines, scheduler events) | One line per request: UTC time, release id, request id, route template, method, status, duration, error code; errors as their code or name only; other messages only when a short plain phrase. Never a raw URL, query, header, body, credential, path, host name or pid (`test/operability.integration.ts`, `test/operability.test.ts`). Scheduler events: ids and states | same |
 | Pilot metrics (operator listener `GET /metrics`, `operability.ts`) | Pulled by the operator's scraper from `COCURRENT_OPERATOR_PORT` only | Host-wide counts, durations, gauges; labels are route templates, methods, statuses, error codes, check names, presence, exclusion reasons, release id. No ids | In process memory until restart; the scraper's own retention |
 | Synthetic probe (`probe-cli.ts`) | stdout | Step names, outcomes, status codes, durations, run time. Never the origin or credential | Wherever the operator writes it |
-| Product compose stack (`infra/compose.product.yaml`) | Docker json-file driver | Container stdout/stderr | **No `logging:` limits, so Docker's default keeps everything**; `docs/SECURITY.md` asks for size rotation |
+| Product and staging compose stacks (`infra/compose.product.yaml`, `compose.staging.yaml`) | Docker json-file driver on the host | Each container's stdout/stderr; whoever can run Docker on the host reads it | 3 files of 10 MB per container. **This caps size, not age**: a quiet stack keeps lines indefinitely. Removing or recreating the container removes its log |
+| Caddy, staging only (`infra/staging.Caddyfile`) | stdout, so the same driver and limits | Access and error logs: **client address**, host, method, URI and request headers, with `Authorization`, `Cookie`, `Set-Cookie` and the pairing poll secret redacted or deleted (absence of the secrets: `infra/staging-rehearsal.sh`) | same |
+| PostgreSQL (both stacks) | stderr, so the same driver and limits | With default logging, a failed statement and its `DETAIL`, which can quote a **key value** such as a username | same |
 | Companion (`apps/companion/src/companion.mjs`) | stderr, one JSON line per event | Ids, sequences, reasons; no bodies or credentials (`apps/companion/src/AGENTS.md`) | Terminal or the launcher's capture |
 | Hooks (`pilot-cli.ts`) | stderr | `cocurrent: update deferred (<code>)` style lines | Native client's own transcript |
 | Runner output | `attempt_results.result` (section 2.1) | Candidate stdout/stderr, capped by the profile's `maxOutputBytes`, **not redacted** | Indefinite |
@@ -166,11 +236,23 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 
 **Secrets stay out, source-level check.** The server stores only verifiers: `pilot_users.password_hash` (scrypt), `pilot_sessions.token_sha256`, `pilot_devices.credential_sha256`, `pilot_device_pairings.poll_secret_sha256`. Today these columns are named in exactly four server files: `pilot/auth.ts`, `pilot/routes.ts`, `company/operator.ts`, `pilot-bootstrap-cli.ts`. None is named in the delivery builders (`pilot/context.ts`, `collab/delivery.ts`, `company/delivery.ts`), and the server source has no `SELECT *` on an identity table. On the participant machine, `readSecretFile` (the only reader of the stored device credential) is called only from `pilot-cli.ts` and `pilot-mcp-server.ts`, to build the request header. `apps/server/test/data-inventory.test.ts` pins all of this: a new file naming a verifier column, a builder naming one, or a new credential reader fails the test and needs a review.
 
-**What this check does not cover.** Text people or agents write (notes, files, messages, threads, reference documents, spec graphs, handoff summaries) is delivered or returned **verbatim, with no secret scanning**. If someone pastes a token into a note, sessions receive it. Source admission refuses `.git`, `.env*` and similar paths (`collab/transport.ts:186`, `test/transport-exclusion.test.ts`), but saved file **contents** are not scanned. CC-004 (credential exclusion) is a separate, unmerged branch.
+**What this check does not cover.** Text people or agents write (notes, files, messages, threads, reference documents, spec graphs, handoff summaries) is delivered or returned **verbatim, with no secret scanning**. If someone pastes a token into a note, sessions receive it. Source admission refuses `.git`, `.env*` and similar paths (`collab/transport.ts:186`, `test/transport-exclusion.test.ts`), and the credential locations in `specs/sensitive-paths.json` (CC-004). Saved file **contents** are scanned for the listed provider credential shapes only: the companion does not capture a matching file, and the blob upload (`collab/transport.ts:371`) and handoff checkpoint routes refuse the bytes (the two scanners' rules are pinned together by `test/credential-content.test.ts`). It is not a general secret detector; `docs/SECURITY.md` lists what passes, including blobs stored before the rule.
 
 ## 7. Backups
 
 `infra/backup.sh` (CC-015, [BACKUP.md](BACKUP.md)) captures the database and the whole upload volume in one pause of the pilot and restores them together, at the same absolute layout. `infra/server-readiness.md` §4 and §6a measured why: `session_snapshots.blobs_dir` stores an absolute path, so a database-only dump is insufficient. Nothing schedules a backup, ships it off the host or expires it. Proposed retention is P-BKP (CC-RETENTION-001), which also requires restores to re-apply current deletion records before access: a restore re-applies the revocation and removal marks of the current database (BACKUP.md lists which) and holds closed without them. No deletion ledger exists, so deletions (no workflow exists) and decisions taken between the last backup and a total loss leave nothing a restore could re-apply.
+
+What backup and restore write, all on the operator's host or wherever the operator copies it. No route serves any of it, and nothing expires it (source only unless a test is named):
+
+| Store | Holds | Who reads | Deleted by |
+|---|---|---|---|
+| Backup set `<project>-<stamp>/` and its off-host copy | The whole database and upload volume | The set's owner (0700/0600); the off-host copy needs its own key | The operator, by hand |
+| Revocation exports `<project>-<sequence>.tsv` and `.hmac` | User, device, session, membership, company, team and project ids with timestamps | The owner of the records directory | The operator, by hand |
+| `restore.log`, beside the exports | Stale-export overrides (operator account name, uid, reason) and **usernames** whose password reset a restore undid | same | Nothing; appended to |
+| `cocurrent_restore_overrides` table, made by `backup.sh` on a restore (not by a migration) | The same override and undone-reset lines, `recorded_at` | Database access only; no route | Nothing; a later backup carries it |
+| `${TMPDIR:-/tmp}/cocurrent-restore.*` | A private copy of the set and records during a restore | The restoring user | Removed when restore exits (`infra/backup-rehearsal.sh`); SIGKILL leaves it |
+
+Staging also keeps Caddy's certificates and ACME account in the `caddydata` volume; it is outside the backup.
 
 ## 8. Gaps and owner decisions
 
@@ -180,12 +262,12 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | G2 | Uploaded files and their rows are never deleted; no quota | §3.1, `pilot_files` | D1, D2 |
 | G3 | Event pruning exists only as a function; no job calls it, so `collab_events` grows forever | `collab_events` | D1 (event days) |
 | G4 | Expired rows are never purged: sessions, device pairings, request ledger, rate-limit buckets | §2.2, §2.3 | D4 (purge cadence; low risk, no customer content) |
-| G5 | Runner private Git store, index files and candidate trees are never removed | §3.3 | D1 (scratch lifetime), D3 |
+| G5 | A runner run directory left by a failed removal or a killed process is never collected | §3.3 | D3 |
 | G6 | Verification evidence (`attempt_results`, `runner_jobs`, selections) has no expiry and raw logs are unredacted | §2.1, §2.3 | D1 (P-EVID 30/90 d?), D6 |
 | G7 | Participant-side state (companion inbox, manifests, blob copies, session files) is never cleaned, and logout leaves it behind | §4 | D5 |
 | G8 | No deletion workflow: no route deletes a user, project, company, note, file, message or thread. User removal is a disable flag; membership removal is a soft mark. Several tables forbid delete by trigger | all | D2 |
 | G9 | No export workflow for a company or project | all | D2 |
-| G10 | Container logs have no size limit in the product compose file | §5 | D4 |
+| G10 | Container logs are limited by size only; nothing expires them by age | §5 | D4 |
 | G11 | No scheduled or off-host backup and no deletion ledger for restores to re-apply (P-BKP prerequisite); `infra/backup.sh` re-applies only the current database's revocation marks | §7 | D7 |
 | G12 | Human-written context is model-visible verbatim with no secret scanning | §6 | D6 |
 | G13 | Audit tables (`pilot_activity`, `pilot_settings_history`, `pilot_operator_actions`, reviews, appointments) have no access-review or retention rule | §2 | D2, D1 (90 d compact?) |
@@ -195,7 +277,7 @@ Root: `COCURRENT_PILOT_HOME`, default `~/.config/cocurrent/pilot` (`packages/ada
 | D1 | Retention days per class: events, source snapshots/blobs (unpinned), verification detail, compact audit | P-FND (events 7 d, blobs 24 h after unreferenced, candidates 7 d) vs P-SRC/P-EVID (source 7 d, detail 30 d, audit 90 d). They conflict on source history |
 | D2 | Deletion and export workflow: who may ask (company admin, operator), what is deleted versus tombstoned, how immutable approved revisions and documents (trigger-protected) are handled, receipts | None specified; CC-RETENTION-001 §4-5 assume a logical-deletion timestamp and closure receipt exist |
 | D3 | Blob GC rule: what counts as a reference (latest snapshot per session, retained contributions, open handoffs, current and evidenced candidates), dry-run first, operator authorization | CR-06 repair and `docs/DATA-MODEL.md`: reference-aware, transactional, dry-run, explicit operator authorization |
-| D4 | Purge cadence for expired auth rows and the Docker log size limit | Not proposed anywhere |
+| D4 | Purge cadence for expired auth rows, and an age limit for container logs | Not proposed anywhere |
 | D5 | Whether the CLI cleans participant-side state on logout or leave | Not proposed |
 | D6 | Redaction of runner output and any secret scanning of human-written context | `PRIVACY-AND-CUSTOMER-HOSTED-DEPLOYMENT.md` §3: "redact known patterns, minimize retention" |
 | D7 | Adopt CC-RETENTION-001; choose the off-host destination and schedule for the consistent DB+blob backup (built, CC-015); build a deletion and revocation ledger kept outside the database | P-BKP, still `PROPOSED_NOT_IMPLEMENTED` |

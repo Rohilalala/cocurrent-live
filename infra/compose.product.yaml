@@ -19,10 +19,18 @@ secrets:
     # that `docker compose config` prints; the value stays on the host.
     file: ./secrets/postgres_password
 
+x-logging: &logging
+  driver: json-file
+  options:
+    # Unbounded container logs are how a small host fills its disk and stops serving.
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
     restart: unless-stopped
+    logging: *logging
     # Deliberately no `ports`. The database is reachable only from the pilot
     # service over the project's private network; use `compose exec postgres
     # psql` for an operator shell rather than publishing it.
@@ -52,6 +60,7 @@ services:
       context: ..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    logging: *logging
     depends_on:
       postgres:
         condition: service_healthy

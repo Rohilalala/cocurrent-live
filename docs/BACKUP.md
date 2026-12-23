@@ -33,7 +33,7 @@ never a recovery point, and still restarts the pilot.
 
 Deliberately outside the set: the database password and Caddy's certificates and ACME account
 (secrets, held in the private vault; Caddy re-issues on restore), the backup key, the runner's
-private area (there is no runner yet, D07), and anything on participants' machines.
+private area (each run removes its own; the packaged stacks run no runner), and anything on participants' machines.
 
 ## The backup key
 
