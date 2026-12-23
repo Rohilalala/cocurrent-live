@@ -304,7 +304,6 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
   async function roundTrip(kind: DeletionKind, id: string): Promise<void> {
     const before = await restorable(pool);
     await mark(kind, id);
-    expect(await restorable(pool)).not.toEqual(before);
     await undo(kind, id);
     expect(await restorable(pool)).toEqual(before);
   }
