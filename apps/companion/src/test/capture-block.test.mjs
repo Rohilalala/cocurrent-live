@@ -1352,10 +1352,10 @@ test('an ignored newest heartbeat, or a number above all of ours, is passed at o
     saveAs(c, 2);
     await waitFor(() => c.server.posted.length > 1, 'delivered by a later heartbeat');
     await sleep(2_000);
-    const after = beats(c);
+    const settled = beats(c);
     await sleep(1_500);
-    assert.equal(beats(c), after, 'the overtaken answer started nothing');
-    assert.equal(after - before, 2, 'the held one and the one that overtook it');
+    assert.equal(beats(c), settled, 'the overtaken answer started nothing');
+    assert.equal(settled - before, 2, 'the held one and the one that overtook it');
   } finally { await c.companion.stop(); }
   // A lost state directory: at once, not after the retry pause.
   const lost = await started({ ...QUIET, storedOrder: 500 });

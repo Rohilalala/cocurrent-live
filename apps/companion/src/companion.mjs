@@ -276,7 +276,7 @@ export async function runCompanion({
   let uploading = null;
   let uploadAgain = false;
   async function uploads() {
-    await null; // `uploading` is assigned before anything here can finish
+    await Promise.resolve(); // `uploading` is assigned before anything here can finish
     try {
       await uploadPending();
     } catch (error) {
@@ -285,12 +285,13 @@ export async function runCompanion({
       uploading = null;
     }
   }
+  const mayUpload = () => !dead && !ended && ackedHead === head;
   async function uploadPending() {
     while (uploadAgain) {
       uploadAgain = false;
       // Nothing is uploaded until the server holds the current head, so whatever happens to the
       // upload, the room knows what this participant saved.
-      for (let tried = 0; !dead && !ended && ackedHead === head;) {
+      for (let tried = 0; mayUpload();) {
         const pending = store.pending();
         // Left by a companion that did not measure its manifest: the server would refuse it unread.
         // Dropped before anything is superseded, so an older sendable one is still delivered.

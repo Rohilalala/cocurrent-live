@@ -112,6 +112,17 @@ interface Wire {
   hook?: ((url: string, init: Record<string, any>) => Promise<Response | undefined>) | undefined;
 }
 
+/** As fetch behaves when nothing answers: only the request's own timeout ends it. */
+const unanswered = (init: Record<string, any>, opened: Promise<void> = new Promise(() => {})) =>
+  Promise.race([
+    opened,
+    new Promise<never>((_, reject) => {
+      const signal = init.signal as AbortSignal;
+      if (signal.aborted) reject(signal.reason);
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }),
+  ]);
+
 describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", () => {
   let pool: Pool;
   let fx: M4Fixture;
@@ -960,17 +971,6 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     await r.companion.stop();
   }, 180_000);
 
-  /** As fetch behaves when nothing answers: only the request's own timeout ends it. */
-  const unanswered = (init: Record<string, any>, until: Promise<void> = new Promise(() => {})) =>
-    Promise.race([
-      until,
-      new Promise<never>((_, reject) => {
-        const signal = init.signal as AbortSignal;
-        if (signal.aborted) reject(signal.reason);
-        signal.addEventListener("abort", () => reject(signal.reason));
-      }),
-    ]);
-
   test("requests hang for 8 s with a save meanwhile: the head arrives within 2 s of the end and the old result cannot be finished", async () => {
     // The shipped cadence: no periodic heartbeat or poll is near enough to rescue this.
     const r = await warmed("hang", {});
@@ -1043,7 +1043,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     r.write("src/a.ts", two);
     await until(
       async () => lost,
-      (n) => n > before,
+      (seen) => seen > before,
     );
     release();
     await sleep(1_500);
