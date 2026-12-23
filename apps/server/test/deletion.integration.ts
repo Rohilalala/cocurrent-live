@@ -434,7 +434,7 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     try {
       await client.query("BEGIN");
       await client.query("SELECT cocurrent_allow_content_purge()");
-      await expect(client.query("DELETE FROM collab_spec_documents")).rejects.toThrow("immutable");
+      await expect(client.query("DELETE FROM collab_spec_revisions")).rejects.toThrow("immutable");
     } finally {
       await client.query("ROLLBACK");
       client.release();
@@ -674,7 +674,14 @@ describe.skipIf(DATABASE_URL === "")("a purge", () => {
     expect(await expiry()).toEqual(expiryBefore);
     rmSync(join(root, "export"), { recursive: true });
 
-    const mine = (row: string) => north.marks.some((m) => row.includes(m));
+    // North's rows name one of its ids; its team settings and thread reads name only these.
+    const theirs = await pool.query<{ id: string }>(
+      `SELECT id FROM pilot_teams WHERE organization_id = $1
+       UNION SELECT id FROM pilot_threads WHERE project_id = $2`,
+      [north.org, north.project],
+    );
+    const marks = [...north.marks, ...theirs.rows.map((r) => r.id)];
+    const mine = (row: string) => marks.some((m) => row.includes(m));
     const others = (await everything(pool)).filter(
       (r) => !mine(r.row) && r.table !== "cocurrent_deletions",
     );

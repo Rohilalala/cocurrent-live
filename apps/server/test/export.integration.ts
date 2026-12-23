@@ -235,7 +235,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
   test("only the verifier and pairing columns, and the server's blob path, are left out", async () => {
     const leftOut = {
       pilot_device_pairings: ["user_code", "poll_secret_sha256"],
-      pilot_devices: ["credential_sha256"],
+      pilot_device_records: ["credential_sha256"],
       pilot_sessions: ["token_sha256"],
       pilot_users: ["password_hash"],
       session_snapshots: ["blobs_dir"],
@@ -773,7 +773,7 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
     await pool.query(`ALTER TABLE pilot_device_records ADD COLUMN refresh_secret TEXT, ADD COLUMN api_key TEXT,
         ADD COLUMN pin_hash TEXT, ADD COLUMN nickname TEXT`);
     try {
-      await pool.query(`UPDATE pilot_devices SET refresh_secret = '${PLANT}-r', api_key = '${PLANT}-k',
+      await pool.query(`UPDATE pilot_device_records SET refresh_secret = '${PLANT}-r', api_key = '${PLANT}-k',
           pin_hash = '${PLANT}-p', nickname = 'kept-nickname';
         UPDATE session_snapshots SET capture_digest = repeat('c', 64);
         UPDATE collab_participants SET capture_blocked = 'overlay_incomplete'`);
