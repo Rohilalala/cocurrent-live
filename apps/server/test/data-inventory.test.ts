@@ -43,6 +43,62 @@ function inventoriedTables(): Set<string> {
   return new Set([...section.matchAll(/^\| `([a-z_]+)`/gm)].map((m) => m[1] ?? ""));
 }
 
+/** Columns of every table the migrations leave, applying ADD, DROP and RENAME in file order. */
+function schemaColumns(): Map<string, string[]> {
+  const tables = new Map<string, Set<string>>();
+  const statement =
+    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)\s*\(([\s\S]*?)\n\);|ALTER\s+TABLE\s+(\w+)([^;]*);|DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(\w+)/gi;
+  for (const m of readMigrations()) {
+    const sql = m.sql.replace(/--.*$/gm, "");
+    for (const [, created, body, altered, clauses, dropped] of sql.matchAll(statement)) {
+      if (created !== undefined && body !== undefined) {
+        // One definition per comma outside parentheses; table constraints are not columns.
+        const definitions = body.split(/,(?![^()]*(?:\([^()]*\)[^()]*)*\))/);
+        const names = definitions
+          .map((d) => d.trim().split(/\s+/)[0] ?? "")
+          .filter(
+            (n) => !/^(|PRIMARY|FOREIGN|UNIQUE|CHECK|CONSTRAINT|EXCLUDE|LIKE)(\(|$)/i.test(n),
+          );
+        tables.set(created, new Set(names));
+      }
+      if (altered !== undefined && clauses !== undefined) {
+        // `ADD name type` without the COLUMN keyword would slip past the parser.
+        expect(clauses, m.filename).not.toMatch(/\bADD\s+(?!COLUMN\b|CONSTRAINT\b)/i);
+        const columns = tables.get(altered) ?? new Set<string>();
+        for (const [, name] of clauses.matchAll(
+          /ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)/gi,
+        )) {
+          columns.add(name ?? "");
+        }
+        for (const [, name] of clauses.matchAll(/DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(\w+)/gi)) {
+          columns.delete(name ?? "");
+        }
+        for (const [, from, to] of clauses.matchAll(/RENAME\s+COLUMN\s+(\w+)\s+TO\s+(\w+)/gi)) {
+          columns.delete(from ?? "");
+          columns.add(to ?? "");
+        }
+        const renamed = /RENAME\s+TO\s+(\w+)/i.exec(clauses)?.[1];
+        tables.delete(altered);
+        tables.set(renamed ?? altered, columns);
+      }
+      if (dropped !== undefined) tables.delete(dropped);
+    }
+  }
+  return new Map([...tables].map(([table, columns]) => [table, [...columns].toSorted()]));
+}
+
+/** The second column of the section 2a table: the columns the inventory lists for each table. */
+function inventoriedColumns(): Map<string, string[]> {
+  const doc = readFileSync(join(ROOT, "docs/DATA-INVENTORY.md"), "utf8");
+  const section = doc.split(/^## /m).find((s) => s.startsWith("2a. ")) ?? "";
+  return new Map(
+    [...section.matchAll(/^\| `([a-z_]+)` \|([^|]*)\|/gm)].map((m) => [
+      m[1] ?? "",
+      [...(m[2] ?? "").matchAll(/`([a-z0-9_]+)`/g)].map((c) => c[1] ?? "").toSorted(),
+    ]),
+  );
+}
+
 const VERIFIER_COLUMNS = /\b(password_hash|token_sha256|credential_sha256|poll_secret_sha256)\b/;
 
 function filesMatching(dir: string, pattern: RegExp): string[] {
@@ -64,6 +120,10 @@ describe("data inventory (docs/DATA-INVENTORY.md)", () => {
       listed.filter((t) => !schema.includes(t)),
       "not created by any migration",
     ).toEqual([]);
+  });
+
+  it("lists every column of every table, so a new one needs a reader and deletion review", () => {
+    expect(Object.fromEntries(inventoriedColumns())).toEqual(Object.fromEntries(schemaColumns()));
   });
 
   it("keeps credential verifier columns inside the auth modules", () => {
