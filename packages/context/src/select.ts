@@ -118,15 +118,12 @@ function tasksClosingOver(index: GraphIndex, records: Iterable<string>): Set<str
 
 /**
  * Which tasks a selection at an unlimited budget would deliver one of `changed` to, without
- * selecting for each. `delivering` is certain. `unsettled` holds the tasks that only a selection
- * can answer, and is empty unless a `governed_by` edge breaks the relation rules: a rule that
- * governs further, or a governing record of a kind that is never an optional candidate, arrives or
- * not by the rank order of that one task.
+ * selecting for each. Exact for a graph that follows the relation rules. It over-reports for one
+ * whose `governed_by` edges break them (a rule that governs further, or a governing record that is
+ * never an optional candidate): whether such a record arrives depends on one task's rank order, so
+ * every task that could receive it is named. Validation refuses to approve such a graph.
  */
-export function tasksDelivering(
-  graph: RequirementsGraph,
-  changed: ReadonlySet<string>,
-): { delivering: Set<string>; unsettled: Set<string> } {
+export function tasksDelivering(graph: RequirementsGraph, changed: ReadonlySet<string>): Set<string> {
   const index = indexGraph(graph);
   const isCandidate = (id: string): boolean => {
     const kind = kindOf(index, id);
@@ -165,32 +162,19 @@ export function tasksDelivering(
     return found;
   };
 
-  // A record another candidate is governed by may be rendered as its support and then skipped,
-  // so what governs it in turn is not rendered.
-  const supports = new Set(governing.filter((edge) => isCandidate(edge.from)).map((edge) => edge.to));
-  const certain = [...changed].filter(isCandidate);
-  const uncertain: string[] = [];
-  for (const edge of governing) {
-    if (!changed.has(edge.to) || !isCandidate(edge.from)) continue;
-    (isCandidate(edge.to) && !supports.has(edge.from) ? certain : uncertain).push(edge.from);
-  }
-
-  const hot = new Set([...changed, ...around(certain)]);
-  const maybe = around(uncertain);
-  // A global rule is in every closure.
-  const global = [...index.nodes.values()]
-    .filter((node) => node.kind === 'constraint' && node.tags.includes('global'))
-    .map((node) => node.id);
+  // The candidates a changed governing record supports, wherever they are close enough.
+  const supported = governing.filter((edge) => changed.has(edge.to) && isCandidate(edge.from)).map((edge) => edge.from);
+  const hot = new Set([...changed, ...around([...[...changed].filter(isCandidate), ...supported])]);
   const tasks = [...index.nodes.values()].filter((node) => node.kind === 'task').map((node) => node.id);
-  const closing = (records: Set<string>): Set<string> =>
-    global.some((id) => records.has(id)) ? new Set(tasks) : tasksClosingOver(index, records);
-
-  const delivering = closing(hot);
+  // A global rule is in every closure.
+  const global = [...index.nodes.values()].some(
+    (node) => node.kind === 'constraint' && node.tags.includes('global') && hot.has(node.id),
+  );
+  const delivering = global ? new Set(tasks) : tasksClosingOver(index, hot);
   for (const id of tasks) {
     if (targets(index, id, 'depends_on').some((other) => other !== id && changed.has(other))) delivering.add(id);
   }
-  const unsettled = new Set([...closing(maybe)].filter((id) => !delivering.has(id)));
-  return { delivering, unsettled };
+  return delivering;
 }
 
 function renderNodeHeader(node: GraphNode): string {
@@ -422,10 +406,10 @@ export function selectContext(
         (id) => !mandatorySet.has(id) && !alreadyRendered.has(id) && index.nodes.has(id),
       );
       const unit: OptionalUnit = { candidate, supportIds };
-      const rest = (): OptionalCandidate[] =>
-        ranked.filter((other) => !includedCandidates.has(other.id) && other.id !== candidate.id);
-      // Impact analysis selects without a limit; rendering every trial there costs the square.
-      if (budgetBytes < Number.MAX_SAFE_INTEGER && Buffer.byteLength(assemble([...units, unit], rest()), 'utf8') > budgetBytes) {
+      const rest = ranked.filter(
+        (other) => !includedCandidates.has(other.id) && other.id !== candidate.id,
+      );
+      if (Buffer.byteLength(assemble([...units, unit], rest), 'utf8') > budgetBytes) {
         // Rank order still decides what is tried; a unit that does not fit
         // defers only itself and its support, not every lower-ranked record.
         continue;

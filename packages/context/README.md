@@ -293,11 +293,13 @@ rendering. Optional records are read here only to decide impact; they never
 become mandatory seeds, prerequisites or task-order dependencies, and
 `buildContext` is unchanged.
 
-Cost is linear in the graph for graphs that follow the relation rules. Two
-`governed_by` shapes that break them (a constraint or decision that governs
-further, and a governing record that is never an optional candidate) depend on
-the rank order of one task's selection, so the tasks that can reach one still
-run `selectContext` each: for those graphs the cost stays tasks times graph.
+Cost is linear in the graph. For a graph that follows the relation rules the
+answer is that of one selection per task. For one with a `governed_by` edge that
+breaks them (a constraint or decision that governs further, or a governing
+record that is never an optional candidate) the list is approximate: it names
+every task that could receive the changed record, which may be more than would.
+Validation refuses to approve such a graph, and the previous graph of a review
+is always an approved one.
 
 `affectedTaskIds` are the union of the inversely reached tasks and the tasks
 whose delivered set changed. A record's kind is taken from **both** graphs, so a

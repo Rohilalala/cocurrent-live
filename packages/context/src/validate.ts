@@ -486,25 +486,34 @@ export function validateProposal(
     const depth = new Map<string, number>();
     const state = new Map<string, number>();
     const stack: string[] = [];
-    const visit = (id: string): void => {
-      const color = state.get(id) ?? 0;
-      if (color === 1) {
+    // A loop, not recursion: a chain of a few thousand tasks overflows the call stack.
+    const pending: Iterator<string>[] = [];
+    const enter = (id: string): void => {
+      state.set(id, 1);
+      depth.set(id, stack.length);
+      stack.push(id);
+      pending.push([...(outgoing.get(outgoingKey(id, relation)) ?? [])].toSorted().values());
+    };
+    for (const root of [...nodes.keys()].toSorted()) {
+      if (!state.has(root)) enter(root);
+      while (pending.length > 0) {
+        const step = (pending.at(-1) as Iterator<string>).next();
+        if (step.done === true) {
+          pending.pop();
+          state.set(stack.pop() as string, 2);
+          continue;
+        }
+        const id = step.value;
+        const color = state.get(id) ?? 0;
+        if (color === 0) enter(id);
+        if (color !== 1) continue;
         const start = depth.get(id) as number;
         const listed = stack.slice(start, start + listedPerCycle);
         const more = stack.length - start - listed.length;
         const names = [...listed, ...(more > 0 ? [`(${more} more)`] : []), id].join(' -> ');
         diagnostics.push(error('TASK_CYCLE', `Relation ${relation} forms a cycle: ${names}.`, '/edges', [...listed, id]));
-        return;
       }
-      if (color === 2) return;
-      state.set(id, 1);
-      depth.set(id, stack.length);
-      stack.push(id);
-      for (const next of [...(outgoing.get(outgoingKey(id, relation)) ?? [])].toSorted()) visit(next);
-      stack.pop();
-      state.set(id, 2);
-    };
-    for (const id of [...nodes.keys()].toSorted()) visit(id);
+    }
   }
 
   for (const retiredId of [...graph.retiredIds].toSorted()) {

@@ -2845,14 +2845,30 @@ function sharedWork(tasks: number): [RequirementsGraph, RequirementsGraph] {
   return [graph, { ...graph, nodes: [...graph.nodes, plainNode('z', 'decision') as never] }];
 }
 
-test('impact takes time in proportion to the graph, not to the graph once per task', () => {
-  assert.ok(growth(sharedWork, ([previous, next]) => computeImpact(previous, next), 100) < 8);
-});
+/** The same work, with one record that governs further, against the relation rules. */
+function ruleBreakingWork(tasks: number): [RequirementsGraph, RequirementsGraph] {
+  const [graph] = sharedWork(tasks);
+  const broken = {
+    ...graph,
+    nodes: [...graph.nodes, plainNode('r2', 'requirement'), plainNode('c', 'constraint'), plainNode('x', 'constraint')],
+    edges: [...graph.edges, plainEdge('r2', 'affects', 'comp'), plainEdge('r2', 'governed_by', 'c'), plainEdge('c', 'governed_by', 'x')],
+  } as unknown as RequirementsGraph;
+  return [broken, { ...broken, nodes: broken.nodes.map((n) => (n.id === 'x' ? { ...n, title: 'changed' } : n)) }];
+}
+
+// Sizes in tasks: about 256 KB of graph against 1 MB, then 1 MB against 4 MB.
+for (const work of [sharedWork, ruleBreakingWork]) {
+  test(`impact takes time in proportion to the graph: ${work.name}`, { timeout: 600_000 }, () => {
+    for (const tasks of [400, 1600]) {
+      assert.ok(growth(work, ([previous, next]) => computeImpact(previous, next), tasks) < 8, `${tasks} tasks`);
+    }
+  });
+}
 
 // `tasksDelivering` is the closure and ranking of `selectContext` run backwards. This holds the
-// two together: for random graphs, rule-breaking ones included, it names exactly the tasks whose
-// own unlimited selection holds a changed record.
-test('impact reaches a task exactly when its selection delivers a changed record', () => {
+// two together: for random graphs it names every task whose own unlimited selection holds a
+// changed record, and no other when the graph follows the relation rules.
+test('impact reaches a task when its selection delivers a changed record', () => {
   let seed = 1;
   const random = (n: number): number => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -2875,12 +2891,12 @@ test('impact reaches a task exactly when its selection delivers a changed record
     }
     const graph = { schemaVersion: '0.2.0', projectId: 'p', nodes, edges: [...edges.values()] } as unknown as RequirementsGraph;
     const changed = new Set(Array.from({ length: 1 + random(3) }, () => pick(nodes).id));
-    const { delivering, unsettled } = tasksDelivering(graph, changed);
-    if (run % 2 === 0) assert.equal(unsettled.size, 0);
+    const delivering = tasksDelivering(graph, changed);
     for (const task of nodes.filter((n) => n.kind === 'task')) {
       const own = selectContext(graph, { taskIds: [task.id] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
       const delivered = [...own.includedIds, ...own.deferredIds, ...own.prerequisiteTaskIds].some((id) => changed.has(id));
-      if (unsettled.has(task.id)) continue;
+      // Odd runs break the relation rules, where naming more is allowed.
+      if (run % 2 === 1 && !delivered) continue;
       assert.equal(delivering.has(task.id), delivered, `run ${run} task ${task.id}`);
     }
   }
@@ -2899,9 +2915,9 @@ test('a long dependency cycle is named once and shortly, however many edges clos
   assert.match(cycle?.message ?? '', /cycle: t0 -> t1 -> .* -> t19 -> \(180 more\) -> t0\.$/);
 });
 
-// Rule-breaking, but analysed all the same: `c` governs further. It is rendered as the support of
-// the higher ranked `r` and then skipped, so `x` never reaches the task.
-test('a record that only governs a supporting rule does not reach the task', () => {
+// `c` governs further, against the rules. It is rendered as the support of the higher ranked `r`
+// and then skipped, so `x` never reaches the task, and impact names the task all the same.
+test('impact over-reports, without selecting, for a record that governs further', () => {
   const graph = {
     schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
     nodes: [plainNode('t', 'task'), plainNode('comp', 'component'), plainNode('r', 'requirement'), plainNode('c', 'constraint'), plainNode('x', 'constraint')],
@@ -2909,7 +2925,21 @@ test('a record that only governs a supporting rule does not reach the task', () 
   } as unknown as RequirementsGraph;
   const next = { ...graph, nodes: graph.nodes.map((n) => (n.id === 'x' ? { ...n, title: 'changed' } : n)) };
 
-  const { delivering, unsettled } = tasksDelivering(graph, new Set(['x']));
-  assert.deepEqual([[...delivering], [...unsettled]], [[], ['t']]);
-  assert.deepEqual(computeImpact(graph, next).affectedTaskIds, []);
+  const own = selectContext(graph, { taskIds: ['t'] }, { budgetBytes: Number.MAX_SAFE_INTEGER });
+  assert.ok(!own.includedIds.includes('x') && !own.deferredIds.includes('x'));
+  assert.deepEqual(computeImpact(graph, next).affectedTaskIds, ['t']);
+});
+
+test('a chain of 20,000 tasks is validated, and its cycle reported, without overflowing', () => {
+  const ids = Array.from({ length: 20_000 }, (_, i) => `t${i}`);
+  const chain = ids.slice(1).map((id, i) => plainEdge(ids[i] as string, 'depends_on', id));
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: ids.map((id) => plainNode(id, 'task')),
+    edges: chain,
+  } as unknown as RequirementsGraph;
+  const cycles = (edges: object[]) =>
+    validateProposal({ ...graph, edges } as RequirementsGraph).diagnostics.filter((d) => d.code === 'TASK_CYCLE');
+  assert.equal(cycles(chain).length, 0);
+  assert.equal(cycles([...chain, plainEdge('t19999', 'depends_on', 't0')]).length, 1);
 });
