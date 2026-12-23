@@ -1,7 +1,7 @@
 /**
  * CC-021: which rows of each table belong to a project, a company or a person, and which columns
  * may leave the database. Data only: `export-cli.ts` reads it, the CC-023 fixture cleanup deletes
- * by it, and a later deletion command will too. A test fails when a table is missing from it.
+ * by it. A test fails when a table is missing from it.
  *
  * The filters name id sets that the CALLER defines (CTEs in the export, temporary tables in the
  * cleanup), so one filter serves callers that mean different things by "this tenant":

@@ -252,7 +252,10 @@ export async function runCompanion({
     }
     store.settle(manifest.sequence, 'refused', { status: answer.status, reason });
     counters.refused += 1;
-    log('snapshot_refused', { sequence: manifest.sequence, reason });
+    // A credential in a file name: the server's sentence names the directory and the provider,
+    // never the file name.
+    const named = answer.body?.error?.details?.[1] === 'CREDENTIAL_REFUSED';
+    log('snapshot_refused', { sequence: manifest.sequence, reason, ...(named && { message: answer.body.error.message }) });
     if (reason === 'PARTICIPANT_FINISHED') finished();
   }
 
@@ -553,8 +556,9 @@ export async function runCompanion({
         // unseen (a lost answer), so the last accepted manifest no longer says what the server holds.
         const superseded = store.supersede(manifest.sequence);
         if (superseded > 0) log('snapshot_superseded', { sequence: manifest.sequence, superseded });
-        const same = !resend && unchangedFrom(store.lastAccepted(), manifest);
-        if (superseded === 0 && (same || stillRefused(manifest))) {
+        // Skipping refused source is not "unchanged": the block stands and nothing counts as delivered.
+        const same = superseded === 0 && !resend && unchangedFrom(store.lastAccepted(), manifest);
+        if (same || stillRefused(manifest)) {
           store.abandon(manifest.sequence);
           if (same) block.unchanged();
           counters.unchanged += 1;

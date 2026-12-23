@@ -48,7 +48,7 @@ the stored job all come from the same snapshot; splitting it into a select-then-
 defect D1 and returned a dispatch whose pending row had already been consumed.
 
 ## Data map
-`src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and a later deletion command should too. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
+`src/data-map.ts` (CC-021) is the one list of tables: the operator export (`src/export-cli.ts`) reads it, the CC-023 fixture cleanup deletes by its order, and the operator expiry (`src/expire-cli.ts`) does not: it names its own few tables. A migration that adds a table adds its entry (`test/export.integration.ts` fails otherwise). A column whose name looks like a verifier's (`*_hash`, `*_secret`, `*code`, `*key`, …) is left out of exports until it is listed in `NOT_VERIFIERS`.
 
 # Debug
 - `GET /healthz` answers 200 whenever the process is up and touches no dependency.
@@ -152,5 +152,13 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 - Migration 0016: `pilot_memberships` is a VIEW of current rows in `pilot_membership_records`. Read and write memberships through the view; alter columns on the records table; never hard-delete a membership (room, delivery and proposal history reference it). Remove with `removeMembership`, re-add with `addMembership` (company/members.ts), which restores the same record.
 - PM and admin notes never refuse a context (owner decision 2026-11-26; it replaces company-dashboard ruling 5.2). `buildContextBundle` fits the newest whole notes into what the approved context leaves (of `PILOT_RENDER_LIMIT_CHARS`, or of a smaller `cap`), newest first and stopping at the first that does not fit, under one count line, and lists the rest in `omittedOptionalItems`, so `bundleHash` covers what was left out. Only approved records and knowledge refuse with CONTEXT_TOO_LARGE. In a room the cap is what the stable text (approved records or knowledge, task context, room state) leaves after `MESSAGE_RESERVE`, which messages, offers and plan steps are guaranteed (`stableContext`, collab/AGENTS.md); nothing about notes is mandatory, so when not even the heading and the count line fit, the section is left out whole. `GET /context/current` must read `stableContext`, never build its own bundle: the connector reports `context.prepared` only when its hash equals the delivered one. Retiring (`retired_at`, migration 0019) is a browser act of a project PM: any PM's or admin's note of the project whatever it targets, another PM's included (a PM's note lists in the browser show them all); never an engineer's share, never by a device. A retired note is out of delivery and both note lists; the row stays and cannot be restored yet.
 
+- CC-021: `src/pilot/credential-gate.ts` is a preHandler on the whole `/pilot/v1` scope and refuses
+  written text holding a blocking credential. It scans only a caller that `resolveCaller` (auth.ts)
+  finds, so an unsigned request costs no scan; a write route that needs no sign-in goes on
+  `ANONYMOUS_WRITES` with `bodyLimit: ANONYMOUS_BODY_LIMIT`. A route that legitimately carries a secret goes on its
+  exemption list; `test/credential-gate.test.ts` probes every write route and fails otherwise. An
+  encapsulated scope with its own error handler must render the thrown `PilotError`
+  (`collab/operations.ts`), or the refusal becomes a 500.
+
 # Last updated
-2026-11-27
+2026-12-23
