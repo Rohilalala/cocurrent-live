@@ -176,7 +176,8 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
   const stored = { order: storedOrder, head: null };
   const admissions = [];
   const requests = [];
-  // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat` (0 = no answer).
+  // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat` (0 = no answer;
+  // 'lost', heartbeats only = applied, but the answer never arrives).
   const fail = { blob: [], snapshot: [], latest: [], beat: [] };
   // Set `on`: the participant finished or left, and the server says so.
   const gone = { on: false };
@@ -218,7 +219,8 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
       await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
       if (oldServer && JSON.parse(init.body).captureBlocked !== undefined) return invalid();
-      const failed = failing('beat');
+      const lost = fail.beat[0] === 'lost' && fail.beat.shift();
+      const failed = lost ? null : failing('beat');
       if (failed) return failed;
       const { captureOrder, captureHead = null } = JSON.parse(init.body);
       const ignored = captureOrder !== undefined && captureOrder <= stored.order;
@@ -226,6 +228,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
         stored.head = captureHead;
         stored.order = captureOrder ?? stored.order;
       }
+      if (lost) throw new TypeError('fetch failed');
       const announced = String(init.headers['cocurrent-features'] ?? '').includes('capture-order');
       return reply({
         ...(announced && stored.order > 0 && { captureOrder: stored.order }),
@@ -1018,6 +1021,23 @@ test('a lost heartbeat repeating the acknowledged head waits its period: no fast
     await waitFor(() => c.server.beats.length > before, 'the periodic heartbeat, which fails');
     await sleep(2_400);
     assert.equal(c.server.beats.length, before + 1);
+  } finally { c.server.fail.beat.length = 0; await c.companion.stop(); }
+});
+
+test('an undo after a heartbeat whose answer was lost is retried: the server may hold the newer head', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  try {
+    await atRest(c);
+    const old = c.server.stored.head;
+    c.server.fail.beat.push('lost', ...Array(100).fill(503));
+    saveAs(c, 2);
+    await waitFor(() => c.server.stored.head !== old, 'the newer head arrived, unanswered');
+    saveAs(c, 1); // back to what was acknowledged before
+    await sleep(2_000);
+    c.server.fail.beat.length = 0;
+    const back = Date.now();
+    await waitFor(() => c.server.stored.head === old, 'the server is told again');
+    assert.ok(Date.now() - back < 2_500, String(Date.now() - back));
   } finally { c.server.fail.beat.length = 0; await c.companion.stop(); }
 });
 
