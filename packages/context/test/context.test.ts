@@ -2943,3 +2943,13 @@ test('a chain of 20,000 tasks is validated, and its cycle reported, without over
   assert.equal(cycles(chain).length, 0);
   assert.equal(cycles([...chain, plainEdge('t19999', 'depends_on', 't0')]).length, 1);
 });
+
+test('dependencies are walked in id order, whatever order the edges are written in', () => {
+  const graph = {
+    schemaVersion: '0.2.0', projectId: 'p', baseRevision: 0, sources: [], retiredIds: [], openQuestions: [], assumptions: [],
+    nodes: ['a', 'b', 'c'].map((id) => plainNode(id, 'task')),
+    edges: [['a', 'c'], ['c', 'b'], ['a', 'b'], ['b', 'c']].map(([from, to]) => plainEdge(from as string, 'depends_on', to as string)),
+  } as unknown as RequirementsGraph;
+  const cycles = validateProposal(graph).diagnostics.filter((d) => d.code === 'TASK_CYCLE');
+  assert.deepEqual(cycles.map((d) => d.message), ['Relation depends_on forms a cycle: b -> c -> b.']);
+});
