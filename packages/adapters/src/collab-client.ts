@@ -12,6 +12,7 @@
  * Only a missing answer (unreachable, timed out) is retried; any answer the server gave is final.
  */
 
+import "@cocurrent/contracts/socket-guard";
 import { randomUUID } from "node:crypto";
 import {
   PROTOCOL_VERSION,

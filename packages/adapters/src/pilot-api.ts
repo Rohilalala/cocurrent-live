@@ -10,6 +10,7 @@
  * module returns it to a caller.
  */
 
+import "@cocurrent/contracts/socket-guard";
 import { createHash } from "node:crypto";
 import { PilotRefusal, canonicalLoopbackOrigin } from "./pilot-client.js";
 import {

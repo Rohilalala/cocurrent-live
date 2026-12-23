@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { findCredentials } from "@cocurrent/contracts";
+import { growth } from "../../../packages/contracts/test/growth.js";
 import { createOperability } from "../src/operability.js";
 import { requireBrowserUser, requireDevice, resolveCaller } from "../src/pilot/auth.js";
 import { credentialInPaths } from "../src/pilot/credential-gate.js";
@@ -430,17 +431,7 @@ describe("the identity the check resolves", () => {
   });
 });
 
-/** The fastest of five timings of a path of `segments` directories: a pause only adds time. */
-const fastest = (segments: number) => {
-  const paths = [`${"d/".repeat(segments)}${TOKEN}`];
-  let best = Infinity;
-  for (let i = 0; i < 5; i += 1) {
-    const started = performance.now();
-    for (let n = 0; n < 4; n += 1) credentialInPaths(paths);
-    best = Math.min(best, performance.now() - started);
-  }
-  return best;
-};
+const longPath = (segments: number) => [`${"d/".repeat(segments)}${TOKEN}`];
 
 describe("a snapshot path holding a credential (CC-021)", () => {
   const armorLine = PEM.split("\n")[0] ?? "";
@@ -484,7 +475,6 @@ describe("a snapshot path holding a credential (CC-021)", () => {
 
   test("the time grows about linearly with the path", () => {
     // Linear is 4x from N to 4N, quadratic 16x.
-
-    expect(fastest(8_000) / fastest(2_000)).toBeLessThan(8);
+    expect(growth(longPath, credentialInPaths, 2_000)).toBeLessThan(8);
   }, 60_000);
 });
