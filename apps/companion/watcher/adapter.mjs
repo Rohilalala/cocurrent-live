@@ -1,4 +1,5 @@
-// Chokidar v5 event source, bound to ONE explicit worktree root.
+// Chokidar-shaped event source (chokidar v5; on macOS `watchRecursive` in index.mjs), bound to ONE
+// explicit worktree root.
 //
 // This is the real event source the scheduler was written against. It owns the
 // watcher, its readiness, its errors and its teardown, and forwards already
@@ -170,6 +171,9 @@ export function createWorktreeWatcher({
     for (const event of ['add', 'change', 'unlink', 'addDir', 'unlinkDir']) {
       watcher.on(event, (absolute) => handleEvent(generationAtAttach, absolute));
     }
+
+    // The macOS source only: something changed and it cannot say what.
+    watcher.on('rescan', () => scheduler.notifySaved());
 
     watcher.on('error', (error) => {
       counters.watcherErrors += 1;
