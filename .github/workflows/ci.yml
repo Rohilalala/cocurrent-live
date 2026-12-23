@@ -43,6 +43,11 @@ jobs:
 
   database:
     name: Database integration (PostgreSQL 17)
+    # TEMPORARY, removed before the end: six parallel jobs, three runs of one file each.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -71,18 +76,19 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # TEMPORARY, removed before the end: reproduce the "git cannot be spawned" failure.
       - run: |
           set +e
           cd apps/server
-          f=test/collab-capture-blocked-companion.integration.ts
-          sed 's/await sleep(1_500);$/await sleep(6_000);/' $f > test/zz-delayed.integration.ts
-          run() { pnpm exec vitest run --project integration "$1" -t "git cannot be spawned" > /tmp/r.log 2>&1
-            echo "RESULT $2 $3 exit=$?"; grep -E "returned 200|Tests |AssertionError|Error:" /tmp/r.log | head -8; }
-          for i in 1 2 3; do run test/zz-delayed.integration.ts delayed $i; done
+          failed=0
+          run() { pnpm exec vitest run --project integration test/collab-capture-blocked-companion.integration.ts > /tmp/r.log 2>&1
+            code=$?; [ $code = 0 ] || failed=1; echo "RESULT shard ${{ matrix.shard }} run $1 $2 exit=$code"
+            grep -E "FAIL |returned 200|Tests |AssertionError|Error:" /tmp/r.log | head -12; }
           for i in $(seq $((3 * $(nproc)))); do timeout 3000 sh -c 'while :; do :; done' & done
-          for i in $(seq 1 14); do run $f loaded $i; done
-          for p in $(jobs -p); do kill $p || true; done
+          run 1 loaded
+          for p in $(jobs -p); do kill $p; done
+          run 2 idle
+          run 3 idle
+          exit $failed
 
   runner-containers:
     name: Runner real-container tests (Docker, linux/arm64)
