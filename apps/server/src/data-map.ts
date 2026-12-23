@@ -161,6 +161,8 @@ export const DATA_MAP: readonly TableScope[] = [
     `organization_id IN ${O}`,
     `target_user_id IN ${U} OR actor_user_id IN ${U}`,
   ),
+  // A person export has what that person did, not what was done to them.
+  t("pilot_company_history", `organization_id IN ${O}`, `actor_user_id IN ${U}`),
   t("pilot_company_members", `organization_id IN ${O}`, `user_id IN ${U}`),
   t("pilot_organizations", `id IN ${O}`, `id IN ${O}`),
   t("pilot_sessions", "user_id IN (SELECT id FROM x_own_users)", `user_id IN ${U}`),

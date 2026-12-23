@@ -26,6 +26,7 @@ import {
   type CleanupOptions,
 } from "./support/pilot-load-fixture.js";
 import { parseMetrics, type LoadTenant } from "./support/pilot-load.js";
+import { purgeAudit } from "./support/audit-purge.js";
 
 /**
  * CC-023 fixture safety. Seed and cleanup confirm the cluster by its system identifier; the seed
@@ -107,6 +108,11 @@ async function ownedRows(pool: Pool, t: LoadTenant): Promise<void> {
     [
       "INSERT INTO pilot_teams (id, organization_id, name) VALUES ($1, $2, 'Team')",
       [team, ids.org],
+    ],
+    [
+      `INSERT INTO pilot_company_history (id, organization_id, actor_user_id, action, team_id)
+       VALUES (gen_random_uuid(), $1, $2, 'team.created', $3)`,
+      [ids.org, ids.pm, team],
     ],
     [
       "INSERT INTO pilot_team_members (team_id, organization_id, user_id) VALUES ($1, $2, $3)",
@@ -522,7 +528,7 @@ describe.skipIf(DATABASE_URL === "")("CC-023 load fixture seed and cleanup", () 
     );
     expect(await rowCounts(pool)).toEqual(before);
     expect(await immutableTriggers(pool)).toEqual(["O", "O", "O", "O"]);
-    await pool.query("DELETE FROM pilot_settings_history");
+    await purgeAudit(pool, "DELETE FROM pilot_settings_history");
     await hardDelete();
     expect(await rowCounts(pool)).toEqual(baseline);
   });
@@ -546,7 +552,7 @@ describe.skipIf(DATABASE_URL === "")("CC-023 load fixture seed and cleanup", () 
     expect((await rowCounts(pool))["pilot_operator_actions"]).toBe(
       before["pilot_operator_actions"],
     );
-    await pool.query("DELETE FROM pilot_operator_actions WHERE organization_id = $1", [org]);
+    await purgeAudit(pool, "DELETE FROM pilot_operator_actions WHERE organization_id = $1", [org]);
     await hardDelete();
     expect(await rowCounts(pool)).toEqual(baseline);
   });
@@ -661,6 +667,7 @@ describe.skipIf(DATABASE_URL === "")("CC-023 load fixture seed and cleanup", () 
       "pilot_settings",
       "pilot_settings_history",
       "pilot_operator_actions",
+      "pilot_company_history",
       "collab_spec_drafts",
       "pilot_notes",
       "pilot_devices",

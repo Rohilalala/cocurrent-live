@@ -39,6 +39,7 @@ import type { JoinPolicy } from "../collab/participants.js";
 import { registerCollabDelivery } from "../collab/delivery.js";
 import { registerCollabTransport } from "../collab/transport.js";
 import { registerCheckpointRoutes } from "../collab/handoff.js";
+import { recordCompanyChange } from "../company/history.js";
 import { can, resolveAccess, type Actor } from "../company/access.js";
 import { clearApproverIfHeldBy, registerApproverRoutes } from "../company/approver.js";
 import { addMembership, inTransaction, registerMemberRoutes } from "../company/members.js";
@@ -567,11 +568,20 @@ function registerAdminRoutes(app: FastifyInstance, deps: PilotDeps): void {
           );
           if (access.companyRole !== "admin" || user.rowCount === 0)
             throw notFound("no such company member");
-          await db.query(
+          const added = await db.query(
             `INSERT INTO pilot_company_members (organization_id, user_id, role, added_by)
              VALUES ($1, $2, 'member', $3) ON CONFLICT DO NOTHING`,
             [access.organizationId, userId, actor.user.id],
           );
+          if ((added.rowCount ?? 0) > 0) {
+            await recordCompanyChange(db, {
+              organizationId: access.organizationId,
+              actorId: actor.user.id,
+              action: "member.added",
+              targetId: userId,
+              newRole: "member",
+            });
+          }
         }
         // A person removed earlier gets their own record back (migration 0016).
         return addMembership(db, projectId, userId, authority, taskRole);

@@ -7,7 +7,7 @@
  * Rows come from one read-only repeatable-read transaction, one JSON-lines file per table of
  * data-map.ts. `manifest.json` is written last: a directory without it is an incomplete export.
  * Exit 0 complete, 1 failed (no manifest) or a stored file left out as missing, altered or not a
- * file of the data directory (manifest lists it), 2 usage. The only write to the database is the audit record, and a person export makes none.
+ * file of the data directory (manifest lists it), 2 usage. The only write to the database is the audit record.
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -95,7 +95,10 @@ export interface ExportManifest {
     readonly snapshots: number;
     readonly runnerOutputs: number;
   } | null;
-  /** Projects whose activity log records this export. Zero: the database holds no record. */
+  /**
+   * Records of this export in the database: one activity row in each project read, or for a
+   * person export one operator action no route returns. Zero: the database holds no record.
+   */
   readonly auditRecords: number;
 }
 
@@ -536,8 +539,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
         runnerOutputs: gone.outputs,
       };
     }
-    // A person export is not recorded: every colleague reads a project's activity log, so a row
-    // there would tell them about it. An operator action name for it needs a migration.
+    // A person export is never written to a project's activity log: every colleague reads it.
     if (kind !== "person") {
       projects = (
         await client.query<{ id: string }>(`${sets} SELECT id::text FROM x_projects ORDER BY id`)
@@ -568,7 +570,7 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     files,
     problems,
     expired,
-    auditRecords: projects.length,
+    auditRecords: kind === "person" ? 1 : projects.length,
   };
   // Manifest to disk in full, then the audit row, then its name: a full disk leaves neither. What
   // is left is a crash or a failed rename between the commit and the rename, which leaves an audit
@@ -582,10 +584,18 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     closeSync(fd);
   }
 
-  // One activity row in each project read: who and what. No counts and no content.
+  // One activity row in each project read: who and what. No counts and no content. A person
+  // export is an operator action with no company, which no route returns.
   const audit = await pool.connect();
   try {
     await audit.query("BEGIN");
+    if (kind === "person") {
+      await audit.query(
+        `INSERT INTO pilot_operator_actions (id, target_user_id, action, actor_label)
+         VALUES ($1, $2, 'person.exported', $3)`,
+        [randomUUID(), id, runBy],
+      );
+    }
     for (const projectId of projects) {
       await recordActivity(audit, {
         projectId,

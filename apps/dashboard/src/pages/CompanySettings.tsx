@@ -21,7 +21,39 @@ const ACTION: Record<string, string> = {
   "user.enabled": "enabled the account of",
 };
 
-/** Defaults for every project in the company, and what Cocurrent support did here. */
+/** What an entry says after the actor's name. */
+function described(a: OperatorAction): string {
+  const who = a.target?.name ?? "someone";
+  const team = a.team ?? "a team";
+  switch (a.action) {
+    case "member.added":
+      return `added ${who} to the company as ${a.newRole ?? "member"}`;
+    case "member.removed":
+      return `removed ${who} from the company`;
+    case "member.role_changed":
+      return `changed the role of ${who} from ${a.oldRole ?? "?"} to ${a.newRole ?? "?"}`;
+    case "team.created":
+      return `created the team ${team}`;
+    case "team.renamed":
+      return `renamed the team ${a.previousTeam ?? "?"} to ${team}`;
+    case "team.moved":
+      return `moved the team ${team}`;
+    case "team.removed":
+      return `removed the team ${team}`;
+    case "team.member_added":
+      return `added ${who} to the team ${team}`;
+    case "team.member_removed":
+      return `removed ${who} from the team ${team}`;
+    case "team.manager_added":
+      return `made ${who} a manager of ${team}`;
+    case "team.manager_removed":
+      return `removed ${who} as a manager of ${team}`;
+    default:
+      return `${ACTION[a.action] ?? a.action} ${who}`;
+  }
+}
+
+/** Defaults for every project in the company, and who changed its people and teams. */
 export function CompanySettings({ company }: { company: Company }) {
   const url = `/settings/company/${company.id}`;
   const load = useApi<SettingsView<{ projectDefaults: ProjectSettings }>>(url);
@@ -70,21 +102,20 @@ function SupportActions({ companyId }: { companyId: string }) {
   const load = useApi<{ actions: OperatorAction[] }>(`/companies/${companyId}/operator-actions`);
   return (
     <>
-      <SectionHead icon={CustomerSupportIcon}>Cocurrent support</SectionHead>
+      <SectionHead icon={CustomerSupportIcon}>Company history</SectionHead>
       {load.state === "loading" && <Loading />}
       {load.state === "error" && <ErrorState error={load.error} onRetry={load.reload} />}
       {load.state === "ready" && (
         <section className="card">
           {load.data.actions.length === 0 ? (
-            <p className="empty-row">Cocurrent support hasn't changed anything here.</p>
+            <p className="empty-row">No changes are recorded here yet.</p>
           ) : (
             <ul className="rows">
               {load.data.actions.map((a) => (
                 <li key={a.id} className="row static">
                   <span className="row-main">
                     <span className="row-title">
-                      {a.actor?.name ?? "Cocurrent support"} {ACTION[a.action] ?? a.action}{" "}
-                      {a.target?.name ?? "someone"}
+                      {a.actor?.name ?? "Cocurrent support"} {described(a)}
                     </span>
                   </span>
                   <span className="row-id">{day(a.at)}</span>

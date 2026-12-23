@@ -28,6 +28,7 @@ import {
   type Device,
   type M4Fixture,
 } from "./support/m4-fixture.js";
+import { purgeAudit } from "./support/audit-purge.js";
 
 /**
  * ACCEPTANCE A48: no leakage, proven with planted positive AND negative controls.
@@ -749,7 +750,7 @@ describe.skipIf(DATABASE_URL === "")("A48 leakage audit", () => {
     );
     dumpHits = readDump();
     rejects("a copy in an unrelated activity detail", "pilot_activity.detail");
-    await pool.query("DELETE FROM pilot_activity WHERE action = 'a48.control'");
+    await purgeAudit(pool, "DELETE FROM pilot_activity WHERE action = 'a48.control'");
     dumpHits = readDump(); // so the next control's count is attributable to that control alone
 
     // 4. REVIEW 23, the three copies that used to pass. Each sits INSIDE a record or a directory
