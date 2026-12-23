@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
@@ -394,6 +394,7 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     const done = await attemptUsing(room, p, 1, 1, true);
     const now = await attemptUsing(room, p, 3, 2, true);
     await current(room, now, 2);
+    const recent = await attemptUsing(room, p, 3, 3, true);
     await pool.query(
       `UPDATE attempt_results SET result = result ||
          '{"setupReason": "container could not be created: raw stderr"}' WHERE attempt_id = $1`,
@@ -401,6 +402,10 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     );
     writeFileSync(join(store(room), sha("orphan")), "orphan");
     await age(room);
+    await pool.query(
+      "UPDATE attempt_results SET recorded_at = now() - interval '29 days' WHERE attempt_id = $1",
+      [recent],
+    );
     // Young: a snapshot inside the period, its file however old; and a fresh unnamed file.
     await pool.query(
       `UPDATE session_snapshots SET admitted_at = now() - interval '29 days'
@@ -451,6 +456,12 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
         setupReason: "container could not be created",
       },
     });
+
+    const young = await pool.query<{ logs: string }>(
+      "SELECT result ->> 'logs' AS logs FROM attempt_results WHERE attempt_id = $1",
+      [recent],
+    );
+    expect(young.rows[0]?.logs).toBe("output of a finished attempt");
 
     const again = await of(true);
     expect(again).toMatchObject({ snapshots: 0, blobs: 0, bytes: 0, outputs: 0, replays: 0 });
@@ -525,6 +536,63 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     expect(has(room, content)).toBe(false);
   });
 
+  test("a manifest admitted after the scan keeps the old file it names, from a new session too", async () => {
+    const room = await roomFor();
+    const p = await backend(room);
+    const other = await frontend(room);
+    const contents = ["named after the scan\n", "named by a new session\n"];
+    for (const c of [...contents, "kept\n"]) await save(p, room, [["src/producer.ts", c]]);
+    await age(room);
+    // Forget the first two, so their blobs are unnamed, as uploads whose manifests never came.
+    await pool.query("DELETE FROM session_snapshots WHERE session_id = $1 AND sequence < 3", [
+      p.pt,
+    ]);
+    const latest = (
+      await pool.query<{ manifest: Record<string, unknown> }>(
+        "SELECT manifest FROM session_snapshots WHERE session_id = $1",
+        [p.pt],
+      )
+    ).rows[0]!.manifest;
+    const fileAt = (path: string, content: string) => ({
+      path,
+      operation: "upsert",
+      sha256: sha(content),
+      size: Buffer.byteLength(content),
+      mode: "100644",
+    });
+    /** A manifest posted without any upload, so nothing touches the file it names. */
+    const post = async (who: Party, sessionId: string, sequence: number, content: string) => {
+      const manifest = signManifest({
+        ...latest,
+        manifestHash: undefined,
+        sessionId,
+        sequence,
+        files: [fileAt("src/producer.ts", content)],
+      } as never);
+      const posted = await call(
+        server.origin,
+        who.device,
+        "POST",
+        `/rooms/${room.ws}/snapshots`,
+        manifest,
+      );
+      expect(posted.status, JSON.stringify(posted.json)).toBe(200);
+    };
+    let scans = 0;
+    const report = await run(true, {
+      step: async (at) => {
+        if (at !== "scanned") return;
+        scans += 1;
+        await post(p, p.pt, 4, contents[0]!);
+        // A session with no snapshot when the boundary was read.
+        await post(other, other.pt, 1, contents[1]!);
+      },
+    });
+    expect(scans).toBe(1);
+    expect(contents.map((c) => has(room, c))).toEqual([true, true]);
+    expect(report.projects[fx.project]!.blobs).toBe(0);
+  });
+
   test("a stop between the rows and the files leaves only files, which the next run removes", async () => {
     const room = await roomFor();
     const p = await backend(room);
@@ -562,8 +630,24 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       [p.pt],
     );
     for (let i = 0; i < 250; i += 1) writeFileSync(join(store(room), sha(`orphan ${i}`)), "o");
+    // And 600 old finished attempts with output.
+    await pool.query(
+      `INSERT INTO attempts
+         (attempt_id, project_id, candidate_digest, ordinal, request_id, request_digest)
+       SELECT 'att.' || md5(n::text), $1, md5(n::text) || md5(n::text), n, 'rq.' || n::text,
+              md5(n::text) || md5(n::text)
+         FROM generate_series(1, 600) n`,
+      [room.ws],
+    );
+    await pool.query(
+      `INSERT INTO attempt_results
+         (attempt_id, project_id, candidate_digest, ordinal, status, result)
+       SELECT attempt_id, project_id, candidate_digest, ordinal, 'passed', '{"logs": "out"}'
+         FROM attempts WHERE project_id = $1`,
+      [room.ws],
+    );
     await age(room);
-    expect(await of(true)).toMatchObject({ snapshots: 1100, blobs: 251 });
+    expect(await of(true)).toMatchObject({ snapshots: 1100, blobs: 251, outputs: 600 });
     expect(await sequences(p)).toEqual([1101]);
     expect(readdirSync(store(room))).toEqual([]);
   });
@@ -752,6 +836,50 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     rmSync(parent, { recursive: true, force: true });
   });
 
+  test("an expiry of output alone is recorded with its period, and only its own company's export counts it", async () => {
+    const room = await roomFor();
+    const p = await backend(room);
+    await versions(p, room, 1);
+    await attemptUsing(room, p, 1, 1, true);
+    await current(room, await attemptUsing(room, p, 1, 2, true), 2);
+    await age(room);
+    // LABELLED FIXTURE: another company whose own expiry is on record.
+    const org = randomUUID();
+    const elsewhere = randomUUID();
+    await pool.query(
+      "INSERT INTO pilot_organizations (id, name, name_key, created_by) VALUES ($1,'Two','two',$2)",
+      [org, fx.lead],
+    );
+    await pool.query(
+      `INSERT INTO pilot_projects (id, organization_id, name, name_key, created_by)
+       VALUES ($1,$2,'two','two',$3)`,
+      [elsewhere, org, fx.lead],
+    );
+    await pool.query(
+      `INSERT INTO pilot_activity
+         (id, project_id, action, actor_kind, actor_id, actor_label, subject_ref, detail)
+       VALUES ($1,$2,'data.expired','user',$3,'x','x','{"snapshots": 7, "runnerOutputs": 9}')`,
+      [randomUUID(), elsewhere, fx.lead],
+    );
+    expect(await run(true, { days: 7 })).toMatchObject({
+      projects: { [fx.project]: { snapshots: 0, outputs: 1 } },
+    });
+    const recorded = await pool.query(
+      "SELECT detail FROM pilot_activity WHERE action = 'data.expired' AND project_id = $1",
+      [fx.project],
+    );
+    expect(recorded.rows).toEqual([{ detail: { snapshots: 0, runnerOutputs: 1, days: 7 } }]);
+    const parent = mkdtempSync(join(tmpdir(), "expiry-export-"));
+    const manifest = await exportData(pool, {
+      kind: "project",
+      id: fx.project,
+      out: join(parent, "out"),
+      dataDir: server.dataDir,
+    });
+    expect(manifest.expired).toMatchObject({ snapshots: 0, runnerOutputs: 1 });
+    rmSync(parent, { recursive: true, force: true });
+  });
+
   test("only rows with no effect for a day are cleared; a cleared revoked sign-in is still refused", async () => {
     const lead = fx.lead;
     const token = "t".repeat(40);
@@ -810,6 +938,16 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
         [fx.devices.p1.id, key, room.id, sha(key), expires],
       );
     }
+    // Another project's room, with its own dead replay records.
+    const theirs = await fixtureRoom(pool, fx.otherProject);
+    for (const key of ["theirs-1", "theirs-2"]) {
+      await pool.query(
+        `INSERT INTO collab_request_ledger
+           (actor_device_id, operation, request_id, room_id, body_hash, response, expires_at)
+         VALUES ($1,'message',$2,$3,$4,'{}', now() - interval '2 days')`,
+        [fx.devices.outsider.id, key, theirs.id, sha(key)],
+      );
+    }
     const column = async (sql: string) =>
       (await pool.query<{ v: string }>(sql)).rows.map((r) => r.v);
 
@@ -818,6 +956,7 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     for (const report of [planned, applied]) {
       expect(report).toMatchObject({ sessions: 2, rateLimits: 2 });
       expect(report.projects[fx.project]).toMatchObject({ pairings: 2, replays: 1 });
+      expect(report.projects[fx.otherProject]).toMatchObject({ pairings: 0, replays: 2 });
     }
     expect(await column("SELECT token_sha256 AS v FROM pilot_sessions")).toHaveLength(3);
     expect(await column("SELECT device_name AS v FROM pilot_device_pairings ORDER BY 1")).toEqual([
@@ -864,6 +1003,13 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       const ran = spawnSync(process.execPath, [CLI, ...args, "--apply"], { encoding: "utf8", env });
       expect(ran.status, args.join(" ")).toBe(2);
     }
+    // Relative, though it names the right directory from where the command starts.
+    const relative = spawnSync(process.execPath, [CLI, "--apply"], {
+      encoding: "utf8",
+      cwd: dirname(server.dataDir),
+      env: { ...env, COCURRENT_PILOT_DATA_DIR: basename(server.dataDir) },
+    });
+    expect(relative.status, relative.stderr).toBe(2);
     expect(await everything()).toBe(before);
     rmSync(elsewhere, { recursive: true, force: true });
   });

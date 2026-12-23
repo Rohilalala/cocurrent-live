@@ -29,9 +29,13 @@ export interface ExpiryOptions {
   readonly apply: boolean;
   /**
    * For tests, apply only: "rows" once a room's rows are committed and no file is touched yet;
-   * "selected" and "renamed" around each file removal, under the room lock.
+   * "scanned" once its manifests are read, without the room lock; "selected" and "renamed" around
+   * each file removal, under the room lock.
    */
-  readonly step?: (stage: "rows" | "selected" | "renamed", name: string) => Promise<void> | void;
+  readonly step?: (
+    stage: "rows" | "scanned" | "selected" | "renamed",
+    name: string,
+  ) => Promise<void> | void;
 }
 
 export interface Removed {
@@ -209,25 +213,22 @@ function oldFiles(store: string, old: Date): string[] {
     .toSorted();
 }
 
-/** Those of `names` a manifest of the room names; `dry` leaves out the rows that would go. */
-async function named(
+/** Those of `names` a manifest of the room would still name once the plan's rows are gone. */
+async function namedInPlan(
   db: PoolClient,
   room: Room,
   store: string,
   names: string[],
   cut: Cutoffs,
-  dry: boolean,
 ): Promise<Set<string>> {
-  const going = `AND NOT EXISTS (SELECT 1 FROM old o WHERE o.kept IS NULL
-                   AND s.project_id = $2 AND o.session_id = s.session_id AND o.sequence = s.sequence)`;
-  const shas = names.filter((n) => BLOB.test(n));
   const res = await db.query<{ sha: string }>(
-    `${dry ? `WITH ${OLD}` : ""}
+    `WITH ${OLD}
      SELECT DISTINCT f ->> 'sha256' AS sha
        FROM session_snapshots s, jsonb_array_elements(s.manifest -> 'files') f
-      WHERE (s.project_id = ${dry ? "$2 OR s.blobs_dir = $4" : "$1 OR s.blobs_dir = $2"})
-        AND f ->> 'sha256' = ANY(${dry ? "$5" : "$3"}) ${dry ? going : ""}`,
-    dry ? [room.id, room.ws, cut.old, store, shas] : [room.ws, store, shas],
+      WHERE (s.project_id = $2 OR s.blobs_dir = $4) AND f ->> 'sha256' = ANY($5)
+        AND NOT EXISTS (SELECT 1 FROM old o WHERE o.kept IS NULL AND s.project_id = $2
+                          AND o.session_id = s.session_id AND o.sequence = s.sequence)`,
+    [room.id, room.ws, cut.old, store, names.filter((n) => BLOB.test(n))],
   );
   return new Set(res.rows.map((r) => r.sha));
 }
@@ -253,7 +254,7 @@ async function plan(
   into.outputs += Number(outputs.rows[0]?.n);
   into.outputBytes += Number(outputs.rows[0]?.bytes);
   const files = oldFiles(store, cut.old);
-  const referenced = await named(db, room, store, files, cut, true);
+  const referenced = await namedInPlan(db, room, store, files, cut);
   add(into.kept, "blobs: named by a kept snapshot", referenced.size);
   for (const name of files.filter((f) => !referenced.has(f))) {
     into.blobs += 1;
@@ -317,11 +318,60 @@ async function expireRows(
   return gone.snapshots === ROWS || gone.runnerOutputs === ROWS;
 }
 
+/** Those of `shas` that any manifest of the room names, however long that takes to read. */
+async function scanned(pool: Pool, room: Room, store: string, shas: string[]) {
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    await client.query("BEGIN READ ONLY");
+    // No statement bound: no lock is held, and a huge room must not be killed half way.
+    await client.query("SET LOCAL statement_timeout = 0");
+    const res = await client.query<{ sha: string }>(
+      `SELECT DISTINCT f ->> 'sha256' AS sha
+         FROM session_snapshots s, jsonb_array_elements(s.manifest -> 'files') f
+        WHERE (s.project_id = $1 OR s.blobs_dir = $2) AND f ->> 'sha256' = ANY($3)`,
+      [room.ws, store, shas],
+    );
+    await client.query("COMMIT");
+    return new Set(res.rows.map((r) => r.sha));
+  } catch (err) {
+    broken = await rollback(client);
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
+
+/** Those of `shas` named by a manifest admitted after `after`: each session's sequence then. */
+async function namedSince(
+  db: PoolClient,
+  room: Room,
+  after: { session_id: string; sequence: string }[],
+  shas: string[],
+): Promise<Set<string>> {
+  const res = await db.query<{ sha: string }>(
+    `SELECT DISTINCT f ->> 'sha256' AS sha
+       FROM session_snapshots s
+       LEFT JOIN unnest($2::text[], $3::bigint[]) AS b(session_id, sequence)
+         ON b.session_id = s.session_id,
+            jsonb_array_elements(s.manifest -> 'files') f
+      WHERE s.project_id = $1 AND (b.sequence IS NULL OR s.sequence > b.sequence)
+        AND f ->> 'sha256' = ANY($4)`,
+    [room.ws, after.map((r) => r.session_id), after.map((r) => r.sequence), shas],
+  );
+  return new Set(res.rows.map((r) => r.sha));
+}
+
 /**
- * The room's unnamed files, under the room lock, which admission holds while it checks blobs: a
- * manifest is admitted either before (and names the blob) or after (and sees it gone). An upload
- * told "reused" takes no lock but touches the file first (transport.ts storeBlob), so the file is
- * moved aside and its age read again: touched in between, it goes back.
+ * The room's unnamed files. Reading every manifest is too slow to do under the room lock, so:
+ * the lock is taken once to read each session's latest sequence (admission holds it until it
+ * commits, so nothing is half admitted then), the manifests are read without it, and each batch
+ * checks under the lock only what was admitted since. A later admission always has a higher
+ * sequence (transport.ts decideSequence, and the latest is never expired), never `admitted_at`,
+ * which a transaction fixes before it commits. So a manifest is admitted either before a file's
+ * batch (and names the blob) or after (and sees it gone). An upload told "reused" takes no lock
+ * but touches the file first (transport.ts storeBlob), so the file is moved aside and its age
+ * read again: touched in between, it goes back.
  */
 async function expireFiles(
   pool: Pool,
@@ -332,12 +382,34 @@ async function expireFiles(
   into: ProjectExpiry,
 ): Promise<void> {
   const files = oldFiles(store, cut.old);
-  for (let at = 0; at < files.length; at += FILES) {
-    const batch = files.slice(at, at + FILES);
+  if (files.length === 0) return;
+  const after = await withRoomLock(
+    pool,
+    room.id,
+    async (db) =>
+      (
+        await db.query<{ session_id: string; sequence: string }>(
+          `SELECT session_id, max(sequence)::text AS sequence FROM session_snapshots
+            WHERE project_id = $1 GROUP BY session_id`,
+          [room.ws],
+        )
+      ).rows,
+  );
+  const referenced = await scanned(
+    pool,
+    room,
+    store,
+    files.filter((n) => BLOB.test(n)),
+  );
+  add(into.kept, "blobs: named by a kept snapshot", referenced.size);
+  const unnamed = files.filter((f) => !referenced.has(f));
+  await step?.("scanned", room.ws);
+  for (let at = 0; at < unnamed.length; at += FILES) {
+    const batch = unnamed.slice(at, at + FILES);
     await withRoomLock(pool, room.id, async (db) => {
-      const referenced = await named(db, room, store, batch, cut, false);
-      add(into.kept, "blobs: named by a kept snapshot", referenced.size);
-      for (const name of batch.filter((f) => !referenced.has(f))) {
+      const since = await namedSince(db, room, after, batch);
+      add(into.kept, "blobs: named by a kept snapshot", since.size);
+      for (const name of batch.filter((f) => !since.has(f))) {
         const path = join(store, name);
         const aside = join(store, `.tmp-expire-${randomUUID()}`);
         await step?.("selected", name);
