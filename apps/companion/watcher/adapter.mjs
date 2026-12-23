@@ -173,9 +173,7 @@ export function createWorktreeWatcher({
     }
 
     // The macOS source only: something changed and it cannot say what.
-    watcher.on('rescan', () => {
-      if (generationAtAttach === generation) scheduler.notifySaved();
-    });
+    watcher.on('rescan', () => scheduler.notifySaved());
 
     watcher.on('error', (error) => {
       counters.watcherErrors += 1;

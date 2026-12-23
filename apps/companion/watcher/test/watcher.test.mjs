@@ -583,9 +583,10 @@ describe('macOS event source: descriptor use does not grow with the tree', () =>
 
 /** A recursive fs.watch that the test drives by hand: the root's watch, then the probe's. */
 function fakeFsWatch() {
-  const fake = { closed: 0, handles: [], listeners: [] };
+  const fake = { closed: 0, handles: [], listeners: [], dirs: [] };
   fake.watch = (dir, options, listener) => {
     assert.equal(options.recursive, true);
+    fake.dirs.push(dir);
     fake.listeners.push(listener);
     const handle = Object.assign(new EventEmitter(), { close: () => { fake.closed += 1; } });
     fake.handles.push(handle);
@@ -632,6 +633,7 @@ describe('macOS event source: what FSEvents reports differently', () => {
     fake.live();
     fake.handles[0].emit('error', new Error('later'));
     assert.deepEqual(seen, ['ready', 'error:later']);
+    assert.equal(existsSync(fake.dirs[1]), false, 'the probe directory is removed');
     assert.equal(fake.closed, 0);
     await source.close();
     assert.equal(fake.closed, 2);
@@ -647,13 +649,23 @@ describe('macOS event source: what FSEvents reports differently', () => {
     for (const handle of fake.handles) handle.emit('error', new Error('late'));
     await pause();
     assert.deepEqual(seen, []);
+    assert.equal(existsSync(fake.dirs[1]), false, 'closed before ready, no probe directory is left');
   });
 
-  test('a watch that never starts is an error and then ready, never a hang', async () => {
+  test('a probe that cannot be written is an error and then ready', async (t) => {
+    const fake = fakeFsWatch();
+    const { source, seen } = openFake(fake.watch);
+    t.after(() => source.close()); // the probe timer would keep a failed run alive
+    rmSync(fake.dirs[1], { recursive: true });
+    await waitFor(() => seen.includes('ready'), 'ready');
+    assert.match(seen[0], /^error:ENOENT/);
+  });
+
+  test('a watch that never starts is an error and then ready, never a hang', async (t) => {
     const { source, seen } = openFake(fakeFsWatch().watch, { startMs: 40 });
+    t.after(() => source.close()); // the probe timer would keep a failed run alive
     await waitFor(() => seen.includes('ready'), 'ready');
     assert.deepEqual(seen, ['error:the FSEvents watch did not start', 'ready']);
-    await source.close();
   });
 
   test('a root that cannot be watched is an error and then ready, never a hang', async () => {
@@ -683,11 +695,12 @@ describe('macOS event source: what FSEvents reports differently', () => {
   });
 
   // Without the probe about one save in fifteen made right after the watch began was lost.
-  test('a save made the moment the watch is ready is reported, every time', { skip: process.platform !== 'darwin' }, async () => {
+  test('a save made the moment the watch is ready is reported, every time', { skip: process.platform !== 'darwin' }, async (t) => {
     for (let i = 0; i < 40; i += 1) {
       const dir = mkdtempSync(path.join(tmpdir(), 'cocurrent-start-'));
       const seen = [];
       const source = watchRecursive(dir, { ignored: createIgnorePredicate(dir) });
+      t.after(() => source.close());
       source.on('change', (p) => seen.push(p));
       await new Promise((r) => source.on('ready', r));
       writeFileSync(path.join(dir, 'saved.ts'), 'x');
@@ -731,17 +744,18 @@ describe('real watcher: trees that arrive or leave whole', () => {
   });
 
   // A case-insensitive volume opens a root under another spelling; its events must still arrive.
-  test('a root bound under another letter case still reports saves', { skip: process.platform !== 'darwin' }, async () => {
+  test('a root bound under another letter case still reports saves', { skip: process.platform !== 'darwin' }, async (t) => {
     const dir = mkdtempSync(path.join(tmpdir(), 'cocurrent-CaseRoot-'));
     const spelled = path.join(path.dirname(dir), path.basename(dir).toLowerCase());
     if (!existsSync(spelled)) return;
     const seen = [];
     const source = watchRecursive(spelled, { ignored: createIgnorePredicate(spelled) });
+    // An open watch keeps the process alive, so a failing assertion must still close it.
+    t.after(() => source.close());
     source.on('change', (p) => seen.push(p));
     await new Promise((r) => source.on('ready', r));
     writeFileSync(path.join(dir, 'saved.ts'), 'x');
     await waitFor(() => seen.includes(path.join(spelled, 'saved.ts')), 'the save');
-    await source.close();
     rmSync(dir, { recursive: true, force: true });
   });
 });
