@@ -630,23 +630,28 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       [p.pt],
     );
     for (let i = 0; i < 250; i += 1) writeFileSync(join(store(room), sha(`orphan ${i}`)), "o");
-    // And 600 old finished attempts with output.
+    // And, in a room with nothing else to keep the run going, 600 old finished attempts with output.
+    const outputs = await roomFor();
     await pool.query(
       `INSERT INTO attempts
          (attempt_id, project_id, candidate_digest, ordinal, request_id, request_digest)
        SELECT 'att.' || md5(n::text), $1, md5(n::text) || md5(n::text), n, 'rq.' || n::text,
               md5(n::text) || md5(n::text)
          FROM generate_series(1, 600) n`,
-      [room.ws],
+      [outputs.ws],
     );
     await pool.query(
       `INSERT INTO attempt_results
          (attempt_id, project_id, candidate_digest, ordinal, status, result)
        SELECT attempt_id, project_id, candidate_digest, ordinal, 'passed', '{"logs": "out"}'
          FROM attempts WHERE project_id = $1`,
-      [room.ws],
+      [outputs.ws],
     );
     await age(room);
+    await pool.query(
+      "UPDATE attempt_results SET recorded_at = now() - interval '40 days' WHERE project_id = $1",
+      [outputs.ws],
+    );
     expect(await of(true)).toMatchObject({ snapshots: 1100, blobs: 251, outputs: 600 });
     expect(await sequences(p)).toEqual([1101]);
     expect(readdirSync(store(room))).toEqual([]);
