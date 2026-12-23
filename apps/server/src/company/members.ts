@@ -96,7 +96,7 @@ export async function removeMembership(
   db: Db,
   projectId: string,
   userId: string,
-  by: string,
+  by: string | null,
 ): Promise<boolean> {
   await clearApproverIfHeldBy(db, projectId, userId);
   const res = await db.query(
@@ -244,9 +244,13 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
           [caller.organizationId, userId],
         );
         if (inCompany.rowCount === 0) throw notFound("no such company member");
-        const held = await db.query<{ project_id: string }>(
-          `SELECT m.project_id FROM pilot_memberships m JOIN pilot_projects p ON p.id = m.project_id
-            WHERE p.organization_id = $1 AND m.user_id = $2 ORDER BY m.project_id`,
+        const held = await db.query<{ project_id: string; visible: boolean }>(
+          // The tables: leaving a company also ends what a project marked deleted holds, so an
+          // undo does not give it back. `visible` is what the admin is told about.
+          `SELECT m.project_id, EXISTS (SELECT 1 FROM pilot_projects v WHERE v.id = p.id) AS visible
+             FROM pilot_membership_records m JOIN pilot_project_records p ON p.id = m.project_id
+            WHERE p.organization_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL
+            ORDER BY m.project_id`,
           [caller.organizationId, userId],
         );
         for (const { project_id } of held.rows) {
@@ -255,7 +259,7 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
         await db.query(
           `UPDATE pilot_project_access_requests SET state = 'declined', decided_by = $3, decided_at = now()
             WHERE user_id = $2 AND state = 'pending'
-              AND project_id IN (SELECT id FROM pilot_projects WHERE organization_id = $1)`,
+              AND project_id IN (SELECT id FROM pilot_project_records WHERE organization_id = $1)`,
           [caller.organizationId, userId, caller.userId],
         );
         // Every team place that ends here is recorded before the company membership.
@@ -280,7 +284,7 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
           }
         }
         await db.query(
-          "DELETE FROM pilot_company_members WHERE organization_id = $1 AND user_id = $2",
+          "DELETE FROM pilot_company_member_records WHERE organization_id = $1 AND user_id = $2",
           [caller.organizationId, userId],
         );
         await recordCompanyChange(db, {
@@ -290,7 +294,8 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
           targetId: userId,
           oldRole: inCompany.rows[0]!.role,
         });
-        return held.rows.map((r) => r.project_id);
+        // A count that included a hidden project would say that it exists.
+        return held.rows.filter((r) => r.visible).map((r) => r.project_id);
       });
       return ok(reply, { userId, projectsLeft: projects.length });
     },
@@ -518,7 +523,7 @@ export async function addMembership(
       [projectId, userId],
     );
     await db.query(
-      `UPDATE pilot_devices SET revoked_at = now()
+      `UPDATE pilot_device_records SET revoked_at = now()
         WHERE project_id = $1 AND user_id = $2 AND revoked_at IS NULL`,
       [projectId, userId],
     );

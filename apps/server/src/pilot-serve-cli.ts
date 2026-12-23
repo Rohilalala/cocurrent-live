@@ -9,7 +9,7 @@ import {
   type RoomRunner,
 } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
-import { createPool } from "./pool.js";
+import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
 import { migrate, readMigrations } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
@@ -284,13 +284,8 @@ export async function main(): Promise<number> {
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 
-  // A restored backup can hold what was purged since it was taken: nothing is served until the
-  // purge has run again (delete-cli.ts replay, docs/BACKUP.md).
-  const replay = await pool.query("SELECT 1 FROM cocurrent_deletions WHERE replay LIMIT 1");
-  if ((replay.rowCount ?? 0) > 0) {
-    process.stderr.write(
-      "purged data is back from a restored backup: run delete-cli.js replay --apply first\n",
-    );
+  if (await purgePending(pool)) {
+    process.stderr.write(`${PURGE_PENDING}\n`);
     await pool.end();
     return 2;
   }

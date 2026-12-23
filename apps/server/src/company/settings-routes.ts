@@ -212,7 +212,8 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
       // session sees a newer context rather than an unexplained different one.
       if (t.scope === "project" || t.scope === "company") {
         await db.query(
-          `UPDATE pilot_projects SET context_revision = context_revision + 1
+          // The table: company defaults also reach a project that is marked deleted and undone.
+          `UPDATE pilot_project_records SET context_revision = context_revision + 1
             WHERE ${t.scope === "project" ? "id" : "organization_id"} = $1`,
           [t.scopeId],
         );

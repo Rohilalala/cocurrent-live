@@ -337,8 +337,10 @@ reconcile() {
             WHERE r.kind = 'undone_' || d.kind AND r.a = d.subject_id AND d.undone_at IS NULL
               AND d.purged_at IS NULL AND d.marked_at <= r.b::timestamptz RETURNING 1)
           SELECT 'deletions undone', count(*) FROM x"
-      -c "WITH x AS (INSERT INTO cocurrent_deletions (id, kind, subject_id, marked_at)
-            SELECT gen_random_uuid(), substr(r.kind, 9), r.a, r.b::timestamptz FROM reconcile_records r
+      -c "WITH x AS (INSERT INTO cocurrent_deletions (id, kind, subject_id, marked_at, disabled_by_mark)
+            SELECT gen_random_uuid(), substr(r.kind, 9), r.a, r.b::timestamptz,
+                   r.kind = 'deleted_person' AND EXISTS (SELECT 1 FROM pilot_users u
+                     WHERE u.id = r.a AND u.disabled_at IS NULL) FROM reconcile_records r
              WHERE r.kind LIKE 'deleted\\_%' AND NOT EXISTS (SELECT 1 FROM cocurrent_deletions d
                     WHERE d.subject_id = r.a AND d.undone_at IS NULL) RETURNING 1)
           SELECT 'deletions marked', count(*) FROM x"

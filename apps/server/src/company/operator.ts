@@ -61,7 +61,7 @@ async function record(
     organizationId === undefined
       ? (
           await db.query<{ organization_id: string }>(
-            "SELECT organization_id FROM pilot_company_members WHERE user_id = $1",
+            "SELECT organization_id FROM pilot_company_member_records WHERE user_id = $1",
             [targetId],
           )
         ).rows.map((r) => r.organization_id)
@@ -221,7 +221,7 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
     const userId = await requireUser(pool, req.params.userId);
     await inTransaction(pool, async (db) => {
       await db.query(
-        "UPDATE pilot_devices SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+        "UPDATE pilot_device_records SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
         [userId],
       );
       // A pairing they approved but no device has claimed yet would mint a new credential.

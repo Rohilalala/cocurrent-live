@@ -45,7 +45,8 @@ export async function clearApproverIfHeldBy(
   projectId: string,
   userId: string,
 ): Promise<void> {
-  await db.query("SELECT 1 FROM pilot_projects WHERE id = $1 FOR UPDATE", [projectId]);
+  // The table: the slot of a project marked deleted is taken too.
+  await db.query("SELECT 1 FROM pilot_project_records WHERE id = $1 FOR UPDATE", [projectId]);
   const held = await db.query(
     "DELETE FROM collab_project_leads WHERE pilot_project_id = $1 AND lead_user_id = $2 RETURNING 1",
     [projectId, userId],

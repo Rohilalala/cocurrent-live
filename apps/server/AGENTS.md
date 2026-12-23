@@ -50,8 +50,9 @@ defect D1 and returned a dispatch whose pending row had already been consumed.
 ## Deletion
 `src/delete-cli.ts` (CC-021, migration 0022). `pilot_organizations`, `pilot_projects`,
 `pilot_company_members`, `pilot_memberships` and `pilot_devices` are VIEWS that hide what is marked
-deleted: query them in anything a request reaches; only operator commands and `infra/backup.sh` read
-the `*_records` tables. A migration that adds a column to a `*_records` table recreates its view. A
+deleted. **Taking access away (revoke, remove, lower) writes the `*_records` tables; giving or using
+access goes through the views.** A write through a view silently skips what is marked, and an undo
+brings it back. Operator commands and `infra/backup.sh` also read the tables. A migration that adds a column to a `*_records` table recreates its view. A
 table whose rows must survive a purge gets a `PURGE_KEEPS` entry in `src/data-map.ts`. Accounts are
 not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/auth.ts`).
 

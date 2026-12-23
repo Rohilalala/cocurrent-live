@@ -131,6 +131,14 @@ node apps/server/dist/delete-cli.js purge --project <id> [--apply]   # after 30 
 node apps/server/dist/delete-cli.js replay [--apply]                 # after a restore, or a stopped purge
 ```
 
+A marked project or company keeps its name for the 30 days: its own company's admins are told the
+name is already used. Purging a company does not delete accounts; delete a person separately.
+Operator accounts cannot be marked. An undo ends any project membership, team place, approver role
+or device whose person has since left the company or has a disabled account, and reports the counts.
+Since migration 0022 an export's files for companies, projects, company members and devices are named
+`pilot_organization_records`, `pilot_project_records`, `pilot_company_member_records` and
+`pilot_device_records`.
+
 Exit 0 done, 1 refused or failed, 2 usage. A purge that stopped half way is finished by running it
 again. Export first if the customer wants their data (`export-cli`); an export of a marked project,
 company or person still works. What is removed and kept: [DATA-INVENTORY.md](DATA-INVENTORY.md) 7c.

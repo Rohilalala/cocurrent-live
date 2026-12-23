@@ -18,11 +18,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import type { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { runDeletion, type DeletionKind, type DeletionOptions } from "../src/delete-cli.js";
 import { expireData } from "../src/expire-cli.js";
 import { exportData } from "../src/export-cli.js";
 import { migrate } from "../src/migrate.js";
+import { credentialDigest } from "../src/pilot/crypto.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { createPool } from "../src/pool.js";
 import {
@@ -31,6 +32,7 @@ import {
   PASSWORD,
   companyFixture,
   type CompanyFixture,
+  type Person,
 } from "./support/company-fixture.js";
 import { person, rowHashes, seed, type Tenant } from "./support/tenant-seed.js";
 
@@ -130,6 +132,16 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
   const mark = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "mark", kind, id);
   const undo = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "undo", kind, id);
 
+  /** A device of the PM in Billing that the sweep may revoke without ending `pmDevice`. */
+  async function spareDevice(who: Person = "pm", project = fx.billing) {
+    const credential = await fx.device(who, project);
+    const made = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_device_records WHERE credential_sha256 = $1",
+      [credentialDigest(credential)],
+    );
+    return { id: made.rows[0]?.id ?? "", credential };
+  }
+
   beforeAll(async () => {
     pool = connect();
     fx = await companyFixture(pool);
@@ -145,10 +157,6 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     pmDevice = await fx.device("pm", fx.billing);
     twoCoBilling = await fx.device("twoCo", fx.billing);
     twoCoPayroll = await fx.device("twoCo", fx.payroll);
-    const device = await pool.query<{ id: string }>(
-      "SELECT id FROM pilot_devices WHERE user_id = $1 AND project_id = $2",
-      [fx.ids.pm, fx.billing],
-    );
     const member = await pool.query<{ id: string }>(
       "SELECT id FROM pilot_memberships WHERE user_id = $1 AND project_id = $2",
       [fx.ids.engineer, fx.billing],
@@ -169,7 +177,7 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
       projectId: fx.billing,
       companyId: fx.north,
       memberId: member.rows[0]?.id,
-      deviceId: device.rows[0]?.id,
+      deviceId: (await spareDevice()).id,
       recordId: "cmp.api",
     });
 
@@ -312,7 +320,7 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     await roundTrip("project", fx.billing);
     expect((await mark("project", fx.billing)).counts).toMatchObject({
       projects: 1,
-      devicesStopped: 2,
+      devicesStopped: 3,
     });
     await expect(mark("project", fx.billing)).rejects.toThrow("no such project");
     const hidden = [fx.billing, WORD];
@@ -438,6 +446,174 @@ describe.skipIf(DATABASE_URL === "")("a marked deletion", () => {
     );
     expect(records.rows.length).toBeGreaterThan(5);
     expect(records.rows.filter((r) => r.organization_id !== null)).toEqual([]);
+  });
+});
+
+describe.skipIf(DATABASE_URL === "")("access taken away while something is marked", () => {
+  let pool: Pool;
+  let fx: CompanyFixture;
+  beforeAll(() => {
+    pool = connect();
+  });
+  beforeEach(async () => {
+    fx = await companyFixture(pool);
+  }, 60_000);
+  afterEach(async () => {
+    await fx?.close();
+  });
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  const mark = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "mark", kind, id);
+  const undo = (kind: DeletionKind, id: string) => run(pool, fx.dataDir, "undo", kind, id);
+  const me = async (credential: string) => (await fx.getAsDevice(credential, "/device/me")).status;
+  const membership = (user: string, project: string) =>
+    count(
+      pool,
+      "SELECT count(*) AS n FROM pilot_memberships WHERE user_id = $1 AND project_id = $2",
+      [user, project],
+    );
+  const deviceId = async (credential: string) =>
+    (
+      await pool.query<{ id: string }>(
+        "SELECT id FROM pilot_device_records WHERE credential_sha256 = $1",
+        [credentialDigest(credential)],
+      )
+    ).rows[0]?.id ?? "";
+
+  const scopes = [
+    ["project", () => fx.billing],
+    ["company", () => fx.north],
+  ] as const;
+
+  test.each(scopes)("the operator revokes devices while a %s is marked", async (kind, id) => {
+    const theirs = await fx.device("engineer", fx.billing);
+    const untouched = await fx.device("pm", fx.billing);
+    await mark(kind, id());
+    const res = await fx.send(
+      "operator",
+      "POST",
+      `/operator/users/${fx.ids.engineer}/revoke-devices`,
+    );
+    expect(res.status).toBe(200);
+    await undo(kind, id());
+    expect([await me(theirs), await me(untouched)]).toEqual([401, 200]);
+  });
+
+  test("the owner revokes their own device while its project is marked: told nothing, and it is revoked", async () => {
+    const theirs = await fx.device("engineer", fx.billing);
+    const untouched = await fx.device("pm", fx.billing);
+    const id = await deviceId(theirs);
+    await mark("project", fx.billing);
+    const hidden = await fx.send("engineer", "POST", `/devices/${id}/revoke`, {});
+    const never = await fx.send("engineer", "POST", `/devices/${randomUUID()}/revoke`, {});
+    expect([hidden.status, hidden.json.error.message]).toEqual([404, never.json.error.message]);
+    await undo("project", fx.billing);
+    expect([await me(theirs), await me(untouched)]).toEqual([401, 200]);
+  });
+
+  test("a person removed from the company while their project is marked does not get back in", async () => {
+    const theirs = await fx.device("approver", fx.billing);
+    const untouched = await fx.device("pm", fx.billing);
+    await mark("project", fx.billing);
+    const res = await fx.send(
+      "admin",
+      "DELETE",
+      `/companies/${fx.north}/members/${fx.ids.approver}`,
+    );
+    // The admin is told only of what they can see.
+    expect([res.status, res.json.data.projectsLeft]).toEqual([200, 0]);
+    await undo("project", fx.billing);
+    expect(await me(theirs)).toBe(401);
+    expect(await membership(fx.ids.approver, fx.billing)).toBe(0);
+    expect(
+      await count(
+        pool,
+        "SELECT count(*) AS n FROM collab_project_leads WHERE pilot_project_id = $1",
+        [fx.billing],
+      ),
+    ).toBe(0);
+    expect((await fx.get("approver", `/projects/${fx.billing}/overview`)).status).toBe(404);
+    expect(await me(untouched)).toBe(200);
+  });
+
+  /** As a removal that skipped what was hidden would leave it: the undo ends it anyway. */
+  test.each(scopes)(
+    "undoing a %s ends what a person who left or was disabled held",
+    async (kind, id) => {
+      const left = await fx.device("approver", fx.billing);
+      const disabled = await fx.device("engineer", fx.billing);
+      const untouched = await fx.device("pm", fx.billing);
+      await mark(kind, id());
+      await pool.query(
+        "DELETE FROM pilot_company_member_records WHERE user_id = $1 AND organization_id = $2",
+        [fx.ids.approver, fx.north],
+      );
+      await pool.query("UPDATE pilot_users SET disabled_at = now() WHERE id = $1", [
+        fx.ids.engineer,
+      ]);
+      const plan = await run(pool, fx.dataDir, "undo", kind, id(), { apply: false });
+      const done = await undo(kind, id());
+      expect(done.counts).toEqual(plan.counts);
+      expect(done.counts).toMatchObject({
+        membershipsEnded: 2,
+        devicesRevoked: 2,
+        approversCleared: 1,
+      });
+      expect([await me(left), await me(disabled), await me(untouched)]).toEqual([401, 401, 200]);
+      // Enabled again, they are still out of the project.
+      await pool.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [
+        fx.ids.engineer,
+      ]);
+      expect(await me(disabled)).toBe(401);
+    },
+  );
+
+  test("an account disabled and enabled again while marked keeps what it had", async () => {
+    const theirs = await fx.device("engineer", fx.billing);
+    await mark("project", fx.billing);
+    const users = `/operator/users/${fx.ids.engineer}`;
+    expect((await fx.send("operator", "POST", `${users}/disable`)).status).toBe(200);
+    expect(
+      (await fx.send("operator", "POST", `${users}/enable`, { password: PASSWORD })).status,
+    ).toBe(200);
+    expect((await undo("project", fx.billing)).counts.membershipsEnded).toBe(0);
+    expect(await me(theirs)).toBe(200);
+  });
+
+  test("an admin made a member while a project is marked stays a member", async () => {
+    const company = `/companies/${fx.north}/members/${fx.ids.pm}`;
+    expect((await fx.send("admin", "PATCH", company, { role: "admin" })).status).toBe(200);
+    await mark("project", fx.billing);
+    expect((await fx.send("admin", "PATCH", company, { role: "member" })).status).toBe(200);
+    await undo("project", fx.billing);
+    // Only an admin changes a company role.
+    const other = `/companies/${fx.north}/members/${fx.ids.engineer}`;
+    expect((await fx.send("pm", "PATCH", other, { role: "admin" })).status).toBe(403);
+  });
+
+  test("a hidden membership cannot be addressed, so no role is lowered unseen", async () => {
+    const member = await pool.query<{ id: string }>(
+      "SELECT id FROM pilot_memberships WHERE user_id = $1 AND project_id = $2",
+      [fx.ids.pm, fx.billing],
+    );
+    const url = `/projects/${fx.billing}/members/${member.rows[0]?.id}`;
+    await mark("project", fx.billing);
+    expect((await fx.send("admin", "PATCH", url, { authority: "viewer" })).status).toBe(404);
+  });
+
+  test.each([
+    ["the project first", ["project", "person"]],
+    ["the person first", ["person", "project"]],
+  ] as const)("both marked and undone, %s: the person is back", async (_, order) => {
+    const theirs = await fx.device("engineer", fx.billing);
+    const subject = { project: fx.billing, person: fx.ids.engineer };
+    for (const kind of order) await mark(kind, subject[kind]);
+    // Undone in the order they were marked, so one undo runs while the other mark stands.
+    for (const kind of order) await undo(kind, subject[kind]);
+    expect(await me(theirs)).toBe(200);
+    expect(await membership(fx.ids.engineer, fx.billing)).toBe(1);
   });
 });
 

@@ -87,7 +87,8 @@ const optionalTeam = (value: unknown, field: string): string | null =>
  */
 async function teamSharesMoved(db: PoolClient, organizationId: string): Promise<void> {
   await db.query(
-    `UPDATE pilot_projects p SET context_revision = context_revision + 1
+    // The table: a project marked deleted comes back as it would be had it never been marked.
+    `UPDATE pilot_project_records p SET context_revision = context_revision + 1
       WHERE p.organization_id = $1
         AND EXISTS (SELECT 1 FROM pilot_notes n WHERE n.project_id = p.id AND n.audience_kind = 'team')`,
     [organizationId],

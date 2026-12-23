@@ -1192,9 +1192,16 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
     assertBrowserOrigin(req, config);
     const actor = await requireBrowserUser(pool, req);
     const deviceId = requireUuid(req.params.id, "id");
-    // Own device, or a PM in that device's project, or a Product Admin.
-    const res = await pool.query<{ revoked_at: Date; project_id: string; name: string }>(
-      `UPDATE pilot_devices d
+    // Own device, or a PM in that device's project, or a Product Admin. The table: the device of
+    // something marked deleted is revoked too, so an undo does not bring it back working, and the
+    // answer stays the one for a device that never existed.
+    const res = await pool.query<{
+      revoked_at: Date;
+      project_id: string;
+      name: string;
+      visible: boolean;
+    }>(
+      `UPDATE pilot_device_records d
           SET revoked_at = COALESCE(d.revoked_at, now())
         WHERE d.id = $1
           AND (d.user_id = $2
@@ -1202,7 +1209,8 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
                OR EXISTS (SELECT 1 FROM pilot_memberships m
                            WHERE m.project_id = d.project_id AND m.user_id = $2
                              AND m.authority = 'pm'))
-        RETURNING d.revoked_at, d.project_id, d.name`,
+        RETURNING d.revoked_at, d.project_id, d.name,
+                  EXISTS (SELECT 1 FROM pilot_devices v WHERE v.id = d.id) AS visible`,
       [deviceId, actor.user.id, actor.user.is_product_admin],
     );
     const row = res.rows[0];
@@ -1216,6 +1224,7 @@ function registerPairingRoutes(app: FastifyInstance, deps: PilotDeps): void {
       subjectRef: `device:${deviceId}`,
       detail: { deviceName: row.name },
     });
+    if (!row.visible) throw notFound("no such device");
     return ok(reply, { deviceId, revokedAt: row.revoked_at.toISOString() });
   });
 }

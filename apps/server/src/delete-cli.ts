@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Pool, PoolClient } from "pg";
+import { clearApproverIfHeldBy } from "./company/approver.js";
 import { removeMembership } from "./company/members.js";
 import { DATA_MAP, PURGE_KEEPS, UNMAPPED_TABLES } from "./data-map.js";
 import { checkRoomStores, idSetList } from "./export-cli.js";
@@ -276,17 +277,113 @@ async function mark(db: PoolClient, kind: DeletionKind, id: string, apply: boole
   return { counts, purgeableFrom: deletion.purgeable_from };
 }
 
+interface Stale {
+  readonly memberships: { project: string; user: string }[];
+  readonly approvers: { project: string; user: string }[];
+  readonly devices: { id: string }[];
+  readonly pairings: { id: string }[];
+  readonly places: { table: string; team: string; user: string }[];
+}
+
+/** SQL: this account is disabled, other than by a mark of its own that can still be undone. */
+const gone = (user: string) =>
+  `EXISTS (SELECT 1 FROM pilot_users u WHERE u.id = ${user} AND u.disabled_at IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM cocurrent_deletions m WHERE m.subject_id = u.id
+           AND m.undone_at IS NULL AND m.purged_at IS NULL AND m.disabled_by_mark))`;
+const outside = (user: string, org: string) =>
+  `NOT EXISTS (SELECT 1 FROM pilot_company_member_records c
+     WHERE c.organization_id = ${org} AND c.user_id = ${user})`;
+
+/**
+ * What an undo would bring back that must not come back: access of a person who has left the
+ * company, or whose account is disabled or purged. A person whose own mark can still be undone is
+ * not counted: they are hidden by it, and their undo asks again.
+ */
+async function staleAccess(db: PoolClient, kind: DeletionKind, id: string): Promise<Stale> {
+  const over = (user: string) => `(${gone(user)} OR ${outside(user, "p.organization_id")})`;
+  const column = { project: "p.id", company: "p.organization_id", person: null }[kind];
+  const scope = (user: string) => `${column ?? user} = $1`;
+  const rows = async <T extends object>(sql: string): Promise<T[]> =>
+    (await db.query<T>(sql, [id])).rows;
+
+  return {
+    memberships: await rows(
+      `SELECT m.project_id AS project, m.user_id AS "user" FROM pilot_membership_records m
+         JOIN pilot_project_records p ON p.id = m.project_id
+        WHERE m.removed_at IS NULL AND ${scope("m.user_id")} AND ${over("m.user_id")}
+        ORDER BY 1, 2`,
+    ),
+    approvers: await rows(
+      `SELECT l.pilot_project_id AS project, l.lead_user_id AS "user" FROM collab_project_leads l
+         JOIN pilot_project_records p ON p.id = l.pilot_project_id
+        WHERE ${scope("l.lead_user_id")} AND ${over("l.lead_user_id")} ORDER BY 1`,
+    ),
+    devices: await rows(
+      `SELECT d.id FROM pilot_device_records d JOIN pilot_project_records p ON p.id = d.project_id
+        WHERE d.revoked_at IS NULL AND ${scope("d.user_id")} AND ${over("d.user_id")}`,
+    ),
+    // Approved and not yet claimed: it would still make a device.
+    pairings: await rows(
+      `SELECT a.id FROM pilot_device_pairings a JOIN pilot_project_records p ON p.id = a.project_id
+        WHERE a.state = 'approved' AND a.expires_at > now() AND ${scope("a.approved_by")}
+          AND ${over("a.approved_by")}`,
+    ),
+    // A place in a team needs a place in the company (foreign key), so only disabled accounts.
+    places:
+      kind === "project"
+        ? []
+        : await rows(
+            ["pilot_team_members", "pilot_team_managers"]
+              .map(
+                (table) =>
+                  `SELECT '${table}' AS "table", team_id AS team, user_id AS "user" FROM ${table}
+                    WHERE ${kind === "company" ? "organization_id" : "user_id"} = $1
+                      AND ${gone("user_id")}`,
+              )
+              .join(" UNION ALL "),
+          ),
+  };
+}
+
+async function endStale(db: PoolClient, stale: Stale): Promise<void> {
+  // The approver slot first (lock order in approver.ts).
+  for (const { project, user } of stale.approvers) await clearApproverIfHeldBy(db, project, user);
+  for (const { project, user } of stale.memberships) {
+    await removeMembership(db, project, user, null);
+  }
+  await db.query("UPDATE pilot_device_records SET revoked_at = now() WHERE id = ANY($1::uuid[])", [
+    stale.devices.map((d) => d.id),
+  ]);
+  await db.query("UPDATE pilot_device_pairings SET expires_at = now() WHERE id = ANY($1::uuid[])", [
+    stale.pairings.map((p) => p.id),
+  ]);
+  for (const { table, team, user } of stale.places) {
+    await db.query(`DELETE FROM ${table} WHERE team_id = $1 AND user_id = $2`, [team, user]);
+  }
+}
+
 async function undo(db: PoolClient, kind: DeletionKind, id: string, apply: boolean) {
   const deletion = await active(db, kind, id, apply);
   if (deletion === undefined) throw new Refusal(`no ${kind} of that id is marked`);
   if (deletion.purged_at !== null || deletion.replay) throw new Refusal("it has been purged");
   if (deletion.due) throw new Refusal(`the ${String(DAYS)} days to undo are over`);
-  const counts = { restored: 1, accountsEnabled: deletion.disabled_by_mark ? 1 : 0 };
+  // Read before the mark is lifted, so a plan and the run count the same.
+  const stale = await staleAccess(db, kind, id);
+  const counts = {
+    restored: 1,
+    accountsEnabled: deletion.disabled_by_mark ? 1 : 0,
+    membershipsEnded: stale.memberships.length,
+    devicesRevoked: stale.devices.length,
+    pairingsExpired: stale.pairings.length,
+    approversCleared: stale.approvers.length,
+    teamPlacesEnded: stale.places.length,
+  };
   if (apply) {
     await db.query("UPDATE cocurrent_deletions SET undone_at = now() WHERE id = $1", [deletion.id]);
     if (deletion.disabled_by_mark) {
       await db.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [id]);
     }
+    await endStale(db, stale);
     await record(db, "deletion.undone", deletion);
   }
   return { counts, purgeableFrom: deletion.purgeable_from };
