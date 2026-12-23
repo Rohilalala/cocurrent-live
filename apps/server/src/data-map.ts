@@ -254,9 +254,18 @@ export const UPLOADS: HeldBack = {
   keep: ["id", "project_id", "byte_size", "uploader_id", "visibility"],
 };
 
+/**
+ * The id a `subject_ref` of the form `<prefix><uuid>` names, else null. A rule looks that one row
+ * up: comparing against the installation's whole list would cost every export for every tenant's
+ * volume.
+ */
+const subjectId = (prefix: string): string =>
+  `CASE WHEN subject_ref ~ '^${prefix.replace(".", "\\.")}[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$'
+    THEN substr(subject_ref, ${String(prefix.length + 1)})::uuid END`;
+
 /** The activity log once repeated the filename of an upload that not everyone can see. */
 export const ACTIVITY: HeldBack = {
-  when: `subject_ref IN (SELECT 'file:' || id::text FROM pilot_files WHERE ${HIDDEN_UPLOAD})`,
+  when: `EXISTS (SELECT 1 FROM pilot_files WHERE id = ${subjectId("file:")} AND ${HIDDEN_UPLOAD})`,
   replace: { detail: "detail - 'filename'" },
 };
 
@@ -284,8 +293,8 @@ export const TENANT_HELD_BACK: Readonly<Record<string, HeldBack>> = {
   },
   // The events of such a message name it, its kind and that it was resolved.
   collab_events: {
-    when: `subject_ref IN (SELECT 'message:msg.' || id::text FROM collab_messages
-      WHERE to_kind <> 'room')`,
+    when: `EXISTS (SELECT 1 FROM collab_messages
+      WHERE id = ${subjectId("message:msg.")} AND to_kind <> 'room')`,
     keep: ["room_id", "seq", "created_at"],
   },
   // An engineer's share with their team; a PM's browser lists every PM and admin note.

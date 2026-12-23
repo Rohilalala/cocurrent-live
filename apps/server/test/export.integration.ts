@@ -17,9 +17,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { DATA_MAP } from "../src/data-map.js";
+import { ACTIVITY, DATA_MAP, TENANT_HELD_BACK } from "../src/data-map.js";
 import { exportData, type ExportManifest, type ExportOptions } from "../src/export-cli.js";
 import { migrate } from "../src/migrate.js";
+import { hashPassword } from "../src/pilot/crypto.js";
 import { createPool } from "../src/pool.js";
 import {
   fixtureRoom,
@@ -932,10 +933,8 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
       const users = rowsOf((await run("company", north.org)).files, "pilot_users");
       expect(users.find((u) => u.id === left)).toEqual({
         id: left,
-        username: "departed-author",
         display_name: "departed-author",
       });
-      // Members see an operator's display name only.
       expect(users.find((u) => u.id === operator)).toEqual({
         id: operator,
         display_name: "support-operator",
@@ -951,6 +950,152 @@ describe.skipIf(DATABASE_URL === "")("the operator export", () => {
       await pool.query("DELETE FROM pilot_users WHERE id = ANY ($1::uuid[])", [[left, operator]]);
     }
   });
+
+  test("someone only the activity log names is exported too", async () => {
+    const actor = randomUUID();
+    const row = randomUUID();
+    await person(pool, actor, "departed-actor");
+    await insert(pool, "pilot_activity", {
+      id: row,
+      project_id: north.project,
+      action: "note.published",
+      actor_kind: "user",
+      actor_id: actor,
+      actor_label: "departed-actor",
+      subject_ref: `note:${randomUUID()}`,
+    });
+    try {
+      const users = rowsOf((await run("project", north.project)).files, "pilot_users");
+      expect(users.find((u) => u.id === actor)).toEqual({
+        id: actor,
+        display_name: "departed-actor",
+      });
+    } finally {
+      await pool.query("DELETE FROM pilot_activity WHERE id = $1", [row]);
+      await pool.query("DELETE FROM pilot_users WHERE id = $1", [actor]);
+    }
+  });
+
+  // 3: the wrong directory, though it exists.
+  test("a data directory that is not the one the snapshots were stored in fails the run", async () => {
+    for (const wrong of [root, join(dataDir, "collab")]) {
+      for (const [kind, id] of [
+        ["company", north.org],
+        ["project", north.project],
+        ["person", shared],
+      ] as const) {
+        const out = target();
+        await expect(exportData(pool, { kind, id, out, dataDir: wrong })).rejects.toThrow(
+          "was stored in",
+        );
+        expect(existsSync(out)).toBe(false);
+      }
+    }
+    // Reached through a link, it is the same directory.
+    const link = join(root, "data-link");
+    symlinkSync(dataDir, link);
+    try {
+      const out = target();
+      const manifest = await exportData(pool, {
+        kind: "company",
+        id: north.org,
+        out,
+        dataDir: link,
+      });
+      expect(manifest.complete).toBe(true);
+    } finally {
+      rmSync(link);
+    }
+  });
+
+  // 4: a room's store pointed at something else, still inside the data directory.
+  test("a room's blob directory linked elsewhere fails the run", async () => {
+    const blobs = join(dataDir, "collab", north.ws, "blobs");
+    const away = join(root, "kept");
+    for (const [elsewhere, snapshots] of [
+      [join(dataDir, "collab", south.ws, "blobs"), true],
+      // A room with retained uploads and no snapshot has only this check.
+      [join(dataDir, "collab", south.ws, "blobs"), false],
+      // Nothing at the other end: it would read as a room with no uploads.
+      [join(root, "nowhere"), false],
+    ] as const) {
+      renameSync(blobs, away);
+      symlinkSync(elsewhere, blobs);
+      const saved = await pool.query(
+        "SELECT to_jsonb(s) AS row FROM session_snapshots s WHERE project_id = $1",
+        [north.ws],
+      );
+      try {
+        if (!snapshots) {
+          await pool.query("DELETE FROM collab_contribution_views WHERE project_id = $1", [
+            north.ws,
+          ]);
+          await pool.query("DELETE FROM collab_contributions WHERE project_id = $1", [north.ws]);
+          await pool.query("DELETE FROM session_snapshots WHERE project_id = $1", [north.ws]);
+        }
+        const out = target();
+        await expect(
+          exportData(pool, { kind: "project", id: north.project, out, dataDir }),
+        ).rejects.toThrow("blob directory");
+        expect(existsSync(out)).toBe(false);
+      } finally {
+        rmSync(blobs);
+        renameSync(away, blobs);
+        if (!snapshots) {
+          for (const r of saved.rows) {
+            await pool.query(
+              "INSERT INTO session_snapshots SELECT * FROM jsonb_populate_record(NULL::session_snapshots, $1)",
+              [r.row],
+            );
+          }
+        }
+      }
+    }
+  });
+
+  // 2: a rule that reads another table finds the one row, never the installation's list.
+  test("a hold-back rule looks up the row it names by id", async () => {
+    await pool.query(
+      `INSERT INTO collab_messages (id, room_id, seq, from_participant_id, to_kind,
+          to_participant_id, audience_participant_ids, kind, body, refs, created_at)
+       SELECT gen_random_uuid(), $1, 1000 + n, $2, 'participant', $2, ARRAY[$2::uuid], 'info', 'x',
+          '[]', now() FROM generate_series(1, 20000) n`,
+      [south.room, south.author.participant],
+    );
+    await pool.query(
+      `INSERT INTO pilot_files (id, project_id, filename, media_type, byte_size, sha256,
+          storage_name, uploader_id)
+       SELECT gen_random_uuid(), $1, 'bulk', 'text/plain', 0, 'x', 'bulk-' || n, $2
+         FROM generate_series(1, 20000) n`,
+      [south.project, shared],
+    );
+    try {
+      await pool.query("ANALYZE collab_messages, pilot_files, collab_events, pilot_activity");
+      for (const [table, rule, read] of [
+        ["collab_events", TENANT_HELD_BACK.collab_events!, "collab_messages"],
+        ["pilot_activity", ACTIVITY, "pilot_files"],
+      ] as const) {
+        const plan = await pool.query(
+          `EXPLAIN (FORMAT JSON) WITH x_own_users AS (SELECT NULL::uuid AS id WHERE false)
+           SELECT CASE WHEN ${rule.when} THEN 1 END FROM ${table}`,
+        );
+        const scans: string[] = [];
+        const walk = (node: Record<string, any>): void => {
+          if (node["Relation Name"] === read) scans.push(String(node["Node Type"]));
+          for (const child of node.Plans ?? []) walk(child as Record<string, any>);
+        };
+        walk(plan.rows[0]["QUERY PLAN"][0].Plan);
+        expect([read, scans.length > 0, scans.filter((s) => !s.startsWith("Index"))]).toEqual([
+          read,
+          true,
+          [],
+        ]);
+      }
+    } finally {
+      await pool.query("DELETE FROM collab_messages WHERE seq > 1000 AND body = 'x'");
+      await pool.query("DELETE FROM pilot_files WHERE filename = 'bulk'");
+    }
+  }, 60_000);
 
   test("more rows, uploads and blobs than one page are all exported", async () => {
     const N = 137;
@@ -1609,6 +1754,48 @@ describe.skipIf(DATABASE_URL === "")("the operator export of content made by the
       collab_messages: 2,
       collab_events: 3,
       collab_request_ledger: 3,
+    });
+  });
+
+  test("a company made through the product does not export the operator's login name", async () => {
+    const operator = randomUUID();
+    const admin = randomUUID();
+    const password = "correct horse battery staple";
+    const LOGIN = "zebra-operator-login";
+    for (const [id, login, name, isOperator] of [
+      [operator, LOGIN, "Support Person", true],
+      [admin, "first-admin", "First Admin", false],
+    ] as const) {
+      await insert(pool, "pilot_users", {
+        id,
+        username: login,
+        username_key: login,
+        display_name: name,
+        password_hash: await hashPassword(password),
+        is_product_admin: isOperator,
+      });
+    }
+    const headers = { origin: "http://127.0.0.1:1", host: "127.0.0.1:1" };
+    const signedIn = await server.app.inject({
+      method: "POST",
+      url: "/pilot/v1/auth/login",
+      headers,
+      payload: { username: LOGIN, password },
+    });
+    const cookie = String(signedIn.headers["set-cookie"]).split(";")[0]!;
+    const made = await server.app.inject({
+      method: "POST",
+      url: "/pilot/v1/organizations",
+      headers: { ...headers, cookie },
+      payload: { name: "Made Here", firstAdminUserId: admin },
+    });
+    expect(made.statusCode, made.payload).toBe(201);
+    const company = (JSON.parse(made.payload) as { data: { id: string } }).data.id;
+    const files = await run("company", company, "made");
+    for (const [path, body] of files) expect([path, body.includes(LOGIN)]).toEqual([path, false]);
+    expect(rowsOf(files, "pilot_users").find((u) => u.id === operator)).toEqual({
+      id: operator,
+      display_name: "Support Person",
     });
   });
 

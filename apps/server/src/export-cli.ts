@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { Pool, PoolClient } from "pg";
@@ -181,9 +181,8 @@ function rowQuery(
 }
 
 /**
- * The people the exported rows name who are not exported as members: id and names. An operator
- * is named to company admins by display name only, so a username goes out only for someone a
- * row of another kind names.
+ * The people the exported rows name who are not exported as members: id and display name. Not
+ * the username: someone outside the member list may be the operator.
  */
 async function namedPeople(
   client: PoolClient,
@@ -202,19 +201,11 @@ async function namedPeople(
   references.push({ t: "pilot_activity", c: "actor_id" });
   const named = references.flatMap(({ t, c }) => {
     const where = filter(t);
-    const operator = t === "pilot_operator_actions" && c === "actor_user_id";
-    return where === null
-      ? []
-      : [`SELECT "${c}" AS id, ${String(operator)} AS operator FROM "${t}" WHERE ${where}`];
+    return where === null ? [] : [`SELECT "${c}" AS id FROM "${t}" WHERE ${where}`];
   });
-  return `${sets} SELECT (CASE WHEN n.operator
-         THEN json_build_object('id', u.id, 'display_name', u.display_name)
-         ELSE json_build_object('id', u.id, 'username', u.username, 'display_name', u.display_name)
-       END)::text AS line
-    FROM (SELECT id, bool_and(operator) AS operator FROM (${named.join(" UNION ALL ")}) r
-           GROUP BY id) n
-    JOIN pilot_users u ON u.id = n.id
-   WHERE u.id NOT IN (SELECT id FROM x_users)`;
+  return `${sets} SELECT json_build_object('id', u.id, 'display_name', u.display_name)::text AS line
+    FROM pilot_users u
+   WHERE u.id IN (${named.join(" UNION ALL ")}) AND u.id NOT IN (SELECT id FROM x_users)`;
 }
 
 async function each<Row extends object>(
@@ -302,6 +293,22 @@ function listDir(dir: string): string[] {
   }
 }
 
+/**
+ * The path with its links followed, also when its last parts do not exist. A link with nothing
+ * at the other end is "", which matches no expected path.
+ */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true) return "";
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
 function osUser(): string {
   try {
     return userInfo().username;
@@ -369,8 +376,6 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
       throw new Error(`data-map.ts does not list these tables: ${unmapped.join(", ")}`);
     }
     notExported.push(...tables.filter((t) => UNMAPPED_TABLES.includes(t)));
-    mkdirSync(out, { mode: 0o700 }); // fails on an existing directory
-
     const sets = idSets(kind, id);
     const columns = new Map<string, string[]>();
     for (const c of (
@@ -386,6 +391,34 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
       const entry = DATA_MAP.find((e) => e.table === table);
       return (kind === "person" ? entry?.person : entry?.tenant) ?? null;
     };
+    // Every room's store is where this data directory says, and every snapshot's blobs are in it.
+    // Otherwise uploads that no snapshot names would be missing from a "complete" export.
+    const store = (ws: string) => join(dataRoot, "collab", ws, "blobs");
+    const rooms = (
+      await client.query<{ ws: string }>(`${sets} SELECT ws FROM x_rooms ORDER BY ws`)
+    ).rows.map((r) => r.ws);
+    for (const ws of rooms) {
+      if (realPath(store(ws)) !== store(ws)) {
+        throw new Error(
+          `the blob directory of room ${ws} is linked elsewhere; it has to be ${store(ws)}`,
+        );
+      }
+    }
+    const stored = await client.query<{ ws: string; dir: string }>(
+      `${sets} SELECT DISTINCT project_id AS ws, blobs_dir AS dir FROM session_snapshots
+        WHERE ${filter("session_snapshots") ?? "false"}`,
+    );
+    for (const { ws, dir } of stored.rows) {
+      if (realPath(dir) !== store(ws)) {
+        throw new Error(
+          `a snapshot of room ${ws} was stored in ${dir}, not in ${store(ws)}: set ` +
+            "COCURRENT_PILOT_DATA_DIR to the directory the server runs with, or, if the data was " +
+            "moved, put it (or a link to it) back at the recorded path",
+        );
+      }
+    }
+    mkdirSync(out, { mode: 0o700 }); // fails on an existing directory
+
     for (const { table } of DATA_MAP) {
       const where = filter(table);
       if (where === null) {
@@ -457,11 +490,8 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     );
     // …and, for a tenant, the retained uploads no snapshot names. Nobody can say whose they are.
     if (kind !== "person") {
-      const rooms = await client.query<{ ws: string }>(
-        `${sets} SELECT ws FROM x_rooms ORDER BY ws`,
-      );
-      for (const { ws } of rooms.rows) {
-        const dir = join(dataDir, "collab", ws, "blobs");
+      for (const ws of rooms) {
+        const dir = store(ws);
         for (const name of listDir(dir)) {
           const path = `blobs/${ws}/${name}`;
           if (SHA256.test(name) && !copied.has(path)) copy(path, join(dir, name), name);
