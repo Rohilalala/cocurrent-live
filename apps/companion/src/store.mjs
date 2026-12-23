@@ -41,8 +41,11 @@ export class StoreError extends Error {
 }
 
 /**
+ * A store belongs to ONE participant. A member who rejoins the room is a new participant in the
+ * same state directory: it gets its own file beside `file`, and the old one is left as it is.
+ *
  * @param {string} file
- * @param {{roomId: string, sessionId: string}} identity  a store belongs to ONE participant
+ * @param {{roomId: string, sessionId: string}} identity  roomId is checked first
  */
 export function openTransportStore(file, identity) {
   const db = new DatabaseSync(file);
@@ -53,7 +56,10 @@ export function openTransportStore(file, identity) {
     if (stored === undefined) db.prepare('INSERT INTO binding (key, value) VALUES (?, ?)').run(key, value);
     else if (stored.value !== value) {
       db.close();
-      throw new StoreError('STORE_BINDING_MISMATCH', `this state belongs to another ${key}`);
+      const own = `.${identity.sessionId}`;
+      if (key === 'sessionId' && !file.endsWith(own)) return openTransportStore(`${file}${own}`, identity);
+      throw new StoreError('STORE_BINDING_MISMATCH',
+        `${file} holds the state of another ${key}; move it aside (do not delete it) and start the companion again`);
     }
   }
 

@@ -14,6 +14,7 @@ import { COMPANION_REASONS, createCaptureBlock } from '../capture-block.mjs';
 import { CAPTURE_UNDETERMINED, captureDigest } from '../../../../packages/contracts/dist/capture.js';
 import { oversized, runCompanion } from '../companion.mjs';
 import { openTransportStore } from '../store.mjs';
+import { createTransport } from '../transport.mjs';
 
 const ineligible = (...unsupported) => Object.assign(new Error('capture is not eligible'), {
   code: 'overlay_ineligible', unsupported, refusals: [],
@@ -162,6 +163,10 @@ const invalid = () => new Response(JSON.stringify({
   ok: false, error: { code: 'INVALID_INPUT', message: 'refused', details: ['/captureBlocked: must NOT have additional properties'] },
 }), { status: 400 });
 
+const finishedAnswer = () => new Response(JSON.stringify({
+  ok: false, error: { code: 'CONFLICT', message: 'ended', details: ['PARTICIPANT_FINISHED'] },
+}), { status: 409 });
+
 /** A stand-in server: answers every companion route and records the heartbeat bodies. */
 function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, oldServer = false, uploads = null, hold = null, down = null, sticky = false, beforeUpload = null, brokenAnswers = 0, storedOrder = 0 } = {}) {
   // What the real server keeps of a heartbeat's capture fields: a number not greater than the
@@ -171,6 +176,9 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
   const requests = [];
   // Statuses returned once each, in order: `blob`, `snapshot`, `latest`, `beat` (0 = no answer).
   const fail = { blob: [], snapshot: [], latest: [], beat: [] };
+  // Set `on`: the participant finished or left, and the server says so.
+  const gone = { on: false };
+  const beatTimes = [];
   const failing = (kind) => {
     if (fail[kind].length === 0) return null;
     const status = fail[kind].shift();
@@ -202,6 +210,8 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     if (route === '/participants/heartbeat') {
       beats.push(init.body);
+      beatTimes.push(Date.now());
+      if (gone.on) return finishedAnswer();
       const atArrival = held.digest !== undefined ? held.digest : last && captureDigest(last);
       await hold?.(); // a slow answer keeps this heartbeat in flight
       // A server without the field refuses it as an unknown property.
@@ -260,7 +270,7 @@ function fakeServer(fixture, { refuseBlobs = false, refuseSnapshots = false, old
     }
     return reply({ throughSeq: 0 });
   };
-  return { beats, posted, fetchImpl, stored, admissions, requests, fail, accepted: () => sequence, held, pinReads: () => pinReads, last: () => last };
+  return { beats, beatTimes, gone, posted, fetchImpl, stored, admissions, requests, fail, accepted: () => sequence, held, pinReads: () => pinReads, last: () => last };
 }
 
 test('the heartbeat names only the reason code, never the path or the value, and clears on recovery', async () => {
@@ -944,4 +954,170 @@ test('a companion whose state directory was lost continues from the server numbe
     assert.equal(c.server.admissions[0].head, c.server.admissions[0].digest);
     assert.ok(c.server.beats.length <= 4, String(c.server.beats.length));
   } finally { await c.companion.stop(); }
+});
+
+// ---- faults at the moment of a save ----
+
+const saveAs = (c, n) => writeFileSync(path.join(c.root, 'src/ordinary.ts'), `export const ordinary = ${String(n)};\n`);
+const atRest = async (c) => {
+  await waitFor(() => c.server.accepted() > 0 && c.server.beats.length > 0, 'started');
+  await sleep(300);
+};
+
+test('an unacknowledged heartbeat is retried about once a second, and stops once acknowledged', async () => {
+  for (const status of [0, 503]) {
+    const c = await started({ heartbeatMs: 60_000 });
+    try {
+      await atRest(c);
+      const old = c.server.stored.head;
+      const before = c.server.beats.length;
+      c.server.fail.beat.push(...Array(100).fill(status));
+      saveAs(c, 2);
+      await sleep(3_600);
+      const during = c.server.beatTimes.slice(before);
+      assert.ok(during.length >= 3 && during.length <= 5, `${String(status)}: ${String(during.length)} beats in 3.6 s`);
+      assert.ok(during.every((t, i) => i === 0 || t - during[i - 1] >= 900), String(during));
+      const posted = c.server.posted.length;
+      c.server.fail.beat.length = 0;
+      const back = Date.now();
+      await waitFor(() => c.server.stored.head !== old, 'the head is told');
+      assert.ok(Date.now() - back < 2_000);
+      // Contact is back: the pending manifest goes now, not on the next poll.
+      await waitFor(() => c.server.posted.length > posted, 'delivered');
+      await sleep(300);
+      const settled = c.server.beats.length;
+      await sleep(2_200);
+      assert.equal(c.server.beats.length, settled, 'no more once acknowledged');
+    } finally { await c.companion.stop(); }
+  }
+});
+
+test('a pin read lost in the same blip is taken again soon after contact returns', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  try {
+    await atRest(c);
+    const admitted = c.server.admissions.length;
+    c.server.fail.beat.push(...Array(100).fill(503));
+    c.server.fail.latest.push(...Array(100).fill(503));
+    saveAs(c, 2);
+    // Long enough that the backed-off retry (2 s, then 4 s) would not come for another 2 s.
+    await sleep(3_800);
+    c.server.fail.beat.length = 0;
+    c.server.fail.latest.length = 0;
+    const back = Date.now();
+    await waitFor(() => c.server.admissions.length > admitted, 'delivered with no further save');
+    assert.ok(Date.now() - back < 1_900, String(Date.now() - back));
+  } finally { await c.companion.stop(); }
+});
+
+test('a capture lost to a fault is taken again in about 2 s, with no further save', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  const PATH = process.env.PATH;
+  try {
+    await atRest(c);
+    const admitted = c.server.admissions.length;
+    process.env.PATH = path.join(c.stateDir, 'no-such-dir');
+    saveAs(c, 2);
+    await waitFor(() => c.server.stored.head === CAPTURE_UNDETERMINED, 'no git: undetermined');
+    process.env.PATH = PATH;
+    const back = Date.now();
+    await waitFor(() => c.server.admissions.length > admitted, 'delivered');
+    assert.ok(Date.now() - back < 4_000, String(Date.now() - back));
+  } finally { process.env.PATH = PATH; await c.companion.stop(); }
+});
+
+test('a new head from a refused capture is announced at once, the block unchanged', async () => {
+  const c = await started({ heartbeatMs: 60_000 });
+  try {
+    await atRest(c);
+    writeFileSync(path.join(c.root, 'bin.dat'), Buffer.from([0, 1, 2]));
+    await waitFor(() => c.blockedAs() === 'binary', 'blocked');
+    await sleep(1_100);
+    const old = c.server.stored.head;
+    const errors = () => c.logs.filter((l) => l.event === 'capture_error').length;
+    const seen = errors();
+    writeFileSync(path.join(c.root, 'src/ordinary.ts'), 'export const ordinary = 9;\n');
+    await waitFor(() => errors() > seen, 'refused again');
+    await sleep(100);
+    assert.notEqual(c.server.stored.head, old);
+  } finally { await c.companion.stop(); }
+});
+
+test('a clean stop tells a head the server has not acknowledged', async () => {
+  let slow = false;
+  const c = await started({ heartbeatMs: 400, hold: async () => { if (slow) await sleep(1_500); } });
+  try {
+    await atRest(c);
+    const old = c.server.stored.head;
+    const seen = c.server.beats.length;
+    slow = true;
+    await waitFor(() => c.server.beats.length > seen, 'a regular heartbeat is in flight');
+    saveAs(c, 2);
+    await sleep(800);
+    slow = false;
+    await c.companion.stop();
+    assert.notEqual(c.server.stored.head, old);
+    assert.equal(JSON.parse(c.server.beats.at(-1)).captureHead, c.server.stored.head);
+    assert.deepEqual(c.logs.filter((l) => l.event === 'not_included'), []);
+  } finally { await c.companion.stop(); }
+});
+
+test('finished or left: the companion stops, and says so when the last save was not included', async () => {
+  for (const delivered of [true, false]) {
+    let isDown = false;
+    const c = await started({ heartbeatMs: 300, down: () => isDown });
+    try {
+      await atRest(c);
+      isDown = !delivered;
+      const posted = c.server.posted.length;
+      saveAs(c, 2);
+      await waitFor(() => c.server.posted.length > posted, 'uploaded or tried');
+      await sleep(200);
+      c.server.gone.on = true;
+      assert.equal(await c.companion.done, 'participant_finished');
+      const said = c.logs.filter((l) => l.event === 'not_included');
+      assert.equal(said.length, delivered ? 0 : 1);
+      if (!delivered) assert.match(said[0].message, /not included.*join the room again/);
+      const beats = c.server.beats.length;
+      await sleep(1_500);
+      assert.equal(c.server.beats.length, beats, 'nothing more after it ended');
+    } finally { await c.companion.stop(); }
+  }
+});
+
+test('small requests give up at 5 s and the manifest at 10 s, doubling up to 30 s until answered', async () => {
+  const asked = [];
+  const real = AbortSignal.timeout;
+  let hang = true;
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController();
+    asked.push(ms);
+    if (hang) queueMicrotask(() => controller.abort(new DOMException('timeout', 'TimeoutError')));
+    return controller.signal;
+  };
+  try {
+    const transport = createTransport({
+      origin: 'http://127.0.0.1:1', credential: 'fixture-credential',
+      fetchImpl: async (_url, init) => {
+        await Promise.resolve();
+        if (init.signal.aborted) throw init.signal.reason;
+        return reply({});
+      },
+    });
+    const run = async (call) => { asked.length = 0; await call().catch(() => {}); return asked[0]; };
+    const small = [
+      () => transport.heartbeat({}), () => transport.latest('r'),
+      () => transport.events('r', 0, 1), () => transport.receipt('r', 1),
+    ];
+    const seen = [];
+    for (const call of [...small, small[0]]) seen.push(await run(call));
+    assert.deepEqual(seen, [5_000, 10_000, 20_000, 30_000, 30_000]);
+    assert.deepEqual([await run(() => transport.postSnapshot('r', {})), await run(() => transport.postSnapshot('r', {}))], [10_000, 20_000]);
+    assert.equal(await run(() => transport.putBlob('r', 'a', Buffer.from('x'))), 30_000);
+    assert.equal(await run(() => transport.heartbeat({}, { withinMs: 2_000 })), 2_000);
+    hang = false;
+    await run(() => transport.latest('r'));
+    await run(() => transport.postSnapshot('r', {}));
+    assert.deepEqual([await run(() => transport.latest('r')), await run(() => transport.postSnapshot('r', {}))], [5_000, 10_000]);
+  } finally { AbortSignal.timeout = real; }
 });

@@ -1531,6 +1531,26 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     }
   });
 
+  test("the answer carries the latest admitted digest, and a row with none never matches a head", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    const next = "export const second = 2;\n";
+    const latest = headOf(r.ws, a.pt, a.path, next);
+    expect((await upload(r.ws, a.device, a.pt, 2, a.path, next)).status).toBe(200);
+    const answer = await heartbeat(r.ws, a.device, a.pt, { captureHead: latest });
+    expect(answer.json.data?.snapshotDigest).toBe(latest);
+    await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    // A row admitted before the digest was stored proves nothing about what a head names.
+    await pool.query("UPDATE session_snapshots SET capture_digest = NULL WHERE session_id = $1", [
+      a.pt,
+    ]);
+    const s = await statusAs(b.device);
+    expect([state(s), shownAs(s, a.pt)]).toEqual(["stale", "not_delivered"]);
+  });
+
   test("a participation with no participant.joined event never supersedes and is never superseded", async () => {
     const dropJoin = (r: { id: string }, pt: string) =>
       pool.query(

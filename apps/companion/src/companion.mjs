@@ -25,6 +25,17 @@ export class CompanionRefusal extends Error {
   }
 }
 
+/** A failed heartbeat is followed by the next one no sooner than this, and no later. */
+const HEARTBEAT_RETRY_MS = 1_000;
+/** The clean stop's last heartbeat does not wait long for an answer. */
+const LAST_HEARTBEAT_MS = 2_000;
+/** A capture that failed through a fault is taken again after this, doubling until the 30 s sweep. */
+const RECAPTURE_MS = 2_000;
+const SWEEP_MS = 30_000;
+/** Capture failures that say something about the source: trying again changes nothing by itself. */
+const settledBySource = (error) => error?.unsupported?.length > 0 || error?.refusals?.length > 0
+  || ['baseline_mismatch', 'overlay_cap_exceeded'].includes(error?.code);
+
 const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 // The server refuses a larger snapshot body before reading it, and records only these refusals as
@@ -136,6 +147,18 @@ export async function runCompanion({
   let ackedHead = null;
   // The captureOrder the server held when it last ignored one of ours.
   let orderFloor = 0;
+  // When the last heartbeat got no acknowledgement (0: it got one), and whether the server said
+  // this participant finished or left.
+  let failedAt = 0;
+  let ended = false;
+  let pollNow = null;
+  let recaptureTimer = null;
+  let recaptureMs = RECAPTURE_MS;
+  const retryCapture = () => {
+    if (stopping || recaptureTimer !== null || recaptureMs >= SWEEP_MS) return;
+    recaptureTimer = setTimeout(() => { recaptureTimer = null; recaptureMs *= 2; capture?.recapture(); }, recaptureMs);
+  };
+  const captured = () => { clearTimeout(recaptureTimer); recaptureTimer = null; recaptureMs = RECAPTURE_MS; };
   const announce = () => { if (head !== reportedHead) heartbeatNow?.(); };
   const block = createCaptureBlock(() => heartbeatNow?.());
   const done = Promise.withResolvers();
@@ -193,8 +216,13 @@ export async function runCompanion({
     store.settle(manifest.sequence, 'refused', { status: answer.status, reason });
     counters.refused += 1;
     log('snapshot_refused', { sequence: manifest.sequence, reason });
-    if (reason === 'PARTICIPANT_FINISHED') void stop('participant_finished');
+    if (reason === 'PARTICIPANT_FINISHED') finished();
     return 'settled';
+  }
+
+  function finished() {
+    ended = true;
+    void stop('participant_finished');
   }
 
   const blobsDirOf = () => path.join(realpathSync(stateDir), 'blobs');
@@ -207,10 +235,11 @@ export async function runCompanion({
 
   /** Whether the server holds the current head, telling it first if not. */
   async function acknowledged() {
-    // Twice: the first number is ignored when this state directory is newer than the server's.
-    const tell = () => beating(async () => { if (ackedHead !== head) await beat(); });
+    let ignored = false;
+    const tell = () => beating(async () => { if (ackedHead !== head) ignored = await beat(); });
     await tell();
-    await tell();
+    // Once more when the number was ignored (this state directory is newer than the server's).
+    if (ignored) await tell();
     return ackedHead === head;
   }
 
@@ -255,6 +284,7 @@ export async function runCompanion({
       announce();
     },
     onSnapshot: ({ manifest, blobsDir }) => serially(async () => {
+      captured();
       // Never sent, and decided before superseding: an older pending manifest is still delivered.
       if (oversized(manifest)) {
         store.abandon(manifest.sequence);
@@ -282,6 +312,8 @@ export async function runCompanion({
     // A credential refusal names its reason, signature id, path and line, never any token byte.
     onError: ({ reason, error }) => {
       block.refused(error);
+      if (settledBySource(error)) captured();
+      else retryCapture();
       // An ineligible overlay: undetermined state, or source the wire cannot carry (its digest
       // equals no sendable capture's). Other errors leave the head as onOverlay set it.
       if (error?.refusals?.length > 0) {
@@ -299,7 +331,11 @@ export async function runCompanion({
     },
   });
 
-  async function beat() {
+  /** One heartbeat. True when the server ignored its number, so another is wanted at once. */
+  async function beat(options) {
+    const wait = failedAt + HEARTBEAT_RETRY_MS - performance.now();
+    if (failedAt !== 0 && wait > 0) await new Promise((r) => setTimeout(r, wait));
+    let acked = false;
     try {
       const reported = head;
       reportedHead = reported;
@@ -316,7 +352,7 @@ export async function runCompanion({
         ...(block.reason !== null && { captureBlocked: block.reason }),
         captureHead: reported,
         captureOrder: order,
-      });
+      }, options);
       if (answer.status === 200) {
         counters.heartbeats += 1;
         log('heartbeat', { observedAt: answer.body.data.observedAt });
@@ -324,10 +360,17 @@ export async function runCompanion({
         // what it holds and beat again at once.
         if (answer.body.data.captureIgnored) {
           orderFloor = answer.body.data.captureOrder;
+          acked = true; // the server answered: repeat at once, not after the retry pause
           heartbeatNow?.();
-          return;
+          return true;
         }
         ackedHead = reported;
+        acked = true;
+        if (failedAt !== 0) {
+          // Contact is back: send what is pending, and take again what a fault kept from us.
+          pollNow?.();
+          if (recaptureTimer !== null) capture?.recapture();
+        }
         // The server holds a block this companion does not: it refused an earlier upload whose
         // source has since been undone, so nothing new would be sent. Or the server's latest
         // snapshot is not the reported head and no upload of it is pending (a lost or superseded
@@ -356,11 +399,16 @@ export async function runCompanion({
         // The code only: a refusal's details may name a property. Never retried without
         // captureBlocked, which would let the server treat a stale snapshot as current again.
         log('heartbeat_refused', { status: answer.status, code: answer.body?.error?.code ?? null });
-        if (refusalReason(answer) === 'PARTICIPANT_FINISHED') void stop('participant_finished');
+        if (refusalReason(answer) === 'PARTICIPANT_FINISHED') finished();
       }
     } catch (error) {
       if (!(error instanceof TransportUnavailable)) throw error;
+    } finally {
+      failedAt = acked ? 0 : performance.now();
+      // Until one is acknowledged, the next follows this one; `beat` spaces them.
+      if (!acked && !ended) heartbeatNow?.();
     }
+    return false;
   }
 
   /** Page events into the inbox; the receipt follows the COMMITTED page, never precedes it. */
@@ -408,15 +456,24 @@ export async function runCompanion({
     return () => { again = running !== null; tick(); };
   }
   heartbeatNow = every(heartbeatMs, () => beating(beat), 'heartbeat');
-  every(pollMs, async () => { await reconcile(); await pull(); }, 'poll');
+  pollNow = every(pollMs, async () => { await reconcile(); await pull(); }, 'poll');
   log('started', { roomId, sessionId: binding.sessionId, epochId: binding.epochId });
 
   async function stop(why = 'stopped') {
     if (stopping) return done.promise;
     stopping = true;
+    clearTimeout(recaptureTimer);
     for (const loop of loops) clearInterval(loop.timer);
     await capture?.stop();
     await Promise.all(loops.map((loop) => loop.drain()));
+    // A head the server has not acknowledged goes out once more: nothing else will tell it.
+    if (!ended) await beating(async () => { if (ackedHead !== head) await beat({ withinMs: LAST_HEARTBEAT_MS }); });
+    const sent = store.lastAccepted();
+    if (ended && head !== (sent && captureDigest(sent))) {
+      log('not_included', {
+        message: 'your last saved changes were not included: this participant finished or left first. They are still in this folder; to add them, join the room again, declare your work and start the companion',
+      });
+    }
     store.close();
     log('stopped', { why });
     done.resolve(why);

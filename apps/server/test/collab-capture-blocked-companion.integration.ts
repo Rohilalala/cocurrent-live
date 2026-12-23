@@ -1,6 +1,14 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pool } from "pg";
@@ -284,7 +292,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
           manifest: { files: { path: string; size: number }[] };
         }>(
           `SELECT sequence::text, manifest FROM session_snapshots WHERE session_id = $1
-            ORDER BY sequence DESC LIMIT 1`,
+            ORDER BY session_snapshots.sequence DESC LIMIT 1`,
           [aPt],
         )
       ).rows[0];
@@ -1018,5 +1026,81 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     expect(hit).toBe(true);
     expect(r.logs.filter((l) => l.event === "snapshot_refused")).toEqual([]);
     await r.companion.stop();
+  }, 180_000);
+
+  /** `cocurrent-pilot companion` as a person runs it: this room's device, its own pilot home. */
+  const cli = (r: Room, home: string) => {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const credentialFile = join(home, "credential");
+    writeFileSync(credentialFile, r.a.secret, { mode: 0o600 });
+    const bound = {
+      workspaceRoot: realpathSync(r.wt),
+      origin: server.origin,
+      projectId: fx.project,
+      deviceId: r.a.id,
+      deviceName: "d",
+      credentialFile,
+      pairedAt: new Date().toISOString(),
+    };
+    writeFileSync(join(home, "bindings.json"), JSON.stringify([bound]), { mode: 0o600 });
+    const bin = join(import.meta.dirname, "../../../packages/adapters/dist/pilot-cli.js");
+    const child = spawn(process.execPath, [bin, "companion", "--workspace", realpathSync(r.wt)], {
+      env: { ...process.env, COCURRENT_PILOT_HOME: home },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let out = "";
+    child.stderr.on("data", (d) => (out += String(d)));
+    const exited = new Promise<unknown>((done) =>
+      child.on("exit", (code, signal) => done(signal ?? code)),
+    );
+    companions.push({
+      stop: () => {
+        child.kill("SIGTERM");
+        return exited;
+      },
+    });
+    return { child, exited, out: () => out };
+  };
+
+  test("blocked, leave, delete the file, rejoin: the CLI companion starts again and the room passes", async () => {
+    const r = await companionRoom("rejoin");
+    await r.companion.stop();
+    const home = join(scratch, "home-rejoin");
+    r.write("src/a.ts", "export const a = 1;\n");
+    const first = cli(r, home);
+    await until(r.latestA, (row) => shasIn(row) === sha("export const a = 1;\n"));
+    writeFileSync(join(r.wt, "logo.bin"), Buffer.from([0, 1, 2, 3, 0, 255]));
+    expect(
+      await until(
+        () => blockOf(r.aPt),
+        (b) => b !== null,
+      ),
+    ).toBe("binary");
+    await releaseAndLeave(r);
+    expect(await Promise.race([first.exited, sleep(40_000)]), first.out()).toBe(0);
+    expect(first.out()).toContain('"companion":"not_included"');
+
+    rmSync(join(r.wt, "logo.bin"));
+    const joined = await operation(server.origin, r.a, "project.join", { projectId: r.room.ws });
+    expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    const aPt = joined.json.data.binding.sessionId as string;
+    const defined = await operation(server.origin, r.a, "define", {
+      intent: intentFor("task.api", ["src/a.ts"]),
+    });
+    expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    const again = cli(r, home);
+    await until(
+      () => digestOf(aPt),
+      (d) => d.head !== null && d.head === d.digest,
+    );
+    expect((await heartbeat(r.room.ws, r.b, r.bPt)).status).toBe(200);
+    expect(vstate(await passed(r)), again.out()).toBe("complete_passed");
+    expect((await digestOf(aPt)).digest).toBe(headWith("export const a = 1;\n"));
+    // The first participation's state is kept beside the new one.
+    const [dir] = readdirSync(join(home, "state"));
+    const files = readdirSync(join(home, "state", dir as string));
+    expect(files).toEqual(expect.arrayContaining(["transport.sqlite", `transport.sqlite.${aPt}`]));
+    again.child.kill("SIGTERM");
+    await again.exited;
   }, 180_000);
 });

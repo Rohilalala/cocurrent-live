@@ -163,6 +163,8 @@ function verifyPublished(blobsDir, manifest) {
  * @param {() => Promise<number>|number} options.nextSequence Server-owned counter.
  * @param {({manifest:object, blobsDir:string}) => Promise<void>|void} options.onSnapshot
  * @param {(overlay:object|null) => Promise<void>|void} [options.onOverlay]
+ * @param {typeof captureOverlay} [options.overlayOf] Seam for tests only: incoherent bytes
+ *   cannot be produced from outside the capture.
  * @param {({binding:object, reason:string, error:Error}) => Promise<void>|void} [options.onError]
  * @returns {Promise<{stop: () => Promise<void>, state: () => object, blobsDir: string}>}
  *   Resolves only after the real watcher reports readiness.
@@ -174,6 +176,7 @@ export async function startDemoCapture({
   onSnapshot,
   onOverlay = () => {},
   onError = () => {},
+  overlayOf = captureOverlay,
 }) {
   for (const field of ['projectId', 'sessionId', 'epochId', 'baseCommit', 'worktree']) {
     if (!binding?.[field]) throw new TypeError(`startDemoCapture requires binding.${field}`);
@@ -248,7 +251,7 @@ export async function startDemoCapture({
    */
   function captureWithBytes() {
     const bytes = new Map();
-    const overlay = captureOverlay({
+    const overlay = overlayOf({
       root: worktree,
       baseCommit: binding.baseCommit,
       onBytes: (entry) => bytes.set(entry.sha256, entry.bytes),
