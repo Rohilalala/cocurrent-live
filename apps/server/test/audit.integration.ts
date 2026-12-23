@@ -25,6 +25,8 @@ const AUDIT: readonly (readonly [table: string, column: string])[] = [
   ["pilot_company_history", "action"],
 ];
 
+const at = (id: string, name: string) => ({ team_id: id, team_name: name });
+
 describe.skipIf(DATABASE_URL === "")("audit records", () => {
   let pool: Pool;
   let fx: CompanyFixture;
@@ -129,7 +131,6 @@ describe.skipIf(DATABASE_URL === "")("audit records", () => {
       by("admin", "team.created", { team_id: platform, team_name: "Platform" }),
       by("admin", "team.created", { team_id: web, team_name: "Web" }),
     ]);
-    const at = (id: string, name: string) => ({ team_id: id, team_name: name });
     await ok("admin", "PATCH", `${c()}/teams/${web}`, { name: "Web", position: 5 });
     expect(await written()).toEqual([]);
     await ok("admin", "PATCH", `${c()}/teams/${web}`, { name: "Frontend" });

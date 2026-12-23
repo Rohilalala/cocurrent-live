@@ -87,7 +87,7 @@ It prints the set's path, table and reference counts, sizes, the duration and th
 (exit 4) a stack whose database still carries a restore's UNRECONCILED mark (see Restore). Take one
 before every release migration ([RELEASE.md](RELEASE.md)) and once a day.
 
-A project or company export that finishes while a backup runs writes its activity row and so makes
+An export that finishes while a backup runs writes its record (an activity row, or an operator action) and so makes
 that backup fail ("the database changed during the backup"): run the backup again.
 
 ## The copy that leaves the host

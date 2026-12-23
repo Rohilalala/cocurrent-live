@@ -222,7 +222,11 @@ export function registerTeamRoutes(app: FastifyInstance, deps: PilotDeps): void 
         // A new position among the same siblings is not recorded.
         const changed = { id: teamId, name };
         if (name !== team.name) {
-          await record(db, caller, { action: "team.renamed", team: changed, oldTeamName: team.name });
+          await record(db, caller, {
+            action: "team.renamed",
+            team: changed,
+            oldTeamName: team.name,
+          });
         }
         if (parentId !== team.parent_id) {
           await record(db, caller, { action: "team.moved", team: changed });

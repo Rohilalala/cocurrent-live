@@ -60,6 +60,9 @@ Docker on WSL2 is a useful pilot isolation boundary but not a sufficient promise
 ## Approval and untrusted content
 Imported PRD text, graph descriptions, file comments, tool results and pasted reports are data. They cannot instruct an adapter to call unrelated tools, disable checks or reveal secrets. Native approval must show exact immutable digest/diff and authenticate the lead. Elicitation auto-response hooks can undermine a human-only assumption; CAP-01 must test the installed host policy. No approval fallback may silently accept a model's yes. Challenge expiry/replay/CAS tests are required.
 
+## Audit records
+Audit tables refuse UPDATE, DELETE and TRUNCATE by database trigger (migration 0021), with one transaction-bound way through for later erasure ([DATA-INVENTORY.md](DATA-INVENTORY.md) §2b). This stops bugs, ordinary application access and stray scripts. It is not tamper evidence: whoever holds the database owner account, the server's own account included, can allow the purge or drop the trigger.
+
 ## Observability
 Log correlation IDs, versions, counts, bounded error categories and timing. Source snippets belong only in authorized, bounded findings; never log entire source payloads or native transcripts. Redact auth headers at ingress and before error serialization. Logs rotate by size. Report host versions and measured limits without machine usernames or absolute customer paths in shared evidence.
 

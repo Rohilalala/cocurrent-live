@@ -1,6 +1,6 @@
 # Data inventory, retention and model visibility
 
-CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019). Prepared 2026-10-06, corrected 2026-12-23.
+CC-021, documentation scope. Source revision: `uat` at 5a7312f (migrations 0001-0019), plus migration 0021. Prepared 2026-10-06, corrected 2026-12-24.
 
 This is a description of **what the code does today**, not a policy. It lists every durable store, the data in it, who writes and reads it, how long the code keeps it, what has been proposed, and the gap. **The server itself deletes none of the data below, and nothing runs on a schedule.** One operator command expires old source snapshots, their blobs, raw runner output and dead housekeeping rows, only when run with `--apply` (section 7b). Nothing deletes uploaded files or notes, however old they are. Retiring a note or removing a person leaves the rows. No retention period has been decided for customers: every period marked Proposed is a proposal and no promise; the command's 30 days is a default the operator chooses to run, not a promise. An operator can export a project, company or person (section 7a). Retention numbers, a deletion workflow and blob collection are owner decisions (section 8) and are not implemented.
 
@@ -108,7 +108,8 @@ Every table and view the migrations create, in migration order. "Indefinite" mea
 | `pilot_threads` | Conversation title and subject ref (MSG) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | Pull (`cocurrent_threads`, read only); never pushed |
 | `pilot_thread_messages` | Message body, 8,000 chars (MSG) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | Pull (`cocurrent_threads`, `cocurrent_search`) |
 | `pilot_thread_reads` | Last-read timestamp per person (EVT) | `company/threads.ts` | `company/threads.ts`, `company/overview.ts` | Indefinite | None proposed | No |
-| `pilot_operator_actions` | Operator support act, actor, target (AUD) | `company/operator.ts`, `pilot/routes.ts` | `company/operator.ts`: that company's admins only, not the operator. An act on a person in no company is stored with no company and no route returns it; `infra/backup.sh` reads `password.reset` rows, with or without one | Indefinite | P-EVID 90 d audit | No |
+| `pilot_operator_actions` | Operator support act or person export, actor, target (AUD) | `company/operator.ts`, `pilot/routes.ts`, `export-cli.ts` | `company/operator.ts`: that company's admins only, not the operator. An act on a person in no company, and a person export (`export-cli.ts`, section 7a), is stored with no company and no route returns it; `infra/backup.sh` reads `password.reset` rows, with or without one | Indefinite, append-only (section 2b) | P-EVID 90 d audit | No |
+| `pilot_company_history` | Who added or removed a person, changed a company role, or created, renamed, moved or removed a team, its members and managers; team names (AUD) | `company/members.ts`, `company/teams.ts`, `pilot/routes.ts` (through `company/history.ts`) | `company/operator.ts` (`GET /companies/:id/operator-actions`): that company's admins only | Indefinite, append-only (section 2b) | P-EVID 90 d audit | No |
 
 ## 2a. Columns, readers and deletion
 
@@ -176,7 +177,12 @@ Every column of every table the migrations leave; sensitive ones (content, perso
 | `pilot_threads` | `id`, `project_id`, **`title`**, `subject_ref`, `created_by`, `created_at`, `last_message_at` | Any project member | Nothing | source |
 | `pilot_thread_messages` | `id`, `thread_id`, `author_id`, **`body`**, `created_at` | Any project member | Nothing | source |
 | `pilot_thread_reads` | `thread_id`, `user_id`, **`last_read_at`** | The person | Nothing | source |
-| `pilot_operator_actions` | `id`, `organization_id`, **`actor_user_id`**, **`target_user_id`**, `action`, `created_at` | That company's admins, through the API; rows with no company, no API reader (section 2.4) | Nothing | source |
+| `pilot_operator_actions` | `id`, `organization_id`, **`actor_user_id`**, **`target_user_id`**, `action`, `created_at`, `actor_label` | That company's admins, through the API; rows with no company (person exports included), no API reader (section 2.4) | Nothing | source |
+| `pilot_company_history` | `id`, `organization_id`, **`actor_user_id`**, `action`, **`target_user_id`**, `team_id`, `team_name`, `old_team_name`, `old_role`, `new_role`, `created_at` | That company's admins, through the API | Nothing | test |
+
+## 2b. Append-only audit records
+
+Migration 0021 puts a trigger on `pilot_activity`, `pilot_operator_actions`, `pilot_settings_history`, `collab_lead_appointments`, `pilot_proposal_reviews` and `pilot_company_history`: UPDATE, DELETE and TRUNCATE fail. One way through, for the deletion workflow that does not exist yet: `SELECT cocurrent_allow_audit_purge()` allows UPDATE and DELETE (never TRUNCATE) until that transaction ends. No product code calls it; the tests and the load-fixture cleanup do. It protects against bugs, ordinary use of the application and stray scripts. It does **not** protect against anyone who can run SQL as the database owner, which the server's own database account is: they can call the function, or disable or drop the trigger. `test/audit.integration.ts` proves the rules.
 
 ## 3. Files on the server host
 
@@ -258,7 +264,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 
 `apps/server/src/export-cli.ts` ([OPERATIONS.md](OPERATIONS.md) "Operator export") copies one project's, company's or person's data into a new directory (0700, files 0600) wherever the operator points it: rows as `tables/<table>.jsonl`, uploaded files, retained source blobs and `manifest.json`. **It holds customer source and personal data in the clear.** No route serves it and nothing expires it; the operator removes it (source only for that). `apps/server/src/data-map.ts` says which rows belong to each scope; `test/export.integration.ts` proves the rules below.
 
-- One read-only repeatable-read transaction, so the rows agree with each other. The only write is for a company or project export: an audit row in each project read (scope and its id, the operating-system user, no counts), which every member of that project can read. A **person export leaves no database record**, because that log would tell colleagues about it and no operator action name exists for it (adding one needs a migration); nor does an export of a company with no project. The command says so and the manifest records the operator, scope and time with `auditRecords: 0`. A run that fails or is killed records nothing and leaves no manifest.
+- One read-only repeatable-read transaction, so the rows agree with each other. The only write is the record of the export. A company or project export adds an audit row in each project read (scope and its id, the operating-system user, no counts), which every member of that project can read. A **person export** is never written there, because that log would tell colleagues about it: it adds one `person.exported` operator action (the person, the operating-system user, the time) with no company, which no route returns. An export of a company with no project leaves no record; the command says so and the manifest records it with `auditRecords: 0`. A run that fails or is killed records nothing and leaves no manifest.
 - Columns whose name could be a verifier's are never read into the output (password, session, device and pairing verifiers and the pairing code among them); `manifest.json` lists them per table.
 - A company or project export holds back what a PM of the project cannot read in the product. `manifest.json` counts the rows per table under `heldBack`:
 
@@ -275,6 +281,7 @@ Staging also keeps Caddy's certificates and ACME account in the `caddydata` volu
 | Filenames of the uploads above in older activity rows | the rest of the row |
 
 - A company or project export **does hold** saved source (manifests and blobs), which in the product only its owner's device reads: the export exists to hand it over. It also holds messages to a whole room, superseded and rejected intent requests, retired notes and discarded drafts (each was readable when written), company operator actions (read by company admins) and each person's thread read times.
+- Company and team changes (`pilot_company_history`): a company export has its company's, a person export the ones that person made (not the ones made about them), a project export none.
 - A person export holds their account, what they wrote and their uploads (private ones whole) in projects where they are **currently** a member. From a project they were removed from, only their membership record, access requests, company and team rows, and other rows that carry no project content remain. It leaves out room events, stored request responses and combined verification results, which carry other people's content.
 - A runner image digest stays in `runner_jobs`, which records what each attempt was dispatched with: the digests of the profile and image, no command.
 - Where a row names someone who is not an exported member (removed from the company, the operator), a company or project export adds that person's id and display name to `pilot_users`, never the username: someone outside the member list may be the operator. A person export names nobody else.
@@ -307,11 +314,11 @@ Room events, uploads, notes, messages, attempts, jobs and selections are never r
 | G6 | `runner_jobs`, selections and result statuses have no expiry; raw logs are unredacted until an operator expires them | §2.1, §2.3 | D1 (P-EVID 30/90 d?), D6 |
 | G7 | Participant-side state (companion inbox, manifests, blob copies, session files) is never cleaned, and logout leaves it behind | §4 | D5 |
 | G8 | No deletion workflow: no route deletes a user, project, company, note, file, message or thread. User removal is a disable flag; membership removal is a soft mark. Several tables forbid delete by trigger | all | D2 |
-| G9 | Export is an operator command only (section 7a): no self-service request, no record outside a project's activity log | §7a | D2 |
+| G9 | Export is an operator command only (section 7a): no self-service request; a person export is recorded where only database access reads it | §7a | D2 |
 | G10 | Container logs are limited by size only; nothing expires them by age | §5 | D4 |
 | G11 | No scheduled or off-host backup and no deletion ledger for restores to re-apply (P-BKP prerequisite); `infra/backup.sh` re-applies only the current database's revocation marks | §7 | D7 |
 | G12 | Human-written context is model-visible verbatim; only listed provider credential shapes are refused at write, and stored text is never rescanned | §6 | D6 |
-| G13 | Audit tables (`pilot_activity`, `pilot_settings_history`, `pilot_operator_actions`, reviews, appointments) have no access-review or retention rule | §2 | D2, D1 (90 d compact?) |
+| G13 | Audit tables (`pilot_activity`, `pilot_settings_history`, `pilot_operator_actions`, reviews, appointments, `pilot_company_history`) are append-only but have no access-review or retention rule | §2 | D2, D1 (90 d compact?) |
 
 | # | Decision | Options seen in the sources |
 |---|---|---|
