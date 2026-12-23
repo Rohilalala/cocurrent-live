@@ -547,6 +547,27 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
     expect(await of(true)).toMatchObject({ blobs: 1, bytes: 4 });
   });
 
+  test("more than one batch of rows and of files goes in one run", async () => {
+    const room = await roomFor();
+    const p = await backend(room);
+    await versions(p, room, 1);
+    // LABELLED FIXTURE: 1,100 old empty snapshots behind the latest, and 250 unnamed files.
+    await pool.query(
+      `INSERT INTO session_snapshots
+         (project_id, session_id, sequence, manifest_hash, epoch_id, base_commit, spec_revision,
+          intent_revision, manifest, blobs_dir)
+       SELECT project_id, session_id, sequence + n, md5(n::text) || md5('b' || n::text), epoch_id,
+              base_commit, spec_revision, intent_revision, '{"files": []}', blobs_dir
+         FROM session_snapshots, generate_series(1, 1100) n WHERE session_id = $1`,
+      [p.pt],
+    );
+    for (let i = 0; i < 250; i += 1) writeFileSync(join(store(room), sha(`orphan ${i}`)), "o");
+    await age(room);
+    expect(await of(true)).toMatchObject({ snapshots: 1100, blobs: 251 });
+    expect(await sequences(p)).toEqual([1101]);
+    expect(readdirSync(store(room))).toEqual([]);
+  });
+
   test("two runs at once remove everything once and neither fails", async () => {
     const rooms = [await roomFor(), await roomFor()];
     for (const room of rooms) {
@@ -648,6 +669,60 @@ describe.skipIf(DATABASE_URL === "")("CC-021 expiry", () => {
       decision: "accept",
     });
     expect(accepted.status, JSON.stringify(accepted.json)).toBe(200);
+  });
+
+  test("stderr is gone from the result and the projection, and from a later export", async () => {
+    const room = await roomFor();
+    const p = await backend(room);
+    await versions(p, room, 2);
+    const stderr = "stderr-marker-7f3a";
+    const reason = `container could not be created: ${stderr}`;
+    const set = async (ordinal: number, logs: string, projection: unknown) => {
+      const id = await attemptUsing(room, p, 2, ordinal, false);
+      await pool.query(
+        `INSERT INTO attempt_results
+           (attempt_id, project_id, candidate_digest, ordinal, status, result, projection)
+         VALUES ($1,$2,$3,$4,'setup_required',$5,$6)`,
+        [
+          id,
+          room.ws,
+          sha(id),
+          ordinal,
+          JSON.stringify({ status: "setup_required", logs, setupReason: reason }),
+          projection === null ? null : JSON.stringify(projection),
+        ],
+      );
+      return id;
+    };
+    const both = await set(1, stderr, { setupReason: reason, logsRef: "runner://x" });
+    // Empty logs: the stderr is only in the reason. And a result with no projection.
+    const bare = await set(2, "", null);
+    await current(room, await attemptUsing(room, p, 2, 3, true), 3);
+    await age(room);
+    expect((await of(true)).outputs).toBe(2);
+    const rows = await pool.query<{ id: string; row: string; projection: unknown }>(
+      "SELECT attempt_id AS id, r::text AS row, projection FROM attempt_results r",
+    );
+    for (const id of [both, bare]) {
+      expect(rows.rows.find((r) => r.id === id)!.row).not.toContain(stderr);
+    }
+    expect(rows.rows.find((r) => r.id === bare)!.projection).toBeNull();
+    expect(rows.rows.find((r) => r.id === both)!.projection).toEqual({
+      setupReason: "container could not be created",
+      logsRef: "runner://x",
+    });
+    const parent = mkdtempSync(join(tmpdir(), "expiry-export-"));
+    await exportData(pool, {
+      kind: "project",
+      id: fx.project,
+      out: join(parent, "out"),
+      dataDir: server.dataDir,
+    });
+    for (const path of readdirSync(join(parent, "out"), { recursive: true, encoding: "utf8" })) {
+      const file = join(parent, "out", path);
+      if (statSync(file).isFile()) expect(readFileSync(file, "utf8"), path).not.toContain(stderr);
+    }
+    rmSync(parent, { recursive: true, force: true });
   });
 
   test("an export after an expiry is complete and says what expired", async () => {

@@ -108,10 +108,20 @@ const OLD = `old AS (
    WHERE s.project_id = $2 AND s.admitted_at < $3
 )`;
 
+/**
+ * The one reason that quotes a container's stderr (runner `demo-runner.ts`); it is copied into the
+ * projection. Room projections name the record instead of holding the logs (`roomProjector`).
+ */
+const STDERR_REASON = "container could not be created:%";
+const SHORT_REASON = `'{"setupReason": "container could not be created"}'::jsonb`;
+const shortened = (column: string) =>
+  `CASE WHEN ${column} ->> 'setupReason' LIKE '${STDERR_REASON}'
+        THEN ${column} || ${SHORT_REASON} ELSE ${column} END`;
+
 /** Results of room `$1`'s workspace older than `$2` that still hold output. */
 const OUTPUT = `FROM attempt_results
-  WHERE project_id = $1 AND recorded_at < $2
-    AND result ->> 'logs' <> '' AND NOT result ? 'outputExpired'`;
+  WHERE project_id = $1 AND recorded_at < $2 AND NOT result ? 'outputExpired'
+    AND (result ->> 'logs' <> '' OR result ->> 'setupReason' LIKE '${STDERR_REASON}')`;
 const CURRENT = "(SELECT current_attempt_id FROM project_attempt_cursor WHERE project_id = $1)";
 
 interface Room {
@@ -268,18 +278,16 @@ async function expireRows(
         WHERE s.project_id = $2 AND s.session_id = d.session_id AND s.sequence = d.sequence`,
       [room.id, room.ws, cut.old],
     );
-    // The check reason of a container that could not be made ends in the runner's own stderr.
+    // Both columns: a NULL projection stays NULL.
     const outputs = await db.query<{ bytes: number }>(
       `WITH d AS (
-         SELECT attempt_id, octet_length(result ->> 'logs') AS bytes
+         SELECT attempt_id, coalesce(octet_length(result ->> 'logs'), 0) AS bytes
            ${OUTPUT} AND attempt_id IS DISTINCT FROM ${CURRENT}
           LIMIT ${String(ROWS)} FOR UPDATE)
        UPDATE attempt_results r
-          SET result = r.result
-                || jsonb_build_object('logs', $3::text, 'outputExpired', true)
-                || CASE WHEN r.result ->> 'setupReason' LIKE 'container could not be created:%'
-                        THEN '{"setupReason": "container could not be created"}'::jsonb
-                        ELSE '{}'::jsonb END
+          SET result = (${shortened("r.result")})
+                || jsonb_build_object('logs', $3::text, 'outputExpired', true),
+              projection = ${shortened("r.projection")}
          FROM d WHERE r.attempt_id = d.attempt_id
        RETURNING d.bytes`,
       [room.ws, cut.old, EXPIRED_OUTPUT],
