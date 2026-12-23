@@ -479,18 +479,26 @@ export function validateProposal(
     }
   }
 
+  // A diagnostic per back edge, each naming its whole cycle, is the square of the graph. Longer
+  // cycles name their first records and count the rest.
+  const listedPerCycle = 20;
   for (const relation of ACYCLIC_RELATIONS) {
+    const depth = new Map<string, number>();
     const state = new Map<string, number>();
     const stack: string[] = [];
     const visit = (id: string): void => {
       const color = state.get(id) ?? 0;
       if (color === 1) {
-        const cycle = [...stack.slice(stack.indexOf(id)), id];
-        diagnostics.push(error('TASK_CYCLE', `Relation ${relation} forms a cycle: ${cycle.join(' -> ')}.`, '/edges', cycle));
+        const start = depth.get(id) as number;
+        const listed = stack.slice(start, start + listedPerCycle);
+        const more = stack.length - start - listed.length;
+        const names = [...listed, ...(more > 0 ? [`(${more} more)`] : []), id].join(' -> ');
+        diagnostics.push(error('TASK_CYCLE', `Relation ${relation} forms a cycle: ${names}.`, '/edges', [...listed, id]));
         return;
       }
       if (color === 2) return;
       state.set(id, 1);
+      depth.set(id, stack.length);
       stack.push(id);
       for (const next of [...(outgoing.get(outgoingKey(id, relation)) ?? [])].toSorted()) visit(next);
       stack.pop();
