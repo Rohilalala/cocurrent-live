@@ -1737,9 +1737,18 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
   test("an undetermined head excludes; a leaver is judged by the head it last reported; no head keeps the old rules", async () => {
     const r = await populatedRoom(3);
     const [a, b, c] = r.people as [Person, Person, Person];
-    expect(
-      (await heartbeat(r.ws, a.device, a.pt, { captureHead: CAPTURE_UNDETERMINED })).status,
-    ).toBe(200);
+    const undetermined = async () =>
+      expect(
+        (await heartbeat(r.ws, a.device, a.pt, { captureHead: CAPTURE_UNDETERMINED })).status,
+      ).toBe(200);
+    // The first heartbeat only announces the head and starts no verification. Settled beforehand,
+    // the candidate shown is still the earlier one, with nothing excluded: it must not count.
+    await verification.settle(r.id);
+    await undetermined();
+    expect(state(await r.settledIn(b.device))).not.toBe("complete_passed");
+    for (const person of r.people) await finishRefusedEverywhere(r, person, b.device);
+    // The same heartbeat again, as a companion sends it, verifies.
+    await undetermined();
     const s1 = await r.settledIn(b.device);
     expect(excludedOf(s1)).toEqual([{ sessionId: a.pt, reason: "capture_blocked" }]);
     // A participant that leaves with a head its retained snapshot is not stays excluded.

@@ -7,6 +7,7 @@
 #                                                   revocation and removal records
 #   infra/backup.sh restore <set-directory> [<records-file>] [--confirm]
 #                           [--accept-stale-records=<reason>] [--accept-undone-resets]
+#                           [--accept-unchecked-roles]
 #                                                   into a NEW, empty project
 #   infra/backup.sh mac <file>                      HMAC of a file, for the off-host copy
 #
@@ -218,13 +219,18 @@ backup() {
 # durable sequence: keep them together (and off the host). Restore applies them so that a backup
 # older than these decisions cannot bring access back. A failed run leaves only `<n>.tsv.partial`
 # (and possibly `<n>.tsv.hmac`), which the next run overwrites.
+# Roles (company admin, project authority, operator flag) are recorded too, and a restore only ever
+# lowers them; `roles_recorded` says the export holds them, so that none recorded means none held.
 # The tables behind the views that hide deleted things (migration 0022), and the deletion record.
 # A stack from before 0022 has neither: its tables have the plain names.
 schema_names() {
   deletions=$(psql_ -At -c "SELECT to_regclass('public.cocurrent_deletions') IS NOT NULL" </dev/null) ||
     die "FAILED: cannot reach the database of $COMPOSE_PROJECT_NAME; nothing was done" 1
-  devices=pilot_devices companies=pilot_company_members
-  [ "$deletions" != t ] || { devices=pilot_device_records companies=pilot_company_member_records; }
+  devices=pilot_devices companies=pilot_company_members orgs=pilot_organizations projects=pilot_projects
+  [ "$deletions" != t ] || {
+    devices=pilot_device_records companies=pilot_company_member_records
+    orgs=pilot_organization_records projects=pilot_project_records
+  }
 }
 
 revocations() {
@@ -232,7 +238,7 @@ revocations() {
   [ -d "$dir" ] || die "no such directory: $dir"
   need_key "$dir"
   umask 077
-  local cluster latest seq prev=none out deletions devices companies deleted=""
+  local cluster latest seq prev=none out deletions devices companies orgs projects deleted=""
   schema_names
   # ids and times only. A mark, undo or purge is replayed by a restore (reconcile).
   [ "$deletions" != t ] || deleted="
@@ -270,6 +276,11 @@ SELECT kind, a, b FROM (
   UNION ALL SELECT 'team_member', team_id::text, user_id::text FROM pilot_team_members
   UNION ALL SELECT 'team_manager', team_id::text, user_id::text FROM pilot_team_managers
   UNION ALL SELECT 'project_lead', pilot_project_id::text, lead_user_id::text FROM collab_project_leads
+  UNION ALL SELECT 'roles_recorded', '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000'
+  UNION ALL SELECT 'operator', id::text, id::text FROM pilot_users WHERE is_product_admin
+  UNION ALL SELECT 'company_admin', organization_id::text, user_id::text FROM $companies WHERE role = 'admin'
+  UNION ALL SELECT 'project_' || authority, id::text, user_id::text
+    FROM pilot_membership_records WHERE removed_at IS NULL
   $deleted
 ) r ORDER BY 1, 2, 3;
 SQL
@@ -287,6 +298,7 @@ valid_records() {
     ! tail -n +2 "$1" | LC_ALL=C grep -Evx \
       -e "(device|session|user|membership|password)$TAB$UUID$TAB$STAMP" \
       -e "(company_member|team_member|team_manager|project_lead)$TAB$UUID$TAB$UUID" \
+      -e "(roles_recorded|operator|company_admin|project_pm|project_member|project_viewer)$TAB$UUID$TAB$UUID" \
       -e "(deleted|undone|purged)_(project|company|person)$TAB$UUID$TAB$STAMP" \
       -e "disabled_by_mark$TAB$UUID$TAB$STAMP" >/dev/null
 }
@@ -318,17 +330,81 @@ latest_export() {
   if [ -z "$chain" ]; then echo "0 -"; else tail -1 <<<"$chain" | cut -d' ' -f1,4-; fi
 }
 
+# True, with the warning, when records <file> was exported without role lines (an older backup.sh):
+# reconcile then leaves every role as the backup has it.
+unchecked_roles() {
+  ! grep -q "^roles_recorded$TAB" "$1" || return 1
+  echo "WARNING: ROLES COULD NOT BE CHECKED. $1 records no roles (an older backup.sh made it): every company role, project role and operator flag comes back as the backup has it, including any taken away since." >&2
+}
+
 # Re-apply validated records to a restored database, in one transaction under a role that exists
 # only inside it and may change nothing but the columns below. The records reach the database only
 # as COPY data into a temporary table; every statement is fixed text in this script. Marks are
 # copied onto rows that lack them; hard-deleted access rows absent from the current set are
-# deleted; every unclaimed device pairing expires (one could mint a credential). It never grants.
+# deleted; every unclaimed device pairing expires (one could mint a credential). A company role,
+# project role or operator flag higher than the record's is lowered to it. It never grants: a lower
+# one is left alone and listed, also when that leaves a company with no admin or a project no PM.
 # In the same transaction it records the audit lines $2 (one per line, COPY data too) in
 # cocurrent_restore_overrides and drops the UNRECONCILED mark.
 reconcile() {
   local present="SELECT 1 FROM reconcile_records r WHERE r.kind ="
-  local deletions devices companies
+  local deletions devices companies orgs projects
   schema_names
+  # Role lines absent (unchecked_roles): none of this runs, or every admin would be lowered.
+  local grant_roles=() apply_roles=() report_roles=()
+  if grep -q "^roles_recorded$TAB" "$1"; then
+    local rank="array_position(ARRAY['viewer','member','pm'],"
+    local role_of="FROM reconcile_records r WHERE r.kind IN ('project_pm', 'project_member', 'project_viewer')
+          AND r.a = t.id AND t.removed_at IS NULL AND $rank substr(r.kind, 9))"
+    local gone_company="" gone_project=""
+    if [ "$deletions" = t ]; then
+      local purged="SELECT 1 FROM cocurrent_deletions d WHERE (d.replay OR d.purged_at IS NOT NULL) AND d.subject_id"
+      gone_company="AND NOT EXISTS ($purged = c.id)"
+      gone_project="AND NOT EXISTS ($purged IN (p.id, p.organization_id))"
+    fi
+    grant_roles=(
+      -c "GRANT UPDATE (role) ON $companies TO cocurrent_reconcile"
+      -c "GRANT UPDATE (authority) ON pilot_membership_records TO cocurrent_reconcile"
+      -c "GRANT UPDATE (is_product_admin) ON pilot_users TO cocurrent_reconcile"
+    )
+    apply_roles=(
+      -c "WITH x AS (UPDATE $companies t SET role = 'member' WHERE t.role = 'admin' AND NOT EXISTS
+            ($present 'company_admin' AND r.a = t.organization_id AND r.b::uuid = t.user_id) RETURNING 1)
+          SELECT 'company admins lowered to member', count(*) FROM x"
+      -c "WITH x AS (UPDATE pilot_membership_records t
+                        SET authority = substr(r.kind, 9), generation = t.generation + 1
+                       $role_of < $rank t.authority) RETURNING 1)
+          SELECT 'project roles lowered', count(*) FROM x"
+      -c "WITH x AS (UPDATE pilot_users t SET is_product_admin = false WHERE t.is_product_admin AND NOT EXISTS
+            ($present 'operator' AND r.a = t.id) RETURNING 1)
+          SELECT 'operator flags removed', count(*) FROM x"
+    )
+    # Read only, after the lowering: what a person may now want to raise, by id.
+    report_roles=(
+      -c "WITH p(line) AS (
+            SELECT format('company %s user %s: admin', t.organization_id, t.user_id) FROM $companies t
+             WHERE t.role <> 'admin' AND EXISTS
+               ($present 'company_admin' AND r.a = t.organization_id AND r.b::uuid = t.user_id)
+            UNION ALL SELECT format('project %s user %s: %s', t.project_id, t.user_id, substr(r.kind, 9))
+              FROM pilot_membership_records t, reconcile_records r
+             WHERE r.kind IN ('project_pm', 'project_member', 'project_viewer') AND r.a = t.id
+               AND t.removed_at IS NULL AND $rank substr(r.kind, 9)) > $rank t.authority)
+            UNION ALL SELECT format('operator flag user %s', t.id) FROM pilot_users t
+             WHERE NOT t.is_product_admin AND EXISTS ($present 'operator' AND r.a = t.id))
+          SELECT 'promoted since the backup, NOT raised: ' || line FROM p
+          UNION ALL SELECT 'promotions since the backup left as they were: ' || count(*) FROM p"
+      -c "SELECT 'company with NO usable admin, nobody raised: ' || c.id FROM $orgs c
+           WHERE NOT EXISTS (SELECT 1 FROM $companies m JOIN pilot_users u ON u.id = m.user_id
+                   WHERE m.organization_id = c.id AND m.role = 'admin' AND u.disabled_at IS NULL)
+             $gone_company ORDER BY c.id"
+      -c "SELECT 'project with NO usable PM, nobody raised: ' || p.id FROM $projects p
+           WHERE EXISTS (SELECT 1 FROM pilot_membership_records m WHERE m.project_id = p.id)
+             AND NOT EXISTS (SELECT 1 FROM pilot_membership_records m JOIN pilot_users u ON u.id = m.user_id
+                   WHERE m.project_id = p.id AND m.authority = 'pm' AND m.removed_at IS NULL
+                     AND u.disabled_at IS NULL)
+             $gone_project ORDER BY p.id"
+    )
+  fi
   # Deletions after the backup, or undone after it. An undo first, so a later mark of the same
   # thing is still added. A purge cannot run here: it is flagged, and the server does not serve
   # while a flag stands (restore then runs delete-cli replay).
@@ -369,6 +445,7 @@ reconcile() {
           pilot_device_pairings TO cocurrent_reconcile" \
     -c "GRANT UPDATE (revoked_at) ON $devices, pilot_sessions TO cocurrent_reconcile" \
     ${grant_deletions[@]+"${grant_deletions[@]}"} \
+    ${grant_roles[@]+"${grant_roles[@]}"} \
     -c "GRANT UPDATE (disabled_at) ON pilot_users TO cocurrent_reconcile" \
     -c "GRANT UPDATE (removed_at, generation) ON pilot_membership_records TO cocurrent_reconcile" \
     -c "GRANT UPDATE (expires_at) ON pilot_device_pairings TO cocurrent_reconcile" \
@@ -404,10 +481,12 @@ reconcile() {
     -c "WITH x AS (DELETE FROM collab_project_leads t WHERE NOT EXISTS
           ($present 'project_lead' AND r.a = t.pilot_project_id AND r.b::uuid = t.lead_user_id) RETURNING 1)
         SELECT 'approver appointments deleted', count(*) FROM x" \
+    ${apply_roles[@]+"${apply_roles[@]}"} \
     -c "WITH x AS (UPDATE pilot_device_pairings SET expires_at = now()
           WHERE state <> 'claimed' AND expires_at > now() RETURNING 1)
         SELECT 'unclaimed device pairings expired', count(*) FROM x" \
     -c "RESET ROLE" \
+    ${report_roles[@]+"${report_roles[@]}"} \
     -c "CREATE TABLE IF NOT EXISTS cocurrent_restore_overrides
           (recorded_at timestamptz NOT NULL DEFAULT now(), detail text NOT NULL)" \
     -c "INSERT INTO cocurrent_restore_overrides (detail) SELECT detail FROM reconcile_audit" \
@@ -438,17 +517,18 @@ undone_resets() {
 }
 
 restore() {
-  local set_dir="" records="" confirm=0 stale="" accept_resets=0 arg started log="" override=""
+  local set_dir="" records="" confirm=0 stale="" accept_resets=0 accept_roles=0 arg started log="" override=""
   for arg in "$@"; do
     case "$arg" in
       --confirm) confirm=1 ;;
       --accept-undone-resets) accept_resets=1 ;;
+      --accept-unchecked-roles) accept_roles=1 ;;
       --accept-stale-records=*) stale=${arg#*=} ;;
       -*) die "unknown option: $arg" 2 ;;
       *) if [ -z "$set_dir" ]; then set_dir=$arg; elif [ -z "$records" ]; then records=$arg; else die "too many arguments" 2; fi ;;
     esac
   done
-  [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets]" 2
+  [ -n "$set_dir" ] || die "usage: infra/backup.sh restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets] [--accept-unchecked-roles]" 2
   [[ "$COMPOSE_PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] ||
     die "REFUSED: COMPOSE_PROJECT_NAME must be lowercase letters, digits, - and _; nothing was created" 2
   started=$(date +%s)
@@ -621,9 +701,21 @@ $resets"
       exit 3
     fi
   fi
+  # Records without roles cannot say who was demoted since: nothing opens until the operator says so.
+  local unchecked=0
+  if unchecked_roles "$work/records.tsv"; then
+    unchecked=1
+    if [ "$accept_roles" != 1 ]; then
+      failed=""
+      echo "HOLD_CLOSED: roles could not be checked, so $COMPOSE_PROJECT_NAME stays closed and marked UNRECONCILED; nothing was re-applied."
+      echo "  To open it: export again with this backup.sh, remove this target ('docker compose down -v') and restore with that export. Only if that is impossible: --accept-unchecked-roles, then check every role by hand (docs/BACKUP.md)."
+      exit 3
+    fi
+  fi
   # The audit trail: in the database with the reconciliation, in restore.log once it succeeded.
   local audit="$override"
   [ -z "$resets" ] || audit+="${audit:+$NL}$(printf '%s' "ACCEPTED $count undone password reset(s) for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})" | tr -d '[:cntrl:]')"
+  [ "$unchecked" = 0 ] || audit+="${audit:+$NL}$(printf '%s' "ACCEPTED unchecked roles for $COMPOSE_PROJECT_NAME by ${USER:-unknown} (uid $(id -u) $(id -un)${SUDO_USER:+, sudo from $SUDO_USER})" | tr -d '[:cntrl:]')"
   echo "restore: re-applying export $seq ($(($(wc -l <"$work/records.tsv") - 1)) records)"
   reconcile "$work/records.tsv" "$audit" | sed 's/^/  reconciled /'
   # shellcheck disable=SC2001 # a prefix on every line
@@ -631,7 +723,8 @@ $resets"
 
   # What was purged since the backup is purged again, and files a stopped purge left are removed.
   # The server refuses to start while a purge is still flagged, so a failure here stays closed.
-  local deletions devices companies
+  echo "CHECK BY HAND: settings that decide who may join or close rooms, create them, and share come back as the backup has them (docs/BACKUP.md, \"Settings to check after a restore\")."
+  local deletions devices companies orgs projects
   schema_names
   if [ "$deletions" = t ]; then
     failed="FAILED: $COMPOSE_PROJECT_NAME is reconciled, but purged data is back in it and could not be purged again, so the pilot does not serve; run delete-cli.js replay --apply in it (docs/BACKUP.md)"
@@ -683,5 +776,5 @@ unsafe_archive() {
 
 case "${1:-}" in
   backup | revocations | restore | mac) "$@" ;;
-  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets] | mac <file> | mac --verify <file> <tag file>" 2 ;;
+  *) die "usage: infra/backup.sh backup <parent-directory> | revocations <records-directory> | restore <set-directory> [<records-file>] [--confirm] [--accept-stale-records=<reason>] [--accept-undone-resets] [--accept-unchecked-roles] | mac <file> | mac --verify <file> <tag file>" 2 ;;
 esac

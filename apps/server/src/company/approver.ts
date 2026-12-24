@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import { invalid, notFound } from "../pilot/errors.js";
 import { bodyObject, ok, rejectUnknown, requireUuid, type PilotDeps } from "../pilot/routes.js";
 import { can } from "./access.js";
-import { callerAccess, people, projectAccess, type Person } from "./routes.js";
+import { approverOf, callerAccess, people, projectAccess, type Person } from "./routes.js";
 import { rollback } from "../pool.js";
 
 /**
@@ -55,10 +55,6 @@ export async function clearApproverIfHeldBy(
 }
 
 async function approverView(db: Db, projectId: string) {
-  const lead = await db.query<{ lead_user_id: string }>(
-    "SELECT lead_user_id FROM collab_project_leads WHERE pilot_project_id = $1",
-    [projectId],
-  );
   const history = await db.query<{
     lead_user_id: string | null;
     previous_lead_user_id: string | null;
@@ -71,15 +67,15 @@ async function approverView(db: Db, projectId: string) {
       ORDER BY appointed_at DESC, id LIMIT 50`,
     [projectId],
   );
-  const ids = [
-    ...lead.rows.map((r) => r.lead_user_id),
-    ...history.rows.flatMap((r) => [r.lead_user_id, r.previous_lead_user_id, r.appointed_by]),
-  ].filter((id): id is string => id !== null);
+  const ids = history.rows
+    .flatMap((r) => [r.lead_user_id, r.previous_lead_user_id, r.appointed_by])
+    .filter((id): id is string => id !== null);
   const who = await people(db as Pool, ids, true);
   const person = (id: string | null | undefined): Person | null =>
     id === null || id === undefined ? null : (who.get(id) ?? null);
   return {
-    approver: person(lead.rows[0]?.lead_user_id),
+    // The slot holds nobody marked deleted (no membership); only the history names them.
+    approver: await approverOf(db as Pool, projectId),
     history: history.rows.map((r) => ({
       approver: person(r.lead_user_id),
       previous: person(r.previous_lead_user_id),
