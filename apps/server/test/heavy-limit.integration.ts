@@ -700,8 +700,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     const prepared = async () =>
       (await pool.query("SELECT 1 FROM collab_candidate_selections WHERE room_id = $1", [quiet.id]))
         .rowCount;
-    let release = () => {};
-    const slow = new Promise<void>((r) => (release = r));
+    const { promise: slow, resolve: release } = Promise.withResolvers<void>();
     const admission = withRoomLock(pool, quiet.id, null, () => slow);
     try {
       await sleep(100);
@@ -877,8 +876,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     });
     expect(login.statusCode, login.payload).toBe(200);
     const cookie = String([login.headers["set-cookie"]].flat()[0]).split(";")[0] as string;
-    let release = () => {};
-    const slow = new Promise<void>((r) => (release = r));
+    const { promise: slow, resolve: release } = Promise.withResolvers<void>();
     const admission = withRoomLock(pool, room.id, null, () => slow);
     try {
       await sleep(100);
