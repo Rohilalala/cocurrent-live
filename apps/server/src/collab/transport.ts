@@ -27,7 +27,7 @@ import {
   type ParticipantRow,
   type RoomRow,
 } from "./participants.js";
-import { inTurn, toSeq, withRoomLock } from "./rooms.js";
+import { toSeq, withRoomLock } from "./rooms.js";
 import type { CollabVerification } from "./verification.js";
 
 /**
@@ -74,7 +74,6 @@ async function roomParticipant(
   db: { query: Pool["query"] },
   actor: DeviceActor,
   selector: string,
-  lock = false,
   includeLeft = false,
 ): Promise<{ participant: ParticipantRow; room: RoomRow }> {
   if (!ROOM_SELECTOR.test(selector))
@@ -88,7 +87,7 @@ async function roomParticipant(
       WHERE r.project_id = $1 AND r.pilot_project_id = $2 AND p.device_id = $3
         AND ($4::boolean OR p.state <> 'left')
       ORDER BY (p.state NOT IN ('finished', 'left')) DESC, p.joined_at DESC, p.id DESC
-      LIMIT 1${lock ? " FOR UPDATE OF p" : ""}`,
+      LIMIT 1`,
     [selector, actor.projectId, actor.deviceId, includeLeft],
   );
   const row = res.rows[0];
@@ -132,12 +131,13 @@ const RECORDED_SNAPSHOT_REFUSALS = new Set(transportLimits.recordedRefusals.snap
  */
 async function recordRefusal(
   pool: Pool,
+  by: string | null,
   room: RoomRow,
   participantId: string,
   reason: string,
   sequence: number | null = null,
 ) {
-  await withRoomLock(pool, room.id, (db) =>
+  await withRoomLock(pool, room.id, by, (db) =>
     db.query(
       `UPDATE collab_participants
           SET capture_blocked = $2,
@@ -160,6 +160,7 @@ async function recordRefusal(
  */
 async function recordSnapshotRefusal(
   pool: Pool,
+  by: string | null,
   actor: DeviceActor,
   roomId: string,
   manifest: unknown,
@@ -172,7 +173,7 @@ async function recordSnapshotRefusal(
     return;
   }
   const sequence = Number.isSafeInteger(m.sequence) ? (m.sequence as number) : null;
-  await recordRefusal(pool, at.room, at.participant.id, "snapshot_refused", sequence);
+  await recordRefusal(pool, by, at.room, at.participant.id, "snapshot_refused", sequence);
 }
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
@@ -292,9 +293,11 @@ export async function admitSnapshot(
     throw refuse("PAYLOAD_TOO_LARGE", "OVERLAY_TOO_LARGE", "the overlay exceeds 20 MiB");
   }
 
-  const located = await roomParticipant(pool, actor, selector, false, true);
+  const located = await roomParticipant(pool, actor, selector, true);
   const admit = async (db: PoolClient): Promise<Admitted> => {
-    const { participant, room } = await roomParticipant(db, actor, selector, true, true);
+    // The participant's row is not locked: whatever changes its state holds the room too, and a
+    // lock here would park its heartbeats, receipts and acks on connections for the whole admission.
+    const { participant, room } = await roomParticipant(db, actor, selector, true);
     const sessionId = wireId.participant(participant.id);
     if (m.projectId !== room.project_id) {
       throw refuse("INVALID_INPUT", "PROJECT_MISMATCH", "the manifest names another room");
@@ -427,7 +430,7 @@ export async function admitSnapshot(
       sessionId,
     };
   };
-  return inTurn(located.room.id, () => withRoomLock(pool, located.room.id, admit));
+  return withRoomLock(pool, located.room.id, actor.userId, admit);
 }
 
 export interface CollabTransportDeps {
@@ -457,10 +460,10 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         if (!SHA256.test(sha256)) throw invalid("the blob name must be a lowercase hex sha256");
         const body: unknown = req.body;
         if (!Buffer.isBuffer(body)) throw invalid("a blob is an application/octet-stream body");
-        const { participant, room } = await roomParticipant(pool, actor, roomId, false, true);
+        const { participant, room } = await roomParticipant(pool, actor, roomId, true);
         if (ended(participant.state)) throw finishedRefusal();
         if (createHash("sha256").update(body).digest("hex") !== sha256) {
-          await recordRefusal(pool, room, participant.id, "blob_refused");
+          await recordRefusal(pool, actor.userId, room, participant.id, "blob_refused");
           throw refuse(
             "INVALID_INPUT",
             "BLOB_DIGEST_MISMATCH",
@@ -470,7 +473,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         // R12, defence in depth behind the companion's capture gate: never store a credential.
         const credential = findCredentials(body).find((f) => f.block);
         if (credential !== undefined) {
-          await recordRefusal(pool, room, participant.id, "blob_refused");
+          await recordRefusal(pool, actor.userId, room, participant.id, "blob_refused");
           // A finding in the NUL-free (UTF-16/32) view has no line: say so, never "line 0".
           const line = credential.line === null ? [] : [`line ${String(credential.line)}`];
           throw refuse(
@@ -495,7 +498,10 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         onError: async (req, _reply, error) => {
           if (error.code !== "FST_ERR_CTP_BODY_TOO_LARGE") return;
           const actor = await requireDevice(pool, req).catch(() => null);
-          if (actor !== null) await recordSnapshotRefusal(pool, actor, req.params.roomId, null);
+          // Never refused for waiting: nothing can retry this record, the answer is already 413.
+          // The cap on this member's large requests bounds how many can wait here.
+          if (actor !== null)
+            await recordSnapshotRefusal(pool, null, actor, req.params.roomId, null);
         },
       },
       async (req, reply) => {
@@ -511,7 +517,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
             cause instanceof PilotError &&
             RECORDED_SNAPSHOT_REFUSALS.has(cause.details[0] ?? "")
           ) {
-            await recordSnapshotRefusal(pool, actor, req.params.roomId, req.body);
+            await recordSnapshotRefusal(pool, actor.userId, actor, req.params.roomId, req.body);
           }
           throw cause;
         });
@@ -533,13 +539,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       async (req, reply) => {
         const actor = await requireDevice(pool, req);
         const data = await inSnapshot(pool, async (db) => {
-          const { participant, room } = await roomParticipant(
-            db,
-            actor,
-            req.params.roomId,
-            false,
-            true,
-          );
+          const { participant, room } = await roomParticipant(db, actor, req.params.roomId, true);
           const sessionId = wireId.participant(participant.id);
           const latest = await db.query<{ sequence: string; manifest_hash: string }>(
             `SELECT sequence::text, manifest_hash FROM session_snapshots
@@ -583,7 +583,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         captureHead?: string;
         captureOrder?: number;
       };
-      const { participant, room } = await roomParticipant(pool, actor, beat.projectId, false, true);
+      const { participant, room } = await roomParticipant(pool, actor, beat.projectId, true);
       if (beat.sessionId !== wireId.participant(participant.id)) {
         throw notFound("no such participant in a room of this project");
       }
@@ -637,7 +637,7 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         !SERVER_CODES.has(held ?? "") &&
         (held === null || !restatesServerCode)
       ) {
-        const set = await withRoomLock(pool, room.id, (db) =>
+        const set = await withRoomLock(pool, room.id, actor.userId, (db) =>
           db.query<{ capture_blocked: string | null }>(
             `UPDATE collab_participants
                 SET capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}

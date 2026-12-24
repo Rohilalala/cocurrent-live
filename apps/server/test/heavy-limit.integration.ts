@@ -7,7 +7,12 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { manifestHash } from "@cocurrent/contracts";
-import { TURN_DEADLINE_MS, TURN_WAITING, inTurn } from "../src/collab/rooms.js";
+import {
+  TURN_DEADLINE_MS,
+  TURN_PER_MEMBER,
+  TURN_WAITING,
+  withRoomLock,
+} from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { Busy, createPool } from "../src/pool.js";
@@ -16,6 +21,7 @@ import {
   call,
   device,
   fixtureRoom,
+  intentFor,
   member,
   operation,
   seedM4,
@@ -55,8 +61,13 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   /** p1's second paired device. */
   let p1b: Device;
   const apps: FastifyInstance[] = [];
+  /** The first server's slots by member: the count itself, not what a probe infers. */
+  const held = new Map<string, number>();
 
-  async function start(socketTimeoutMs = 0): Promise<{ app: FastifyInstance; origin: string }> {
+  async function start(
+    socketTimeoutMs = 0,
+    heavyHeld = new Map<string, number>(),
+  ): Promise<{ app: FastifyInstance; origin: string }> {
     const built = Fastify({ bodyLimit: MIB, connectionTimeout: socketTimeoutMs });
     registerPilot(built, {
       pool,
@@ -69,6 +80,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         sessionTtlHours: 12,
       },
       collab: { joinPolicy: FIXTURE_JOIN_POLICY },
+      heavyHeld,
     });
     await built.listen({ host: "127.0.0.1", port: 0 });
     apps.push(built);
@@ -198,7 +210,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     room = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
     other = await fixtureRoom(pool, fx.otherProject, { ...pins, profileId: fx.otherProfileId });
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc024-cap-")));
-    ({ app, origin } = await start());
+    ({ app, origin } = await start(0, held));
     p1b = await device(pool, fx.project, fx.devices.p1.userId, "p1-second");
     for (const [who, ws] of [
       [fx.devices.p1, room.ws],
@@ -409,6 +421,8 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
           "1",
         ]);
         expect(first.settled()).toBeNull();
+        await unlock();
+        await first.answer;
       } finally {
         await unlock();
       }
@@ -416,19 +430,187 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     TURN_DEADLINE_MS + 15_000,
   );
 
-  test("the line for a room is bounded, and a room's turn passes on after a failure", async () => {
+  test("the line for a room is bounded in all and per member, never for background work, and passes on after a failure", async () => {
     let release = () => {};
-    const holding = inTurn("bounded", () => new Promise<void>((r) => (release = r)));
-    const waiting = Array.from({ length: TURN_WAITING }, () => inTurn("bounded", async () => 1));
-    await expect(inTurn("bounded", async () => 1)).rejects.toBeInstanceOf(Busy);
+    const gate = new Promise<void>((r) => (release = r));
+    const quiet = await fixtureRoom(pool, fx.project);
+    const holding = withRoomLock(pool, quiet.id, null, () => gate);
+    const run = (by: string | null) => withRoomLock(pool, quiet.id, by, async () => 1);
+    const own = Array.from({ length: TURN_PER_MEMBER }, () => run("one"));
+    await expect(run("one")).rejects.toBeInstanceOf(Busy);
+    // Another member still has places, until the line is full.
+    const rest = Array.from({ length: TURN_WAITING - TURN_PER_MEMBER }, (_, i) =>
+      run(`m${String(i)}`),
+    );
+    await expect(run("two")).rejects.toBeInstanceOf(Busy);
+    const background = run(null);
     // Another room is not held up.
-    expect(await inTurn("elsewhere", async () => 2)).toBe(2);
+    expect(await withRoomLock(pool, other.id, "one", async () => 2)).toBe(2);
     release();
     await holding;
-    expect(await Promise.all(waiting)).toHaveLength(TURN_WAITING);
-    await expect(inTurn("bounded", () => Promise.reject(new Error("no")))).rejects.toThrow("no");
-    expect(await inTurn("bounded", async () => 3)).toBe(3);
+    expect(await Promise.all([...own, ...rest, background])).toHaveLength(TURN_WAITING + 1);
+    await expect(
+      withRoomLock(pool, quiet.id, "one", () => Promise.reject(new Error("no"))),
+    ).rejects.toThrow("no");
+    expect(await run("one")).toBe(1);
+  }, 30_000);
+
+  /** `others` are served while `small` fills the line behind an admission the room lock holds up. */
+  async function underFlood(small: (i: number) => Promise<number>): Promise<number[]> {
+    const sessionId = await sessionOf(fx.devices.p1);
+    const unlock = await lockRoom();
+    try {
+      const slow = post(fx.devices.p1, sessionId, 1);
+      await sleep(200);
+      const flood = Array.from({ length: 50 }, (_, i) => small(i));
+      await sleep(500);
+      expect(await othersAreServed()).toBeLessThan(2_000);
+      await unlock();
+      await slow.answer;
+      return await Promise.all(flood);
+    } finally {
+      await unlock();
+    }
+  }
+
+  test("fifty refused small blobs behind a slow admission leave the pool to everyone else", async () => {
+    const statuses = await underFlood(async () => {
+      const b = Buffer.from(randomUUID());
+      return (
+        await send(fx.devices.p1, "PUT", `/rooms/${room.ws}/blobs/${"0".repeat(64)}`, b).answer
+      ).status;
+    });
+    // Each is refused for what it is, or told to come back.
+    expect(statuses.filter((s) => s !== 400 && s !== 503)).toEqual([]);
+    expect(statuses.filter((s) => s === 400).length).toBeGreaterThanOrEqual(TURN_PER_MEMBER);
   });
+
+  test("fifty small operations behind a slow admission leave the pool to everyone else", async () => {
+    const statuses = await underFlood(
+      async () =>
+        (
+          await operation(origin, fx.devices.p1, "define", {
+            intent: intentFor("task.api", ["src/flood.ts"]),
+          })
+        ).status,
+    );
+    expect(statuses.filter((s) => s === 500)).toEqual([]);
+  });
+
+  test("a slow admission does not park its own heartbeats, receipts and acks on connections", async () => {
+    const who = fx.devices.p2;
+    const defined = await operation(origin, who, "define", {
+      intent: intentFor("task.ui", ["src/consumer.ts"]),
+    });
+    expect(defined.json.data?.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    const latest = (await call(origin, who, "GET", `/rooms/${room.ws}/snapshots/latest`)).json.data;
+    const blocker = await pool.connect();
+    let unlocked = false;
+    try {
+      // Holds the admission at its insert, after it has taken whatever it takes.
+      await blocker.query("BEGIN");
+      await blocker.query("LOCK TABLE session_snapshots IN EXCLUSIVE MODE");
+      const admission = post(who, latest.sessionId as string, 1);
+      await sleep(300);
+      const own = Array.from({ length: 15 }, () =>
+        Promise.all([
+          call(origin, who, "POST", "/participants/heartbeat", {
+            projectId: room.ws,
+            sessionId: latest.sessionId,
+            epochId: "epoch.cap",
+            specRevision: 1,
+            intentRevision: 1,
+            lastSnapshotSequence: 0,
+          }),
+          call(origin, who, "POST", `/rooms/${room.ws}/receipts`, { throughSeq: 0 }),
+        ]),
+      );
+      const answered = await Promise.race([Promise.all(own), sleep(3_000)]);
+      expect(answered?.flat().map((r) => r.status)).toEqual(Array(30).fill(200));
+      expect(admission.settled()).toBeNull();
+      await blocker.query("ROLLBACK");
+      unlocked = true;
+      await admission.answer;
+    } finally {
+      if (!unlocked) await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+  });
+
+  test("the count returns to zero after every ending, and when the server closes", async () => {
+    const none = async () => {
+      for (let i = 0; i < 100 && held.size > 0; i += 1) await sleep(20);
+      return [...held.values()];
+    };
+    expect(await none()).toEqual([]);
+    const userId = fx.devices.p1.userId;
+    // Before the body: nothing but headers.
+    const before = stalled(fx.devices.p1);
+    await sleep(150);
+    expect(held.get(userId)).toBe(1);
+    before.req.destroy();
+    expect(await none()).toEqual([]);
+    // During the body.
+    const during = stalled(fx.devices.p1);
+    during.req.write(Buffer.alloc(HEAVY_BODY_BYTES));
+    await sleep(150);
+    expect(held.get(userId)).toBe(1);
+    during.req.destroy();
+    expect(await none()).toEqual([]);
+    // After the body, while the handler waits.
+    const sessionId = await sessionOf(fx.devices.p1);
+    const unlock = await lockRoom();
+    try {
+      const after = post(fx.devices.p1, sessionId, 1);
+      await sleep(200);
+      after.req.destroy();
+      await sleep(200);
+      expect(held.get(userId)).toBe(1);
+    } finally {
+      await unlock();
+    }
+    expect(await none()).toEqual([]);
+
+    const notes = `/projects/${fx.project}/notes`;
+    const text = "word ".repeat(30_000);
+    const signature = ["AKIA", "IOSFODNN7", "REALKEY"].join("");
+    const secret = JSON.stringify({ body: `${text} ${signature}` });
+    expect((await send(fx.devices.p1, "POST", notes, secret).answer).status).toBe(400);
+    expect(await none()).toEqual([]);
+    expect((await send(fx.devices.p1, "POST", notes, `{${text}`).answer).status).toBe(400);
+    expect(await none()).toEqual([]);
+
+    // The handler throws: the room's blob directory is a file.
+    const broken = await fixtureRoom(pool, fx.project);
+    const who = await member(pool, fx.project, "backend", "cap-zero");
+    await operation(origin, who, "project.join", { projectId: broken.ws });
+    mkdirSync(join(dataDir, "collab", broken.ws), { recursive: true });
+    writeFileSync(join(dataDir, "collab", broken.ws, "blobs"), "not a directory");
+    expect((await putBig(who, broken.ws)).status).toBe(500);
+    expect(await none()).toEqual([]);
+
+    // A socket timeout, then the server closing, each with a body half sent.
+    for (const [timeoutMs, end] of [
+      [500, async () => {}],
+      [
+        0,
+        async (a: FastifyInstance) => {
+          a.server.closeAllConnections();
+          await a.close();
+        },
+      ],
+    ] as const) {
+      const mine = new Map<string, number>();
+      const own = await start(timeoutMs, mine);
+      const half = stalled(fx.devices.p1, own.origin);
+      half.req.write(Buffer.alloc(HEAVY_BODY_BYTES));
+      await sleep(150);
+      expect(mine.get(userId)).toBe(1);
+      await end(own.app);
+      for (let i = 0; i < 100 && mine.size > 0; i += 1) await sleep(20);
+      expect([...mine.values()]).toEqual([]);
+    }
+  }, 30_000);
 
   test("a pool with no free connection answers a retryable 503, never a 500", async () => {
     const clients = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));

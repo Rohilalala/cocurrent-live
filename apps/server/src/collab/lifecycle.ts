@@ -113,7 +113,7 @@ export async function pauseParticipant(
   input: OperationInput,
 ): Promise<OperationOutcome<DataPause>> {
   const { room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -237,7 +237,7 @@ export async function leaveRoom(
 ): Promise<OperationOutcome<DataProjectLeave>> {
   // Located in any state, so an exact retry after a successful leave replays from the ledger.
   const located = await locateAnyState(pool, actor, input);
-  return withRoomLock(pool, located.id, async (db) => {
+  return withRoomLock(pool, located.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {
@@ -429,7 +429,7 @@ export async function withdrawContribution(
   });
   if (bad.length > 0) throw new CollabRefusal("INVALID_INPUT", "unsupported path patterns", bad);
   const { room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

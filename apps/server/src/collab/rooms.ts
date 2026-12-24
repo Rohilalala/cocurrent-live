@@ -1,45 +1,54 @@
 import type { Pool, PoolClient } from "pg";
 import { Busy, rollback } from "../pool.js";
 
-/** Admissions waiting in memory for one room's turn, and how long one waits. */
+/** How many requests may wait in memory for one room's turn, of them one member's, how long. */
 export const TURN_WAITING = 128;
+export const TURN_PER_MEMBER = 32;
 export const TURN_DEADLINE_MS = 10_000;
-// A key is held while a room's turn is taken; its array is who waits for it.
-const lines = new Map<string, (() => void)[]>();
 
-/**
- * One admission per room at a time holds a pool connection; the others wait here, without one.
- * Behind the room lock they would each keep a connection while doing nothing, and two members of
- * a room took all ten (CC-024). A snapshot admission is the slow holder of that lock.
- *
- * ponytail: held in this process's memory, like the lock order it mirrors; a second process is
- * still correct (the row lock), it only bounds its own connections.
- */
-export async function inTurn<T>(roomId: string, work: () => Promise<T>): Promise<T> {
+interface Waiter {
+  readonly by: string | null;
+  readonly start: () => void;
+}
+// A key is held while a room's turn is taken; its array is who waits for it, first come first.
+const lines = new Map<string, Waiter[]>();
+
+/** Take the room's turn, waiting in line without a connection; answers with what gives it back. */
+async function turn(roomId: string, by: string | null): Promise<() => void> {
   let line = lines.get(roomId);
   if (line === undefined) lines.set(roomId, (line = []));
   else {
     const waiting = line;
-    if (waiting.length >= TURN_WAITING) throw new Busy("too many admissions wait for this room");
+    if (
+      by !== null &&
+      (waiting.length >= TURN_WAITING ||
+        waiting.filter((w) => w.by === by).length >= TURN_PER_MEMBER)
+    ) {
+      throw new Busy("too much is already waiting for this room");
+    }
     await new Promise<void>((resolve, reject) => {
-      const start = () => {
-        clearTimeout(timer);
-        resolve();
+      let timer: NodeJS.Timeout | undefined;
+      const me: Waiter = {
+        by,
+        start: () => {
+          clearTimeout(timer);
+          resolve();
+        },
       };
-      const timer = setTimeout(() => {
-        waiting.splice(waiting.indexOf(start), 1);
-        reject(new Busy("no turn for this room in time"));
-      }, TURN_DEADLINE_MS);
-      waiting.push(start);
+      if (by !== null) {
+        timer = setTimeout(() => {
+          waiting.splice(waiting.indexOf(me), 1);
+          reject(new Busy("no turn for this room in time"));
+        }, TURN_DEADLINE_MS);
+      }
+      waiting.push(me);
     });
   }
-  try {
-    return await work();
-  } finally {
+  return () => {
     const next = line.shift();
     if (next === undefined) lines.delete(roomId);
-    else next();
-  }
+    else next.start();
+  };
 }
 
 /**
@@ -47,29 +56,44 @@ export async function inTurn<T>(roomId: string, work: () => Promise<T>): Promise
  *
  * The room row is the single lock for every room mutation (docs/mcp-collaboration/PLAN.md §7.1),
  * so admission, ledger lookups and event numbering in one room are totally ordered.
+ *
+ * Who waits for it waits in this process's memory, not on a database connection (CC-024): behind
+ * the row lock each waiter held one of the ten while doing nothing, so one slow admission and a
+ * few small requests left none for anyone, in this room or elsewhere. `by` is the member asking,
+ * who may be told to come back (Busy, a 503); null is work that must not be refused and waits.
+ * Never call it for a room from inside that room's own turn.
+ *
  * ponytail: one lock per room; per-claim advisory ranges only if a room outgrows 5-8 participants.
+ * The line is per process: a second server process would still be correct (the row lock), and
+ * would only hold one connection each while waiting for the other's.
  */
 export async function withRoomLock<T>(
   pool: Pool,
   roomId: string,
+  by: string | null,
   mutate: (db: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await pool.connect();
-  let broken: Error | undefined;
+  const done = await turn(roomId, by);
   try {
-    await client.query("BEGIN");
-    const room = await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [
-      roomId,
-    ]);
-    if (room.rowCount === 0) throw new Error("no such room");
-    const result = await mutate(client);
-    await client.query("COMMIT");
-    return result;
-  } catch (cause) {
-    broken = await rollback(client);
-    throw cause;
+    const client = await pool.connect();
+    let broken: Error | undefined;
+    try {
+      await client.query("BEGIN");
+      const room = await client.query("SELECT id FROM collab_rooms WHERE id = $1 FOR UPDATE", [
+        roomId,
+      ]);
+      if (room.rowCount === 0) throw new Error("no such room");
+      const result = await mutate(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (cause) {
+      broken = await rollback(client);
+      throw cause;
+    } finally {
+      client.release(broken);
+    }
   } finally {
-    client.release(broken);
+    done();
   }
 }
 

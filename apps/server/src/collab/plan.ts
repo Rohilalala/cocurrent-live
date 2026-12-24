@@ -223,7 +223,7 @@ export async function planOperation(
 ): Promise<OperationOutcome<DataPlan>> {
   // Only picks the room to lock; the participant and room are read again under it (underLock).
   const { room } = await resolveParticipant(pool, actor, input);
-  return withRoomLock(pool, room.id, async (db) => {
+  return withRoomLock(pool, room.id, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

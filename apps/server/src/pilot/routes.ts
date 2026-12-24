@@ -71,6 +71,8 @@ export interface PilotDeps {
     /** Room verification (M4). Absent: every room reports setup_required. */
     readonly verification?: CollabVerification;
   };
+  /** Large requests in flight by member (inflight.ts); a test hands one in to read the counts. */
+  readonly heavyHeld?: Map<string, number>;
 }
 
 export const ok = <T>(reply: FastifyReply, data: T, status = 200): FastifyReply =>
@@ -189,7 +191,7 @@ export function registerPilot(app: FastifyInstance, deps: PilotDeps): void {
       );
 
       // CC-024: one member's large requests are bounded, before their bodies are read.
-      capHeavyRequests(scope, deps.pool);
+      capHeavyRequests(scope, deps.pool, deps.heavyHeld);
 
       // CC-021: before every handler, the child scopes' routes included.
       scope.addHook("preHandler", refuseCredentials(deps.pool));

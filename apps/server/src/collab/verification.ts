@@ -1698,7 +1698,7 @@ export async function finishParticipant(
   if (found === null) {
     throw new CollabRefusal("NOT_FOUND", "no such participant in a room of this project");
   }
-  return withRoomLock(pool, found.roomId, async (db) => {
+  return withRoomLock(pool, found.roomId, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

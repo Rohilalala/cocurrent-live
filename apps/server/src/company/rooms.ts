@@ -292,7 +292,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
     );
     const ws = found.rows[0]?.project_id;
     if (ws === undefined) throw notFound("no such room");
-    const at = await withRoomLock(pool, roomId, async (db) => {
+    const at = await withRoomLock(pool, roomId, access.actor.userId, async (db) => {
       const room = await db.query<{ state: string; revision: string }>(
         "SELECT state, revision FROM collab_rooms WHERE id = $1",
         [roomId],
@@ -355,7 +355,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         [roomId, access.projectId],
       );
       if (found.rows[0] === undefined) throw notFound("no such room");
-      const done = await withRoomLock(pool, roomId, async (db) => {
+      const done = await withRoomLock(pool, roomId, access.actor.userId, async (db) => {
         const room = await db.query<{ id: string; project_id: string; state: string }>(
           "SELECT id, project_id, state FROM collab_rooms WHERE id = $1",
           [roomId],

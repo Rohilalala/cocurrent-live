@@ -241,7 +241,7 @@ export async function joinRoom(
   const roomId = res.rows[0]?.id;
   if (roomId === undefined) throw noSuchRoom();
 
-  return withRoomLock(pool, roomId, async (db) => {
+  return withRoomLock(pool, roomId, actor.userId, async (db) => {
     const { replayed, response } = await runLedgered(
       db,
       {

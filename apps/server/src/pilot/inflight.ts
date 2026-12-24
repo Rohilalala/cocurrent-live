@@ -29,10 +29,13 @@ const COMPANION = new Set([
   "/pilot/v1/rooms/:roomId/receipts",
 ]);
 
-export function capHeavyRequests(scope: FastifyInstance, db: Db): void {
+export function capHeavyRequests(
+  scope: FastifyInstance,
+  db: Db,
+  held: Map<string, number> = new Map<string, number>(),
+): void {
   // ponytail: held in this process's memory, so the cap is per server process (there is one today).
   // A second process needs a shared counter.
-  const held = new Map<string, number>();
   const releases = new WeakMap<FastifyRequest, () => void>();
 
   scope.addHook("onRequest", async (req, reply) => {
