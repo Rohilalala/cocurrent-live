@@ -431,7 +431,7 @@ describe.skipIf(DATABASE_URL === "")("roles after a restore of an older backup",
     await migrate(live, old);
     await live.query(`
       INSERT INTO pilot_users (id, username, username_key, display_name, password_hash)
-        VALUES ('${user}', 'u', 'u', 'U', 'x');
+        VALUES ('${user}', 'u', 'u', 'U', 'scrypt$none');
       INSERT INTO pilot_organizations (id, name, name_key, created_by)
         VALUES ('${org}', 'O', 'o', '${user}');
       INSERT INTO pilot_company_members (organization_id, user_id, role)
