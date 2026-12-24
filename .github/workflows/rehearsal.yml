@@ -10,6 +10,9 @@ on:
       - infra/**
       - apps/server/migrations/**
       - apps/server/src/delete-cli.ts
+      # The purge follows these two.
+      - apps/server/src/data-map.ts
+      - apps/server/src/export-cli.ts
 
 permissions:
   contents: read

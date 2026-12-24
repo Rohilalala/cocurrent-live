@@ -63,7 +63,9 @@ async function target(
     }
     case "team": {
       const team = await pool.query<{ organization_id: string }>(
-        "SELECT organization_id FROM pilot_teams WHERE id = $1",
+        // Through the company view: a deleted company's team is a team that never existed.
+        `SELECT t.organization_id FROM pilot_teams t
+           JOIN pilot_organizations o ON o.id = t.organization_id WHERE t.id = $1`,
         [scopeId],
       );
       const orgId = team.rows[0]?.organization_id;
@@ -144,6 +146,7 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
     const who = await people(
       pool,
       res.rows.map((r) => r.changed_by),
+      true,
     );
     return ok(reply, {
       history: res.rows.map((r) => ({

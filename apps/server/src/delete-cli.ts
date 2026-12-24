@@ -120,11 +120,14 @@ async function active(db: PoolClient, kind: DeletionKind, id: string, lock: bool
   return res.rows[0];
 }
 
-/** The operator action no route returns: it has no company. */
+/**
+ * The operator action no route returns: it has no company. A replay can purge a person the
+ * restored backup never had; the record then names them only through the deletion.
+ */
 async function record(db: PoolClient, action: string, deletion: Deletion): Promise<void> {
   await db.query(
     `INSERT INTO pilot_operator_actions (id, target_user_id, action, actor_label, deletion_id)
-     VALUES ($1, $2, $3, $4, $5)`,
+     VALUES ($1, (SELECT id FROM pilot_users WHERE id = $2), $3, $4, $5)`,
     [
       randomUUID(),
       deletion.kind === "person" ? deletion.subject_id : null,
@@ -363,6 +366,13 @@ async function undo(db: PoolClient, kind: DeletionKind, id: string, apply: boole
     if (deletion.disabled_by_mark) {
       await db.query("UPDATE pilot_users SET disabled_at = NULL WHERE id = $1", [id]);
     }
+    if (kind === "person") {
+      // Every session, also one a sign-in that was under way at the mark made after it.
+      await db.query(
+        "UPDATE pilot_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL",
+        [id],
+      );
+    }
     await endStale(db, stale);
     await record(db, "deletion.undone", deletion);
   }
@@ -476,9 +486,13 @@ async function purgePerson(
     (await db.query<{ id: string }>(sql, [user])).rows.map((r) => r.id);
   const devices = await ids("SELECT id::text FROM pilot_device_records WHERE user_id = $1");
   const sessions = await ids("SELECT id::text FROM pilot_sessions WHERE user_id = $1");
+  // The activity log too: expiry deletes a pairing row a day after it is used or expired, and the
+  // log still holds the device name under its id.
   const pairings = await ids(
     `SELECT id::text FROM pilot_device_pairings WHERE approved_by = $1
-        OR device_id IN (SELECT id FROM pilot_device_records WHERE user_id = $1)`,
+        OR device_id IN (SELECT id FROM pilot_device_records WHERE user_id = $1)
+     UNION SELECT substr(subject_ref, 9) FROM pilot_activity
+      WHERE actor_id = $1 AND action = 'device.pairing_approved' AND subject_ref LIKE 'pairing:%'`,
   );
   const memberships = await ids(
     "SELECT project_id::text AS id FROM pilot_membership_records WHERE user_id = $1 AND removed_at IS NULL",

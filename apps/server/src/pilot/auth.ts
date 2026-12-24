@@ -184,12 +184,14 @@ export async function confirmPassword(
 }
 
 /**
- * SQL, true for a `pilot_users` row (alias `u`) that is not marked deleted: such an account is
- * answered as one that never existed. Projects, companies, memberships and devices are hidden by
- * the views of migration 0022 instead; accounts are joined everywhere for the author's name.
+ * SQL, true when the account `column` names is not marked deleted. Projects, companies,
+ * memberships and devices are hidden by the views of migration 0022; accounts are not a view,
+ * because a name stays on what its owner wrote. Every list of PEOPLE has to ask.
  */
-export const NOT_DELETED = `NOT EXISTS (SELECT 1 FROM cocurrent_deletions x
-  WHERE x.undone_at IS NULL AND x.subject_id = u.id)`;
+export const notDeleted = (column: string) => `NOT EXISTS (SELECT 1 FROM cocurrent_deletions x
+  WHERE x.undone_at IS NULL AND x.subject_id = ${column})`;
+/** The same for a `pilot_users` row with alias `u`. */
+export const NOT_DELETED = notDeleted("u.id");
 
 /** Never a user-controlled string: only the peer address Fastify resolved. */
 export function clientKey(req: FastifyRequest): string {

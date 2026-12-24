@@ -313,6 +313,7 @@ export function registerOperatorRoutes(app: FastifyInstance, deps: PilotDeps): v
           r.actor_user_id,
           ...(r.target_user_id === null ? [] : [r.target_user_id]),
         ]),
+        true,
       );
       return ok(reply, {
         actions: rows.map((r) => ({

@@ -72,6 +72,14 @@ async function reconcile(older: Pool, records: string): Promise<void> {
   script(urlOf(OLDER), `reconcile '${join(records, file)}' ''`);
 }
 
+const ledger = async (pool: Pool) =>
+  (
+    await pool.query(
+      `SELECT marked_at, undone_at IS NULL AS standing FROM cocurrent_deletions
+        ORDER BY marked_at, standing`,
+    )
+  ).rows;
+
 describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
   const records = DATABASE_URL === "" ? "" : mkdtempSync(join(tmpdir(), "cc021-records-"));
 
@@ -155,6 +163,29 @@ describe.skipIf(DATABASE_URL === "")("a restore of an older backup", () => {
       ).toBe(1);
       await runDeletion(older, { action: "replay", apply: true, dataDir: fx.dataDir });
       expect(await n(revisions)).toBe(0);
+    } finally {
+      await older.end();
+      await live.end();
+    }
+  }, 60_000);
+
+  test("an undo of an earlier mark leaves a later one standing", async () => {
+    let live = connect(DATABASE_URL);
+    const fx = await companyFixture(live);
+    await fx.close();
+    const run = { kind: "project", id: fx.billing, apply: true, dataDir: fx.dataDir } as const;
+    for (const action of ["mark", "undo", "mark"] as const) {
+      await runDeletion(live, { ...run, action });
+    }
+    await live.end();
+    await admin(`DROP DATABASE IF EXISTS ${OLDER} WITH (FORCE)`);
+    await admin(`CREATE DATABASE ${OLDER} TEMPLATE "${new URL(DATABASE_URL).pathname.slice(1)}"`);
+
+    live = connect(DATABASE_URL);
+    const older = connect(urlOf(OLDER));
+    try {
+      await reconcile(older, records);
+      expect(await ledger(older)).toEqual(await ledger(live));
     } finally {
       await older.end();
       await live.end();

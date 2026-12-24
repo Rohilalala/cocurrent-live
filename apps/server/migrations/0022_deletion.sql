@@ -7,25 +7,77 @@
 -- commands and infra/backup.sh read the *_records tables. Marking changes no other row, so undo
 -- restores by setting one column. Ids only, never a name.
 --
--- Forward-only. Manual rollback, never run by the harness, only while cocurrent_deletions is empty:
---   DROP TRIGGER collab_rooms_project_visible ON collab_rooms;
---   DROP TRIGGER pilot_users_stay_disabled ON pilot_users;
---   DROP VIEW pilot_devices, pilot_memberships, pilot_company_members, pilot_projects,
---     pilot_organizations;
---   ALTER TABLE pilot_organization_records RENAME TO pilot_organizations;
---   ALTER TABLE pilot_project_records RENAME TO pilot_projects;
---   ALTER TABLE pilot_company_member_records RENAME TO pilot_company_members;
---   ALTER TABLE pilot_device_records RENAME TO pilot_devices;
---   CREATE VIEW pilot_memberships AS SELECT id, project_id, user_id, authority, task_role,
---     created_at, generation FROM pilot_membership_records WHERE removed_at IS NULL;
---   Restore the three trigger functions from 0009 and collab_refuse_document_change from 0015.
---   DROP FUNCTION cocurrent_refuse_marked_room(), cocurrent_keep_disabled(),
---     cocurrent_purge_due(uuid), cocurrent_allow_content_purge(), cocurrent_content_purge(uuid);
---   ALTER TABLE pilot_operator_actions DROP COLUMN deletion_id, then the 0021 action check;
---   DROP TABLE cocurrent_deletions;
---   DELETE FROM cocurrent_migrations WHERE version = '0022';
--- pilot_proposal_reviews keeps reviews of deleted proposals, so its foreign key cannot come back
--- after a purge.
+-- Forward-only. Manual rollback, never run by the harness, with the server stopped and only while
+-- cocurrent_deletions is empty (so nothing was purged and every review still has its proposal).
+-- test/deletion-rollback.integration.ts runs the lines between the markers and migrates again.
+-- BEGIN ROLLBACK
+-- DROP TRIGGER collab_rooms_project_visible ON collab_rooms;
+-- DROP TRIGGER pilot_users_stay_disabled ON pilot_users;
+-- DROP VIEW pilot_devices, pilot_memberships, pilot_company_members, pilot_projects,
+--   pilot_organizations;
+-- ALTER TABLE pilot_organization_records RENAME TO pilot_organizations;
+-- ALTER TABLE pilot_project_records RENAME TO pilot_projects;
+-- ALTER TABLE pilot_company_member_records RENAME TO pilot_company_members;
+-- ALTER TABLE pilot_device_records RENAME TO pilot_devices;
+-- CREATE VIEW pilot_memberships AS SELECT id, project_id, user_id, authority, task_role,
+--   created_at, generation FROM pilot_membership_records WHERE removed_at IS NULL;
+-- CREATE OR REPLACE FUNCTION collab_refuse_revision_change() RETURNS trigger LANGUAGE plpgsql AS $$
+-- BEGIN
+--   RAISE EXCEPTION 'approved specification revisions are immutable';
+-- END;
+-- $$;
+-- CREATE OR REPLACE FUNCTION collab_guard_proposal_change() RETURNS trigger LANGUAGE plpgsql AS $$
+-- BEGIN
+--   IF TG_OP = 'DELETE' THEN
+--     RAISE EXCEPTION 'specification proposals are never deleted';
+--   END IF;
+--   IF OLD.state <> 'pending'
+--      OR NEW.pilot_project_id IS DISTINCT FROM OLD.pilot_project_id
+--      OR NEW.base_revision IS DISTINCT FROM OLD.base_revision
+--      OR NEW.graph IS DISTINCT FROM OLD.graph
+--      OR NEW.graph_hash IS DISTINCT FROM OLD.graph_hash
+--      OR NEW.source_manifest IS DISTINCT FROM OLD.source_manifest
+--      OR NEW.source_manifest_hash IS DISTINCT FROM OLD.source_manifest_hash
+--      OR NEW.proposal_digest IS DISTINCT FROM OLD.proposal_digest
+--      OR NEW.submitted_by_user IS DISTINCT FROM OLD.submitted_by_user THEN
+--     RAISE EXCEPTION 'specification proposal content is immutable; only a pending proposal changes state';
+--   END IF;
+--   RETURN NEW;
+-- END;
+-- $$;
+-- CREATE OR REPLACE FUNCTION collab_guard_profile_change() RETURNS trigger LANGUAGE plpgsql AS $$
+-- BEGIN
+--   IF TG_OP = 'DELETE' THEN
+--     RAISE EXCEPTION 'check profiles are never deleted';
+--   END IF;
+--   IF OLD.state <> 'proposed'
+--      OR NEW.pilot_project_id IS DISTINCT FROM OLD.pilot_project_id
+--      OR NEW.profile IS DISTINCT FROM OLD.profile
+--      OR NEW.profile_digest IS DISTINCT FROM OLD.profile_digest
+--      OR NEW.submitted_by_user IS DISTINCT FROM OLD.submitted_by_user THEN
+--     RAISE EXCEPTION 'check profile content is immutable; only a proposed profile changes state';
+--   END IF;
+--   RETURN NEW;
+-- END;
+-- $$;
+-- CREATE OR REPLACE FUNCTION collab_refuse_document_change() RETURNS trigger LANGUAGE plpgsql AS $$
+-- BEGIN
+--   RAISE EXCEPTION 'reference document text is immutable';
+-- END;
+-- $$;
+-- DROP FUNCTION cocurrent_refuse_marked_room(), cocurrent_keep_disabled(),
+--   cocurrent_content_purge(uuid), cocurrent_purge_due(uuid), cocurrent_allow_content_purge();
+-- ALTER TABLE pilot_operator_actions DROP COLUMN deletion_id;
+-- ALTER TABLE pilot_operator_actions DROP CONSTRAINT pilot_operator_actions_action_check;
+-- ALTER TABLE pilot_operator_actions ADD CONSTRAINT pilot_operator_actions_action_check
+--   CHECK (action IN (
+--     'company.created', 'admin.restored', 'password.reset', 'sessions.revoked',
+--     'devices.revoked', 'user.disabled', 'user.enabled', 'person.exported'));
+-- ALTER TABLE pilot_proposal_reviews ADD CONSTRAINT pilot_proposal_reviews_proposal_id_fkey
+--   FOREIGN KEY (proposal_id) REFERENCES pilot_proposals (id);
+-- DROP TABLE cocurrent_deletions;
+-- DELETE FROM cocurrent_migrations WHERE version = '0022';
+-- END ROLLBACK
 
 /* ------------------------------------------------------------------ record */
 

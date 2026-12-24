@@ -233,10 +233,10 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
         handoffs: handoffs.rows,
       };
     });
-    const who = await people(
-      pool,
-      view.participants.map((x) => x.userId),
-    );
+    const userIds = view.participants.map((x) => x.userId);
+    // Two answers: the list of who is in the room, and the names on what was written there.
+    const who = await people(pool, userIds);
+    const listed = await people(pool, userIds, true);
     const byParticipant = new Map(view.participants.map((x) => [x.participantId, x.userId]));
     const nameOf = (participantId: string) =>
       who.get(byParticipant.get(wireId.participant(participantId)) ?? "") ?? null;
@@ -253,7 +253,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
       },
       participants: view.participants.map(({ userId, ...x }) => ({
         ...x,
-        user: who.get(userId) ?? null,
+        user: listed.get(userId) ?? null,
       })),
       plan: view.plan,
       handoffs: view.handoffs.map((h) => ({

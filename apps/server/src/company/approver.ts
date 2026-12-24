@@ -75,7 +75,7 @@ async function approverView(db: Db, projectId: string) {
     ...lead.rows.map((r) => r.lead_user_id),
     ...history.rows.flatMap((r) => [r.lead_user_id, r.previous_lead_user_id, r.appointed_by]),
   ].filter((id): id is string => id !== null);
-  const who = await people(db as Pool, ids);
+  const who = await people(db as Pool, ids, true);
   const person = (id: string | null | undefined): Person | null =>
     id === null || id === undefined ? null : (who.get(id) ?? null);
   return {

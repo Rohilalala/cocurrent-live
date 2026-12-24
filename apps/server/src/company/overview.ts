@@ -1,3 +1,4 @@
+import { notDeleted } from "../pilot/auth.js";
 import type { Pool } from "pg";
 import { ROOM_COLUMNS, inSnapshot, type RoomRow } from "../collab/participants.js";
 import { roomVerificationView } from "../collab/verification.js";
@@ -38,7 +39,8 @@ export async function overviewPulse(pool: Pool, access: Access) {
        (SELECT count(*)::int FROM collab_spec_proposals
          WHERE pilot_project_id = $1 AND state = 'pending') AS pending,
        (SELECT count(*)::int FROM pilot_project_access_requests
-         WHERE project_id = $1 AND state = 'pending') AS requests,
+         WHERE project_id = $1 AND state = 'pending'
+           AND ${notDeleted("user_id")}) AS requests,
        (SELECT count(*)::int FROM pilot_threads t
           LEFT JOIN pilot_thread_reads r ON r.thread_id = t.id AND r.user_id = $2
          WHERE t.project_id = $1

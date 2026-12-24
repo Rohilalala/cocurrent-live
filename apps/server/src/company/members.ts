@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
-import { assertBrowserOrigin, normaliseTaskRole, requireBrowserUser } from "../pilot/auth.js";
+import {
+  NOT_DELETED,
+  assertBrowserOrigin,
+  normaliseTaskRole,
+  notDeleted,
+  requireBrowserUser,
+} from "../pilot/auth.js";
 import { conflict, forbidden, invalid, notFound } from "../pilot/errors.js";
 import {
   bodyObject,
@@ -78,11 +84,12 @@ export async function inTransaction<T>(
 
 /** Refuse leaving a company without an admin; takes the company's admin rows in a fixed order. */
 async function assertAnotherAdmin(db: Db, orgId: string, userId: string): Promise<void> {
-  const admins = await db.query<{ user_id: string }>(
-    `SELECT user_id FROM pilot_company_members
-      WHERE organization_id = $1 AND role = 'admin' ORDER BY user_id FOR UPDATE`,
-    [orgId],
-  );
+  const holders = `SELECT user_id FROM pilot_company_members
+    WHERE organization_id = $1 AND role = 'admin' ORDER BY user_id`;
+  await db.query(`${holders} FOR UPDATE`, [orgId]);
+  // Read again. A mark (delete-cli.ts) holds these rows without changing them, so the statement
+  // that waited for it still sees the person it hid; a new statement does not.
+  const admins = await db.query<{ user_id: string }>(holders, [orgId]);
   if (admins.rows.every((r) => r.user_id === userId)) {
     throw conflict("a company keeps at least one admin");
   }
@@ -411,7 +418,8 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
       }>(
         `SELECT r.id, r.requested_role, r.message, r.created_at, u.id AS user_id, u.username, u.display_name
          FROM pilot_project_access_requests r JOIN pilot_users u ON u.id = r.user_id
-        WHERE r.project_id = $1 AND r.state = 'pending' ORDER BY r.created_at, r.id`,
+        WHERE r.project_id = $1 AND r.state = 'pending' AND ${NOT_DELETED}
+        ORDER BY r.created_at, r.id`,
         [access.projectId],
       );
       return ok(reply, {
@@ -440,7 +448,8 @@ export function registerMemberRoutes(app: FastifyInstance, deps: PilotDeps): voi
       await inTransaction(pool, async (db) => {
         const found = await db.query<{ user_id: string; requested_role: string }>(
           `SELECT user_id, requested_role FROM pilot_project_access_requests
-            WHERE id = $1 AND project_id = $2 AND state = 'pending' FOR UPDATE`,
+            WHERE id = $1 AND project_id = $2 AND state = 'pending'
+              AND ${notDeleted("user_id")} FOR UPDATE`,
           [requestId, access.projectId],
         );
         const request = found.rows[0];
