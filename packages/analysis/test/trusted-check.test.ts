@@ -20,7 +20,9 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseApprovedGraph } from '../src/input.js';
 
@@ -369,5 +371,31 @@ test('each case executed the source its index entry names, and the broken cases 
   assert.equal(digests.has(compatible), false, 'a compatible producer is never mistaken for the broken one');
   for (const entry of index.executedLocalCases) {
     assert.equal(digestOf(entry.candidateRoot + '/src/producer.ts'), entry.trustedCheck.expectedProducerSha256, entry.caseId);
+  }
+});
+
+// CC-024: the runner records `passed` from the harness's exit code alone. Candidate code once ran
+// inside the harness, where exiting 0 on import ended the check before the scenario did.
+test('a candidate that exits 0, or patches globals, decides nothing', () => {
+  // Self-contained sources that break the contract: no userId-and-email success body.
+  const broken =
+    "export function updateEmail() {\n  if (globalThis.patched) Array.prototype.push = function () { return this.length; };\n  return { status: 200, body: {} };\n}\n";
+  const consumer = "export function renderAccountEmail() { return ''; }\n";
+  const scratch = mkdtempSync(join(tmpdir(), 'cc024-exit-'));
+  try {
+    for (const [prefix, status] of [
+      ['process.exit(0);\n', 2],
+      // Patched once loaded: at load time it breaks Node's own module loader.
+      ['globalThis.patched = true;\n', 1],
+    ] as const) {
+      mkdirSync(join(scratch, 'src'), { recursive: true });
+      writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }\n');
+      writeFileSync(join(scratch, 'src/producer.ts'), prefix + broken);
+      writeFileSync(join(scratch, 'src/consumer.ts'), consumer);
+      const run = runProcess([repositoryPath(index.trusted.entryPoint), '--candidate', scratch], PACKAGE_ROOT);
+      assert.equal(run.status, status, run.stdout);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
