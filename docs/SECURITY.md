@@ -50,7 +50,7 @@ Known limits of the content scan, deliberately not handled yet:
 - notes, files, messages, company knowledge and draft specification documents stored before the written-text check above are served as stored;
 - a new snapshot manifest can reference a blob stored before this rule without uploading it again;
 - the handoff checkpoint listing still lists a blob that the checkpoint blob route then refuses to serve;
-- the blob upload route has no rate limit.
+- the blob upload route has no per-minute rate limit; large requests are capped in flight (below), and there is no aggregate blob quota (CR-06, CC-027).
 
 ## Test isolation
 The runner control process is trusted and may need access to Docker to launch jobs; compromise of that control boundary can endanger the host. The job container must never mount Docker's socket, host home, credentials, other project volumes or broad host paths. Run non-root, read-only root filesystem where possible, writable tmpfs/work area only, disabled network, dropped capabilities, no-new-privileges, PID/CPU/memory/time/log limits. Dependency installation occurs separately in an operator-controlled image build. Do not run user source directly in the API process or runner control process.
@@ -65,6 +65,43 @@ Audit tables refuse UPDATE, DELETE and TRUNCATE by database trigger (migration 0
 
 ## Observability
 Log correlation IDs, versions, counts, bounded error categories and timing. Source snippets belong only in authorized, bounded findings; never log entire source payloads or native transcripts. Redact auth headers at ingress and before error serialization. Logs rotate by size. Report host versions and measured limits without machine usernames or absolute customer paths in shared evidence.
+
+## Load limits (CC-024)
+
+One member sending many large snapshot manifests at once made requests, their own and another company's, answer 500: each admission waited for its room's lock while holding one of the ten database connections. The limits are constants in the code, held in the server process (one process today), and not configurable.
+
+| Limit | Value | Over it |
+|---|---|---|
+| Large requests in flight per account (bodies over 64 KiB, and every snapshot post), however many devices | 6 | Before the body is read: 503 on the companion's routes, 429 elsewhere, `RATE_LIMITED`, `Retry-After: 1` |
+| Turns of one room's lock in the database | 2 | Wait in memory |
+| Turns one member holds over all rooms | 4 | Wait in memory |
+| Waiting for one room; of them one member | 128; 32 | 503, `SERVER_BUSY` |
+| Waiting without a turn | 10 s | 503, `SERVER_BUSY` |
+| No database connection in 5 s | | 503, `SERVER_BUSY` (`OFFLINE` on `/operations`), never 500 |
+
+A companion's routes answer 503 and not 429 because companions built before 2026-12-23 settle anything below 500 as a refused save (it returns only with their 30 s capture sweep), and re-send a 503 with their next poll. A companion uploads one file at a time, so it holds at most one of the six.
+
+Not bounded: requests that are not large and take no room lock (no general request rate limit exists), an unsigned request's body (read and parsed, at most 1 MiB, then refused), and three or more members who each keep four turns in slow rooms at once, who together can hold more than the pool.
+
+## Abuse matrix (CC-024)
+
+| Abuse | Test | Positive control in it |
+|---|---|---|
+| Path traversal, hostile path spellings | `apps/server/test/abuse-matrix.integration.ts` | A legitimate path is admitted |
+| Symlinks and other non-file modes | same; `apps/runner/src/materialize-*.test.mjs` | 100644 and 100755 are admitted |
+| Oversized blobs, overlays, manifests | `abuse-matrix.integration.ts` | The exact limit is admitted |
+| Deep, poisoned, malformed JSON | same | The server keeps serving |
+| Stalled requests | `apps/server/test/abuse-deadline.e2e.ts` | A gap, asserted: see the file |
+| Too many large requests, slow rooms, a full pool | `apps/server/test/heavy-limit.integration.ts` | Other members and companies are served; the count returns to zero after every ending |
+| Cross-company and cross-project ids on every registered route | `apps/server/test/isolation-routes.integration.ts` (a new route without a row fails it) | The rightful caller gets the expected status for the same ids |
+| NUL and traversal selectors on every parameterised route | `abuse-matrix.integration.ts` | The sweep reaches real handlers |
+| Operator commands: ids of another kind, traversal ids, linked stores | `apps/server/test/cli-inputs.integration.ts`, `export`, `expiry`, `deletion` suites | The same command with the right id and place works |
+| Credential canaries | `abuse-matrix.integration.ts`, `credential-gate.integration.ts` | The canary is sent and searched for |
+| A candidate that exits 0 or patches globals | `packages/analysis/test/trusted-check.test.ts`, `apps/runner/src/abuse-checks.docker.mjs` | The compatible candidate passes |
+| A container that never ran or did not end | `apps/runner/src/demo-runner.test.mjs` | An exited container decides by its code |
+| Signals, writes outside `/tmp`, the harness's memory, survivors, floods, fork bombs, endless loops | `apps/runner/src/abuse-checks.docker.mjs` (container job) | Each attack says what it managed |
+
+The harness's memory row rests on the host kernel: the candidate runs as the harness's own user, and only the kernel's ptrace restriction keeps it out of the parent's memory.
 
 ## Trusted check entrypoint invariant
 Resolve profile commands from the immutable acceptance harness root (for example /checks in the runner image), using its trusted package.json, lockfile, compiler/test configuration and scripts. Candidate source is mounted separately at /candidate and is the subject under test. Never resolve `pnpm test:integration` from a participant-editable package.json: changing that script to `true` must not manufacture a pass. The harness explicitly imports/compiles the candidate source through reviewed paths and keeps its expected assertions read-only. A candidate lockfile/dependency change requires a new approved image/profile before verification. RUN-02 must include a negative case which tampers with candidate package scripts and test configuration while the trusted failing assertion still fails.

@@ -19,7 +19,7 @@ Living record for ticket CC-041. Updated 2026-10-06. Status vocabulary: IMPLEMEN
 | CC-014 Release artifacts | #26 | READY_FOR_REVIEW | Manifest, upgrade rehearsal from `a31d8bb` | Rollback is forward repair; tag naming decision |
 | CC-018/019 Races, recovery | #21 | READY_FOR_REVIEW | Deterministic lock schedules; heartbeat race fixed | D10 decided: the join counts until the first heartbeat (90 s), for release and display, never for a pass |
 | CC-021 Data inventory | #20 | READY_FOR_REVIEW (inventory only) | 57 tables + stores; drift test | Retention/deletion/export need owner numbers |
-| CC-024 Abuse matrix | #23 | READY_FOR_REVIEW | Matrix with positive controls; 2 defects fixed | **Candidate `process.exit(0)` records a pass**; CR-06 |
+| CC-024 Abuse matrix | #23, this change | READY_FOR_REVIEW | Matrix with positive controls (docs/SECURITY.md); cap on large requests and room-lock turns; a sweep of every registered route; fixed: 500s under one member's load, a pass for a check that never ran. Candidate `process.exit(0)` recording a pass was fixed in #23 (`ad4ecff`), now held by `trusted-check.test.ts` | CR-06 (CC-027); the new container rows run only in CI; three members at their limit can still fill the pool |
 | CC-036 Customer guide | #22 | READY_FOR_REVIEW (draft) | Commands checked against source | Independent user validation (CC-020/033) |
 | CC-039 Supply chain | #17 | READY_FOR_REVIEW | Audit, licenses, SBOM script | Two dependency updates for the manifest owner |
 | Review gap G09 docs | #25 | READY_FOR_REVIEW | Six stale statements corrected | `/devices/pair` link (code) |
@@ -37,8 +37,8 @@ Not started: CC-011–013, CC-015–017, CC-020, CC-022–023, CC-025–035, CC-
 | R05 Atomic scope conflicts | #19, #21 | Beta defect repair (CC-034) |
 | R06 Saved-file capture | #13, #23 | Real watcher fixtures on partner repositories |
 | R07 Verification in production path | #24 | Operator route for room pins; staging (CC-013) |
-| R08 Verdict binding | #19, #24 | Process-exit pass defect (#23); load (CC-023) |
-| R09 Isolation | #12, #13, #23 | Process-exit pass defect; separate worker (D07) |
+| R08 Verdict binding | #19, #24 | Load (CC-023) |
+| R09 Isolation | #12, #13, #23 | Separate worker (D07) |
 | R10 Replay and failure | #19, #21 | Game day (CC-037) |
 | R11 Handoff and departure | #19, #21 | Closed: D10 decided |
 | R12 Truthful states | #24 (room view fix) | Dashboard refresh CR-03 (CC-011) |

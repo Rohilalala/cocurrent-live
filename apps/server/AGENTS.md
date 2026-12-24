@@ -170,4 +170,4 @@ not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/a
   (`collab/operations.ts`), or the refusal becomes a 500.
 
 # Last updated
-2026-12-23
+2026-12-24
