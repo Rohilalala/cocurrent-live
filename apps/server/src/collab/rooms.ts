@@ -29,14 +29,19 @@ interface Line {
 const lines = new Map<string, Line>();
 
 /** Take one of `places` under `key`, waiting in line; answers with what gives it back. */
-async function turn(key: string, places: number, by: string | null): Promise<() => void> {
+async function turn(
+  key: string,
+  places: number,
+  by: string | null,
+  refusable: boolean,
+): Promise<() => void> {
   let line = lines.get(key);
   if (line === undefined) lines.set(key, (line = { taken: 0, waiting: [] }));
   const { waiting } = line;
   if (line.taken < places) line.taken += 1;
   else {
     if (
-      by !== null &&
+      refusable &&
       (waiting.length >= TURN_WAITING ||
         waiting.filter((w) => w.by === by).length >= TURN_PER_MEMBER)
     ) {
@@ -51,7 +56,7 @@ async function turn(key: string, places: number, by: string | null): Promise<() 
           resolve();
         },
       };
-      if (by !== null) {
+      if (refusable) {
         timer = setTimeout(() => {
           waiting.splice(waiting.indexOf(me), 1);
           reject(new Busy("no turn in time"));
@@ -78,8 +83,9 @@ async function turn(key: string, places: number, by: string | null): Promise<() 
  *
  * Who waits for it waits in this process's memory, not on a database connection (CC-024): behind
  * the row lock each waiter held one of the ten while doing nothing, so one slow admission and a
- * few small requests left none for anyone, in this room or elsewhere. `by` is the member asking,
- * who may be told to come back (Busy, a 503); null is work that must not be refused and waits.
+ * few small requests left none for anyone, in this room or elsewhere. `by` is the member the work
+ * is charged to, and null only for work that is nobody's (the operator's expiry). A member may be
+ * told to come back (Busy, a 503), except with `keep`: a record that nothing would make again.
  * Never call it for a room from inside that room's own turn.
  *
  * ponytail: one lock per room; per-claim advisory ranges only if a room outgrows 5-8 participants.
@@ -91,13 +97,16 @@ export async function withRoomLock<T>(
   roomId: string,
   by: string | null,
   mutate: (db: PoolClient) => Promise<T>,
+  keep = false,
 ): Promise<T> {
+  const refusable = by !== null && !keep;
   // The member's place first, then the room's: whoever holds a room's place holds both, so it
   // never waits for anything and the order cannot deadlock.
-  const mine = by === null ? undefined : await turn(`member ${by}`, MEMBER_CONNECTIONS, by);
+  const mine =
+    by === null ? undefined : await turn(`member ${by}`, MEMBER_CONNECTIONS, by, refusable);
   let done: (() => void) | undefined;
   try {
-    done = await turn(`room ${roomId}`, ROOM_CONNECTIONS, by);
+    done = await turn(`room ${roomId}`, ROOM_CONNECTIONS, by, refusable);
     const client = await pool.connect();
     let broken: Error | undefined;
     try {
@@ -118,6 +127,32 @@ export async function withRoomLock<T>(
   } finally {
     done?.();
     mine?.();
+  }
+}
+
+/**
+ * Run `work`, which locks these rooms' rows in its own transaction, once no request of this
+ * process is behind them: it waits here, holding nothing, not in PostgreSQL holding a connection
+ * and whatever it locked first (an approval holds its project's lead row, which every later
+ * approval, room creation and approver change waits for). It takes all of each room's places;
+ * one such caller at a time takes a room's, or two would each hold one and wait for the other.
+ */
+export async function whenRoomsFree<T>(
+  roomIds: readonly string[],
+  by: string | null,
+  work: () => Promise<T>,
+): Promise<T> {
+  const held: (() => void)[] = [];
+  try {
+    for (const id of roomIds.toSorted()) {
+      held.push(await turn(`all ${id}`, 1, by, by !== null));
+      for (let i = 0; i < ROOM_CONNECTIONS; i += 1) {
+        held.push(await turn(`room ${id}`, ROOM_CONNECTIONS, by, by !== null));
+      }
+    }
+    return await work();
+  } finally {
+    for (const giveBack of held.toReversed()) giveBack();
   }
 }
 

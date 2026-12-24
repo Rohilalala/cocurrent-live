@@ -6,7 +6,7 @@ import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { manifestHash } from "@cocurrent/contracts";
+import { manifestHash, type CheckProfile } from "@cocurrent/contracts";
 import {
   MEMBER_CONNECTIONS,
   ROOM_CONNECTIONS,
@@ -16,9 +16,11 @@ import {
   withRoomLock,
 } from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
+import { CollabVerification } from "../src/collab/verification.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { Busy, createPool } from "../src/pool.js";
 import {
+  DEMO_PROFILE,
   FIXTURE_JOIN_POLICY,
   call,
   device,
@@ -26,6 +28,8 @@ import {
   intentFor,
   member,
   operation,
+  proposeAddedTask,
+  saveSnapshot,
   seedM4,
   type Device,
   type M4Fixture,
@@ -544,6 +548,177 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     }
   });
 
+  /** Rooms of this project, each with one device of one new member in it. */
+  async function roomsOf(name: string, n: number) {
+    const person = await member(pool, fx.project, "backend", name);
+    const many: { who: Device; id: string; ws: string }[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const slow = await fixtureRoom(pool, fx.project);
+      const who = await device(pool, fx.project, person.userId, `${name}-${String(i)}`);
+      const joined = await operation(origin, who, "project.join", { projectId: slow.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      many.push({ who, ...slow });
+    }
+    return { userId: person.userId, many };
+  }
+
+  /** The rows of `ids` in `table`, held from outside the server's pool, as something slow would. */
+  async function holdRows(sql: string, values: unknown[]): Promise<() => Promise<void>> {
+    const holder = new pg.Client({ connectionString: DATABASE_URL });
+    await holder.connect();
+    await holder.query("BEGIN");
+    await holder.query(sql, values);
+    let open = true;
+    return async () => {
+      if (!open) return;
+      open = false;
+      await holder.end();
+    };
+  }
+  const lockWaiters = async () =>
+    (
+      await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      )
+    ).rows[0]?.n as number;
+
+  test("oversized manifests are recorded on the member's own places: six slow rooms still leave the pool to others", async () => {
+    const { userId, many } = await roomsOf("cap-oversized", 6);
+    const release = await holdRows(
+      "SELECT 1 FROM collab_rooms WHERE id = ANY($1::uuid[]) FOR UPDATE",
+      [many.map((m) => m.id)],
+    );
+    try {
+      const oversized = many.map((m) =>
+        app.inject({
+          method: "POST",
+          url: `/pilot/v1/rooms/${m.ws}/snapshots`,
+          headers: {
+            authorization: `Bearer ${m.who.secret}`,
+            "content-type": "application/json",
+          },
+          payload: "x".repeat(MIB + 1),
+        }),
+      );
+      const sent = oversized.map(async (o) => (await o).statusCode);
+      const ops = many.flatMap((m) =>
+        Array.from({ length: 2 }, () =>
+          operation(origin, m.who, "define", { intent: intentFor("task.api", ["src/big.ts"]) }),
+        ),
+      );
+      await sleep(700);
+      // The answer waits for the record, and the heavy slot is still taken while it does.
+      expect(counts.get(userId)).toBe(MAX_HEAVY_IN_FLIGHT);
+      expect(await lockWaiters()).toBeGreaterThan(0);
+      expect(await lockWaiters()).toBeLessThanOrEqual(MEMBER_CONNECTIONS);
+      expect(await othersAreServed()).toBeLessThan(2_000);
+      await release();
+      expect(await Promise.all(sent)).toEqual(Array(6).fill(413));
+      await Promise.all(ops);
+    } finally {
+      await release();
+    }
+    // Never refused: every one of them left its block.
+    const blocked = await pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
+        WHERE r.id = ANY($1::uuid[]) AND p.capture_blocked = 'snapshot_refused'`,
+      [many.map((m) => m.id)],
+    );
+    expect(blocked.rows[0]?.n).toBe(6);
+  }, 30_000);
+
+  test("an oversized manifest's record outwaits the deadline, ends with the slow admission, and needs no client", async () => {
+    const { userId, many } = await roomsOf("cap-left", 1);
+    const only = many[0] as (typeof many)[number];
+    const release = await holdRows("SELECT 1 FROM collab_rooms WHERE id = $1 FOR UPDATE", [
+      only.id,
+    ]);
+    try {
+      // Both of the room's places are taken, so the record waits in memory, past any deadline.
+      const ahead = [0, 1].map(() =>
+        operation(origin, fx.devices.p2, "status", {}).then(() =>
+          withRoomLock(pool, only.id, null, async () => 1),
+        ),
+      );
+      await sleep(200);
+      const body = "x".repeat(MIB + 1);
+      const gone = send(only.who, "POST", `/rooms/${only.ws}/snapshots`, body);
+      await sleep(TURN_DEADLINE_MS + 500);
+      gone.req.destroy();
+      expect(counts.get(userId)).toBe(1);
+      await release();
+      await Promise.all(ahead);
+      for (let i = 0; i < 100 && counts.has(userId); i += 1) await sleep(20);
+      expect(counts.has(userId)).toBe(false);
+    } finally {
+      await release();
+    }
+  }, 40_000);
+
+  test("verification preparing a candidate for a slow room waits without a connection", async () => {
+    const pins = { epochId: "epoch.cap", baseCommit: "c".repeat(40) };
+    const quiet = await fixtureRoom(pool, fx.otherProject, {
+      ...pins,
+      profileId: fx.otherProfileId,
+    });
+    const who = await member(pool, fx.otherProject, "backend", "cap-scheduler");
+    for (const [op, args] of [
+      ["project.join", { projectId: quiet.ws }],
+      ["define", { intent: intentFor("task.api", ["src/a.ts"]) }],
+    ] as const) {
+      expect((await operation(origin, who, op, args)).status).toBe(200);
+    }
+    expect(
+      (await saveSnapshot(origin, who, quiet.ws, pins, [["src/a.ts", "a\n"]])).posted.status,
+    ).toBe(200);
+    // Without a heartbeat the selection leaves a participant out.
+    const latest = await call(origin, who, "GET", `/rooms/${quiet.ws}/snapshots/latest`);
+    const beat = await call(origin, who, "POST", "/participants/heartbeat", {
+      projectId: quiet.ws,
+      sessionId: latest.json.data.sessionId,
+      epochId: "epoch.cap",
+      specRevision: 1,
+      intentRevision: 1,
+      lastSnapshotSequence: 1,
+    });
+    expect(beat.status, JSON.stringify(beat.json)).toBe(200);
+    const verification = new CollabVerification({
+      pool,
+      databaseUrl: DATABASE_URL,
+      runner: () => new Promise(() => {}),
+      // Nothing here is read before a run, and no run is waited for.
+      runnerConfig: {
+        baselineRepository: dataDir,
+        trustedRoot: dataDir,
+        trustedInventory: [],
+        privateRoot: dataDir,
+        imageRef: `fixture@sha256:${"0".repeat(64)}`,
+        profile: DEMO_PROFILE as unknown as CheckProfile,
+      },
+    });
+    const prepared = async () =>
+      (await pool.query("SELECT 1 FROM collab_candidate_selections WHERE room_id = $1", [quiet.id]))
+        .rowCount;
+    let release = () => {};
+    const slow = new Promise<void>((r) => (release = r));
+    const admission = withRoomLock(pool, quiet.id, null, () => slow);
+    try {
+      await sleep(100);
+      verification.poke(quiet.id, "test");
+      await sleep(700);
+      expect(await lockWaiters()).toBe(0);
+      expect(await prepared()).toBe(0);
+      release();
+      await admission;
+      for (let i = 0; i < 100 && (await prepared()) === 0; i += 1) await sleep(50);
+      expect(await prepared()).toBe(1);
+    } finally {
+      release();
+      await verification.close();
+    }
+  });
+
   test("a slow admission does not park its own heartbeats, receipts and acks on connections", async () => {
     const who = fx.devices.p2;
     const defined = await operation(origin, who, "define", {
@@ -684,4 +859,50 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     const y = Buffer.from("y");
     expect((await send(fx.devices.p2, "PUT", blobPath(y), y).answer).status).toBe(200);
   }, 30_000);
+
+  // Last: it moves every open room of the project to revision 2.
+  test("an approval behind a slow room waits without a connection, and holds no lead row meanwhile", async () => {
+    const pending = await proposeAddedTask(pool, fx.lead, fx.project, 1, "task.capped");
+    const username = (
+      await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [
+        fx.lead,
+      ])
+    ).rows[0]?.username;
+    const browser = { host: "cap.test", origin: "http://cap.test" };
+    const login = await app.inject({
+      method: "POST",
+      url: "/pilot/v1/auth/login",
+      headers: browser,
+      payload: { username, password: "correct horse battery staple" },
+    });
+    expect(login.statusCode, login.payload).toBe(200);
+    const cookie = String([login.headers["set-cookie"]].flat()[0]).split(";")[0] as string;
+    let release = () => {};
+    const slow = new Promise<void>((r) => (release = r));
+    const admission = withRoomLock(pool, room.id, null, () => slow);
+    try {
+      await sleep(100);
+      const approval = app
+        .inject({
+          method: "POST",
+          url: `/pilot/v1/projects/${fx.project}/spec/proposals/${pending.proposalId}/approve`,
+          headers: { ...browser, cookie },
+          payload: {
+            expectedProposalDigest: pending.proposalDigest,
+            expectedRevision: 1,
+            password: "correct horse battery staple",
+          },
+        })
+        .then((r) => r);
+      await sleep(700);
+      // Nothing waits in PostgreSQL: not the approval, so nothing queued behind its lead row.
+      expect(await lockWaiters()).toBe(0);
+      release();
+      await admission;
+      const answer = await approval;
+      expect(answer.statusCode, answer.payload).toBe(200);
+    } finally {
+      release();
+    }
+  });
 });

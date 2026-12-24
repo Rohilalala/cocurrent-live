@@ -136,8 +136,9 @@ async function recordRefusal(
   participantId: string,
   reason: string,
   sequence: number | null = null,
+  keep = false,
 ) {
-  await withRoomLock(pool, room.id, by, (db) =>
+  const record = (db: PoolClient) =>
     db.query(
       `UPDATE collab_participants
           SET capture_blocked = $2,
@@ -147,8 +148,8 @@ async function recordRefusal(
                 SELECT 1 FROM session_snapshots
                  WHERE project_id = $4 AND session_id = $5 AND sequence >= $3))`,
       [participantId, reason, sequence, room.project_id, wireId.participant(participantId)],
-    ),
-  );
+    );
+  await withRoomLock(pool, room.id, by, record, keep);
 }
 
 /**
@@ -164,6 +165,7 @@ async function recordSnapshotRefusal(
   actor: DeviceActor,
   roomId: string,
   manifest: unknown,
+  keep = false,
 ) {
   if (manifest !== null && Object.getPrototypeOf(manifest) !== Object.prototype) return;
   const at = await roomParticipant(pool, actor, roomId).catch(() => null);
@@ -173,7 +175,7 @@ async function recordSnapshotRefusal(
     return;
   }
   const sequence = Number.isSafeInteger(m.sequence) ? (m.sequence as number) : null;
-  await recordRefusal(pool, by, at.room, at.participant.id, "snapshot_refused", sequence);
+  await recordRefusal(pool, by, at.room, at.participant.id, "snapshot_refused", sequence, keep);
 }
 
 /** Exclusive-create then rename into the room store; an existing blob must hash to its name. */
@@ -498,10 +500,12 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
         onError: async (req, _reply, error) => {
           if (error.code !== "FST_ERR_CTP_BODY_TOO_LARGE") return;
           const actor = await requireDevice(pool, req).catch(() => null);
-          // Never refused for waiting: nothing can retry this record, the answer is already 413.
-          // The cap on this member's large requests bounds how many can wait here.
-          if (actor !== null)
-            await recordSnapshotRefusal(pool, null, actor, req.params.roomId, null);
+          // Never refused and never timed out: the answer is already 413, so nothing would make
+          // this record again, and without it the room could pass on older work. It waits on the
+          // member's own places like any other work of theirs.
+          if (actor !== null) {
+            await recordSnapshotRefusal(pool, actor.userId, actor, req.params.roomId, null, true);
+          }
         },
       },
       async (req, reply) => {

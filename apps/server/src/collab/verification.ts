@@ -56,7 +56,7 @@ import {
   type ParticipantRow,
   type RoomRow,
 } from "./participants.js";
-import { toSeq, withRoomLock } from "./rooms.js";
+import { toSeq, whenRoomsFree, withRoomLock } from "./rooms.js";
 import { SpecRefusal, readApprovedSpec } from "./spec.js";
 
 /**
@@ -668,6 +668,10 @@ export class RoomSelectionSource implements SelectionSource {
       ok: true,
       selection: { rows: selected, pins: chosen.pins, identity: chosen.digest },
     };
+  }
+
+  whenFree<T>(work: () => Promise<T>): Promise<T> {
+    return whenRoomsFree([this.room.id], null, work);
   }
 
   async bind(
