@@ -782,6 +782,52 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(s2.verification.required).not.toContain(left.a.pt);
   });
 
+  // D10: the join counts as presence for release and display, never for a pass. An older companion
+  // or any device client can upload before its first heartbeat, with no head to compare.
+  test("joined and saved but no heartbeat yet: left out, no pass and no finish until it beats", async () => {
+    const r = await populatedRoom(1);
+    const [b] = r.people as [Person];
+    const a = await member(pool, fx.project, "task.ui", "blocked-no-beat");
+    const joined = await operation(server.origin, a, "project.join", { projectId: r.ws });
+    expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    const pt = joined.json.data.binding.sessionId as string;
+    const defined = await operation(server.origin, a, "define", {
+      intent: intentFor("task.ui", ["src/nobeat.ts"]),
+    });
+    expect(defined.json.data.requestOutcome, JSON.stringify(defined.json)).toBe("admitted");
+    const saved = await saveSnapshot(server.origin, a, r.ws, pins, [["src/nobeat.ts", "x();\n"]]);
+    expect(saved.posted.status, JSON.stringify(saved.posted.json)).toBe(200);
+
+    const before = await r.settledIn(b.device);
+    expect(state(before)).toBe("incomplete");
+    expect(before.verification.candidate.excluded).toEqual([
+      { sessionId: pt, reason: "companion_absent" },
+    ]);
+    const candidateId = before.verification.candidate.attemptId as string;
+    for (const who of [a, b.device]) {
+      const fin = await operation(server.origin, who, "finish", { candidateId });
+      expect(fin.status, JSON.stringify(fin.json)).toBe(409);
+    }
+
+    expect((await heartbeat(r.ws, a, pt)).status).toBe(200);
+    // Read from the database: a status call or `settle` could itself be what runs verification.
+    const included = async () =>
+      (
+        await pool.query<{ ids: string[] }>(
+          `SELECT ARRAY(SELECT i->>'sessionId' FROM jsonb_array_elements(s.included) i) AS ids
+             FROM collab_rooms r
+             JOIN project_attempt_cursor c ON c.project_id = r.project_id
+             JOIN collab_candidate_selections s ON s.attempt_id = c.current_attempt_id
+            WHERE r.id = $1`,
+          [r.id],
+        )
+      ).rows[0]?.ids ?? [];
+    expect(await until(included, (ids) => ids.includes(pt))).toContain(pt);
+    const after = await r.settledIn(b.device);
+    expect(state(after)).toBe("complete_passed");
+    expect(after.verification.candidate.excluded).toEqual([]);
+  });
+
   // CC-019: a companion from before the capture fields. Its upload is refused, the person undoes
   // the change, and it sends nothing: the source equals its last accepted manifest. The server
   // cannot tell that from a companion still holding the refused change (the heartbeats are the

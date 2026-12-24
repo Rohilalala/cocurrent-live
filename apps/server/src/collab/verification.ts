@@ -74,8 +74,9 @@ type Queryable = { query: Pool["query"] };
 
 /**
  * Companion presence windows (PLAN §7.7). The age is of the last sign of life: the newest
- * heartbeat, or the join until the first one arrives (D10). Every reader of presence measures it
- * that way; `lastHeartbeatAt` stays null until a heartbeat has really arrived.
+ * heartbeat, or the join until the first one arrives (D10). Release, room view, status and metrics
+ * measure it that way; `lastHeartbeatAt` stays null until a heartbeat has really arrived. Selection
+ * is the exception: without a heartbeat no work counts (`selectRoom`).
  */
 export const PRESENCE_WINDOWS = Object.freeze({ staleAfterMs: 45_000, absentAfterMs: 90_000 });
 
@@ -437,8 +438,10 @@ export async function selectRoom(db: Queryable, room: RoomRow): Promise<RoomSele
     const s = p.latest;
     if (p.state === "paused") exclude(p.sessionId, "paused");
     else if (p.state !== "active" || s === null) exclude(p.sessionId, "no_snapshot");
-    else if (presenceOf(p.heartbeatAgeMs) === "absent") exclude(p.sessionId, "companion_absent");
-    else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
+    // The join grace (D10) is for release and display: it never lets work count.
+    else if (p.lastHeartbeatAt === null || presenceOf(p.heartbeatAgeMs) === "absent") {
+      exclude(p.sessionId, "companion_absent");
+    } else if (s.epochId !== room.epoch_id || s.baseCommit !== room.base_commit) {
       exclude(p.sessionId, "epoch_mismatch");
     } else if (s.specRevision !== room.spec_revision) exclude(p.sessionId, "stale_spec_revision");
     // Independently of what any stored manifest claims: an intent resolved against an older

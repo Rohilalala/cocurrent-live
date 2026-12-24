@@ -17,7 +17,7 @@ Living record for ticket CC-041. Updated 2026-10-06. Status vocabulary: IMPLEMEN
 | CC-009 Access boundaries | #18 | READY_FOR_REVIEW | 154-test matrix, sensitivity checks | **D1**: removed member's devices revive on re-add |
 | CC-010 Verdict lifecycle | #19 | READY_FOR_REVIEW | VV-09/10/11/13/17/19/24, mutation-checked | — |
 | CC-014 Release artifacts | #26 | READY_FOR_REVIEW | Manifest, upgrade rehearsal from `a31d8bb` | Rollback is forward repair; tag naming decision |
-| CC-018/019 Races, recovery | #21 | READY_FOR_REVIEW | Deterministic lock schedules; heartbeat race fixed | D10 decided: the join counts until the first heartbeat (90 s) |
+| CC-018/019 Races, recovery | #21 | READY_FOR_REVIEW | Deterministic lock schedules; heartbeat race fixed | D10 decided: the join counts until the first heartbeat (90 s), for release and display, never for a pass |
 | CC-021 Data inventory | #20 | READY_FOR_REVIEW (inventory only) | 57 tables + stores; drift test | Retention/deletion/export need owner numbers |
 | CC-024 Abuse matrix | #23 | READY_FOR_REVIEW | Matrix with positive controls; 2 defects fixed | **Candidate `process.exit(0)` records a pass**; CR-06 |
 | CC-036 Customer guide | #22 | READY_FOR_REVIEW (draft) | Commands checked against source | Independent user validation (CC-020/033) |
