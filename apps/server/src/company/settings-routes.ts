@@ -63,7 +63,9 @@ async function target(
     }
     case "team": {
       const team = await pool.query<{ organization_id: string }>(
-        "SELECT organization_id FROM pilot_teams WHERE id = $1",
+        // Through the company view: a deleted company's team is a team that never existed.
+        `SELECT t.organization_id FROM pilot_teams t
+           JOIN pilot_organizations o ON o.id = t.organization_id WHERE t.id = $1`,
         [scopeId],
       );
       const orgId = team.rows[0]?.organization_id;
@@ -144,6 +146,7 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
     const who = await people(
       pool,
       res.rows.map((r) => r.changed_by),
+      true,
     );
     return ok(reply, {
       history: res.rows.map((r) => ({
@@ -212,7 +215,8 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
       // session sees a newer context rather than an unexplained different one.
       if (t.scope === "project" || t.scope === "company") {
         await db.query(
-          `UPDATE pilot_projects SET context_revision = context_revision + 1
+          // The table: company defaults also reach a project that is marked deleted and undone.
+          `UPDATE pilot_project_records SET context_revision = context_revision + 1
             WHERE ${t.scope === "project" ? "id" : "organization_id"} = $1`,
           [t.scopeId],
         );

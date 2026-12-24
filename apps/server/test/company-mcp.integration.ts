@@ -243,7 +243,7 @@ describe.skipIf(DATABASE_URL === "")("company tools in the native session bridge
     );
     const digest: Record<string, string> = {};
     for (const { t } of tables.rows) {
-      if (t === "pilot_devices") continue;
+      if (t === "pilot_device_records") continue;
       const res = await pool.query<{ h: string }>(
         `SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) AS h FROM "${t}" x`,
       );

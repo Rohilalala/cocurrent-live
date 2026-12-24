@@ -122,3 +122,15 @@ export function createPool(databaseUrl: string | null, statementNames = true): P
   });
   return pool;
 }
+
+export const PURGE_PENDING =
+  "purged data is back from a restored backup: run delete-cli.js replay --apply first";
+
+/**
+ * A restored backup can hold what was purged since it was taken: nothing is served until the
+ * purge has run again (delete-cli.ts replay, docs/BACKUP.md). Every server start asks.
+ */
+export async function purgePending(pool: pg.Pool): Promise<boolean> {
+  const res = await pool.query("SELECT 1 FROM cocurrent_deletions WHERE replay LIMIT 1");
+  return (res.rowCount ?? 0) > 0;
+}

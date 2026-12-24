@@ -129,6 +129,8 @@ describe("data inventory (docs/DATA-INVENTORY.md)", () => {
   it("keeps credential verifier columns inside the auth modules", () => {
     expect(filesMatching(SERVER_SRC, VERIFIER_COLUMNS)).toEqual([
       "company/operator.ts",
+      // Only ever overwrites a password hash (a person purge).
+      "delete-cli.ts",
       "pilot-bootstrap-cli.ts",
       "pilot/auth.ts",
       "pilot/routes.ts",

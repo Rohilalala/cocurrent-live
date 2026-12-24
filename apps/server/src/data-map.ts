@@ -48,6 +48,9 @@ const by = (column: string, project = "project_id"): string =>
 export const DATA_MAP: readonly TableScope[] = [
   // The migration ledger: the installation's, nobody's data.
   t("cocurrent_migrations", null, null),
+  // Which things are deleted (delete-cli.ts): the installation's record, ids only, and it has to
+  // outlive what it names.
+  t("cocurrent_deletions", null, null),
   t(
     "collab_acks",
     `participant_id IN ${PT} OR device_id IN ${D}`,
@@ -85,7 +88,7 @@ export const DATA_MAP: readonly TableScope[] = [
   t("pilot_context_deliveries", `device_id IN ${D}`, `device_id IN ${D}`),
   t("pilot_session_activity", `project_id IN ${P} OR device_id IN ${D}`, `device_id IN ${D}`),
   t("pilot_device_pairings", `project_id IN ${P}`, by("approved_by")),
-  t("pilot_devices", `project_id IN ${P}`, `id IN ${D}`),
+  t("pilot_device_records", `project_id IN ${P}`, `id IN ${D}`),
   // Keys are `<kind>:<device, user or session id>` and `login:<username>:<address>`. A sign-in
   // bucket is the person's, never a company's.
   t(
@@ -152,7 +155,7 @@ export const DATA_MAP: readonly TableScope[] = [
     `scope_id IN ${SCOPES}`,
     `changed_by IN ${U} AND scope_id IN ${SCOPES}`,
   ),
-  t("pilot_projects", `id IN ${P}`, `id IN ${P}`),
+  t("pilot_project_records", `id IN ${P}`, `id IN ${P}`),
   t("pilot_team_members", `organization_id IN ${O}`, `user_id IN ${U}`),
   t("pilot_team_managers", `organization_id IN ${O}`, `user_id IN ${U}`),
   t("pilot_teams", `organization_id IN ${O}`, null),
@@ -163,11 +166,34 @@ export const DATA_MAP: readonly TableScope[] = [
   ),
   // A person export has what that person did, not what was done to them.
   t("pilot_company_history", `organization_id IN ${O}`, `actor_user_id IN ${U}`),
-  t("pilot_company_members", `organization_id IN ${O}`, `user_id IN ${U}`),
-  t("pilot_organizations", `id IN ${O}`, `id IN ${O}`),
+  t("pilot_company_member_records", `organization_id IN ${O}`, `user_id IN ${U}`),
+  t("pilot_organization_records", `id IN ${O}`, `id IN ${O}`),
   t("pilot_sessions", "user_id IN (SELECT id FROM x_own_users)", `user_id IN ${U}`),
   t("pilot_users", `id IN ${U}`, `id IN ${U}`),
 ];
+
+const UUID_REF = "^[a-z_.:]+[:.]([a-z]+\\.)?[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$";
+
+/**
+ * What the purge of a project or company (delete-cli.ts) does NOT delete, though `tenant` assigns
+ * it to the scope: audit rows stay (who, what kind of act, when) and lose their content, and the
+ * project and company rows stay as nameless rows those audit rows point at. The value is the SET
+ * clause; null changes nothing. Every other table with a tenant filter is deleted.
+ */
+export const PURGE_KEEPS: Readonly<Record<string, string | null>> = {
+  pilot_activity: `actor_label = 'removed', detail = '{}'::jsonb,
+    subject_ref = CASE WHEN subject_ref ~ '${UUID_REF}' OR subject_ref ~ '^spec:rev\\.[0-9]+$'
+      THEN subject_ref ELSE split_part(subject_ref, ':', 1) || ':removed' END`,
+  pilot_settings_history: "before = '{}'::jsonb, after = '{}'::jsonb",
+  pilot_company_history: "team_name = NULL, old_team_name = NULL",
+  pilot_proposal_reviews: "reason = 'removed'",
+  // Ids, kinds and times only.
+  pilot_operator_actions: null,
+  collab_lead_appointments: null,
+  pilot_project_records: "name = 'Deleted project ' || id, name_key = 'deleted project ' || id",
+  pilot_organization_records:
+    "name = 'Deleted company ' || id, name_key = 'deleted company ' || id",
+};
 
 /**
  * The column rule: a column whose NAME could be a verifier's never leaves, unless it is listed
@@ -208,8 +234,8 @@ const NOT_VERIFIERS = new Set([
   "pilot_files.audience_role_keys",
   "pilot_files.sha256",
   "pilot_notes.audience_role_keys",
-  "pilot_organizations.name_key",
-  "pilot_projects.name_key",
+  "pilot_organization_records.name_key",
+  "pilot_project_records.name_key",
   "pilot_rate_limits.bucket_key",
   "pilot_session_activity.prepared_bundle_hash",
   "pilot_session_activity.session_key",

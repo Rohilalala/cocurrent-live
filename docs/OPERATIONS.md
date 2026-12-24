@@ -118,3 +118,32 @@ Runtime IPC uses per-worktree sockets, so two companions need not collide on a T
 Record actual versions and resource peaks. Exercise two participants, then five sessions with one heavy job. Demonstrate offline/reconnect, stale pass invalidation, API restart and a failed check without a PR. If resource limits cause timeout, report incomplete/failed with exact reason; never increase host access or remove isolation silently to make the demo green.
 
 Aditya 2 local setup: separate worktree/branch and .cocurrent-local, Compose project cc-aditya-2, development API 4360 and isolated database 5438. These are assigned conventions, not active reservations.
+
+## Operator deletion
+
+Run with the server's `COCURRENT_DATABASE_URL` and `COCURRENT_PILOT_DATA_DIR`, on the server host or
+in the pilot container. Without `--apply` it only says what would happen.
+
+```bash
+node apps/server/dist/delete-cli.js mark  --project <id> [--apply]   # or --company, --person
+node apps/server/dist/delete-cli.js undo  --project <id> [--apply]   # within 30 days
+node apps/server/dist/delete-cli.js purge --project <id> [--apply]   # after 30 days
+node apps/server/dist/delete-cli.js replay [--apply]                 # after a restore, or a stopped purge
+```
+
+For the 30 days a marked person's name stays on what they wrote and did; lists of people (members,
+teams, the approver, access requests, company and settings history, who is in a room) leave them out.
+Migration 0022 runs with the server stopped, as every migration does.
+
+A marked project or company keeps its name for the 30 days: its own company's admins are told the
+name is already used. Purging a company does not delete accounts; delete a person separately.
+Operator accounts cannot be marked. An undo ends any project membership, team place, approver role
+or device whose person has since left the company or been deleted, and reports the counts. A
+disabled account keeps its places: it cannot sign in or use a device, and enabling it finds them.
+Since migration 0022 an export's files for companies, projects, company members and devices are named
+`pilot_organization_records`, `pilot_project_records`, `pilot_company_member_records` and
+`pilot_device_records`.
+
+Exit 0 done, 1 refused or failed, 2 usage. A purge that stopped half way is finished by running it
+again. Export first if the customer wants their data (`export-cli`); an export of a marked project,
+company or person still works. What is removed and kept: [DATA-INVENTORY.md](DATA-INVENTORY.md) 7c.

@@ -9,7 +9,7 @@ import {
   type RoomRunner,
 } from "./collab/verification.js";
 import { settingsJoinPolicy } from "./company/settings-routes.js";
-import { createPool } from "./pool.js";
+import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
 import { migrate, readMigrations } from "./migrate.js";
 import { loadPilotConfig } from "./pilot/config.js";
 import { registerPilot } from "./pilot/routes.js";
@@ -283,6 +283,12 @@ export async function main(): Promise<number> {
   };
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
+
+  if (await purgePending(pool)) {
+    process.stderr.write(`${PURGE_PENDING}\n`);
+    await pool.end();
+    return 2;
+  }
 
   // Fastify's own listening line lists every interface address; this one names none.
   await app.listen({ host, port, listenTextResolver: () => "pilot listening" });

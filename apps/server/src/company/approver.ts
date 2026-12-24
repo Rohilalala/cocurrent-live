@@ -45,7 +45,8 @@ export async function clearApproverIfHeldBy(
   projectId: string,
   userId: string,
 ): Promise<void> {
-  await db.query("SELECT 1 FROM pilot_projects WHERE id = $1 FOR UPDATE", [projectId]);
+  // The table: the slot of a project marked deleted is taken too.
+  await db.query("SELECT 1 FROM pilot_project_records WHERE id = $1 FOR UPDATE", [projectId]);
   const held = await db.query(
     "DELETE FROM collab_project_leads WHERE pilot_project_id = $1 AND lead_user_id = $2 RETURNING 1",
     [projectId, userId],
@@ -74,7 +75,7 @@ async function approverView(db: Db, projectId: string) {
     ...lead.rows.map((r) => r.lead_user_id),
     ...history.rows.flatMap((r) => [r.lead_user_id, r.previous_lead_user_id, r.appointed_by]),
   ].filter((id): id is string => id !== null);
-  const who = await people(db as Pool, ids);
+  const who = await people(db as Pool, ids, true);
   const person = (id: string | null | undefined): Person | null =>
     id === null || id === undefined ? null : (who.get(id) ?? null);
   return {

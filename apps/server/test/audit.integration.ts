@@ -270,7 +270,7 @@ describe.skipIf(DATABASE_URL === "")("audit records", () => {
       CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'test refuses the change'; END; $$`);
     for (const table of [
-      "pilot_company_members",
+      "pilot_company_member_records",
       "pilot_teams",
       "pilot_team_members",
       "pilot_team_managers",

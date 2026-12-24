@@ -8,6 +8,8 @@
  *           account, reset a password, move a person out of a team and its managers, change the
  *           approver, publish a note
  *   check   after the restore: the restored identities, data and room, plus one new write
+ *   deletion-seed, deletion-disable, deletion-remove, deletion-enable
+ *           the people and projects of the deletion cases (their ids to /work/deletion.json)
  *   smoke   after an upgrade in place (infra/release-rehearsal.sh): what was seeded before it is
  *           still readable, and the room takes a new snapshot
  *
@@ -554,10 +556,123 @@ async function smoke() {
   );
 }
 
-const modes = { seed, mutate, check, smoke };
+/* The deletion cases (delete-cli.js). The command itself is run by the shell, between these. */
+
+const DELETIONS = "/work/deletion.json";
+const deletions = () => JSON.parse(readFileSync(DELETIONS, "utf8"));
+
+/**
+ * One company: erin (marked), frank (disabled, then marked), gina (removed from the company while
+ * her project is marked), harry (untouched). Projects: kept, marked, undone, purged.
+ */
+async function deletionSeed() {
+  const state = { users: {}, projects: {}, devices: {} };
+  const admin = await login("rehearsal-admin", adminPassword());
+  if (admin === null) {
+    console.error("setup: the bootstrap admin cannot sign in");
+    process.exit(2);
+  }
+  for (const name of ["alice", "erin", "frank", "gina", "harry"]) {
+    const password = randomBytes(16).toString("hex");
+    const user = await must(201, "POST", "/users", {
+      cookie: admin,
+      body: { username: `${name}-deletion`, displayName: name, password },
+    });
+    state.users[name] = { id: user.id, username: `${name}-deletion`, password };
+  }
+  const { alice } = state.users;
+  const org = await must(201, "POST", "/organizations", {
+    cookie: admin,
+    body: { name: "Deletion Co", firstAdminUserId: alice.id },
+  });
+  state.organizationId = org.id;
+  const cookie = await login(alice.username, alice.password);
+  state.aliceCookie = cookie;
+  const members = {
+    kept: ["erin", "frank", "harry"],
+    marked: ["gina"],
+    undone: ["harry"],
+    purged: ["harry"],
+  };
+  for (const [key, names] of Object.entries(members)) {
+    const project = await must(201, "POST", "/projects", {
+      cookie,
+      body: { organizationId: org.id, name: key },
+    });
+    state.projects[key] = project.id;
+    for (const name of ["alice", ...names]) {
+      await must(201, "POST", `/projects/${project.id}/members`, {
+        cookie,
+        body: {
+          userId: state.users[name].id,
+          authority: name === "alice" ? "pm" : "member",
+          taskRole: "backend",
+        },
+      });
+    }
+    for (const name of names) {
+      const own = await login(state.users[name].username, state.users[name].password);
+      state.devices[`${name}-${key}`] = await pairDevice(project.id, own, `${name}-${key}`);
+    }
+  }
+  // What the purge has to remove: a note and an uploaded file of the purged project.
+  state.marker = `purge-marker-${randomUUID()}`;
+  const p = `/projects/${state.projects.purged}`;
+  await must(201, "POST", `${p}/notes`, {
+    cookie,
+    body: { title: state.marker, body: state.marker, audience: { kind: "project" } },
+  });
+  await must(201, "POST", `${p}/files`, {
+    cookie,
+    raw: Buffer.from(`${state.marker}\n`),
+    type: "text/markdown",
+    headers: { "x-cocurrent-filename": "purged.md" },
+  });
+  writeFileSync(DELETIONS, JSON.stringify(state, null, 2), { mode: 0o600 });
+  for (const [name, device] of Object.entries(state.devices)) {
+    if ((await deviceMe(device)) !== 200) {
+      console.error(`setup: ${name} does not authenticate`);
+      process.exit(2);
+    }
+  }
+}
+
+async function operator(action, userId, body) {
+  const admin = await login("rehearsal-admin", adminPassword());
+  await must(200, "POST", `/operator/users/${userId}/${action}`, {
+    cookie: admin,
+    ...(body === undefined ? {} : { body }),
+  });
+}
+
+async function deletionDisable() {
+  await operator("disable", deletions().users.frank.id);
+}
+
+async function deletionEnable() {
+  await operator("enable", deletions().users.frank.id, { password: adminPassword() });
+}
+
+async function deletionRemove() {
+  const state = deletions();
+  await must(200, "DELETE", `/companies/${state.organizationId}/members/${state.users.gina.id}`, {
+    cookie: state.aliceCookie,
+  });
+}
+
+const modes = {
+  seed,
+  mutate,
+  check,
+  smoke,
+  "deletion-seed": deletionSeed,
+  "deletion-disable": deletionDisable,
+  "deletion-remove": deletionRemove,
+  "deletion-enable": deletionEnable,
+};
 const mode = modes[process.argv[2] ?? ""];
 if (mode === undefined) {
-  console.error("usage: client.mjs seed|mutate|check|smoke");
+  console.error("usage: client.mjs seed|mutate|check|smoke|deletion-*");
   process.exit(2);
 }
 await mode();

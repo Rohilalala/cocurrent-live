@@ -110,6 +110,19 @@ const SHA256 = /^[a-f0-9]{64}$/;
 
 /** The id sets data-map.ts filters name. `id` is a checked UUID, so it is written in as text. */
 function idSets(kind: ExportOptions["kind"], id: string): string {
+  return `WITH ${idSetList(kind, id)
+    .map(([name, sql]) => `${name} AS (${sql})`)
+    .join(",\n")}`;
+}
+
+/**
+ * Each set and its query, in an order where a later one may name an earlier one. The base tables
+ * (`*_records`), not the views: what is marked deleted is still exported, and is still purged.
+ */
+export function idSetList(
+  kind: ExportOptions["kind"],
+  id: string,
+): readonly (readonly [string, string])[] {
   const own = `'${id}'::uuid`;
   const none = "SELECT NULL::uuid AS id WHERE false";
   const person = kind === "person";
@@ -120,7 +133,7 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
       kind === "company"
         ? `SELECT ${own} AS id`
         : person
-          ? `SELECT organization_id AS id FROM pilot_company_members WHERE user_id = ${own}`
+          ? `SELECT organization_id AS id FROM pilot_company_member_records WHERE user_id = ${own}`
           : none,
     ],
     [
@@ -129,8 +142,9 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
         ? `SELECT ${own} AS id`
         : person
           ? // What the person can see: current memberships, not removed ones.
-            `SELECT project_id AS id FROM pilot_memberships WHERE user_id = ${own}`
-          : `SELECT id FROM pilot_projects WHERE organization_id = ${own}`,
+            `SELECT project_id AS id FROM pilot_membership_records
+              WHERE user_id = ${own} AND removed_at IS NULL`
+          : `SELECT id FROM pilot_project_records WHERE organization_id = ${own}`,
     ],
     [
       "x_rooms",
@@ -146,7 +160,7 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
     ],
     [
       "x_devices",
-      `SELECT id FROM pilot_devices WHERE project_id IN (SELECT id FROM x_projects)
+      `SELECT id FROM pilot_device_records WHERE project_id IN (SELECT id FROM x_projects)
         ${person ? `AND user_id = ${own}` : ""}`,
     ],
     ["x_sessions", `SELECT id FROM pilot_sessions WHERE user_id IN (SELECT id FROM x_own_users)`],
@@ -156,16 +170,22 @@ function idSets(kind: ExportOptions["kind"], id: string): string {
         ? "SELECT id FROM x_own_users"
         : `SELECT user_id AS id FROM pilot_membership_records
              WHERE project_id IN (SELECT id FROM x_projects)
-           UNION SELECT user_id FROM pilot_company_members
+           UNION SELECT user_id FROM pilot_company_member_records
              WHERE organization_id IN (SELECT id FROM x_orgs)`,
     ],
     [
       "x_scopes",
       `SELECT id FROM x_orgs UNION SELECT id FROM x_projects UNION SELECT id FROM x_own_users
-       ${person ? "" : "UNION SELECT id FROM pilot_teams WHERE organization_id IN (SELECT id FROM x_orgs)"}`,
+       ${
+         person
+           ? ""
+           : `UNION SELECT id FROM pilot_teams WHERE organization_id IN (SELECT id FROM x_orgs)
+       UNION SELECT team_id FROM pilot_company_history
+              WHERE organization_id IN (SELECT id FROM x_orgs) AND team_id IS NOT NULL`
+       }`,
     ],
   ];
-  return `WITH ${sets.map(([name, sql]) => `${name} AS (${sql})`).join(",\n")}`;
+  return sets;
 }
 
 const jsonObject = (entries: readonly (readonly [string, string])[]): string =>
@@ -395,8 +415,8 @@ export async function exportData(pool: Pool, options: ExportOptions): Promise<Ex
     await client.query("SET LOCAL statement_timeout = 0");
     await client.query("SET LOCAL idle_in_transaction_session_timeout = 0");
     const subject = {
-      project: "pilot_projects",
-      company: "pilot_organizations",
+      project: "pilot_project_records",
+      company: "pilot_organization_records",
       person: "pilot_users",
     };
     const found = await client.query<{ at: Date }>(

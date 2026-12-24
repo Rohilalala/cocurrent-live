@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { createPool } from "./pool.js";
+import { PURGE_PENDING, createPool, purgePending } from "./pool.js";
 import { migrate } from "./migrate.js";
 import { createDemoRuntime, type DemoRuntimeOptions } from "./demo-runtime.js";
 import { startDemoServer } from "./demo-server.js";
@@ -68,6 +68,7 @@ export async function main(): Promise<number> {
     return 2;
   }
   await migrate(pool);
+  if (await purgePending(pool)) throw new Error(PURGE_PENDING);
 
   const runtime = createDemoRuntime({
     pool,

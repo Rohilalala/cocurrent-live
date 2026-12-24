@@ -1,7 +1,12 @@
 import { canonicalJson, type GraphNode, type RequirementsGraph } from "@cocurrent/context";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { SpecRefusal, readApprovedSpec } from "../collab/spec.js";
-import { assertBrowserOrigin, requireBrowserUser, requireDevice } from "../pilot/auth.js";
+import {
+  NOT_DELETED,
+  assertBrowserOrigin,
+  requireBrowserUser,
+  requireDevice,
+} from "../pilot/auth.js";
 import { PilotError, forbidden, invalid, notFound } from "../pilot/errors.js";
 import { hasBearer, hasSessionCookie } from "../pilot/project-routes.js";
 import {
@@ -110,9 +115,15 @@ export interface Person {
   readonly name: string;
 }
 
-export async function people(db: Db, ids: readonly string[]): Promise<Map<string, Person>> {
+export async function people(
+  db: Db,
+  ids: readonly string[],
+  /** A list of people (not of what they wrote) leaves out who is marked deleted. */
+  listed = false,
+): Promise<Map<string, Person>> {
   const res = await db.query<{ id: string; display_name: string }>(
-    "SELECT id, display_name FROM pilot_users WHERE id = ANY($1::uuid[])",
+    `SELECT id, display_name FROM pilot_users u
+      WHERE id = ANY($1::uuid[])${listed ? ` AND ${NOT_DELETED}` : ""}`,
     [[...new Set(ids)]],
   );
   return new Map(res.rows.map((r) => [r.id, { id: r.id, name: r.display_name }]));
