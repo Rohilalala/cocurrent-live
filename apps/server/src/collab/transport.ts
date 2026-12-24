@@ -19,6 +19,7 @@ import { decideSequence, verifyBlobs } from "../demo-runtime.js";
 import { requireDevice, type DeviceActor } from "../pilot/auth.js";
 import { credentialInPaths } from "../pilot/credential-gate.js";
 import { PilotError, invalid, notFound } from "../pilot/errors.js";
+import { databaseBusy } from "../pool.js";
 import { appendEvent, readEventPage } from "./events.js";
 import {
   ROOM_COLUMNS,
@@ -168,7 +169,11 @@ async function recordSnapshotRefusal(
   keep = false,
 ) {
   if (manifest !== null && Object.getPrototypeOf(manifest) !== Object.prototype) return;
-  const at = await roomParticipant(pool, actor, roomId).catch(() => null);
+  const at = await roomParticipant(pool, actor, roomId).catch((cause: unknown) => {
+    // Not "no such participant": answered 503, the upload is sent again and then recorded.
+    if (databaseBusy(cause)) throw cause;
+    return null;
+  });
   if (at === null) return;
   const m = (manifest ?? {}) as { sessionId?: unknown; sequence?: unknown };
   if (typeof m.sessionId === "string" && m.sessionId !== wireId.participant(at.participant.id)) {
@@ -504,7 +509,17 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
           // this record again, and without it the room could pass on older work. It waits on the
           // member's own places like any other work of theirs.
           if (actor !== null) {
-            await recordSnapshotRefusal(pool, actor.userId, actor, req.params.roomId, null, true);
+            await recordSnapshotRefusal(
+              pool,
+              actor.userId,
+              actor,
+              req.params.roomId,
+              null,
+              true,
+            ).catch((err: unknown) => {
+              // Fastify drops what this hook throws, and the answer is 413 whatever happens.
+              req.log.error({ err }, "an oversized manifest was not recorded");
+            });
           }
         },
       },
@@ -632,15 +647,17 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       // over no block (an older admission cleared the server's record of a refusal it could not
       // order). Only a CHANGE takes the room lock, as it changes which snapshot selection may use;
       // its state guard refuses a participant that ended while it waited.
+      // A server block read here may be about to go: an admission in flight clears it and does not
+      // lock this row. So a heartbeat that STATES a block over a server code is decided under the
+      // room lock, after that admission, whether its code is new, different or the same; the
+      // write keeps a server block that still stands. One that states none writes nothing either way.
       const wanted = beat.captureBlocked ?? null;
       let held = row.capture_blocked;
       const restatesServerCode = SERVER_CODES.has(wanted ?? "");
-      if (
-        row.current &&
-        wanted !== held &&
-        !SERVER_CODES.has(held ?? "") &&
-        (held === null || !restatesServerCode)
-      ) {
+      const overServerBlock = wanted !== null && SERVER_CODES.has(held ?? "");
+      const change =
+        wanted !== held && !SERVER_CODES.has(held ?? "") && (held === null || !restatesServerCode);
+      if (row.current && (overServerBlock || change)) {
         const set = await withRoomLock(pool, room.id, actor.userId, (db) =>
           db.query<{ capture_blocked: string | null }>(
             `UPDATE collab_participants

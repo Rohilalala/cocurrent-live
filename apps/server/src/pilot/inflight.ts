@@ -48,6 +48,8 @@ export function capHeavyRequests(
     if (!snapshot && !heavy) return;
     // Headers only: nothing of the body has been read. An unsigned request is left to its refusal.
     const userId = await callerUserId(db, req);
+    // A client that left meanwhile reaches no handler, its whole body already here or not: Node
+    // destroys the request and the body is never delivered. Counted, it would keep its slot.
     if (userId === null || reply.raw.destroyed) return;
     const count = held.get(userId) ?? 0;
     if (count >= MAX_HEAVY_IN_FLIGHT) {

@@ -80,7 +80,7 @@ One member sending many large snapshot manifests at once made requests, their ow
 | Waiting without a turn | 10 s | 503, `SERVER_BUSY` |
 | No database connection in 5 s | | 503, `SERVER_BUSY` (`OFFLINE` on `/operations`), never 500 |
 
-A companion's routes answer 503 and not 429 because companions built before 2026-12-23 settle anything below 500 as a refused save (it returns only with their 30 s capture sweep), and re-send a 503 with their next poll. A companion uploads one file at a time, so it holds at most one of the six.
+A companion's routes answer 503 and not 429 because companions built before 2026-12-23 settle anything below 500 as a refused save (it returns only with their 30 s capture sweep), and re-send a 503 with their next poll. A companion uploads one file at a time, so it holds at most one of the six; a seventh large save from one account at the same moment (eight agents saving together) gets a 503 and is sent again within about 2 s.
 
 Room work never holds the last two connections, so requests that take no room lock (sign-in, reads, a heartbeat that changes no block) are not starved by it, however many members keep slow rooms busy. Room work of others, another company's included, can still be delayed or told to come back (503) while eight turns are held. Not bounded: requests that are not large and take no room lock (no general request rate limit exists), and an unsigned request's body (read and parsed, at most 1 MiB, then refused).
 

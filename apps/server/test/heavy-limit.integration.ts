@@ -18,7 +18,7 @@ import {
   withRoomLock,
 } from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
-import { CollabVerification } from "../src/collab/verification.js";
+import { CollabVerification, RoomSelectionSource } from "../src/collab/verification.js";
 import { registerPilot } from "../src/pilot/routes.js";
 import { Busy, createPool } from "../src/pool.js";
 import {
@@ -660,6 +660,190 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     expect(ran).toBe(true);
   });
 
+  /** A fresh member with a saved source in their own room, and a server block over it. */
+  async function blocked(name: string) {
+    const pins = { epochId: "epoch.cap", baseCommit: "c".repeat(40) };
+    const own = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
+    const who = await member(pool, fx.project, "backend", name);
+    for (const [op, args] of [
+      ["project.join", { projectId: own.ws }],
+      ["define", { intent: intentFor("task.api", ["src/a.ts"]) }],
+    ] as const) {
+      expect((await operation(origin, who, op, args)).status).toBe(200);
+    }
+    const save = (text: string) =>
+      saveSnapshot(origin, who, own.ws, pins, [["src/a.ts", text]]).then((s) => s.posted.status);
+    expect(await save("a\n")).toBe(200);
+    const sessionId = (await call(origin, who, "GET", `/rooms/${own.ws}/snapshots/latest`)).json
+      .data.sessionId as string;
+    const bad = await send(who, "PUT", `/rooms/${own.ws}/blobs/${"0".repeat(64)}`, Buffer.from("x"))
+      .answer;
+    expect(bad.status).toBe(400);
+    const block = async () =>
+      (
+        await pool.query<{ capture_blocked: string | null }>(
+          "SELECT capture_blocked FROM collab_participants WHERE id = $1",
+          [sessionId.slice(3)],
+        )
+      ).rows[0]?.capture_blocked;
+    expect(await block()).toBe("blob_refused");
+    const beat = (captureBlocked?: string) =>
+      call(origin, who, "POST", "/participants/heartbeat", {
+        projectId: own.ws,
+        sessionId,
+        epochId: "epoch.cap",
+        specRevision: 1,
+        intentRevision: 1,
+        lastSnapshotSequence: 1,
+        ...(captureBlocked === undefined ? {} : { captureBlocked }),
+      });
+    return { own, sessionId, save, block, beat };
+  }
+
+  /**
+   * A heartbeat that states `code` while an admission that will clear the server's block is stalled
+   * at its insert (after its reads, holding the room). `fail` cancels the admission instead.
+   */
+  async function beatDuringAdmission(name: string, code: string, fail = false) {
+    const who = await blocked(name);
+    const stall = await holdRows("LOCK TABLE session_snapshots IN SHARE MODE", []);
+    try {
+      const saving = who.save("b\n");
+      for (let i = 0; i < 100 && (await lockWaiters()) === 0; i += 1) await sleep(20);
+      expect(await lockWaiters()).toBe(1);
+      const beating = who.beat(code);
+      await sleep(400);
+      if (fail) {
+        await pool.query(
+          `SELECT pg_cancel_backend(pid) FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND query LIKE '%INSERT INTO session_snapshots%'`,
+        );
+        await sleep(200);
+      }
+      await stall();
+      return { ...who, saved: await saving, answer: await beating };
+    } finally {
+      await stall();
+    }
+  }
+
+  for (const [title, code] of [
+    ["a local block", "overlay_incomplete"],
+    ["the same server code, restated", "blob_refused"],
+    ["a different server code", "snapshot_refused"],
+  ] as const) {
+    test(`a heartbeat stating ${title} while an admission clears the server's block is not lost`, async () => {
+      const race = await beatDuringAdmission(`cap-beat-${code}`, code);
+      expect(race.saved).toBe(200);
+      expect([race.answer.status, race.answer.json.data.captureBlocked]).toEqual([200, code]);
+      expect(await race.block()).toBe(code);
+      const source = new RoomSelectionSource(pool, { id: race.own.id } as never);
+      const selected = await source.select(pool);
+      // Blocked work counts for nothing: nobody else is in the room.
+      expect(JSON.stringify(selected)).not.toContain(`"sessionId":"${race.sessionId}","sequence"`);
+      expect(selected.ok).toBe(false);
+    });
+  }
+
+  test("when that admission fails, the server's block stands over the heartbeat's", async () => {
+    const race = await beatDuringAdmission("cap-beat-fail", "overlay_incomplete", true);
+    expect(race.saved).not.toBe(200);
+    expect([race.answer.status, race.answer.json.data.captureBlocked]).toEqual([
+      200,
+      "blob_refused",
+    ]);
+    expect(await race.block()).toBe("blob_refused");
+  });
+
+  test("a heartbeat that states no block over a server block waits for nothing", async () => {
+    const who = await blocked("cap-beat-none");
+    const release = await holdRows("SELECT 1 FROM collab_rooms WHERE id = $1 FOR UPDATE", [
+      who.own.id,
+    ]);
+    try {
+      const started = Date.now();
+      expect((await who.beat()).status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await release();
+    }
+  });
+
+  test("a client gone during the credential lookup reaches no handler and keeps no slot, its whole small body sent or not", async () => {
+    const userId = fx.devices.p1.userId;
+    const sessionId = await sessionOf(fx.devices.p1);
+    // Any admission that did run would be seen waiting for this.
+    const unlockRoom = await lockRoom();
+    const lookup = await holdRows("LOCK TABLE pilot_devices IN ACCESS EXCLUSIVE MODE", []);
+    try {
+      const gone = post(fx.devices.p1, sessionId, 1);
+      const never = stalled(fx.devices.p1);
+      await sleep(300);
+      gone.req.destroy();
+      never.req.destroy();
+      await sleep(200);
+      await lookup();
+      await sleep(500);
+      expect(await lockWaiters()).toBe(0);
+      expect(counts.get(userId)).toBeUndefined();
+    } finally {
+      await lookup();
+      await unlockRoom();
+    }
+  });
+
+  test("a full pool while recording a refusal answers 503, so that it is sent and recorded again", async () => {
+    let busy = false;
+    const failing = new Proxy(pool, {
+      get(target, key) {
+        if (key === "query") {
+          return (text: unknown, ...rest: unknown[]) =>
+            busy && String(text).includes("participant_member_id")
+              ? Promise.reject(new Error("timeout exceeded when trying to connect"))
+              : (target.query as (...a: unknown[]) => unknown)(text, ...rest);
+        }
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const logs: string[] = [];
+    const built = Fastify({
+      bodyLimit: MIB,
+      logger: { level: "error", stream: { write: (line: string) => void logs.push(line) } },
+    });
+    registerPilot(built, {
+      pool: failing,
+      config: {
+        enabled: true,
+        dataDir,
+        webDir: null,
+        secureCookies: false,
+        allowedOrigins: [],
+        sessionTtlHours: 12,
+      },
+    });
+    apps.push(built);
+    const upload = (payload: string) =>
+      built.inject({
+        method: "POST",
+        url: `/pilot/v1/rooms/${room.ws}/snapshots`,
+        headers: {
+          authorization: `Bearer ${fx.devices.p3.secret}`,
+          "content-type": "application/json",
+        },
+        payload,
+      });
+    // Positive control: a manifest that is no manifest is refused for what it is.
+    expect((await upload("{}")).statusCode).toBe(400);
+    busy = true;
+    const answer = await upload("{}");
+    expect([answer.statusCode, answer.headers["retry-after"]]).toEqual([503, "1"]);
+    // Over the route's limit the answer is already 413: the lost record is at least said.
+    expect((await upload("x".repeat(MIB + 1))).statusCode).toBe(413);
+    expect(logs.join("")).toContain("oversized manifest was not recorded");
+  });
+
   test("oversized manifests are recorded on the member's own places: six slow rooms still leave the pool to others", async () => {
     const { userId, many } = await roomsOf("cap-oversized", 6);
     const release = await holdRows(
@@ -697,12 +881,12 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       await release();
     }
     // Never refused: every one of them left its block.
-    const blocked = await pool.query<{ n: number }>(
+    const rows = await pool.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM collab_participants p JOIN collab_rooms r ON r.id = p.room_id
         WHERE r.id = ANY($1::uuid[]) AND p.capture_blocked = 'snapshot_refused'`,
       [many.map((m) => m.id)],
     );
-    expect(blocked.rows[0]?.n).toBe(6);
+    expect(rows.rows[0]?.n).toBe(6);
   }, 30_000);
 
   test("an oversized manifest's record outwaits the deadline, ends with the slow admission, and needs no client", async () => {
