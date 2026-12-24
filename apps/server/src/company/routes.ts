@@ -118,12 +118,13 @@ export interface Person {
 export async function people(
   db: Db,
   ids: readonly string[],
-  /** A list of people (not of what they wrote) leaves out who is marked deleted. */
+  /** A history or list of people (not what they wrote) does not name who is marked deleted. */
   listed = false,
 ): Promise<Map<string, Person>> {
   const res = await db.query<{ id: string; display_name: string }>(
-    `SELECT id, display_name FROM pilot_users u
-      WHERE id = ANY($1::uuid[])${listed ? ` AND ${NOT_DELETED}` : ""}`,
+    // The name a purge leaves (delete-cli.ts).
+    `SELECT id, ${listed ? `CASE WHEN ${NOT_DELETED} THEN display_name ELSE 'Deleted person' END AS display_name` : "display_name"}
+       FROM pilot_users u WHERE id = ANY($1::uuid[])`,
     [[...new Set(ids)]],
   );
   return new Map(res.rows.map((r) => [r.id, { id: r.id, name: r.display_name }]));

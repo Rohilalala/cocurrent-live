@@ -131,8 +131,9 @@ node apps/server/dist/delete-cli.js purge --project <id> [--apply]   # after 30 
 node apps/server/dist/delete-cli.js replay [--apply]                 # after a restore, or a stopped purge
 ```
 
-For the 30 days a marked person's name stays on what they wrote and did; lists of people (members,
-teams, the approver, access requests, company and settings history, who is in a room) leave them out.
+For the 30 days a marked person's name stays on what they wrote and did. Lists of current or waiting
+people (members, teams, the approver slot, access requests) leave them out; histories (company,
+settings, approver appointments) and who was in a room call them "Deleted person", as after a purge.
 Migration 0022 runs with the server stopped, as every migration does.
 
 A marked project or company keeps its name for the 30 days: its own company's admins are told the

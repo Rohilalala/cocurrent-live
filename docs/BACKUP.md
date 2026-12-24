@@ -181,6 +181,7 @@ What `restore` does, in order, and where it stops:
 | `uploads.tar` listed again by the tar inside the pilot image that extracts it (links, devices, absolute or `..` paths refused), extracted into the new, empty volume, then every entry of `references.sha256` re-hashed there | exit 1 |
 | No records file: the pilot is not started | `HOLD_CLOSED`, exit 3 |
 | Password resets this restore would undo are listed; unless `--accept-undone-resets` was given, nothing is re-applied and the pilot is not started | `HOLD_CLOSED`, exit 3 |
+| Records without role lines (an older `backup.sh` made them): roles cannot be checked; unless `--accept-unchecked-roles` was given, nothing is re-applied and the pilot is not started | `HOLD_CLOSED`, exit 3 |
 | Records re-applied and the mark dropped in one transaction (next section), then the whole stack started | exit 0, serving |
 
 **The UNRECONCILED mark.** Before it loads the dump, `restore` creates a login event trigger
@@ -245,7 +246,7 @@ The old project's volumes stay until the owner decides to remove them (`down -v`
 ## Reconciliation (CC-RETENTION-001)
 
 A backup predates every decision taken after it. Restoring it alone would bring back a revoked
-device or a removed person. `revocations <file>` exports ids and timestamps from the current
+device or a removed person. `revocations <directory>` exports ids and timestamps from the current
 database, and `restore` applies them before the pilot starts. It only ever takes access away.
 
 The records file is data and is never executed. Its header names the stack, the database cluster,
@@ -254,7 +255,9 @@ its sequence, the previous export's HMAC and the export time,
 then one record per line, `<kind> TAB <uuid> TAB <value>`, where the value is a UTC timestamp with
 microseconds for `device`, `session`, `user`, `membership` and `password` (a user's id and the time
 of an operator password reset; never a hash), and a uuid for `company_member`, `team_member`,
-`team_manager` and `project_lead`. `<file>.hmac` authenticates it under the backup key (purpose
+`team_manager` and `project_lead`, and for the roles held now: `company_admin` (company, user),
+`project_pm`, `project_member`, `project_viewer` (membership, user), `operator` (user, user) and one
+`roles_recorded` line of zero ids, which says the export holds roles. `<file>.hmac` authenticates it under the backup key (purpose
 `records`). Each
 export takes the next sequence after the newest export of the same stack in the directory and
 names its HMAC, so the exports kept together are the durable sequence; keep the directory, and
@@ -279,7 +282,8 @@ never read as "nothing to reconcile", it holds the restore closed.
 The records reach PostgreSQL only as `COPY` data into a temporary table, and the fixed statements
 in `backup.sh` apply them inside one transaction under a role that exists only in that transaction
 and may update only the mark columns (`revoked_at`, `disabled_at`, `removed_at` with the membership
-`generation`, and a pairing's `expires_at`) and delete only from the four access tables.
+`generation`, and a pairing's `expires_at`) and the three role columns (company `role`, membership
+`authority`, `is_product_admin`), and delete only from the four access tables.
 
 | Decision after the backup | Re-applied as |
 |---|---|
@@ -290,6 +294,25 @@ and may update only the mark columns (`revoked_at`, `disabled_at`, `removed_at` 
 | Removed from a company, a team, or as a team manager (these rows are hard-deleted) | restored rows absent from the current set are deleted |
 | Approver changed or cleared | the restored appointment is deleted when the current one differs: no approver until re-appointed |
 | Device pairing approved and not yet claimed (any, at restore time) | expired, as revoking devices or removing a member does: it could mint a credential |
+| Company admin made a member | `role` lowered to `member` |
+| Project PM made an engineer or viewer, engineer made a viewer | `authority` lowered, with a generation bump |
+| Operator flag removed | `is_product_admin` cleared |
+
+**Roles are only ever lowered.** Where the backup gives more than the records, it is lowered to
+the record; where it gives less (a promotion since the backup) it is left as the backup has it and
+listed (`promoted since the backup, NOT raised: ...`, ids only), for an operator to raise on
+purpose. If that leaves a company with no admin, or a project with members and no PM, who can sign
+in, nobody is raised: the restore names it (`company with NO usable admin`, `project with NO usable
+PM`). Restore an admin in the operator console (or
+`POST /pilot/v1/operator/companies/<id>/admins`); a company admin then appoints the PM. If the
+operator flag itself was moved to another account, nobody may be left with it: raise it in the
+database by the listed user id.
+
+Records made before roles were recorded have no role lines. The restore then says `ROLES COULD NOT
+BE CHECKED` and stays closed (`HOLD_CLOSED`, exit 3): export again with the current `backup.sh`
+(the script reads either stack). Only if that is impossible, `--accept-unchecked-roles` opens it
+with every role as the backup has it, logged like the other acceptances; then check every company
+admin, project role and operator flag by hand before people work.
 
 **Password resets are listed, not re-applied.** The session revocation of a reset is re-applied,
 but the restored copy holds the old password hash, so the pre-backup password signs in again and
@@ -307,15 +330,34 @@ reconciliation's transaction, and the list and an `ACCEPTED <n> undone password 
 not in it.
 
 Not re-applied, because nothing records them in a form a restore can use:
-- **Reductions that are not removals**: PM to engineer, company admin to member, the operator flag,
-  a task role change, a setting tightened (for example `sharing.deliverToSessions`). The restored
-  copy has the backup's values.
+- **A task role change.** It decides which role-addressed notes a person receives. The restored
+  copy has the backup's value.
+- **Settings.** The restored copy has the backup's values; check them by hand (next section).
 - **Deleted content.** The product has no deletion workflow (DATA-INVENTORY G8), so there are no
   tombstones to carry. A deletion workflow must write a record this export can include.
 - **Total loss.** `revocations` reads the current database; when that is what was lost there is no
   independent current record, the restore holds closed, and opening it is an owner decision. Closing
   this needs revocation and deletion records written outside the database when they happen (an
   append-only ledger kept off the host): decision D7 in DATA-INVENTORY.md.
+
+### Settings to check after a restore
+
+These decide who may do what, and come back as the backup has them, so one tightened since is loose
+again. The restore prints this reminder (`CHECK BY HAND`).
+
+| Setting | What it widens | Where |
+|---|---|---|
+| `rooms.join` | which project roles may join a room | Project settings; company defaults in Company settings |
+| `rooms.create`, `rooms.sessionsMayCreate` | which roles, and whether their sessions, may create a room | same |
+| `rooms.close` | which roles may close a room | same |
+| `sharing.roles` | who may share a note | same |
+| `sharing.deliverToSessions` | whether teammate shares reach native sessions | same |
+| team `sharing.defaultAudience` | whether a share goes to the project or only the team by default | Team settings |
+
+In the dashboard open each company's and project's settings and compare them with the source stack,
+if it can still be read: its settings history (`GET /pilot/v1/settings/<scope>/<id>/history`) or
+`SELECT scope, scope_id, settings, updated_at FROM pilot_settings WHERE scope <> 'user'` lists what
+changed after the backup's `captured_at`. The restored copy's own history ends at the backup.
 
 **Residual risk.** A restore re-applies exactly the export it is given. Every device revoked, person
 removed, session ended, account disabled or password reset after the newest export that survived
@@ -347,8 +389,8 @@ test sets and records under them with `openssl dgst -mac HMAC`, independently of
 stack's own network. It prints one PASS/FAIL line per check, exits with the number of failures,
 and removes every container, network, volume, image and temporary file it made.
 
-The seed goes through the API: four users (one password reset by the operator), a company with a
-team, a placement and a manager, a project, members, an approver, knowledge imported into a draft
+The seed goes through the API: six users (one password reset by the operator), a company with a
+team, a placement and a manager, a second company admin and a PM, a project, members, an approver, knowledge imported into a draft
 and approved in the browser with a password, a note, an uploaded file, a room, three paired devices
 and one approved but unclaimed pairing, two joined participants, an admitted intent and two
 snapshots with their blobs. One step is a labelled fixture, as in the server's tests: no production path pins a room to
@@ -361,6 +403,7 @@ an epoch, baseline and approved check profile (HD-B), so that is done in SQL.
 | Without records the restore holds closed (exit 3) with the revoked device still unrevoked in it, the mark committed before the load (transaction order), and `docker compose up` on it fails on the UNRECONCILED mark with nothing serving; with records but undone resets not acknowledged it holds closed listing them, nothing re-applied or logged; `backup` refuses a copy opened by disabling the trigger; a set carrying the mark (refusal bypassed) restores cleanly under the restore's own mark; a reconciliation sabotaged at its last data statement exits 1 with FAILED and applies nothing (device still unrevoked, mark in place, no role) | Selection and expiry: 7 daily and 4 weekly points, 30-day eligibility, verified cleanup within 5 days. Set names and `BACKUP-INFO` carry the capture time this needs |
 | That held target removed with `down -v` and restored again with records (stale on purpose, with `--accept-stale-records`): row counts and digests, migration ledger, every referenced blob and file | Restore at production size and the operator's own time: fetching and decrypting the copy, exporting records, the smoke |
 | `/healthz` and the bare public `/readyz` (503 `{"ready":false}`: verification is off) over TLS; a pre-backup browser session and a pre-backup device authenticate; a password set before the backup signs in | The two-client core journey and a new verification result (no runner, D07) |
+| A company admin and a PM demoted after the backup are refused an admin act and a PM act after the restore, and the restore counts both as lowered; records without role lines hold it closed | A promotion since, and a company or project left without an admin or PM (`deletion-restore.integration.ts`) |
 | After the backup and re-applied: a device revoked, a person removed from the company, a browser session signed out, an account disabled, a team placement and a team manager removed, the approver changed; an approved unclaimed pairing expires | Restore of the product stack (`compose.product.yaml`); same services and layout, not run |
 | With `--accept-undone-resets`, the resets after the backup are listed as undone (one only before it is not; one before and after is), with "may be incomplete" for the stale export, on stderr and in `restore.log`, and the acceptance and the override are in `restore.log` (0600, real uid) and in `cocurrent_restore_overrides` | A restore on the host of a running staging stack, and the same-host rollback sequence (see Restore) |
 | The note written after the backup is absent: data written after the last backup is lost; a new snapshot with new blobs is admitted on the restored room | Key escrow, the two operators' access and a rotation (owner inputs above) |

@@ -361,6 +361,24 @@ if [ "$code" = 3 ] && grep -q "HOLD_CLOSED: 2 password reset(s) would be undone"
 else
   fail "unacknowledged undone reset: exit $code, $(tail -3 "$tmp/unacked.out")"
 fi
+# Records an older backup.sh wrote have no role lines: roles cannot be checked, so it holds closed.
+compose down -v >/dev/null 2>&1
+mkdir -m 700 "$tmp/records-roleless"
+roleless="$tmp/records-roleless/$(basename "$records")"
+{
+  echo "# cocurrent revocation records v1 from $src cluster $cluster seq 1 prev none epoch $(date +%s) at 2026-01-01T00:00:00Z"
+  tail -n +2 "$records" | grep -Ev "^(roles_recorded|operator|company_admin|project_(pm|member|viewer))$(printf '\t')"
+} >"$roleless"
+key_hmac "$COCURRENT_BACKUP_KEY_FILE" records <"$roleless" >"$roleless.hmac"
+code=0
+infra/backup.sh restore "$recovered" "$roleless" --confirm --accept-undone-resets >"$tmp/roleless.out" 2>&1 || code=$?
+if [ "$code" = 3 ] && grep -q "WARNING: ROLES COULD NOT BE CHECKED" "$tmp/roleless.out" &&
+  grep -q "^HOLD_CLOSED: roles could not be checked" "$tmp/roleless.out" && [ -z "$(compose ps -q pilot)" ] &&
+  [ "$(sql "SELECT count(*) FROM pilot_devices WHERE name = 'bob-spare' AND revoked_at IS NULL")" = 1 ]; then
+  pass "records without role lines: HOLD_CLOSED (exit 3), roles reported unchecked, nothing re-applied"
+else
+  fail "records without role lines: exit $code, $(tail -3 "$tmp/roleless.out")"
+fi
 # Opened by DISABLING the trigger (the mark left in place): backup must refuse that copy. A set that
 # carries the mark anyway (backup's refusal bypassed, here by an unguarded copy of backup.sh) must
 # still restore cleanly, under this restore's own mark.
@@ -452,6 +470,14 @@ else
   exit 1
 fi
 wait "$swapper"
+if grep -q "reconciled company admins lowered to member: 1$" "$tmp/restore.out" &&
+  grep -q "reconciled project roles lowered: 1$" "$tmp/restore.out" &&
+  grep -q "reconciled promotions since the backup left as they were: 0$" "$tmp/restore.out" &&
+  grep -q "^CHECK BY HAND: settings" "$tmp/restore.out"; then
+  pass "the restore says it lowered one company role and one project role, raised none, and to check settings by hand"
+else
+  fail "role output: $(grep -E 'reconciled|CHECK' "$tmp/restore.out")"
+fi
 if [ -e "$tmp/race/swapped" ] && grep -q "swapped after" "$race/database.dump" &&
   [ "$(wc -l <"$race_records" | tr -d ' ')" = 1 ]; then
   pass "the set's files and the records file were overwritten during the restore; it used its authenticated private copy"

@@ -259,6 +259,27 @@ async function seed() {
     },
   });
 
+  // Held at the backup, taken away after it: erin administers the company, frank is a PM.
+  for (const name of ["erin", "frank"]) {
+    const password = randomBytes(16).toString("hex");
+    const username = `${name}-rehearsal`;
+    const user = await must(201, "POST", "/users", {
+      cookie: admin,
+      body: { username, displayName: name, password },
+    });
+    state.users[name] = { id: user.id, username, password };
+  }
+  const { erin, frank } = state.users;
+  await must(201, "POST", `/companies/${org.id}/members`, {
+    cookie: aliceCookie,
+    body: { username: erin.username, role: "admin" },
+  });
+  const frankMember = await must(201, "POST", `${p}/members`, {
+    cookie: aliceCookie,
+    body: { userId: frank.id, authority: "pm", taskRole: "lead" },
+  });
+  state.frankMemberId = frankMember.memberId;
+
   state.noteBefore = `Billing cut-over ${randomUUID().slice(0, 8)}`;
   await must(201, "POST", `${p}/notes`, {
     cookie: aliceCookie,
@@ -367,13 +388,36 @@ async function seed() {
   // A delivered context bundle, so delivery rows exist too.
   await must(200, "GET", "/context/current", { device: state.devices.bobLaptop.credential });
 
+  state.erinCookie = await login(erin.username, erin.password);
+  state.frankCookie = await login(frank.username, frank.password);
+  expect(
+    (await adminAct(state, state.erinCookie)) === 201 &&
+      (await pmAct(state, state.frankCookie)) === 201,
+    "before the backup: erin does an admin act and frank a PM act",
+  );
   state.aliceCookie = aliceCookie; // the pre-backup browser sessions
   state.bobCookie = bobCookie;
   writeFileSync(STATE, JSON.stringify(state, null, 2), { mode: 0o600 });
   pass(
-    `seed: 4 users, a company with a team, a project with approved revision 1, a note, a file, 3 paired devices and an unclaimed pairing, a room with ${String(state.snapshot.sequence)} snapshots`,
+    `seed: 6 users, a company with a team, a project with approved revision 1, a note, a file, 3 paired devices and an unclaimed pairing, a room with ${String(state.snapshot.sequence)} snapshots`,
   );
 }
+
+/** An act only a company admin may do, and one only a PM of the project may do (rooms.create). */
+const adminAct = async (state, cookie) =>
+  (
+    await api("POST", `/companies/${state.organizationId}/teams`, {
+      cookie,
+      body: { name: `Team ${randomUUID().slice(0, 8)}` },
+    })
+  ).status;
+const pmAct = async (state, cookie) =>
+  (
+    await api("POST", `/projects/${state.projectId}/rooms`, {
+      cookie,
+      body: { title: `Room ${randomUUID().slice(0, 8)}` },
+    })
+  ).status;
 
 const deviceMe = async (device) =>
   (await api("GET", "/device/me", { device: device.credential })).status;
@@ -403,6 +447,14 @@ async function mutate() {
   await must(200, "PUT", `/projects/${state.projectId}/approver`, {
     cookie,
     body: { userId: state.users.bob.id },
+  });
+  await must(200, "PATCH", `${company}/members/${state.users.erin.id}`, {
+    cookie,
+    body: { role: "member" },
+  });
+  await must(200, "PATCH", `/projects/${state.projectId}/members/${state.frankMemberId}`, {
+    cookie,
+    body: { authority: "member" },
   });
   state.noteAfter = `Written after the backup ${randomUUID().slice(0, 8)}`;
   await must(201, "POST", `/projects/${state.projectId}/notes`, {
@@ -478,6 +530,17 @@ async function check() {
   expect(
     carolOrgs !== null && carolOrgs.status === 200 && carolOrgs.json.data.length === 0,
     "carol is in no company after the restore",
+  );
+
+  expect(
+    (await api("GET", "/auth/me", { cookie: state.erinCookie })).status === 200 &&
+      (await adminAct(state, state.erinCookie)) === 403,
+    "erin, a company admin at the backup and a member since, is refused an admin act (403)",
+  );
+  expect(
+    (await api("GET", "/auth/me", { cookie: state.frankCookie })).status === 200 &&
+      (await pmAct(state, state.frankCookie)) === 403,
+    "frank, a PM at the backup and an engineer since, is refused a PM act (403)",
   );
 
   const notes = await api("GET", `${p}/notes`, { cookie: state.aliceCookie });

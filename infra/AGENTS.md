@@ -126,5 +126,10 @@ startup detail.
 - Every `*.tsv` in a records directory must authenticate and each stack's exports must chain; a
   stray or old-key `.tsv` there stops `revocations` and `restore`. Start a new directory per key.
 
+- restore only LOWERS a role (company admin, project authority, operator flag) to what the records
+  hold, and only when they carry the `roles_recorded` line; never make a role statement run without
+  it, or every admin is lowered. A new right-giving column needs a record kind, a grant on that one
+  column, a lowering statement and a line in the "promoted since" list.
+
 # Last updated
-2026-12-23
+2026-12-24

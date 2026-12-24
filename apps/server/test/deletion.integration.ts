@@ -691,6 +691,11 @@ describe.skipIf(DATABASE_URL === "")("access taken away while something is marke
       [room.json.data.id, credentialDigest(theirs)],
     );
     await pool.query("UPDATE collab_rooms SET state = 'closed'");
+    await pool.query(
+      `INSERT INTO collab_lead_appointments (id, pilot_project_id, lead_user_id, appointed_by, reason)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'appointed')`,
+      [fx.billing, id, fx.ids.admin],
+    );
 
     const lists = [
       ["pm", `/projects/${fx.billing}/approver`],
@@ -712,6 +717,17 @@ describe.skipIf(DATABASE_URL === "")("access taken away while something is marke
     expect(await named()).toEqual(all);
     await mark("person", id);
     expect(await named()).toEqual(all.map(([url]) => [url, false]));
+    // A history or participant list says who it was the way a purge will; the slot and a pending
+    // request say nothing of them.
+    for (const [who, url] of lists) {
+      const text = JSON.stringify((await fx.get(who, url)).json);
+      expect([url, text.includes("Deleted person")]).toEqual([
+        url,
+        !url.endsWith("access-requests"),
+      ]);
+    }
+    const slot = await fx.get("pm", `/projects/${fx.billing}/approver`);
+    expect(slot.json.data.approver).toBeNull();
     const overview = await fx.get("pm", `${mobile}/overview`);
     expect(overview.json.data.attention.accessRequests).toBe(0);
     for (const decision of ["approve", "decline"]) {
