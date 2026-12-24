@@ -277,3 +277,7 @@ Measured 2026-12-24 by `apps/server/test/collab-return.integration.ts` on one Ap
 | the same room: slowest heartbeat | 0.7 to 1.4 s |
 
 The suite runs 12 companions and a 4 s outage (every save admitted in about 2 s). The larger run: `COCURRENT_RETURN_PARTICIPANTS=50 COCURRENT_RETURN_OUTAGE_S=60`.
+
+## A very large project on the laptop (CC-019)
+
+One capture is synchronous, so the companion sends no heartbeat while it runs. Measured 2026-12-24 on the same laptop, 50,000 tracked files (about 1.7 KB each), nothing changed: 6.2 to 6.4 s for the first capture, 2.3 to 2.6 s for each later one. The companion now keeps the digests of baseline blobs it has read (an object id names its content), which brings later captures to 1.7 to 1.8 s. Every working file is still opened and read every time: size and time are not trusted. What is left, if it matters: run the capture in a worker thread.
