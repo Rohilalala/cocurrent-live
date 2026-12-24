@@ -782,6 +782,39 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     expect(s2.verification.required).not.toContain(left.a.pt);
   });
 
+  // CC-019: a companion from before the capture fields. Its upload is refused, the person undoes
+  // the change, and it sends nothing: the source equals its last accepted manifest. The server
+  // cannot tell that from a companion still holding the refused change (the heartbeats are the
+  // same), so it must not clear the block by itself. Any admitted upload does.
+  test("an old companion after an undone, refused upload stays excluded until any upload is admitted", async () => {
+    const r = await populatedRoom(2);
+    const [a, b] = r.people as [Person, Person];
+    const refused = await call(
+      server.origin,
+      a.device,
+      "PUT",
+      `/rooms/${r.ws}/blobs/${"0".repeat(64)}`,
+      Buffer.from("x"),
+    );
+    expect(refused.json.error?.details?.[0]).toBe("BLOB_DIGEST_MISMATCH");
+    for (let i = 0; i < 3; i += 1) {
+      expect((await heartbeat(r.ws, a.device, a.pt)).status).toBe(200);
+    }
+    expect(await blockOf(a.pt)).toBe("blob_refused");
+    expect((await r.settledIn(b.device)).verification.candidate.excluded).toEqual([
+      { sessionId: a.pt, reason: "capture_blocked" },
+    ]);
+    // The same source again, as a newer companion resends it: no edit is needed.
+    const resent = await saveSnapshot(server.origin, a.device, r.ws, pins, [[a.path, a.content]]);
+    expect(resent.posted.status, JSON.stringify(resent.posted.json)).toBe(200);
+    expect(await blockOf(a.pt)).toBeNull();
+    const passed = await until(
+      () => r.settledIn(b.device),
+      (x) => state(x) === "complete_passed",
+    );
+    expect(state(passed)).toBe("complete_passed");
+  });
+
   test("the server records a refused upload as a block that only a later admitted capture clears", async () => {
     const r = await populatedRoom(2);
     const [a, b] = r.people as [Person, Person];
