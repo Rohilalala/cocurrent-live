@@ -8,11 +8,13 @@ import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { manifestHash, type CheckProfile } from "@cocurrent/contracts";
 import {
+  ALL_ROOMS_CONNECTIONS,
   MEMBER_CONNECTIONS,
   ROOM_CONNECTIONS,
   TURN_DEADLINE_MS,
   TURN_PER_MEMBER,
   TURN_WAITING,
+  whenRoomsFree,
   withRoomLock,
 } from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
@@ -73,6 +75,9 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   async function start(
     socketTimeoutMs = 0,
     heavyHeld = new Map<string, number>(),
+    collab: { joinPolicy: typeof FIXTURE_JOIN_POLICY } | null = {
+      joinPolicy: FIXTURE_JOIN_POLICY,
+    },
   ): Promise<{ app: FastifyInstance; origin: string }> {
     const built = Fastify({ bodyLimit: MIB, connectionTimeout: socketTimeoutMs });
     registerPilot(built, {
@@ -85,7 +90,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         allowedOrigins: [],
         sessionTtlHours: 12,
       },
-      collab: { joinPolicy: FIXTURE_JOIN_POLICY },
+      ...(collab === null ? {} : { collab }),
       heavyHeld,
     });
     await built.listen({ host: "127.0.0.1", port: 0 });
@@ -583,6 +588,78 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       )
     ).rows[0]?.n as number;
 
+  test("members who together could take every connection leave two: sign-in, heartbeats and other companies are answered", async () => {
+    const slow: { userId: string; many: { who: Device; id: string; ws: string }[] }[] = [];
+    for (let i = 0; i < 3; i += 1)
+      slow.push(await roomsOf(`cap-all-${String(i)}`, MEMBER_CONNECTIONS));
+    const rooms = slow.flatMap((s) => s.many);
+    const username = (
+      await pool.query<{ username: string }>("SELECT username FROM pilot_users WHERE id = $1", [
+        fx.lead,
+      ])
+    ).rows[0]?.username;
+    const browser = { host: "cap.test", origin: "http://cap.test" };
+    const latest = await call(origin, fx.devices.p2, "GET", `/rooms/${room.ws}/snapshots/latest`);
+    const release = await holdRows(
+      "SELECT 1 FROM collab_rooms WHERE id = ANY($1::uuid[]) FOR UPDATE",
+      [rooms.map((m) => m.id)],
+    );
+    try {
+      const flood = rooms.map((m) =>
+        operation(origin, m.who, "define", { intent: intentFor("task.api", ["src/all.ts"]) }),
+      );
+      await sleep(700);
+      const started = Date.now();
+      const login = await app.inject({
+        method: "POST",
+        url: "/pilot/v1/auth/login",
+        headers: browser,
+        payload: { username, password: "correct horse battery staple" },
+      });
+      expect(login.statusCode, login.payload).toBe(200);
+      const cookie = String([login.headers["set-cookie"]].flat()[0]).split(";")[0] as string;
+      const me = await app.inject({
+        method: "GET",
+        url: "/pilot/v1/auth/me",
+        headers: { ...browser, cookie },
+      });
+      expect(me.statusCode, me.payload).toBe(200);
+      const beat = await call(origin, fx.devices.p2, "POST", "/participants/heartbeat", {
+        projectId: room.ws,
+        sessionId: latest.json.data.sessionId,
+        epochId: "epoch.cap",
+        specRevision: 1,
+        intentRevision: 1,
+        lastSnapshotSequence: 0,
+      });
+      expect(beat.status, JSON.stringify(beat.json)).toBe(200);
+      const elsewhere = `/rooms/${other.ws}/snapshots/latest`;
+      expect((await call(origin, fx.devices.outsider, "GET", elsewhere)).status).toBe(200);
+      expect(Date.now() - started).toBeLessThan(3_000);
+      expect(await lockWaiters()).toBe(ALL_ROOMS_CONNECTIONS);
+      await release();
+      expect((await Promise.all(flood)).filter((r) => r.status >= 500)).toEqual([]);
+    } finally {
+      await release();
+    }
+  }, 40_000);
+
+  test("room work locking rows itself takes one of all rooms' places too", async () => {
+    const { promise: slow, resolve: release } = Promise.withResolvers<void>();
+    const rooms = [];
+    for (let i = 0; i <= ALL_ROOMS_CONNECTIONS; i += 1) {
+      rooms.push(await fixtureRoom(pool, fx.project));
+    }
+    const holders = rooms.slice(1).map((r) => withRoomLock(pool, r.id, null, () => slow));
+    let ran = false;
+    const own = whenRoomsFree([(rooms[0] as { id: string }).id], null, async () => (ran = true));
+    await sleep(300);
+    expect(ran).toBe(false);
+    release();
+    await Promise.all([own, ...holders]);
+    expect(ran).toBe(true);
+  });
+
   test("oversized manifests are recorded on the member's own places: six slow rooms still leave the pool to others", async () => {
     const { userId, many } = await roomsOf("cap-oversized", 6);
     const release = await holdRows(
@@ -832,6 +909,20 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       expect([...mine.values()]).toEqual([]);
     }
   }, 30_000);
+
+  test("joining a room needs one connection, not a second one while its transaction holds the first", async () => {
+    // The shipped policy, which reads the project's settings during the join.
+    const shipped = await start(0, new Map(), null);
+    const who = await member(pool, fx.project, "backend", "cap-join");
+    const fresh = await fixtureRoom(pool, fx.project);
+    const clients = await Promise.all(Array.from({ length: 9 }, () => pool.connect()));
+    try {
+      const joined = await operation(shipped.origin, who, "project.join", { projectId: fresh.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+    } finally {
+      for (const c of clients) c.release();
+    }
+  }, 20_000);
 
   test("a pool with no free connection answers a retryable 503, never a 500", async () => {
     const clients = await Promise.all(Array.from({ length: 10 }, () => pool.connect()));

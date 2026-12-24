@@ -231,9 +231,9 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: PilotDeps): v
  * joins when their role is in the project's join list. Viewers never join, whatever it says.
  */
 export function settingsJoinPolicy(pool: Pool): JoinPolicy {
-  return async ({ actor }) => {
+  return async ({ actor, db }) => {
     const access = await resolveAccess(
-      pool,
+      db ?? pool,
       {
         kind: "device",
         userId: actor.userId,

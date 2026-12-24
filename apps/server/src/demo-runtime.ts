@@ -828,17 +828,17 @@ export class DemoRuntime {
   /* Execution                                                               */
   /* ---------------------------------------------------------------------- */
 
+  private whenFree<T>(work: () => Promise<T>): Promise<T> {
+    const source = this.options.selection;
+    return source?.whenFree === undefined ? work() : source.whenFree(work);
+  }
+
   /**
    * Run the current pending candidate, once, and store its actual result.
    *
    * One job at a time: a second call while one is in flight joins the first
    * rather than starting a competing run.
    */
-  private whenFree<T>(work: () => Promise<T>): Promise<T> {
-    const source = this.options.selection;
-    return source?.whenFree === undefined ? work() : source.whenFree(work);
-  }
-
   async runCurrent(): Promise<DemoResult<{ readonly attemptId: string; readonly status: string }>> {
     const previous = this.chain;
     const gate = Promise.withResolvers<void>();

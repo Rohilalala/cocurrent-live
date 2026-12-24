@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { Busy, rollback } from "../pool.js";
+import { Busy, POOL_MAX, rollback } from "../pool.js";
 
 /** How many requests may wait in memory for one room's turn, of them one member's, how long. */
 export const TURN_WAITING = 128;
@@ -16,6 +16,14 @@ export const ROOM_CONNECTIONS = 2;
  * let a member at work in five slow rooms hold all ten connections.
  */
 export const MEMBER_CONNECTIONS = 4;
+/**
+ * How many connections all room work holds at once, so that two of the pool's are never held by
+ * work that waits for a room's lock: without it three members in slow rooms held all ten, and
+ * sign-ins, heartbeats and reads failed for every company.
+ */
+export const ALL_ROOMS_CONNECTIONS = POOL_MAX - 2;
+const everyRoom = (by: string | null, refusable: boolean) =>
+  turn("every room", ALL_ROOMS_CONNECTIONS, by, refusable);
 
 interface Waiter {
   readonly by: string | null;
@@ -100,13 +108,15 @@ export async function withRoomLock<T>(
   keep = false,
 ): Promise<T> {
   const refusable = by !== null && !keep;
-  // The member's place first, then the room's: whoever holds a room's place holds both, so it
-  // never waits for anything and the order cannot deadlock.
+  // The member's place, then the room's, then one of all rooms'. Whoever holds the last waits for
+  // no further turn, so each holder of an earlier one gets on and the order cannot deadlock.
   const mine =
     by === null ? undefined : await turn(`member ${by}`, MEMBER_CONNECTIONS, by, refusable);
   let done: (() => void) | undefined;
+  let last: (() => void) | undefined;
   try {
     done = await turn(`room ${roomId}`, ROOM_CONNECTIONS, by, refusable);
+    last = await everyRoom(by, refusable);
     const client = await pool.connect();
     let broken: Error | undefined;
     try {
@@ -125,6 +135,7 @@ export async function withRoomLock<T>(
       client.release(broken);
     }
   } finally {
+    last?.();
     done?.();
     mine?.();
   }
@@ -150,6 +161,7 @@ export async function whenRoomsFree<T>(
         held.push(await turn(`room ${id}`, ROOM_CONNECTIONS, by, by !== null));
       }
     }
+    held.push(await everyRoom(by, by !== null));
     return await work();
   } finally {
     for (const giveBack of held.toReversed()) giveBack();

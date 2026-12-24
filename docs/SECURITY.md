@@ -75,13 +75,14 @@ One member sending many large snapshot manifests at once made requests, their ow
 | Large requests in flight per account (bodies over 64 KiB, and every snapshot post), however many devices | 6 | Before the body is read: 503 on the companion's routes, 429 elsewhere, `RATE_LIMITED`, `Retry-After: 1` |
 | Turns of one room's lock in the database | 2 | Wait in memory |
 | Turns one member holds over all rooms | 4 | Wait in memory |
+| Turns all room work holds over all rooms and members, of the pool's 10 connections | 8 | Wait in memory |
 | Waiting for one room; of them one member | 128; 32 | 503, `SERVER_BUSY` |
 | Waiting without a turn | 10 s | 503, `SERVER_BUSY` |
 | No database connection in 5 s | | 503, `SERVER_BUSY` (`OFFLINE` on `/operations`), never 500 |
 
 A companion's routes answer 503 and not 429 because companions built before 2026-12-23 settle anything below 500 as a refused save (it returns only with their 30 s capture sweep), and re-send a 503 with their next poll. A companion uploads one file at a time, so it holds at most one of the six.
 
-Not bounded: requests that are not large and take no room lock (no general request rate limit exists), an unsigned request's body (read and parsed, at most 1 MiB, then refused), and three or more members who each keep four turns in slow rooms at once, who together can hold more than the pool.
+Room work never holds the last two connections, so requests that take no room lock (sign-in, reads, a heartbeat that changes no block) are not starved by it, however many members keep slow rooms busy. Room work of others, another company's included, can still be delayed or told to come back (503) while eight turns are held. Not bounded: requests that are not large and take no room lock (no general request rate limit exists), and an unsigned request's body (read and parsed, at most 1 MiB, then refused).
 
 ## Abuse matrix (CC-024)
 

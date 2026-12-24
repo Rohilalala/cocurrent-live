@@ -91,7 +91,7 @@ export function createPool(databaseUrl: string | null, statementNames = true): P
   if (databaseUrl === null) return null;
   const pool = new pg.Pool({
     connectionString: databaseUrl,
-    max: 10,
+    max: POOL_MAX,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     // TCP keepalive on idle connections, so a peer that vanished is noticed.
@@ -122,6 +122,9 @@ export function createPool(databaseUrl: string | null, statementNames = true): P
   });
   return pool;
 }
+
+/** Connections one server process holds at most. */
+export const POOL_MAX = 10;
 
 /** Too much is already waiting for the same thing; the caller may retry (503). */
 export class Busy extends Error {}
