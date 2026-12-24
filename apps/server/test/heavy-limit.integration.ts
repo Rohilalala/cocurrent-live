@@ -8,10 +8,10 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { manifestHash } from "@cocurrent/contracts";
 import {
+  ROOM_CONNECTIONS,
   TURN_DEADLINE_MS,
   TURN_PER_MEMBER,
   TURN_WAITING,
-  roomGate,
   withRoomLock,
 } from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
@@ -395,7 +395,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         `SELECT count(*)::int AS n FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
       );
-      expect(waiting.rows[0]?.n).toBe(roomGate.connections);
+      expect(waiting.rows[0]?.n).toBe(ROOM_CONNECTIONS);
       expect(await othersAreServed()).toBeLessThan(2_000);
       await unlock();
       const answers = await Promise.all(many.map((m) => m.answer));
@@ -435,7 +435,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   test("the line for a room is bounded in all and per member, never for background work, and passes on after a failure", async () => {
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const quiet = await fixtureRoom(pool, fx.project);
-    const holding = Array.from({ length: roomGate.connections }, () =>
+    const holding = Array.from({ length: ROOM_CONNECTIONS }, () =>
       withRoomLock(pool, quiet.id, null, () => gate),
     );
     const run = (by: string | null) => withRoomLock(pool, quiet.id, by, async () => 1);

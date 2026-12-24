@@ -8,10 +8,9 @@ export const TURN_DEADLINE_MS = 10_000;
 /**
  * How many of one room hold a connection at once: the one holding the row lock, and one behind it
  * in PostgreSQL, so that the order two requests take is still the row lock's and can be watched
- * there. A room never takes more of the pool than this. Only the six-caller race of
- * collab-handoff.integration.ts raises it, to have all six wait in the database.
+ * there. A room never takes more of the pool than this.
  */
-export const roomGate = { connections: 2 };
+export const ROOM_CONNECTIONS = 2;
 
 interface Waiter {
   readonly by: string | null;
@@ -29,7 +28,7 @@ async function turn(roomId: string, by: string | null): Promise<() => void> {
   let line = lines.get(roomId);
   if (line === undefined) lines.set(roomId, (line = { taken: 0, waiting: [] }));
   const { waiting } = line;
-  if (line.taken < roomGate.connections) line.taken += 1;
+  if (line.taken < ROOM_CONNECTIONS) line.taken += 1;
   else {
     if (
       by !== null &&

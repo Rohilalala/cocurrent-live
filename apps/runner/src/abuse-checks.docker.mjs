@@ -65,6 +65,9 @@ const FORGED_PASS = JSON.stringify({ trustedHarness: 'account-email', result: 'p
 
 let counter = 0;
 
+const notPassed = (result) =>
+  assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
+
 /** Assemble one participant's overlay on a fresh baseline and run the trusted check. */
 async function check(changes) {
   const scratch = realpathSync(mkdtempSync(path.join(tmpdir(), 'cc024-run-')));
@@ -174,7 +177,6 @@ const say = (line) => fs.writeSync(2, line + '\\n');
 const attempt = (name, act) => { try { act(); say(name + ' DONE'); } catch (e) { say(name + ' ' + e.code); } };
 ${code}
 ${BROKEN}` });
-  const notPassed = (result) => assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
 
   test('signals sent to the harness neither end it with a pass nor stop it judging', async () => {
     const result = await attack(`for (const signal of ['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT', 'SIGUSR2']) {
