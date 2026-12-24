@@ -1329,7 +1329,10 @@ async function commandDoctor(argv: readonly string[]): Promise<number> {
         } else {
           checks.push(check("room setup", "ok", `verification ${verification.state}`));
         }
-        const presence = mine?.companion?.presence as string | undefined;
+        // Just joined, the server counts the participant present before any heartbeat (D10).
+        const presence = (
+          mine?.companion?.lastHeartbeatAt === null ? "absent" : mine?.companion?.presence
+        ) as string | undefined;
         checks.push(
           presence === "observed"
             ? check("companion", "ok", "the server observed this device's companion recently")

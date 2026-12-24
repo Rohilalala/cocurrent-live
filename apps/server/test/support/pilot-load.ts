@@ -668,7 +668,7 @@ interface Observer {
 }
 
 const ACTIVITY_SQL = `SELECT coalesce(state, 'none') || '/' || coalesce(wait_event_type || ':' || wait_event, '-') AS k, count(*)::int AS n
-  FROM pg_stat_activity WHERE application_name = 'cocurrent-server' GROUP BY 1`;
+  FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'cocurrent-server' GROUP BY 1`;
 const STATEMENTS_SQL = `SELECT queryid::text AS id, left(regexp_replace(query, '\\s+', ' ', 'g'), 240) AS query,
        calls::float8 AS calls, plans::float8 AS plans, total_exec_time AS total_ms, max_exec_time AS max_ms, rows::float8 AS rows,
        shared_blks_read::float8 AS blks_read, total_plan_time AS plan_ms
@@ -746,7 +746,8 @@ async function observe(
       try {
         const activity = await client.query<{ k: string; n: number }>(ACTIVITY_SQL);
         const locks = await client.query<{ n: number }>(
-          "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
+          `SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE a.datname = current_database() AND NOT l.granted`,
         );
         run.db.push({
           at,

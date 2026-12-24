@@ -587,6 +587,9 @@ describe.skipIf(DATABASE_URL === "")("capture blocked with the real companion", 
     }
     await r.companion.stop();
     expect(r.wire.uploads.filter((u) => u.sequence === planted || u.status === 413)).toEqual([]);
+    // The drop says nothing about the worktree as it is now, so no heartbeat ever says "blocked".
+    // (The samples alone missed a block the next admission cleared, except under load.)
+    expect(r.wire.beats.filter((b) => b.body.captureBlocked !== undefined)).toEqual([]);
     expect(seen.filter((v) => v !== null)).toEqual([]);
     const store = openTransportStore(join(r.stateDir, "transport.sqlite"), {
       roomId: r.room.ws,

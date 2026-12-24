@@ -37,9 +37,10 @@ describe.skipIf(DATABASE_URL === "")("releasing an absent participant (HD-C)", (
   };
   const releaseUrl = (room: string, participant: string) =>
     `${rooms()}/${room}/participants/${participant}/release`;
+  /** `null`: no heartbeat ever, and joined long enough ago to be absent (D10). */
   const heartbeat = (participant: string, at: "now" | null) =>
     pool.query(
-      `UPDATE collab_participants SET last_heartbeat_at = ${at === null ? "NULL" : "now()"} WHERE id = $1`,
+      `UPDATE collab_participants SET ${at === null ? "last_heartbeat_at = NULL, joined_at = now() - interval '91 seconds'" : "last_heartbeat_at = now()"} WHERE id = $1`,
       [participant.slice(3)],
     );
 
@@ -61,7 +62,8 @@ describe.skipIf(DATABASE_URL === "")("releasing an absent participant (HD-C)", (
     const pt = await join(device, room.roomId);
     const declared = await op(device, "define", { intent: intentFor("task.api", ["src/api.ts"]) });
     expect(declared.json.data?.requestOutcome, JSON.stringify(declared.json)).toBe("admitted");
-    // No companion ever ran for it, so it is absent.
+    // No companion ever ran for it, so it is absent once the join is 90 s old.
+    await heartbeat(pt, null);
     const released = await fx.send("pm", "POST", releaseUrl(room.id, pt), {
       reason: "Away all week; the API work moves to someone else.",
     });

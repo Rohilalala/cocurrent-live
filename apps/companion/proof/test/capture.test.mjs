@@ -3,7 +3,7 @@
 // It does NOT prove Chokidar timing, network upload, reconnect, native hooks
 // or any product end-to-end behaviour.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after, before, describe } from 'node:test';
@@ -327,4 +327,28 @@ describe('manifest identity and canonical hashing', () => {
     }
     console.log(`emitted snapshots to ${OUT_DIR}`);
   });
+});
+
+// Baseline digests are kept between captures (by object id). Nothing about a working file is.
+test('a later capture still sees an edit of the same size and time, and follows a new baseline', () => {
+  const own = createFixture();
+  try {
+    const root = own.worktrees.a;
+    const file = path.join(root, 'src/alpha.ts');
+    const changed = (baseCommit) => byPath(captureOverlay({ root, baseCommit })).has('src/alpha.ts');
+    assert.equal(changed(own.baseCommit), false);
+
+    const was = statSync(file);
+    const edited = 'x'.repeat(was.size);
+    writeFileSync(file, edited);
+    utimesSync(file, was.atime, was.mtime);
+    assert.equal(changed(own.baseCommit), true);
+
+    fixtureGit(root, ['commit', '-q', '-a', '-m', 'edit']);
+    const next = fixtureGit(root, ['rev-parse', 'HEAD']).trim();
+    assert.equal(changed(next), false);
+    assert.equal(changed(own.baseCommit), true);
+  } finally {
+    destroyFixture(own);
+  }
 });

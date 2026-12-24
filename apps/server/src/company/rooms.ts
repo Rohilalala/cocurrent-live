@@ -365,7 +365,7 @@ export function registerRoomRoutes(app: FastifyInstance, deps: PilotDeps): void 
           throw new PilotError("CONFLICT", "this room is closed", ["ROOM_CLOSED"]);
         }
         const self = await db.query<{ state: string; age_ms: string | null }>(
-          `SELECT state, (EXTRACT(EPOCH FROM (now() - last_heartbeat_at)) * 1000)::bigint::text AS age_ms
+          `SELECT state, (EXTRACT(EPOCH FROM (now() - COALESCE(last_heartbeat_at, joined_at))) * 1000)::bigint::text AS age_ms
              FROM collab_participants WHERE id = $1 AND room_id = $2 FOR UPDATE`,
           [participantId, roomId],
         );
