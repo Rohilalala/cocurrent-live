@@ -338,10 +338,10 @@ test('a later capture still sees an edit of the same size and time, and follows 
     const changed = (baseCommit) => byPath(captureOverlay({ root, baseCommit })).has('src/alpha.ts');
     assert.equal(changed(own.baseCommit), false);
 
-    const before = statSync(file);
-    const edited = 'x'.repeat(before.size);
+    const was = statSync(file);
+    const edited = 'x'.repeat(was.size);
     writeFileSync(file, edited);
-    utimesSync(file, before.atime, before.mtime);
+    utimesSync(file, was.atime, was.mtime);
     assert.equal(changed(own.baseCommit), true);
 
     fixtureGit(root, ['commit', '-q', '-a', '-m', 'edit']);

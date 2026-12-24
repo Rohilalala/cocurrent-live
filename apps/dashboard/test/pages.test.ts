@@ -42,7 +42,7 @@ const room = (state: RoomView["verification"]["state"]): RoomView => ({
       state: "active",
       removed: false,
       presence: "observed",
-      lastHeartbeatAt: null,
+      lastHeartbeatAt: "2026-11-20T10:00:00Z",
       captureBlocked: null,
       claims: [],
       requested: null,
@@ -125,6 +125,15 @@ describe("the Room page shows nothing as current that it can't confirm (CR-03)",
     expect(html).toContain("seen now");
     expect(html).toContain("latest run passed");
     expect(html).toContain('aria-label="Release Bo"');
+  });
+
+  test("a session that joined and has not beaten yet is not called seen", () => {
+    const view = room("complete_passed");
+    const [ana, ...others] = view.participants;
+    answer({ ...view, participants: [{ ...ana!, lastHeartbeatAt: null }, ...others] }, true);
+    const html = renderToStaticMarkup(createElement(Room, { projectId: "p", roomId: "r" }));
+    expect(html).toContain("joined, companion not seen yet");
+    expect(html).not.toContain("seen now");
   });
 
   test("an unconfirmed pass is grey, names the time, and claims no presence or latest run", () => {

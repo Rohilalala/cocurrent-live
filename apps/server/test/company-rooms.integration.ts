@@ -113,7 +113,13 @@ describe.skipIf(DATABASE_URL === "")("rooms in the dashboard", () => {
       (data.participants as { user: { id: string } }[]).map((x) => [x.user.id, x as any]),
     );
     const engineer = byName.get(fx.ids.engineer);
-    expect(engineer).toMatchObject({ state: "active", taskRole: "backend", presence: "absent" });
+    expect(engineer).toMatchObject({
+      state: "active",
+      taskRole: "backend",
+      // Just joined, no companion yet (D10).
+      presence: "observed",
+      lastHeartbeatAt: null,
+    });
     expect(engineer.claims).toEqual([expect.objectContaining({ value: "src/api.ts" })]);
     const twoCo = byName.get(fx.ids.twoCo);
     expect(twoCo.claims).toEqual([]);

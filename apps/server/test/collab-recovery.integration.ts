@@ -66,6 +66,12 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
     expect(declared.json.data?.requestOutcome, JSON.stringify(declared.json)).toBe("admitted");
     return { device, pt: joined.json.data.binding.sessionId as string };
   }
+  /** LABELLED: joined long enough ago that, never having beaten, they are absent (D10). */
+  const vanished = (...pts: string[]) =>
+    pool.query(
+      "UPDATE collab_participants SET joined_at = now() - interval '91 seconds' WHERE id = ANY($1::uuid[])",
+      [pts.map((pt) => pt.slice(3))],
+    );
   async function save(device: string, roomId: string, files: Files) {
     const saved = await saveSnapshot(
       origin,
@@ -270,6 +276,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
     const room = await pinnedRoom("Target gone");
     const from = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const to = await party("twoCo", room.roomId, "task.ui", ["src/ui.ts"]);
+    await vanished(from.pt, to.pt);
     const saved = await save(from.device, room.roomId, [["src/api.ts", "api\n"]]);
     const [claim] = await claimOf(from.pt, "src/api.ts");
     const offered = await offer(from.device, to.pt, [claim!.id]);
@@ -302,6 +309,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
     const room = await pinnedRoom("Offerer gone");
     const from = await party("engineer", room.roomId, "task.api", ["src/api.ts"]);
     const to = await party("twoCo", room.roomId, "task.ui", ["src/ui.ts"]);
+    await vanished(from.pt, to.pt);
     const content = "export const api = 'handed over';\n";
     const saved = await save(from.device, room.roomId, [["src/api.ts", content]]);
     const [claim] = await claimOf(from.pt, "src/api.ts");
