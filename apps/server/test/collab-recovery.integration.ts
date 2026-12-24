@@ -450,7 +450,7 @@ describe.skipIf(DATABASE_URL === "")("CC-019 disconnection and recovery", () => 
     try {
       await reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
       await reader.query("SELECT 1 FROM collab_rooms WHERE id = $1", [room.id]);
-      await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, head));
+      await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, head));
       const before = await readEventPage(reader, {
         roomId: room.id,
         reader: { participantId: p.pt.slice(3), isLead: false },

@@ -688,7 +688,7 @@ describe.skipIf(DATABASE_URL === "")("M6 messages, plan steps, acks and scope ch
     const later = await eventsFor(p1, cursor);
     expect(later.items).toEqual(all.items.filter((e: { sequence: number }) => e.sequence > cursor));
     // Retention moves above P1's cursor: resync from state, then page from the returned cursor.
-    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, cursor + 3));
+    await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, cursor + 3));
     const reset = await eventsFor(p1, cursor);
     expect(reset.resetRequired).toBe(true);
     const status = (await op(p1, "status", {})).json.data;

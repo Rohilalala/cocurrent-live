@@ -489,8 +489,12 @@ async function runContainer(plan: ContainerPlan, signal?: AbortSignal): Promise<
   signal?.removeEventListener('abort', markAborted);
   if (attached.timedOut) await stopContainer('timeout');
 
-  const inspected = await docker(['inspect', '-f', '{{.State.ExitCode}} {{.State.Running}}', containerId], 8000);
-  const [rawExit, rawRunning] = inspected.stdout.toString('utf8').trim().split(' ');
+  // `State.ExitCode` also reads 0 for a container that never started or is still running (the
+  // attach can end early when the daemon drops it), so only an exited one has a verdict.
+  const inspected = await docker(
+    ['inspect', '-f', '{{.State.Status}} {{.State.ExitCode}} {{.State.Running}}', containerId], 8000);
+  const [state, rawExit, rawRunning] = inspected.stdout.toString('utf8').trim().split(' ');
+  if (termination === null && state !== 'exited') termination = 'did_not_finish';
   const exitCode = termination === null && inspected.status === 0
     ? Number.parseInt(rawExit ?? '', 10) : null;
 

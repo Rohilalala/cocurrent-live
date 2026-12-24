@@ -357,7 +357,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     await pool.query("TRUNCATE cc016_stall");
     // The network stalls, longer than any statement bound, while a room-locked write is in
     // flight: it commits once the database answers, and is never failed while applied.
-    const write = withRoomLock(appPool, room.id, async (db) => {
+    const write = withRoomLock(appPool, room.id, null, async (db) => {
       proxy.freeze();
       setTimeout(() => proxy.thaw(), 17_000);
       await db.query("INSERT INTO cc016_stall VALUES (1)");

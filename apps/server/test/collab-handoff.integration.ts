@@ -15,6 +15,7 @@ import type { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { contributionView, scopeDigest } from "@cocurrent/analysis";
 import { signManifest } from "@cocurrent/contracts";
+import { roomGate } from "../src/collab/rooms.js";
 import { freshRoom } from "../src/collab/participants.js";
 import { selectRoom } from "../src/collab/verification.js";
 import { createPool } from "../src/pool.js";
@@ -459,7 +460,13 @@ describe.skipIf(DATABASE_URL === "")(
         expect(await claimRow(h.claimIds[0])).toMatchObject({ owner: winner, state: "live" });
       }
       // PLAN's gate: at least six callers on one offer, every one observed waiting in the database.
-      const crowd = await race(offers[6]!, [p2, p3, p2, p3, p2, p3]);
+      // The server itself lets two per room into the database (rooms.ts); raised for this race, so
+      // that the row lock is what decides among all six.
+      const usual = roomGate.connections;
+      roomGate.connections = 6;
+      const crowd = await race(offers[6]!, [p2, p3, p2, p3, p2, p3]).finally(
+        () => (roomGate.connections = usual),
+      );
       expect(crowd.filter((a) => a.status === 200)).toHaveLength(1);
       expect(crowd.filter((a) => codeOf(a) === "HANDOFF_NOT_OPEN")).toHaveLength(5);
       // No claim ever has two owners (and the partial unique index would refuse one).

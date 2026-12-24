@@ -5,20 +5,32 @@ import { Busy, rollback } from "../pool.js";
 export const TURN_WAITING = 128;
 export const TURN_PER_MEMBER = 32;
 export const TURN_DEADLINE_MS = 10_000;
+/**
+ * How many of one room hold a connection at once: the one holding the row lock, and one behind it
+ * in PostgreSQL, so that the order two requests take is still the row lock's and can be watched
+ * there. A room never takes more of the pool than this. Only the six-caller race of
+ * collab-handoff.integration.ts raises it, to have all six wait in the database.
+ */
+export const roomGate = { connections: 2 };
 
 interface Waiter {
   readonly by: string | null;
   readonly start: () => void;
 }
-// A key is held while a room's turn is taken; its array is who waits for it, first come first.
-const lines = new Map<string, Waiter[]>();
+interface Line {
+  taken: number;
+  /** Who waits, first come first. */
+  readonly waiting: Waiter[];
+}
+const lines = new Map<string, Line>();
 
-/** Take the room's turn, waiting in line without a connection; answers with what gives it back. */
+/** Take a turn of the room, waiting in line without a connection; answers with what returns it. */
 async function turn(roomId: string, by: string | null): Promise<() => void> {
   let line = lines.get(roomId);
-  if (line === undefined) lines.set(roomId, (line = []));
+  if (line === undefined) lines.set(roomId, (line = { taken: 0, waiting: [] }));
+  const { waiting } = line;
+  if (line.taken < roomGate.connections) line.taken += 1;
   else {
-    const waiting = line;
     if (
       by !== null &&
       (waiting.length >= TURN_WAITING ||
@@ -44,10 +56,13 @@ async function turn(roomId: string, by: string | null): Promise<() => void> {
       waiting.push(me);
     });
   }
+  const held = line;
   return () => {
-    const next = line.shift();
-    if (next === undefined) lines.delete(roomId);
-    else next.start();
+    // A turn passes straight to the next in line; only an empty line gives it up.
+    const next = held.waiting.shift();
+    if (next !== undefined) return next.start();
+    held.taken -= 1;
+    if (held.taken === 0) lines.delete(roomId);
   };
 }
 
@@ -65,7 +80,7 @@ async function turn(roomId: string, by: string | null): Promise<() => void> {
  *
  * ponytail: one lock per room; per-claim advisory ranges only if a room outgrows 5-8 participants.
  * The line is per process: a second server process would still be correct (the row lock), and
- * would only hold one connection each while waiting for the other's.
+ * would only hold its own two while waiting for the other's.
  */
 export async function withRoomLock<T>(
   pool: Pool,

@@ -62,7 +62,7 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
   };
 
   const append = (room: string, audience: EventAudience, n: number): Promise<number> =>
-    withRoomLock(pool, room, (db) =>
+    withRoomLock(pool, room, null, (db) =>
       appendEvent(db, room, {
         type: "message.posted",
         audience,
@@ -257,7 +257,7 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
 
     test("A61(e): a cursor below the retained floor gets resetRequired and no partial page", async () => {
       for (let n = 0; n < 60; n += 1) await append(roomId, { kind: "all" }, n);
-      await withRoomLock(pool, roomId, (db) => pruneEvents(db, roomId, 50));
+      await withRoomLock(pool, roomId, null, (db) => pruneEvents(db, roomId, 50));
       const stale = await readEventPage(pool, { roomId, reader: P1, after: 10, limit: 20 });
       expect(stale).toMatchObject({ resetRequired: true, items: [], headSequence: 60 });
       const edge = await readEventPage(pool, { roomId, reader: P1, after: 49, limit: 20 });
@@ -268,7 +268,7 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
     test("a rolled-back append leaves no gap", async () => {
       await append(roomId, { kind: "all" }, 1);
       await expect(
-        withRoomLock(pool, roomId, async (db) => {
+        withRoomLock(pool, roomId, null, async (db) => {
           await appendEvent(db, roomId, {
             type: "message.posted",
             audience: { kind: "all" },
@@ -286,7 +286,7 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
   describe("request ledger", () => {
     /** A mutation that appends one event and bumps the room revision, run under the ledger. */
     const mutate = (requestId: string, body: Record<string, unknown>) =>
-      withRoomLock(pool, roomId, (db) =>
+      withRoomLock(pool, roomId, null, (db) =>
         runLedgered(
           db,
           { actorDeviceId: deviceId, operation: "test.mutate", requestId, roomId },
@@ -361,7 +361,7 @@ describe.skipIf(DATABASE_URL === "")("collaboration primitives", () => {
       body: Record<string, unknown>,
       during?: () => Promise<void>,
     ) =>
-      withRoomLock(pool, room, (db) =>
+      withRoomLock(pool, room, null, (db) =>
         runLedgered(
           db,
           { actorDeviceId: deviceId, operation: "test.mutate", requestId, roomId: room },

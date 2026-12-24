@@ -540,7 +540,7 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
       )
     ).rows[0]!;
     await goAbsent(p2);
-    const ended = await withRoomLock(pool, room.id, async (db) => {
+    const ended = await withRoomLock(pool, room.id, null, async (db) => {
       await db.query(
         `UPDATE collab_claims SET state = 'released', released_at = now(), release_reason = 'released_by_pm'
           WHERE owner_participant_id = $1 AND state = 'live'`,
@@ -679,7 +679,7 @@ describe.skipIf(DATABASE_URL === "")("CC-010 verdict and contribution lifecycle"
       3,
     );
     // History below the retained floor is never returned as a partial page.
-    await withRoomLock(pool, room.id, (db) => pruneEvents(db, room.id, all.headSequence));
+    await withRoomLock(pool, room.id, null, (db) => pruneEvents(db, room.id, all.headSequence));
     const gap = await readEventPage(pool, {
       roomId: room.id,
       reader,

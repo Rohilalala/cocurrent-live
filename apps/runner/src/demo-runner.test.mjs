@@ -1086,3 +1086,48 @@ describe('cooperative progress inside a single participant', () => {
     } finally { rmSync(s.scratch, { recursive: true, force: true }); }
   });
 });
+
+// CC-024: the verdict is the exit code of a container that RAN and ENDED. `State.ExitCode` also
+// reads 0 for one that never started or is still running, which `docker start -a` returns from
+// when the daemon drops the connection. A stand-in `docker` on PATH plays those states.
+describe('a container that did not run to its end is never a pass', () => {
+  /** `state`: what `docker inspect` knows of the container, as status, exit code, running. */
+  async function verdict(state, startExit = 0) {
+    const [status, exitCode, running] = state.split(' ');
+    const s = scenario();
+    const bin = mkdtempSync(path.join(s.scratch, 'bin-'));
+    writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+case "$1" in
+  info) echo linux/aarch64 ;;
+  image) echo linux/arm64 ;;
+  create) echo ${'f'.repeat(64)} ;;
+  start) exit ${startExit} ;;
+  inspect) echo "$3" | sed 's/{{.State.Status}}/${status}/; s/{{.State.ExitCode}}/${exitCode}/; s/{{.State.Running}}/${running}/' ;;
+esac
+`, { mode: 0o755 });
+    const before = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${before}`;
+    try {
+      return await run(s, [submitSnapshot(s, 'session.api', { 'src/producer.ts': COMPATIBLE_PRODUCER })]);
+    } finally {
+      process.env.PATH = before;
+      rmSync(s.scratch, { recursive: true, force: true });
+    }
+  }
+
+  test('positive control: an exited container decides by its exit code', async () => {
+    assert.equal((await verdict('exited 0 false')).status, 'passed');
+    assert.equal((await verdict('exited 1 false', 1)).status, 'failed');
+  });
+
+  for (const [name, state] of [
+    ['never started', 'created 0 false'],
+    ['still running when the attach ended', 'running 0 true'],
+  ]) {
+    test(`a container ${name} is incomplete, not passed`, async () => {
+      const result = await verdict(state, 1);
+      assert.equal(result.status, 'incomplete', result.logs);
+      assert.equal(result.checks[0].exitCode, null);
+    });
+  }
+});

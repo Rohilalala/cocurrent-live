@@ -11,6 +11,7 @@ import {
   TURN_DEADLINE_MS,
   TURN_PER_MEMBER,
   TURN_WAITING,
+  roomGate,
   withRoomLock,
 } from "../src/collab/rooms.js";
 import { HEAVY_BODY_BYTES, MAX_HEAVY_IN_FLIGHT } from "../src/pilot/inflight.js";
@@ -379,7 +380,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     }
   });
 
-  test("three members of one room at the cap: one of their admissions holds a connection, and everyone else is served", async () => {
+  test("three members of one room at the cap: the room holds two connections, and everyone else is served", async () => {
     const members = [fx.devices.p1, fx.devices.p2, fx.devices.p3];
     const sessions = await Promise.all(members.map(sessionOf));
     const unlock = await lockRoom();
@@ -394,7 +395,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         `SELECT count(*)::int AS n FROM pg_stat_activity
           WHERE datname = current_database() AND wait_event_type = 'Lock'`,
       );
-      expect(waiting.rows[0]?.n).toBe(1);
+      expect(waiting.rows[0]?.n).toBe(roomGate.connections);
       expect(await othersAreServed()).toBeLessThan(2_000);
       await unlock();
       const answers = await Promise.all(many.map((m) => m.answer));
@@ -412,9 +413,10 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       const unlock = await lockRoom();
       try {
         const first = post(fx.devices.p1, sessionId, 1);
+        const behind = post(fx.devices.p1, sessionId, 2);
         await sleep(200);
-        const second = post(fx.devices.p1, sessionId, 2);
-        const res = await second.answer;
+        const late = post(fx.devices.p1, sessionId, 3);
+        const res = await late.answer;
         expect([res.status, res.json.error.details, res.headers["retry-after"]]).toEqual([
           503,
           ["SERVER_BUSY"],
@@ -422,7 +424,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         ]);
         expect(first.settled()).toBeNull();
         await unlock();
-        await first.answer;
+        await Promise.all([first.answer, behind.answer]);
       } finally {
         await unlock();
       }
@@ -434,7 +436,9 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     let release = () => {};
     const gate = new Promise<void>((r) => (release = r));
     const quiet = await fixtureRoom(pool, fx.project);
-    const holding = withRoomLock(pool, quiet.id, null, () => gate);
+    const holding = Array.from({ length: roomGate.connections }, () =>
+      withRoomLock(pool, quiet.id, null, () => gate),
+    );
     const run = (by: string | null) => withRoomLock(pool, quiet.id, by, async () => 1);
     const own = Array.from({ length: TURN_PER_MEMBER }, () => run("one"));
     await expect(run("one")).rejects.toBeInstanceOf(Busy);
@@ -447,7 +451,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     // Another room is not held up.
     expect(await withRoomLock(pool, other.id, "one", async () => 2)).toBe(2);
     release();
-    await holding;
+    await Promise.all(holding);
     expect(await Promise.all([...own, ...rest, background])).toHaveLength(TURN_WAITING + 1);
     await expect(
       withRoomLock(pool, quiet.id, "one", () => Promise.reject(new Error("no"))),

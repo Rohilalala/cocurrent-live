@@ -25,7 +25,7 @@ describe("a transaction whose ROLLBACK failed", () => {
     };
     const pool = { connect: async () => client } as unknown as Pool;
     await expect(
-      withRoomLock(pool, "room", async () => {
+      withRoomLock(pool, "room", null, async () => {
         throw new Error("the work failed");
       }),
     ).rejects.toThrow("the work failed");
