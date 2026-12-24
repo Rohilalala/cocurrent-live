@@ -374,7 +374,7 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(
       (
         await pool.query(
-          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE state LIKE 'idle in transaction%'",
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'",
         )
       ).rows,
     ).toEqual([{ n: 0 }]);

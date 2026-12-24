@@ -430,7 +430,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
           (
             await pool.query<{ n: number }>(
               `SELECT count(*)::int AS n FROM pg_stat_activity
-                WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+                WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
             )
           ).rows[0]?.n ?? 0,
         (n) => n > 0,
@@ -923,7 +923,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
           (
             await pool.query<{ n: number }>(
               `SELECT count(*)::int AS n FROM pg_stat_activity
-                WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+                WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
             )
           ).rows[0]?.n ?? 0,
         (n) => n > 0,
@@ -956,7 +956,7 @@ describe.skipIf(DATABASE_URL === "")("capture blocked: a refused capture is neve
     (
       await pool.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
-          WHERE wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM collab_rooms WHERE id%FOR UPDATE%'`,
       )
     ).rows[0]?.n ?? 0;
   /** A signed manifest of `pt` in `ws` at `sequence` holding one upsert of `path`. */

@@ -120,7 +120,7 @@ describe.skipIf(DATABASE_URL === "")("createPool and lost connections", () => {
     const owners = async () =>
       (
         await admin.query(
-          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name LIKE 'cocurrent-owner-%'",
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name LIKE 'cocurrent-owner-%'",
         )
       ).rows[0]?.n as number;
     const before = await owners();
