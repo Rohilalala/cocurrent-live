@@ -123,6 +123,22 @@ export function createPool(databaseUrl: string | null, statementNames = true): P
   return pool;
 }
 
+/** Too much is already waiting for the same thing; the caller may retry (503). */
+export class Busy extends Error {}
+
+/**
+ * No connection in time: the pool is full, or the database did not answer. pg-pool gives these no
+ * code, so its two messages are matched; the caller may retry (503, never 500).
+ */
+export function databaseBusy(err: unknown): boolean {
+  return (
+    err instanceof Busy ||
+    (err instanceof Error &&
+      (err.message === "timeout exceeded when trying to connect" ||
+        err.message === "Connection terminated due to connection timeout"))
+  );
+}
+
 export const PURGE_PENDING =
   "purged data is back from a restored backup: run delete-cli.js replay --apply first";
 

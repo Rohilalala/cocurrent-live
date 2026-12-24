@@ -81,6 +81,10 @@ export function problem(error: ApiError): string {
   switch (error.reason) {
     case "CREDENTIAL_REFUSED":
       return `${error.message}.`;
+    case "TOO_MANY_IN_FLIGHT":
+      return "Too many large uploads at once. Try again in a moment.";
+    case "SERVER_BUSY":
+      return "The server is busy. Try again in a moment.";
     case "REVISION_CONFLICT":
       return "A newer revision was approved. Review again.";
     case "DIGEST_MISMATCH":

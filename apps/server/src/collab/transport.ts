@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   assertCanonicalManifest,
   captureDigest,
@@ -27,7 +27,7 @@ import {
   type ParticipantRow,
   type RoomRow,
 } from "./participants.js";
-import { toSeq, withRoomLock } from "./rooms.js";
+import { inTurn, toSeq, withRoomLock } from "./rooms.js";
 import type { CollabVerification } from "./verification.js";
 
 /**
@@ -210,6 +210,8 @@ async function storeBlob(
   return "written";
 }
 
+type Admitted = { admission: SnapshotAdmission; roomId: string; sessionId: string };
+
 export interface SnapshotAdmission {
   readonly status: "accepted";
   readonly sequence: number;
@@ -229,7 +231,7 @@ export async function admitSnapshot(
   actor: DeviceActor,
   selector: string,
   manifest: unknown,
-): Promise<{ admission: SnapshotAdmission; roomId: string; sessionId: string }> {
+): Promise<Admitted> {
   const schema = validateSnapshot(manifest);
   if (!schema.ok) {
     throw refuse("INVALID_INPUT", "SNAPSHOT_SCHEMA_INVALID", "not a valid snapshot manifest", [
@@ -291,7 +293,7 @@ export async function admitSnapshot(
   }
 
   const located = await roomParticipant(pool, actor, selector, false, true);
-  return withRoomLock(pool, located.room.id, async (db) => {
+  const admit = async (db: PoolClient): Promise<Admitted> => {
     const { participant, room } = await roomParticipant(db, actor, selector, true, true);
     const sessionId = wireId.participant(participant.id);
     if (m.projectId !== room.project_id) {
@@ -424,7 +426,8 @@ export async function admitSnapshot(
       roomId: room.id,
       sessionId,
     };
-  });
+  };
+  return inTurn(located.room.id, () => withRoomLock(pool, located.room.id, admit));
 }
 
 export interface CollabTransportDeps {
