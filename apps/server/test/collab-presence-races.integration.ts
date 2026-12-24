@@ -212,6 +212,13 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
       room.id,
     ]);
     expect(rows.rows).toHaveLength(1);
+    // So a second folder (its own pairing, so its own device) cannot report over the first: its
+    // companion can neither read the participant's pins nor heartbeat as it.
+    const pt = a.json.data.binding.sessionId as string;
+    const pins = await fx.sendAsDevice(d2, "GET", `/rooms/${room.roomId}/snapshots/latest`);
+    const beat = await heartbeat(d2, room.roomId, pt);
+    expect([pins.status, beat.status]).toEqual([404, 404]);
+    expect((await participant(pt))?.hb).toBeNull();
     expect(await eventCount(room.id, "participant.joined")).toBe(1);
   });
 
