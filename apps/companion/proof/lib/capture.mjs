@@ -334,6 +334,13 @@ function readBaselineTree(root, baseCommit) {
 }
 
 /**
+ * Digests of baseline blobs already read by this process. An object id names its content, so an
+ * entry never goes stale; without it every capture reads the whole baseline back out of Git.
+ * Working files are not cached: every one is read every time.
+ */
+const blobDigests = new Map();
+
+/**
  * Digest every baseline blob the capture may need, in a bounded number of
  * batched spawns instead of one spawn per path.
  *
@@ -348,9 +355,15 @@ function readBaselineTree(root, baseCommit) {
  */
 function digestBaselineBlobs(root, oids, limits) {
   const digests = new Map();
-  if (oids.size === 0) return digests;
+  const unread = [];
+  for (const oid of oids) {
+    const known = blobDigests.get(oid);
+    if (known === undefined) unread.push(oid);
+    else digests.set(oid, known);
+  }
+  if (unread.length === 0) return digests;
 
-  const sizes = gitBatchCheck(root, [...oids]);
+  const sizes = gitBatchCheck(root, unread);
   const wanted = new Map();
   for (const [oid, record] of sizes) {
     if (record.type !== 'blob') continue;
@@ -363,7 +376,9 @@ function digestBaselineBlobs(root, oids, limits) {
   // Digest as each object arrives and keep only the digest, so peak memory is
   // one chunk rather than every baseline blob at once.
   gitBatchBlobs(root, wanted, (oid, bytes) => {
-    digests.set(oid, { sha256: sha256Hex(bytes), size: bytes.length });
+    const read = { sha256: sha256Hex(bytes), size: bytes.length };
+    digests.set(oid, read);
+    blobDigests.set(oid, read);
   });
   return digests;
 }

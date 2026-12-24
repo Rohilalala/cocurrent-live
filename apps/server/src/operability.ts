@@ -509,8 +509,8 @@ interface RoomSignals {
 
 /**
  * Queue, freshness and exclusions of OPEN rooms in ONE statement (one snapshot), bounded by the
- * readiness deadline. Aggregates only: no id leaves the database. Presence uses the same windows
- * as `presenceOf` (collab/verification.ts).
+ * readiness deadline. Aggregates only: no id leaves the database. Presence uses the same age and
+ * windows as `presenceOf` (collab/verification.ts).
  */
 async function roomSignals(pool: Pool): Promise<RoomSignals> {
   const res = await pool.query<{
@@ -534,7 +534,7 @@ async function roomSignals(pool: Pool): Promise<RoomSignals> {
         WHERE NOT EXISTS (SELECT 1 FROM attempt_results a WHERE a.attempt_id = d.attempt_id)
      ), active AS (
        SELECT p.id, r.last_event_seq,
-              EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000 AS age_ms
+              EXTRACT(EPOCH FROM (now() - COALESCE(p.last_heartbeat_at, p.joined_at))) * 1000 AS age_ms
          FROM collab_participants p
          JOIN collab_rooms r ON r.id = p.room_id
         WHERE r.state = 'open' AND p.state = 'active'
@@ -552,7 +552,7 @@ async function roomSignals(pool: Pool): Promise<RoomSignals> {
               AS queue_oldest_s,
             (SELECT count(*) FROM active WHERE age_ms <= $1)::int AS observed,
             (SELECT count(*) FROM active WHERE age_ms > $1 AND age_ms <= $2)::int AS stale,
-            (SELECT count(*) FROM active WHERE age_ms IS NULL OR age_ms > $2)::int AS absent,
+            (SELECT count(*) FROM active WHERE age_ms > $2)::int AS absent,
             (COALESCE((SELECT max(age_ms) FROM active), 0) / 1000)::float8 AS heartbeat_age_max_s,
             COALESCE((SELECT max(a.last_event_seq - COALESCE(t.through_seq, 0))
                         FROM active a

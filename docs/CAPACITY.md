@@ -261,3 +261,23 @@ A+B against A+B+C (three pairs):
 **What would come next.** (1) Profile the pilot at x6 (`COCURRENT_CAPACITY_CPU_PROFILE=1` in the rehearsal) before changing it; every context read validates, renders and hashes its whole delivery. (2) The context read still repeats reads in its 26 statements: the approved specification row twice, the reader's intent twice, membership, project and specification revision as three single-row reads, the designated lead twice; merging those touches `collab/delivery.ts` and `pilot/project-routes.ts`. (3) An index on `collab_participants (room_id) WHERE state <> 'left'` (a migration), so the whole-room reads stop scanning participants as rooms accumulate history. (4) `requireBrowserUser` still writes `pilot_sessions.last_seen_at` on every dashboard request (the live poll is every 15 s), the same per-read WAL flush B removed for devices. (5) The target-host run R18 still needs: a real disk's commit costs 0.5–2 ms against Docker Desktop's 0.1 ms, so B should gain more there.
 
 Raw output is not committed; it is kept with the CC-035 report (per run: `result.json`, the whole-load `pg_stat_statements` in `statements.json`, `hostload.txt`, `containers.jsonl`, each backend's memory and `manifest.txt` with the image digest and the start and end load).
+
+## Companions coming back together (CC-019)
+
+Measured 2026-12-24 by `apps/server/test/collab-return.integration.ts` on one Apple silicon laptop: 50 real companions in 5 rooms, the server unreachable for 60 s while each of them saved, PostgreSQL 17 local, server and all companions in ONE process (97% busy on its one thread during the return, so these times are pessimistic).
+
+| | four runs |
+| --- | --- |
+| every head known | 3.9 to 4.7 s |
+| every save admitted | 4.3 to 4.9 s, none lost |
+| slowest heartbeat of a returning companion | 2.7 to 3.6 s |
+| database connections | 16 (pool of 10 and one owner per room) |
+| error answers | 0 |
+| a room that never lost the server: save admitted | 3.3 to 4.8 s |
+| the same room: slowest heartbeat | 0.7 to 1.4 s |
+
+The suite runs 12 companions and a 4 s outage (every save admitted in about 2 s). The larger run: `COCURRENT_RETURN_PARTICIPANTS=50 COCURRENT_RETURN_OUTAGE_S=60`.
+
+## A very large project on the laptop (CC-019)
+
+One capture is synchronous, so the companion sends no heartbeat while it runs. Measured 2026-12-24 on the same laptop, 50,000 tracked files (about 1.7 KB each), nothing changed: 6.2 to 6.4 s for the first capture, 2.3 to 2.6 s for each later one. The companion now keeps the digests of baseline blobs it has read (an object id names its content), which brings later captures to 1.7 to 1.8 s. Every working file is still opened and read every time: size and time are not trusted. What is left, if it matters: run the capture in a worker thread.

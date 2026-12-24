@@ -183,7 +183,9 @@ export function Room({ projectId, roomId }: { projectId: string; roomId: string 
                     </span>
                     <span className="row-sub wrap">
                       {x.removed ? "No longer in the project" : STATE[x.state]},{" "}
-                      {(current ? PRESENCE : PRESENCE_THEN)[x.presence]}
+                      {x.lastHeartbeatAt === null && x.presence !== "absent"
+                        ? "joined, companion not seen yet"
+                        : (current ? PRESENCE : PRESENCE_THEN)[x.presence]}
                       {x.claims.length === 0 ? ", claims nothing" : ""}
                     </span>
                     {x.claims.length > 0 && (

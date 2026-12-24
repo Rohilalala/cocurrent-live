@@ -457,7 +457,7 @@ Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` r
 
 ### 7.7 Presence
 
-Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a required contribution; claims stay live until released.
+Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Until a participant's first heartbeat its join is the last sign of life (D10), so it turns absent only 90 s after joining; `lastHeartbeatAt` stays null meanwhile. That grace is for release and display only: selection (§7.10) excludes a participant with no heartbeat as `companion_absent`. Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a required contribution; claims stay live until released.
 
 ### 7.8 Handoff: checkpoint availability versus receiver readiness
 
@@ -576,7 +576,7 @@ Contribution identity:
 
 **Sets computed at every selection**, inside the dispatch-preparation transaction:
 - **Required contributions** = one entry per participant whose contribution is `required` (any activity state), each with its identity above.
-- **Available** = required contributions of `active` participants whose companion is not `absent` and whose latest admitted snapshot matches the room's epoch, baseline, spec revision and the participant's effective intent revision, **plus** every retained (finished/left) contribution on the current epoch.
+- **Available** = required contributions of `active` participants whose companion has sent a heartbeat and is not `absent` and whose latest admitted snapshot matches the room's epoch, baseline, spec revision and the participant's effective intent revision, **plus** every retained (finished/left) contribution on the current epoch.
 - **Excluded** = required − available, each with a reason: `paused`, `companion_absent`, `no_snapshot`, `stale_spec_revision`, `stale_intent_revision`, `epoch_mismatch`, `retained_epoch_mismatch`.
 
 Heartbeat expiry, companion absence, an ended native session, a retention gap, finishing or leaving never remove a required contribution.

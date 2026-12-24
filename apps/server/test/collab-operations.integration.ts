@@ -1163,7 +1163,8 @@ describe.skipIf(DATABASE_URL === "")("collaboration operations (M3)", () => {
         while (Date.now() < deadline && Object.keys(waiting).length < 2) {
           const res = await pool.query<{ ns: number; n: string }>(
             `SELECT classid::int AS ns, count(*) AS n FROM pg_locks
-              WHERE locktype = 'advisory' AND NOT granted AND objsubid = 2 GROUP BY classid`,
+              WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND locktype = 'advisory' AND NOT granted AND objsubid = 2 GROUP BY classid`,
           );
           waiting = Object.fromEntries(res.rows.map((r) => [String(r.ns), Number(r.n)]));
           if (Object.keys(waiting).length < 2)

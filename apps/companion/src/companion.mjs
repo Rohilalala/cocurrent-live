@@ -294,11 +294,12 @@ export async function runCompanion({
       for (let tried = 0; mayUpload();) {
         const pending = store.pending();
         // Left by a companion that did not measure its manifest: the server would refuse it unread.
-        // Dropped before anything is superseded, so an older sendable one is still delivered.
+        // Dropped before anything is superseded, so an older sendable one is still delivered. No block:
+        // it says nothing about the worktree now, which the next capture judges (and until then
+        // the head is undetermined, so the room does not pass).
         while (pending.length > 0 && oversized(pending.at(-1).manifest)) {
           const { sequence, manifest } = pending.pop();
           store.settle(sequence, 'abandoned', { reason: 'manifest_too_large' });
-          block.refused({ code: 'overlay_cap_exceeded' });
           log('capture_error', { reason: 'manifest_too_large', code: 'overlay_cap_exceeded', files: manifest.files.length });
         }
         const newest = pending.at(-1);

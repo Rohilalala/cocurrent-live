@@ -461,8 +461,9 @@ describe.skipIf(DATABASE_URL === "")("M4 companion transport routes", () => {
     const status = await operation(server.origin, fx.devices.p1, "status", {});
     const rows = status.json.data.room.participants as Record<string, any>[];
     expect(rows.find((r) => r.sessionId === pt.p1)?.companion.presence).toBe("observed");
+    // p2 never sent a heartbeat: present on its join alone (D10), and the answer says so.
     expect(rows.find((r) => r.sessionId === pt.p2)?.companion).toEqual({
-      presence: "absent",
+      presence: "observed",
       lastHeartbeatAt: null,
     });
 
