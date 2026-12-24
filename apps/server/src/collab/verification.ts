@@ -72,7 +72,11 @@ import { SpecRefusal, readApprovedSpec } from "./spec.js";
 
 type Queryable = { query: Pool["query"] };
 
-/** Companion presence windows (PLAN §7.7). Presence is observed heartbeats only. */
+/**
+ * Companion presence windows (PLAN §7.7). The age is of the last sign of life: the newest
+ * heartbeat, or the join until the first one arrives (D10). Every reader of presence measures it
+ * that way; `lastHeartbeatAt` stays null until a heartbeat has really arrived.
+ */
 export const PRESENCE_WINDOWS = Object.freeze({ staleAfterMs: 45_000, absentAfterMs: 90_000 });
 
 export type Presence = "observed" | "stale" | "absent";
@@ -227,7 +231,7 @@ async function participantFacts(db: Queryable, room: RoomRow): Promise<Participa
             (SELECT e.seq FROM collab_events e
               WHERE e.room_id = p.room_id AND e.type = 'participant.joined'
                 AND e.subject_ref = 'participant:pt.' || p.id::text)::text AS joined_seq,
-            (EXTRACT(EPOCH FROM (now() - p.last_heartbeat_at)) * 1000)::bigint::text AS age_ms,
+            (EXTRACT(EPOCH FROM (now() - COALESCE(p.last_heartbeat_at, p.joined_at))) * 1000)::bigint::text AS age_ms,
             i.revision AS intent_revision, i.spec_revision AS intent_spec_revision,
             c.final_sequence::text, c.final_manifest_hash, c.final_attempt_id,
             c.transfers, c.withdrawals,

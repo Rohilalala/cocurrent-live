@@ -415,10 +415,17 @@ describe.skipIf(DATABASE_URL === "")("CC-016 failure detection", () => {
     expect(beat.status, JSON.stringify(beat.json)).toBe(200);
 
     let text = await scrape();
-    expect(metric(text, 'cocurrent_room_participants{presence="observed"}')).toBe(1);
-    // p2's companion never sent a heartbeat.
-    expect(metric(text, 'cocurrent_room_participants{presence="absent"}')).toBe(1);
+    // p2's companion never sent a heartbeat: its join counts until the first one (D10).
+    expect(metric(text, 'cocurrent_room_participants{presence="observed"}')).toBe(2);
+    expect(metric(text, 'cocurrent_room_participants{presence="absent"}')).toBe(0);
     expect(metric(text, "cocurrent_room_heartbeat_age_max_seconds")).toBeLessThan(45);
+    // LABELLED FIXTURE: p2 joined long ago and still has not beaten.
+    await pool.query(
+      `UPDATE collab_participants SET joined_at = now() - interval '100 seconds'
+        WHERE room_id = $1 AND last_heartbeat_at IS NULL`,
+      [room.id],
+    );
+    expect(metric(await scrape(), 'cocurrent_room_participants{presence="absent"}')).toBe(1);
     const head = Number(
       (await pool.query("SELECT last_event_seq FROM collab_rooms WHERE id = $1", [room.id])).rows[0]
         .last_event_seq,

@@ -457,7 +457,7 @@ Companion event pull: `GET /pilot/v1/rooms/:roomId/events?after=N&limit≤200` r
 
 ### 7.7 Presence
 
-Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a required contribution; claims stay live until released.
+Companion heartbeat every 15 s (docs/INTENT-LIFECYCLE.md) with the registry `Heartbeat` fields; server stores `last_heartbeat_at` (server clock). Status reports `companion: observed (<45 s) / stale (45-90 s) / absent (>90 s)` and separately the native activity recency already computed by `recencyOf` (`project-routes.ts:671`). Until a participant's first heartbeat its join is the last sign of life (D10), so it turns absent only 90 s after joining; `lastHeartbeatAt` stays null meanwhile. Labels describe received events only; "absent" never means "stopped", and nothing claims an agent is running. Presence affects **availability for assembly** (§7.10) and never removes a required contribution; claims stay live until released.
 
 ### 7.8 Handoff: checkpoint availability versus receiver readiness
 

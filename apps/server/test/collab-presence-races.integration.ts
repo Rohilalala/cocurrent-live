@@ -94,6 +94,12 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
         WHERE id = $1`,
       [pt.slice(3), seconds],
     );
+  /** LABELLED: the join, `seconds` ago. */
+  const joinedAgo = (pt: string, seconds: number) =>
+    pool.query(
+      "UPDATE collab_participants SET joined_at = now() - make_interval(secs => $2::int) WHERE id = $1",
+      [pt.slice(3), seconds],
+    );
   const participant = async (pt: string) =>
     (
       await pool.query<{ state: string; hb: Date | null }>(
@@ -227,25 +233,90 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
     expect((await participant(pt))?.state).toBe("left");
   });
 
-  test("CURRENT BEHAVIOUR (D10 open): a participant that joined but never heartbeated is absent and releasable at once", async () => {
-    // presenceOf(null) is "absent": there is no initial grace after a join. A PM can release a
-    // participant seconds after it joined, before its companion's first heartbeat.
-    const room = await pinnedRoom("No grace");
+  test("joined, no heartbeat yet: present until 90 s after the join, and the view says none arrived (D10)", async () => {
+    const room = await pinnedRoom("Join grace");
     const device = await fx.device("engineer", fx.billing);
     const pt = await join(device, room.roomId);
     await define(device, "task.api", ["src/api.ts"]);
+    /** The room view's and status's account of this participant. */
+    const seen = async () => {
+      const view = await fx.send("pm", "GET", `${rooms()}/${room.id}`);
+      expect(view.status, JSON.stringify(view.json)).toBe(200);
+      const x = view.json.data.participants.find((p: any) => p.participantId === pt);
+      const status = await op(device, "status", {});
+      const y = status.json.data.room.participants.find((p: any) => p.sessionId === pt);
+      expect([y.companion.presence, y.companion.lastHeartbeatAt]).toEqual([
+        x.presence,
+        x.lastHeartbeatAt,
+      ]);
+      return [x.presence, x.lastHeartbeatAt];
+    };
+    expect(await seen()).toEqual(["observed", null]);
+    for (const seconds of [0, 46, 89]) {
+      await joinedAgo(pt, seconds);
+      const refused = await release(room.id, pt);
+      expect([seconds, refused.status, reasonOf(refused)]).toEqual([
+        seconds,
+        409,
+        "PARTICIPANT_PRESENT",
+      ]);
+    }
+    expect(await seen()).toEqual(["stale", null]);
     expect((await participant(pt))?.hb).toBeNull();
+    await joinedAgo(pt, 91);
+    expect(await seen()).toEqual(["absent", null]);
     const released = await release(room.id, pt);
     expect(released.status, JSON.stringify(released.json)).toBe(200);
     expect(released.json.data.released).toHaveLength(1);
-    // Its companion's first heartbeat, a moment later, is refused: the participation has ended.
-    const first = await heartbeat(device, room.roomId, pt);
-    expect([first.status, reasonOf(first)]).toEqual([409, "PARTICIPANT_FINISHED"]);
+    const late = await heartbeat(device, room.roomId, pt);
+    expect([late.status, reasonOf(late)]).toEqual([409, "PARTICIPANT_FINISHED"]);
   });
 
-  test.todo(
-    "D10 (owner decision): an initial heartbeat grace after join. Schedule: join (last_heartbeat_at NULL) -> PM release -> 200 before the companion's first heartbeat; a live participant is released. Pinned as current behaviour above.",
-  );
+  test("a heartbeat, once one has arrived, counts and the join no longer does", async () => {
+    const room = await pinnedRoom("Heartbeat over join");
+    const device = await fx.device("engineer", fx.billing);
+    const pt = await join(device, room.roomId);
+    await joinedAgo(pt, 600);
+    await lastSeen(pt, 5);
+    expect(reasonOf(await release(room.id, pt))).toBe("PARTICIPANT_PRESENT");
+    await joinedAgo(pt, 0);
+    await lastSeen(pt, 91);
+    expect((await release(room.id, pt)).status).toBe(200);
+  });
+
+  test("a release racing the FIRST heartbeat, past the join grace: whichever is first wins whole", async () => {
+    for (const order of ["heartbeat first", "release first"] as const) {
+      const room = await pinnedRoom(`First beat ${order}`);
+      const device = await fx.device("engineer", fx.billing);
+      const pt = await join(device, room.roomId);
+      await joinedAgo(pt, 91);
+      const beatStep = {
+        fire: () => heartbeat(device, room.roomId, pt),
+        waitsOn: "SET last_heartbeat_at",
+      };
+      const releaseStep = {
+        fire: () => release(room.id, pt),
+        waitsOn: "FROM collab_participants WHERE id = $1 AND room_id",
+      };
+      const row = "SELECT id FROM collab_participants WHERE id = $1 FOR UPDATE";
+      const [beat, released] =
+        order === "heartbeat first"
+          ? await schedule<[Res, Res]>(row, [pt.slice(3)], [beatStep, releaseStep])
+          : ((
+              await schedule<[Res, Res]>(row, [pt.slice(3)], [releaseStep, beatStep])
+            ).toReversed() as [Res, Res]);
+      const after = await participant(pt);
+      if (order === "heartbeat first") {
+        expect(beat.status, JSON.stringify(beat.json)).toBe(200);
+        expect([released.status, reasonOf(released)]).toEqual([409, "PARTICIPANT_PRESENT"]);
+        expect(after?.state).toBe("active");
+      } else {
+        expect(released.status, JSON.stringify(released.json)).toBe(200);
+        expect([beat.status, reasonOf(beat)]).toEqual([409, "PARTICIPANT_FINISHED"]);
+        expect([after?.state, after?.hb]).toEqual(["left", null]);
+      }
+    }
+  });
 
   test("heartbeat committed before the release reads presence: the release is refused (heartbeat first)", async () => {
     const room = await pinnedRoom("Heartbeat first");
@@ -332,6 +403,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
       const room = await pinnedRoom(`Claim race ${order}`);
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
+      await joinedAgo(pt, 91);
       const claimStep = {
         fire: () => op(device, "define", { intent: intentFor("task.api", ["src/api.ts"]) }),
         waitsOn: ROOM_WAIT,
@@ -373,6 +445,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
       const room = await pinnedRoom(`Save race ${order}`);
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
+      await joinedAgo(pt, 91);
       await define(device, "task.api", ["src/api.ts"]);
       const one = await save(device, room.roomId, [["src/api.ts", "export const v = 1;\n"]]);
       expect(one.posted.status, JSON.stringify(one.posted.json)).toBe(200);
@@ -435,6 +508,7 @@ describe.skipIf(DATABASE_URL === "")("CC-018 presence and release races", () => 
       const room = await pinnedRoom(`Leave race ${order}`);
       const device = await fx.device("engineer", fx.billing);
       const pt = await join(device, room.roomId);
+      await joinedAgo(pt, 91);
       await define(device, "task.api", ["src/api.ts"]);
       // Own release of claims first (leave needs none), then save so there is work to retain.
       const saved = await save(device, room.roomId, [["src/api.ts", "export const v = 1;\n"]]);
