@@ -11,6 +11,11 @@ export const TURN_DEADLINE_MS = 10_000;
  * there. A room never takes more of the pool than this.
  */
 export const ROOM_CONNECTIONS = 2;
+/**
+ * How many rooms' turns one member's requests hold at once, over all rooms: a room's limit alone
+ * let a member at work in five slow rooms hold all ten connections.
+ */
+export const MEMBER_CONNECTIONS = 4;
 
 interface Waiter {
   readonly by: string | null;
@@ -23,19 +28,19 @@ interface Line {
 }
 const lines = new Map<string, Line>();
 
-/** Take a turn of the room, waiting in line without a connection; answers with what returns it. */
-async function turn(roomId: string, by: string | null): Promise<() => void> {
-  let line = lines.get(roomId);
-  if (line === undefined) lines.set(roomId, (line = { taken: 0, waiting: [] }));
+/** Take one of `places` under `key`, waiting in line; answers with what gives it back. */
+async function turn(key: string, places: number, by: string | null): Promise<() => void> {
+  let line = lines.get(key);
+  if (line === undefined) lines.set(key, (line = { taken: 0, waiting: [] }));
   const { waiting } = line;
-  if (line.taken < ROOM_CONNECTIONS) line.taken += 1;
+  if (line.taken < places) line.taken += 1;
   else {
     if (
       by !== null &&
       (waiting.length >= TURN_WAITING ||
         waiting.filter((w) => w.by === by).length >= TURN_PER_MEMBER)
     ) {
-      throw new Busy("too much is already waiting for this room");
+      throw new Busy("too much is already waiting");
     }
     await new Promise<void>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
@@ -49,7 +54,7 @@ async function turn(roomId: string, by: string | null): Promise<() => void> {
       if (by !== null) {
         timer = setTimeout(() => {
           waiting.splice(waiting.indexOf(me), 1);
-          reject(new Busy("no turn for this room in time"));
+          reject(new Busy("no turn in time"));
         }, TURN_DEADLINE_MS);
       }
       waiting.push(me);
@@ -61,7 +66,7 @@ async function turn(roomId: string, by: string | null): Promise<() => void> {
     const next = held.waiting.shift();
     if (next !== undefined) return next.start();
     held.taken -= 1;
-    if (held.taken === 0) lines.delete(roomId);
+    if (held.taken === 0) lines.delete(key);
   };
 }
 
@@ -87,8 +92,12 @@ export async function withRoomLock<T>(
   by: string | null,
   mutate: (db: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const done = await turn(roomId, by);
+  // The member's place first, then the room's: whoever holds a room's place holds both, so it
+  // never waits for anything and the order cannot deadlock.
+  const mine = by === null ? undefined : await turn(`member ${by}`, MEMBER_CONNECTIONS, by);
+  let done: (() => void) | undefined;
   try {
+    done = await turn(`room ${roomId}`, ROOM_CONNECTIONS, by);
     const client = await pool.connect();
     let broken: Error | undefined;
     try {
@@ -107,7 +116,8 @@ export async function withRoomLock<T>(
       client.release(broken);
     }
   } finally {
-    done();
+    done?.();
+    mine?.();
   }
 }
 

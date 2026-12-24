@@ -4,10 +4,11 @@ import { request, type ClientRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
-import type { Pool } from "pg";
+import pg, { type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { manifestHash } from "@cocurrent/contracts";
 import {
+  MEMBER_CONNECTIONS,
   ROOM_CONNECTIONS,
   TURN_DEADLINE_MS,
   TURN_PER_MEMBER,
@@ -439,19 +440,22 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       withRoomLock(pool, quiet.id, null, () => gate),
     );
     const run = (by: string | null) => withRoomLock(pool, quiet.id, by, async () => 1);
-    const own = Array.from({ length: TURN_PER_MEMBER }, () => run("one"));
+    // A member's own places and line: whatever is beyond both is told to come back.
+    const own = Array.from({ length: MEMBER_CONNECTIONS + TURN_PER_MEMBER }, () => run("one"));
     await expect(run("one")).rejects.toBeInstanceOf(Busy);
-    // Another member still has places, until the line is full.
-    const rest = Array.from({ length: TURN_WAITING - TURN_PER_MEMBER }, (_, i) =>
+    // Others still have places, until the room's line is full.
+    const rest = Array.from({ length: TURN_WAITING - MEMBER_CONNECTIONS }, (_, i) =>
       run(`m${String(i)}`),
     );
     await expect(run("two")).rejects.toBeInstanceOf(Busy);
     const background = run(null);
     // Another room is not held up.
-    expect(await withRoomLock(pool, other.id, "one", async () => 2)).toBe(2);
+    expect(await withRoomLock(pool, other.id, "three", async () => 2)).toBe(2);
     release();
     await Promise.all(holding);
-    expect(await Promise.all([...own, ...rest, background])).toHaveLength(TURN_WAITING + 1);
+    expect(await Promise.all([...own, ...rest, background])).toHaveLength(
+      own.length + rest.length + 1,
+    );
     await expect(
       withRoomLock(pool, quiet.id, "one", () => Promise.reject(new Error("no"))),
     ).rejects.toThrow("no");
@@ -498,6 +502,46 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         ).status,
     );
     expect(statuses.filter((s) => s === 500)).toEqual([]);
+  });
+
+  test("one member in six slow rooms holds four connections, not ten, and another company is served", async () => {
+    const person = await member(pool, fx.project, "backend", "cap-rooms");
+    const many: { who: Device; id: string; ws: string }[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const slow = await fixtureRoom(pool, fx.project);
+      const who = await device(pool, fx.project, person.userId, `rooms-${String(i)}`);
+      const joined = await operation(origin, who, "project.join", { projectId: slow.ws });
+      expect(joined.status, JSON.stringify(joined.json)).toBe(200);
+      many.push({ who, ...slow });
+    }
+    // Held from outside the server's pool: these stand for six slow admissions.
+    const holder = new pg.Client({ connectionString: DATABASE_URL });
+    await holder.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM collab_rooms WHERE id = ANY($1::uuid[]) FOR UPDATE", [
+        many.map((m) => m.id),
+      ]);
+      const flood = many.flatMap((m) =>
+        Array.from({ length: 3 }, () =>
+          operation(origin, m.who, "define", {
+            intent: intentFor("task.api", ["src/rooms.ts"]),
+          }),
+        ),
+      );
+      await sleep(500);
+      const waiting = await pool.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      expect(waiting.rows[0]?.n).toBeGreaterThan(0);
+      expect(waiting.rows[0]?.n).toBeLessThanOrEqual(MEMBER_CONNECTIONS);
+      expect(await othersAreServed()).toBeLessThan(2_000);
+      await holder.query("ROLLBACK");
+      expect((await Promise.all(flood)).filter((r) => r.status === 500)).toEqual([]);
+    } finally {
+      await holder.end();
+    }
   });
 
   test("a slow admission does not park its own heartbeats, receipts and acks on connections", async () => {
