@@ -31,6 +31,8 @@ import { proposeAddedTask } from "./support/m4-fixture.js";
 
 const DATABASE_URL = process.env.COCURRENT_TEST_DATABASE_URL ?? "";
 const WORD = "quokkaplanted";
+const sha = (b: string) => createHash("sha256").update(b).digest("hex");
+const newMember = () => ({ username: "nobody-at-all", role: "member" });
 
 interface Selected {
   /** Status the rightful caller gets. */
@@ -60,8 +62,6 @@ describe.skipIf(DATABASE_URL === "")("CC-024 isolation sweep over the registered
   const cookies = new Map<Person, string>();
   let billingDevice = "";
   let payrollDevice = "";
-
-  const sha = (b: string) => createHash("sha256").update(b).digest("hex");
 
   async function cookie(who: Person): Promise<string> {
     let value = cookies.get(who);
@@ -271,7 +271,6 @@ describe.skipIf(DATABASE_URL === "")("CC-024 isolation sweep over the registered
     };
     return { ...m, manifestHash: manifestHash(m as never) };
   };
-  const newMember = () => ({ username: "nobody-at-all", role: "member" });
 
   // Order matters only for the positive controls: what destroys comes last.
   const rows = (): Record<string, Row> => ({

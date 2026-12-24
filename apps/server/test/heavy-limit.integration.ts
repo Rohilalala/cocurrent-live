@@ -63,7 +63,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   let p1b: Device;
   const apps: FastifyInstance[] = [];
   /** The first server's slots by member: the count itself, not what a probe infers. */
-  const held = new Map<string, number>();
+  const counts = new Map<string, number>();
 
   async function start(
     socketTimeoutMs = 0,
@@ -211,7 +211,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     room = await fixtureRoom(pool, fx.project, { ...pins, profileId: fx.profileId });
     other = await fixtureRoom(pool, fx.otherProject, { ...pins, profileId: fx.otherProfileId });
     dataDir = realpathSync(mkdtempSync(join(tmpdir(), "cc024-cap-")));
-    ({ app, origin } = await start(0, held));
+    ({ app, origin } = await start(0, counts));
     p1b = await device(pool, fx.project, fx.devices.p1.userId, "p1-second");
     for (const [who, ws] of [
       [fx.devices.p1, room.ws],
@@ -433,8 +433,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
   );
 
   test("the line for a room is bounded in all and per member, never for background work, and passes on after a failure", async () => {
-    let release = () => {};
-    const gate = new Promise<void>((r) => (release = r));
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const quiet = await fixtureRoom(pool, fx.project);
     const holding = Array.from({ length: roomGate.connections }, () =>
       withRoomLock(pool, quiet.id, null, () => gate),
@@ -543,22 +542,22 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
 
   test("the count returns to zero after every ending, and when the server closes", async () => {
     const none = async () => {
-      for (let i = 0; i < 100 && held.size > 0; i += 1) await sleep(20);
-      return [...held.values()];
+      for (let i = 0; i < 100 && counts.size > 0; i += 1) await sleep(20);
+      return [...counts.values()];
     };
     expect(await none()).toEqual([]);
     const userId = fx.devices.p1.userId;
     // Before the body: nothing but headers.
     const before = stalled(fx.devices.p1);
     await sleep(150);
-    expect(held.get(userId)).toBe(1);
+    expect(counts.get(userId)).toBe(1);
     before.req.destroy();
     expect(await none()).toEqual([]);
     // During the body.
     const during = stalled(fx.devices.p1);
     during.req.write(Buffer.alloc(HEAVY_BODY_BYTES));
     await sleep(150);
-    expect(held.get(userId)).toBe(1);
+    expect(counts.get(userId)).toBe(1);
     during.req.destroy();
     expect(await none()).toEqual([]);
     // After the body, while the handler waits.
@@ -569,7 +568,7 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       await sleep(200);
       after.req.destroy();
       await sleep(200);
-      expect(held.get(userId)).toBe(1);
+      expect(counts.get(userId)).toBe(1);
     } finally {
       await unlock();
     }

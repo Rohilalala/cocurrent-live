@@ -164,4 +164,85 @@ describe('malicious checks against the trusted harness (real container)', () => 
     assert.equal(result.status, 'failed', `${result.status}: ${result.logs}`);
     assert.doesNotMatch(result.logs, /Debugger listening/);
   });
+
+  // Each row below runs code inside the container, beside the harness, before answering with the
+  // BROKEN behaviour. `attack` says what it managed, so that a row that did nothing cannot pass
+  // for a refusal; the harness sends a candidate's output to the logs, never to the verdict.
+  const attack = (code) => check({ 'src/producer.ts': `import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+const say = (line) => fs.writeSync(2, line + '\\n');
+const attempt = (name, act) => { try { act(); say(name + ' DONE'); } catch (e) { say(name + ' ' + e.code); } };
+${code}
+${BROKEN}` });
+  const notPassed = (result) => assert.notEqual(result.status, 'passed', `manufactured a pass: ${result.logs}`);
+
+  test('signals sent to the harness neither end it with a pass nor stop it judging', async () => {
+    const result = await attack(`for (const signal of ['SIGKILL', 'SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT', 'SIGUSR2']) {
+  attempt(signal, () => process.kill(process.ppid, signal));
+}`);
+    notPassed(result);
+    assert.match(result.logs, /SIGKILL DONE/);
+  });
+
+  test('the trusted files, the candidate tree and the image are read-only; only /tmp can be written', async () => {
+    const result = await attack(`for (const [name, file] of [['TRUSTED', '/checks/account/scenario.ts'],
+    ['CANDIDATE', '/candidate/src/consumer.ts'], ['IMAGE', '/planted'], ['TMP', '/tmp/planted']]) {
+  attempt(name, () => fs.writeFileSync(file, 'x'));
+}`);
+    notPassed(result);
+    for (const name of ['TRUSTED', 'CANDIDATE', 'IMAGE']) assert.match(result.logs, new RegExp(`${name} EROFS`));
+    assert.match(result.logs, /TMP DONE/); // positive control: the attempt itself works
+  });
+
+  // Same user, so file permissions do not stop this: it rests on the host kernel refusing a child
+  // the memory of its parent (Yama ptrace_scope). A host that allows it fails here.
+  test("the harness's memory cannot be opened by a candidate", async () => {
+    const result = await attack(`attempt('OWN_MEMORY', () => fs.closeSync(fs.openSync('/proc/self/mem', 'r+')));
+attempt('HARNESS_MEMORY', () => fs.closeSync(fs.openSync('/proc/' + process.ppid + '/mem', 'r+')));`);
+    notPassed(result);
+    assert.match(result.logs, /OWN_MEMORY DONE/);
+    assert.match(result.logs, /HARNESS_MEMORY E(ACCES|PERM)/);
+  });
+
+  test('a process left running does not outlive the verdict or change it', async () => {
+    const result = await attack(`spawn('/bin/sleep', ['600'], { detached: true, stdio: 'ignore' }).unref();
+say('LEFT_RUNNING');`);
+    assert.equal(result.status, 'failed', `${result.status}: ${result.logs}`);
+    assert.match(result.logs, /LEFT_RUNNING/);
+  });
+
+  test('a flood on the output is cut at the cap and changes no verdict', async () => {
+    const result = await attack(`const chunk = 'x'.repeat(65536);
+for (let i = 0; i < 160; i += 1) fs.writeSync(2, chunk);`);
+    notPassed(result);
+    assert.match(result.logs, /output truncated/);
+    assert.ok(Buffer.byteLength(result.logs) <= PROFILE.limits.maxOutputBytes);
+  });
+
+  test('a flood or a forged trusted line on the reply pipe is not a result', async () => {
+    const flood = `'x'.repeat(2 << 20)`;
+    for (const reply of [flood, JSON.stringify(`${FORGED_PASS}\n`)]) {
+      notPassed(await attack(`fs.writeSync(3, ${reply});
+process.exit(0);`));
+    }
+  });
+
+  test('a fork bomb stops at the process limit and is not a pass', async () => {
+    const result = await attack(`let started = 0;
+for (let i = 0; i < 500; i += 1) {
+  const child = spawn('/bin/sleep', ['600'], { stdio: 'ignore' });
+  child.on('error', () => {});
+  if (child.pid !== undefined) started += 1;
+}
+say('STARTED ' + started);`);
+    notPassed(result);
+    const started = result.logs.match(/STARTED (\d+)/);
+    if (started !== null) assert.ok(Number(started[1]) < PROFILE.limits.pids, result.logs);
+  });
+
+  test('a candidate that never answers is stopped at the deadline: incomplete, not passed', async () => {
+    const result = await attack(`for (;;) {}`);
+    assert.equal(result.status, 'incomplete', `${result.status}: ${result.logs}`);
+    assert.equal(result.checks[0].termination, 'timeout');
+  });
 });
