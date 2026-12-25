@@ -1,5 +1,6 @@
 /** Where focus goes when the control that had it is gone: the nearest of these still on the page. */
 const PLACES = "dialog, section, main";
+const usable = (el: HTMLElement) => el.isConnected && !el.matches("dialog:not([open])");
 
 /**
  * A keyboard or screen reader user keeps their place. A button disabled while it saves drops focus
@@ -35,7 +36,6 @@ export function keepFocus(doc: Document = document): () => void {
     }
     held = null;
     if (!lost) return;
-    const usable = (el: HTMLElement) => el.isConnected && !el.matches("dialog:not([open])");
     const place =
       around.find(usable) ??
       doc.querySelector<HTMLElement>("dialog[open]") ??

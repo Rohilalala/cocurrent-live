@@ -170,25 +170,25 @@ describe("focus is not lost to the page body", () => {
   });
 });
 
-describe("a session the server ended is said, a sign-out is not", () => {
-  const answer = (status: number) =>
-    vi.stubGlobal("fetch", () =>
-      Promise.resolve({
-        status,
-        json: () =>
-          Promise.resolve(
-            status === 200
-              ? { ok: true, data: {} }
-              : { ok: false, error: { code: "UNAUTHENTICATED" } },
-          ),
-      }),
-    );
-  const control = () => {
-    const seen: Session[] = [];
-    vi.stubGlobal("document", { documentElement: { dataset: {} } });
-    return { seen, c: sessionControl((s) => seen.push(s)) };
-  };
+const answer = (status: number) =>
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve({
+      status,
+      json: () =>
+        Promise.resolve(
+          status === 200
+            ? { ok: true, data: {} }
+            : { ok: false, error: { code: "UNAUTHENTICATED" } },
+        ),
+    }),
+  );
+const control = () => {
+  const seen: Session[] = [];
+  vi.stubGlobal("document", { documentElement: { dataset: {} } });
+  return { seen, c: sessionControl((s) => seen.push(s)) };
+};
 
+describe("a session the server ended is said, a sign-out is not", () => {
   test("ended mid-use, and still said after a second refusal", async () => {
     newSession();
     const { seen, c } = control();
@@ -275,18 +275,18 @@ describe("names, headings and announcements", () => {
   });
 });
 
+const luminance = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+};
+
 describe("the focus ring can be seen", () => {
   const css = readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8");
   const light = css.slice(0, css.indexOf("@media"));
   const token = (name: string) => new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(light)?.[1] ?? "";
-  const luminance = (hex: string) => {
-    const [r, g, b] = [1, 3, 5].map((i) => {
-      const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
-      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
-  };
-
   test("3:1 against every light surface it is drawn on (WCAG 1.4.11)", () => {
     for (const surface of ["bg", "hover", "tray", "surface-2"]) {
       const ratio = (luminance(token(surface)) + 0.05) / (luminance(token("focus")) + 0.05);

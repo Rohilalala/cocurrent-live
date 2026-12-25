@@ -130,9 +130,9 @@ export function App() {
   const shown = useRef<string | null>(null);
   useEffect(() => {
     if (session.status === "loading") return;
-    const page = `${session.status} ${window.location.pathname}`;
-    if (shown.current !== null && shown.current !== page) focusHeading();
-    shown.current = page;
+    const now = `${session.status} ${window.location.pathname}`;
+    if (shown.current !== null && shown.current !== now) focusHeading();
+    shown.current = now;
   });
 
   if (session.status === "loading")

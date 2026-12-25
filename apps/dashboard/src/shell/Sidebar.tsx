@@ -202,12 +202,7 @@ export function Sidebar({
           <Link className="btn-icon" to={{ name: "mySettings" }} label="Your settings">
             <Icon icon={Settings02Icon} size={17} />
           </Link>
-          <button
-            className="btn-icon"
-            aria-label="Sign out"
-            title="Sign out"
-            onClick={signOut}
-          >
+          <button className="btn-icon" aria-label="Sign out" title="Sign out" onClick={signOut}>
             <Icon icon={Logout01Icon} size={17} />
           </button>
         </div>
