@@ -31,6 +31,8 @@ corepack pnpm --filter @cocurrent/dashboard build       # -> apps/dashboard/dist
 - A draft write sends the version it started from: an editor the one it opened on (`useBase` in pages/Draft.tsx), retire and submit the one on screen. A `DRAFT_CHANGED` refusal keeps the form's text and offers the current version; any other CONFLICT (submitted elsewhere) re-reads the page and keeps the text under the server's reason. The page shows the `newest` answer by version, never the latest to arrive. `elements` in test/mount.ts walks every prop of a tree, so a page called as a function inside a probe that returns null can be pressed (test/draft-version.test.ts).
 - There is no DOM test library (adding one is a dependency change). Test the plain controllers (`startRead`, `actionControl`, `sessionControl`) with a held `fetch` and fake timers, and pages with `renderToStaticMarkup` and a `vi.mock`ed `useApi` (a page's own state through a `vi.mock`ed `useState`, as in `test/review.test.ts`). Hooks and dialogs (with `Dialog` mocked to render null) mount in real React through `test/mount.ts`, which needs no DOM because nothing is inserted.
 - Focus is kept in one place (`ui/focus.ts`, started by App): a busy button or a removed row needs nothing of its own. A new page's `h1` is focused, so every page needs one (`Empty heading` for a whole-page state). `test/a11y.test.ts` and docs/ACCESSIBILITY.md hold the rest.
+- `pages/PairDevice.tsx` grants a device the person's access: the code is typed, never read from the address or prefilled, and approval is its own click after the preview.
+- Green is a pass or an approval (`ui/Marks.tsx`); "working" is blue.
 
 ## Last updated
 2026-12-25

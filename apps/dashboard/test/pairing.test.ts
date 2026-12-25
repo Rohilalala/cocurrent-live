@@ -68,7 +68,7 @@ afterEach(() => {
 function held() {
   let resolve: (r: Response) => void = () => undefined;
   const promise = new Promise<Response>((r) => (resolve = r));
-  return { promise, resolve: (r: Response) => resolve(r) };
+  return { promise, resolve };
 }
 
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
@@ -122,6 +122,13 @@ async function page() {
       await settle();
     },
     offersApproval: () => text().includes("Approve this device"),
+    /** Stands in for the heading element, which this renderer never attaches. */
+    watchHeading: () => {
+      const focus = vi.fn();
+      const ref = prop<{ current: unknown }>((p) => p.tabIndex === -1, "ref");
+      if (ref !== undefined) ref.current = { focus };
+      return focus;
+    },
     settle,
   };
 }
@@ -187,7 +194,10 @@ describe("approving is a separate act on what was previewed", () => {
     replies.push(ok(PREVIEW));
     await p.check();
     replies.push(ok({ state: "approved" }), ok({ state: "approved" }));
+    const focused = p.watchHeading();
     await p.approve(2);
+    // The keyboard goes to "Approved", which is read out.
+    expect(focused).toHaveBeenCalledTimes(1);
     expect(sent.filter((s) => s.path === "/device-pairings/approve")).toEqual([
       { path: "/device-pairings/approve", body: { userCode: "AAAA-BBBB" } },
     ]);

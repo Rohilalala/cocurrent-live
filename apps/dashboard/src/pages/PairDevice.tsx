@@ -78,14 +78,17 @@ export function PairDevice() {
   const approving = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const preview = found !== null && found.typed === code ? found.preview : null;
-  const shown = done ?? preview;
-  // What appeared is read out, and the keyboard is on it, not on Approve.
+  // What appeared is read out, and the keyboard is on it, not on Approve. `done` is the same object
+  // as the preview, so the two are watched apart.
   useEffect(() => {
-    if (shown !== null) heading.current?.focus();
-  }, [shown]);
+    if (preview !== null || done !== null) heading.current?.focus();
+  }, [preview, done]);
 
-  const refusal = asked === "approve" ? approve.error : asked === "preview" ? lookup.error : null;
-  const error = asked !== null && refusal !== null ? pairingProblem(refusal, asked) : null;
+  // Said next to the control that was refused: under the code, or under Approve.
+  const error =
+    asked === "preview" && lookup.error !== null ? pairingProblem(lookup.error, asked) : null;
+  const unapproved =
+    asked === "approve" && approve.error !== null ? pairingProblem(approve.error, asked) : null;
 
   const change = (next: string) => {
     setCode(next);
@@ -160,8 +163,13 @@ export function PairDevice() {
             </form>
             {preview !== null && (
               <section className="card form pair-preview" aria-labelledby="pair-preview-title">
-                <h2 id="pair-preview-title" ref={heading} tabIndex={-1}>
-                  Is this your device?
+                <h2
+                  id="pair-preview-title"
+                  ref={heading}
+                  tabIndex={-1}
+                  aria-describedby="pair-state"
+                >
+                  {preview.state === "pending" ? "Is this your device?" : "Nothing to approve"}
                 </h2>
                 <dl className="facts">
                   <dt>Name it gave itself</dt>
@@ -177,13 +185,19 @@ export function PairDevice() {
                 </dl>
                 {preview.state === "pending" ? (
                   <>
-                    <p className="notice quiet">
+                    <p id="pair-state" className="notice quiet">
                       Approving lets this device act as you in {preview.projectName} until it is
                       revoked. Whoever asked for the code typed the name above, so it proves
                       nothing. Approve only if your own computer is showing this code now.
                     </p>
+                    {unapproved !== null && (
+                      <p id="approve-problem" className="error-text" role="alert">
+                        {unapproved}
+                      </p>
+                    )}
                     <button
                       className="btn-dark caps"
+                      aria-describedby={unapproved !== null ? "approve-problem" : undefined}
                       type="button"
                       disabled={approve.busy}
                       onClick={() => void allow(preview)}
@@ -192,17 +206,19 @@ export function PairDevice() {
                     </button>
                   </>
                 ) : (
-                  <p className="notice quiet">{SPENT[preview.state]}</p>
+                  <p id="pair-state" className="notice quiet">
+                    {SPENT[preview.state]}
+                  </p>
                 )}
               </section>
             )}
           </>
         ) : (
           <section className="card form pair-done">
-            <h2 ref={heading} tabIndex={-1}>
+            <h2 ref={heading} tabIndex={-1} aria-describedby="pair-next">
               Approved. Return to your terminal.
             </h2>
-            <p className="hint">
+            <p id="pair-next" className="hint">
               The waiting pair command finishes on its own. {done.deviceName} can now act as you in{" "}
               {done.projectName}; it shows under Devices once the terminal has finished.
             </p>
