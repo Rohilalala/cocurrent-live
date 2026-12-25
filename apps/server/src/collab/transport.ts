@@ -448,6 +448,13 @@ export interface CollabTransportDeps {
 
 export function registerCollabTransport(app: FastifyInstance, deps: CollabTransportDeps): void {
   const { pool, blobRoot } = deps;
+  /**
+   * The heartbeat of each participant whose stated block waits for its room with `keep`, holding
+   * the newest block stated since. One per participant, so a flood of them does not grow the line;
+   * every other heartbeat stays refusable.
+   * ponytail: per process, like the room lines themselves.
+   */
+  const statedBlocks = new Map<string, { wanted: string; order: number | null }>();
   void app.register(async (scope: FastifyInstance) => {
     // Raw bytes for blob uploads, in this encapsulated scope only.
     scope.addContentTypeParser(
@@ -651,6 +658,9 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       // lock this row. So a heartbeat that STATES a block over a server code is decided under the
       // room lock, after that admission, whether its code is new, different or the same; the
       // write keeps a server block that still stands. One that states none writes nothing either way.
+      // A block lost to a busy room would let older work count, so the first one waiting for a
+      // participant is never refused or timed out, client or no client, and it writes the newest
+      // block stated by the time it has the room: a newer heartbeat told to come back loses nothing.
       const wanted = beat.captureBlocked ?? null;
       let held = row.capture_blocked;
       const restatesServerCode = SERVER_CODES.has(wanted ?? "");
@@ -658,8 +668,18 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
       const change =
         wanted !== held && !SERVER_CODES.has(held ?? "") && (held === null || !restatesServerCode);
       if (row.current && (overServerBlock || change)) {
-        const set = await withRoomLock(pool, room.id, actor.userId, (db) =>
-          db.query<{ capture_blocked: string | null }>(
+        let slot = statedBlocks.get(participant.id);
+        const keep = wanted !== null && slot === undefined;
+        if (wanted !== null) {
+          if (slot === undefined) statedBlocks.set(participant.id, (slot = { wanted, order }));
+          else if (order === null || order > (slot.order ?? 0))
+            Object.assign(slot, { wanted, order });
+        }
+        const write = (db: PoolClient) => {
+          const said = keep && slot !== undefined ? slot : { wanted, order };
+          // Read once: a heartbeat after this one waits in its own right.
+          if (keep) statedBlocks.delete(participant.id);
+          return db.query<{ capture_blocked: string | null }>(
             `UPDATE collab_participants
                 SET capture_blocked = CASE WHEN capture_blocked IN ${SERVER_BLOCKS}
                                              OR (capture_blocked IS NOT NULL AND $3)
@@ -668,9 +688,14 @@ export function registerCollabTransport(app: FastifyInstance, deps: CollabTransp
                 -- A newer heartbeat may have arrived while this one waited for the room.
                 AND ($4::bigint IS NULL OR capture_order = $4::bigint)
              RETURNING capture_blocked`,
-            [participant.id, wanted, restatesServerCode, order],
-          ),
-        );
+            [participant.id, said.wanted, SERVER_CODES.has(said.wanted ?? ""), said.order],
+          );
+        };
+        const set = await withRoomLock(pool, room.id, actor.userId, write, keep).finally(() => {
+          // It never got as far as the write (the database failed).
+          if (keep && statedBlocks.get(participant.id) === slot)
+            statedBlocks.delete(participant.id);
+        });
         // No row: overtaken (the held block stands), or ended meanwhile.
         if (set.rows[0] !== undefined) held = set.rows[0].capture_blocked;
         else {

@@ -242,52 +242,57 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
 
   test("at the cap: refused before the body, for every device of the member; small requests and others pass", async () => {
     const held = Array.from({ length: CAP }, () => stalled(fx.devices.p1));
-    await sleep(250);
-    expect(held.map((h) => h.settled())).toEqual(Array(CAP).fill(null));
+    try {
+      await sleep(250);
+      expect(held.map((h) => h.settled())).toEqual(Array(CAP).fill(null));
 
-    // Over the cap: answered although not one byte of the body was sent. A companion route says
-    // 503, which every companion sends again.
-    for (const who of [fx.devices.p1, p1b]) {
-      const over = stalled(who);
-      const res = await over.answer;
-      expect([res.status, res.json.error.code, res.json.error.details]).toEqual([
-        503,
+      // Over the cap: answered although not one byte of the body was sent. A companion route says
+      // 503, which every companion sends again.
+      for (const who of [fx.devices.p1, p1b]) {
+        const over = stalled(who);
+        const res = await over.answer;
+        expect([res.status, res.json.error.code, res.json.error.details]).toEqual([
+          503,
+          "RATE_LIMITED",
+          ["TOO_MANY_IN_FLIGHT"],
+        ]);
+        expect(res.headers["retry-after"]).toBe("1");
+        over.req.destroy();
+      }
+      // A whole 1 MiB sent over the cap is still answered, not reset.
+      expect((await putBig(fx.devices.p1)).status).toBe(503);
+      // A snapshot post waits for the room's turn whatever its size, so it counts.
+      expect((await post(fx.devices.p1, "pt.x", 1).answer).status).toBe(503);
+      // Any other route answers 429.
+      const note = JSON.stringify({ body: "word ".repeat(30_000) });
+      const browser = await send(fx.devices.p1, "POST", `/projects/${fx.project}/notes`, note)
+        .answer;
+      expect([browser.status, browser.json.error.code, browser.headers["retry-after"]]).toEqual([
+        429,
         "RATE_LIMITED",
-        ["TOO_MANY_IN_FLIGHT"],
+        "1",
       ]);
-      expect(res.headers["retry-after"]).toBe("1");
-      over.req.destroy();
-    }
-    // A whole 1 MiB sent over the cap is still answered, not reset.
-    expect((await putBig(fx.devices.p1)).status).toBe(503);
-    // A snapshot post waits for the room's turn whatever its size, so it counts.
-    expect((await post(fx.devices.p1, "pt.x", 1).answer).status).toBe(503);
-    // Any other route answers 429.
-    const note = JSON.stringify({ body: "word ".repeat(30_000) });
-    const browser = await send(fx.devices.p1, "POST", `/projects/${fx.project}/notes`, note).answer;
-    expect([browser.status, browser.json.error.code, browser.headers["retry-after"]]).toEqual([
-      429,
-      "RATE_LIMITED",
-      "1",
-    ]);
 
-    // Positive controls: what is not heavy, and everyone else.
-    const small = Buffer.from("export const small = 1;\n");
-    expect((await send(fx.devices.p1, "PUT", blobPath(small), small).answer).status).toBe(200);
-    expect(await sessionOf(fx.devices.p1)).toMatch(/^pt\./);
-    expect((await putBig(fx.devices.p2)).status).toBe(200);
-    expect((await putBig(fx.devices.outsider, other.ws)).status).toBe(200);
-    // An unsigned request is not counted against anyone: it keeps its own refusal.
-    const b = big();
-    expect((await send(null, "PUT", blobPath(b), b).answer).status).toBe(401);
+      // Positive controls: what is not heavy, and everyone else.
+      const small = Buffer.from("export const small = 1;\n");
+      expect((await send(fx.devices.p1, "PUT", blobPath(small), small).answer).status).toBe(200);
+      expect(await sessionOf(fx.devices.p1)).toMatch(/^pt\./);
+      expect((await putBig(fx.devices.p2)).status).toBe(200);
+      expect((await putBig(fx.devices.outsider, other.ws)).status).toBe(200);
+      // An unsigned request is not counted against anyone: it keeps its own refusal.
+      const b = big();
+      expect((await send(null, "PUT", blobPath(b), b).answer).status).toBe(401);
 
-    // A client that leaves halfway through its body gives the slot back.
-    for (const h of held) {
-      h.req.write(Buffer.alloc(HEAVY_BODY_BYTES));
-      h.req.destroy();
+      // A client that leaves halfway through its body gives the slot back.
+      for (const h of held) {
+        h.req.write(Buffer.alloc(HEAVY_BODY_BYTES));
+        h.req.destroy();
+      }
+      expect(await eventuallyFree(fx.devices.p1)).toBe(CAP);
+      expect((await putBig(fx.devices.p1)).status).toBe(200);
+    } finally {
+      for (const h of held) h.req.destroy();
     }
-    expect(await eventuallyFree(fx.devices.p1)).toBe(CAP);
-    expect((await putBig(fx.devices.p1)).status).toBe(200);
   });
 
   test("every other ending gives the slot back: success, refusals before and in the handler, a thrown error", async () => {
@@ -449,26 +454,31 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
       withRoomLock(pool, quiet.id, null, () => gate),
     );
     const run = (by: string | null) => withRoomLock(pool, quiet.id, by, async () => 1);
-    // A member's own places and line: whatever is beyond both is told to come back.
-    const own = Array.from({ length: MEMBER_CONNECTIONS + TURN_PER_MEMBER }, () => run("one"));
-    await expect(run("one")).rejects.toBeInstanceOf(Busy);
-    // Others still have places, until the room's line is full.
-    const rest = Array.from({ length: TURN_WAITING - MEMBER_CONNECTIONS }, (_, i) =>
-      run(`m${String(i)}`),
-    );
-    await expect(run("two")).rejects.toBeInstanceOf(Busy);
-    const background = run(null);
-    // Another room is not held up.
-    expect(await withRoomLock(pool, other.id, "three", async () => 2)).toBe(2);
-    release();
-    await Promise.all(holding);
-    expect(await Promise.all([...own, ...rest, background])).toHaveLength(
-      own.length + rest.length + 1,
-    );
-    await expect(
-      withRoomLock(pool, quiet.id, "one", () => Promise.reject(new Error("no"))),
-    ).rejects.toThrow("no");
-    expect(await run("one")).toBe(1);
+    try {
+      // A member's own places and line: whatever is beyond both is told to come back.
+      const own = Array.from({ length: MEMBER_CONNECTIONS + TURN_PER_MEMBER }, () => run("one"));
+      await expect(run("one")).rejects.toBeInstanceOf(Busy);
+      // Others still have places, until the room's line is full.
+      const rest = Array.from({ length: TURN_WAITING - MEMBER_CONNECTIONS }, (_, i) =>
+        run(`m${String(i)}`),
+      );
+      await expect(run("two")).rejects.toBeInstanceOf(Busy);
+      const background = run(null);
+      // Another room is not held up.
+      expect(await withRoomLock(pool, other.id, "three", async () => 2)).toBe(2);
+      release();
+      await Promise.all(holding);
+      expect(await Promise.all([...own, ...rest, background])).toHaveLength(
+        own.length + rest.length + 1,
+      );
+      await expect(
+        withRoomLock(pool, quiet.id, "one", () => Promise.reject(new Error("no"))),
+      ).rejects.toThrow("no");
+      expect(await run("one")).toBe(1);
+    } finally {
+      release();
+      await Promise.allSettled(holding);
+    }
   }, 30_000);
 
   /** `others` are served while `small` fills the line behind an admission the room lock holds up. */
@@ -653,11 +663,16 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     const holders = rooms.slice(1).map((r) => withRoomLock(pool, r.id, null, () => slow));
     let ran = false;
     const own = whenRoomsFree([(rooms[0] as { id: string }).id], null, async () => (ran = true));
-    await sleep(300);
-    expect(ran).toBe(false);
-    release();
-    await Promise.all([own, ...holders]);
-    expect(ran).toBe(true);
+    try {
+      await sleep(300);
+      expect(ran).toBe(false);
+      release();
+      await Promise.all([own, ...holders]);
+      expect(ran).toBe(true);
+    } finally {
+      release();
+      await Promise.allSettled([own, ...holders]);
+    }
   });
 
   /** A fresh member with a saved source in their own room, and a server block over it. */
@@ -687,17 +702,27 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
         )
       ).rows[0]?.capture_blocked;
     expect(await block()).toBe("blob_refused");
-    const beat = (captureBlocked?: string) =>
-      call(origin, who, "POST", "/participants/heartbeat", {
-        projectId: own.ws,
-        sessionId,
-        epochId: "epoch.cap",
-        specRevision: 1,
-        intentRevision: 1,
-        lastSnapshotSequence: 1,
-        ...(captureBlocked === undefined ? {} : { captureBlocked }),
-      });
-    return { own, sessionId, save, block, beat };
+    const beatBody = (captureBlocked?: string, captureOrder?: number) => ({
+      projectId: own.ws,
+      sessionId,
+      epochId: "epoch.cap",
+      specRevision: 1,
+      intentRevision: 1,
+      lastSnapshotSequence: 1,
+      ...(captureBlocked === undefined ? {} : { captureBlocked }),
+      ...(captureOrder === undefined ? {} : { captureOrder }),
+    });
+    const beat = (captureBlocked?: string, captureOrder?: number) =>
+      call(origin, who, "POST", "/participants/heartbeat", beatBody(captureBlocked, captureOrder));
+    /** A beat whose client this file may drop. */
+    const beatSent = (captureBlocked: string, captureOrder?: number) =>
+      send(
+        who,
+        "POST",
+        "/participants/heartbeat",
+        JSON.stringify(beatBody(captureBlocked, captureOrder)),
+      );
+    return { own, sessionId, save, block, beat, beatSent };
   }
 
   /**
@@ -755,6 +780,113 @@ describe.skipIf(DATABASE_URL === "")("CC-024 heavy requests in flight per member
     ]);
     expect(await race.block()).toBe("blob_refused");
   });
+
+  /**
+   * Participants with a server block, each in a room whose two turns are taken: an admission that
+   * will clear the block, stalled at its insert, and a second write behind it.
+   */
+  async function busyRooms(...names: string[]) {
+    const who: Awaited<ReturnType<typeof blocked>>[] = [];
+    for (const name of names) who.push(await blocked(name));
+    const stall = await holdRows("LOCK TABLE session_snapshots IN SHARE MODE", []);
+    const saving = who.map((w) => w.save("b\n"));
+    for (let i = 0; i < 100 && (await lockWaiters()) < names.length; i += 1) await sleep(20);
+    const second = who.map((w) => withRoomLock(pool, w.own.id, null, async () => 1));
+    const free = async () => {
+      await stall();
+      await Promise.all([...saving, ...second]);
+    };
+    return { who, saving, free };
+  }
+  /** The block, once it is one that waits for the room, or what stands after a second. */
+  async function blockBecomes(block: () => Promise<string | null | undefined>, code: string) {
+    for (let i = 0; i < 50 && (await block()) !== code; i += 1) await sleep(20);
+    return block();
+  }
+
+  test(
+    "a stated block outwaits a busy room, its client gone, and a newer one told to come back is not lost",
+    async () => {
+      const rooms = await busyRooms("cap-beat-busy", "cap-beat-newer");
+      const [gone, newer] = rooms.who as [(typeof rooms.who)[0], (typeof rooms.who)[0]];
+      try {
+        const left = gone.beatSent("overlay_incomplete");
+        const first = newer.beat("overlay_incomplete", 1);
+        await sleep(300);
+        const second = newer.beat("file_too_large", 2);
+        await sleep(100);
+        left.req.destroy();
+        // It gets no turn in time, after the two that are kept have outwaited theirs.
+        expect((await second).status).toBe(503);
+        await rooms.free();
+        expect(await Promise.all(rooms.saving)).toEqual([200, 200]);
+        expect(await blockBecomes(gone.block, "overlay_incomplete")).toBe("overlay_incomplete");
+        const answer = await first;
+        expect([answer.status, answer.json.data.captureBlocked]).toEqual([200, "file_too_large"]);
+        expect(await newer.block()).toBe("file_too_large");
+      } finally {
+        await rooms.free();
+      }
+    },
+    TURN_DEADLINE_MS + 20_000,
+  );
+
+  test("a block that waited is not written over a newer heartbeat that states none, nor on one that left", async () => {
+    const rooms = await busyRooms("cap-beat-cleared", "cap-beat-ended");
+    const [cleared, ended] = rooms.who as [(typeof rooms.who)[0], (typeof rooms.who)[0]];
+    try {
+      const old = cleared.beat("overlay_incomplete", 1);
+      const last = ended.beat("overlay_incomplete");
+      await sleep(300);
+      expect((await cleared.beat(undefined, 2)).status).toBe(200);
+      await pool.query(
+        "UPDATE collab_participants SET state = 'left', ended_at = now() WHERE id = $1",
+        [ended.sessionId.slice(3)],
+      );
+      await rooms.free();
+      expect((await old).status).toBe(200);
+      expect(await cleared.block()).toBeNull();
+      expect((await last).status).toBe(409);
+      expect(await ended.block()).not.toBe("overlay_incomplete");
+    } finally {
+      await rooms.free();
+    }
+  });
+
+  test(
+    "a flood of stated blocks from one member leaves one waiting past the deadline, and others served",
+    async () => {
+      const who = await blocked("cap-beat-flood");
+      const release = await holdRows("SELECT 1 FROM collab_rooms WHERE id = $1 FOR UPDATE", [
+        who.own.id,
+      ]);
+      try {
+        const flood: Sent[] = [];
+        // In bursts under the listen backlog (128 on macOS), or connections are not even accepted.
+        for (let i = 1; i <= 200; i += 1) {
+          flood.push(who.beatSent("overlay_incomplete", i));
+          if (i % 20 === 0) await sleep(100);
+        }
+        const waiting = () => flood.filter((f) => f.settled() === null).length;
+        const most = TURN_PER_MEMBER + MEMBER_CONNECTIONS + 1;
+        for (let i = 0; i < 100 && waiting() > most; i += 1) await sleep(50);
+        // At most the member's line, their places and the one that is kept.
+        expect(waiting()).toBeLessThanOrEqual(most);
+        expect(await othersAreServed()).toBeLessThan(2_000);
+        await sleep(TURN_DEADLINE_MS);
+        // The two in PostgreSQL behind the row hold the room's places; one more is kept.
+        expect(waiting()).toBeLessThanOrEqual(ROOM_CONNECTIONS + 1);
+        expect(waiting()).toBeGreaterThan(0);
+        await release();
+        const answers = await Promise.all(flood.map((f) => f.answer));
+        expect(answers.filter((a) => a.status !== 200 && a.status !== 503)).toEqual([]);
+        expect(await who.block()).toBe("blob_refused");
+      } finally {
+        await release();
+      }
+    },
+    TURN_DEADLINE_MS + 30_000,
+  );
 
   test("a heartbeat that states no block over a server block waits for nothing", async () => {
     const who = await blocked("cap-beat-none");
