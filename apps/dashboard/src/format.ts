@@ -20,3 +20,11 @@ export function time(ms: number): string {
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${String(n)} ${n === 1 ? one : many}`;
 }
+
+/**
+ * A name someone else chose, inside a sentence that has to be a plain string (an accessible name,
+ * a dialog title): isolated, so it cannot reorder the words around it. In markup, use <bdi>.
+ */
+export function isolate(name: string): string {
+  return `\u2068${name}\u2069`;
+}

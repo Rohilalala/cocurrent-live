@@ -2,11 +2,12 @@ import { ComputerIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useState } from "react";
 import { api } from "../api.js";
 import { MANY_DEVICES, STALE_AFTER_DAYS, labelDevices, type DeviceLabel } from "../devices.js";
-import { day } from "../format.js";
+import { day, isolate } from "../format.js";
 import { PageHead } from "../shell/Header.js";
 import type { Device, ProjectMember } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
 import { Dialog } from "../ui/Dialog.js";
+import { Link } from "../ui/Link.js";
 import { Empty, ErrorState, FormError, Loading } from "../ui/States.js";
 
 const LABEL: Record<DeviceLabel, string> = {
@@ -31,6 +32,11 @@ export function Devices({ projectId }: { projectId: string }) {
       <PageHead
         title="Devices"
         description="Paired devices act for their owner in this project's sessions. You see your own; PMs see everyone's."
+        actions={
+          <Link className="btn-dark caps" to={{ name: "pairDevice" }}>
+            Pair a device
+          </Link>
+        }
       />
       <div className="page-body">
         {failed !== null ? (
@@ -66,7 +72,8 @@ export function DeviceTable({
     return (
       <div className="card">
         <Empty icon={ComputerIcon} title="No paired devices">
-          A device appears here once a session pairs it with this project.
+          A device appears here after you run <span className="mono">cocurrent-pilot pair</span> and
+          approve its code under Pair a device.
         </Empty>
       </div>
     );
@@ -91,7 +98,9 @@ export function DeviceTable({
             const owner = members.find((m) => m.userId === d.userId)?.displayName ?? d.username;
             return (
               <tr key={d.id}>
-                <th scope="row">{d.name}</th>
+                <th scope="row">
+                  <bdi>{d.name}</bdi>
+                </th>
                 <td>{owner}</td>
                 <td>{day(d.createdAt)}</td>
                 <td>{d.lastSeenAt === null ? "Never" : day(d.lastSeenAt)}</td>
@@ -109,7 +118,7 @@ export function DeviceTable({
                 <td>
                   <button
                     className="btn-line caps"
-                    aria-label={`Revoke ${d.name}, ${owner}`}
+                    aria-label={`Revoke ${isolate(d.name)}, ${owner}`}
                     onClick={() => onRevoke(d)}
                   >
                     Revoke
@@ -159,11 +168,11 @@ function Revoke({
     ),
   );
   return (
-    <Dialog open title={`Revoke ${device.name}`} onClose={onClose}>
+    <Dialog open title={`Revoke ${isolate(device.name)}`} onClose={onClose}>
       {done ? (
         <div className="stack">
           <p className="notice" role="status">
-            {device.name} is revoked.
+            <bdi>{device.name}</bdi> is revoked.
           </p>
           <div className="modal-actions">
             <button className="btn-dark caps" type="button" autoFocus onClick={onClose}>
@@ -174,8 +183,8 @@ function Revoke({
       ) : (
         <div className="stack">
           <p className="hint">
-            Sessions using {device.name} stop working in this project at once. This can't be undone:
-            its owner pairs the device again to keep working.
+            Sessions using <bdi>{device.name}</bdi> stop working in this project at once. This can't
+            be undone: its owner pairs the device again to keep working.
           </p>
           <FormError error={revoke.error} />
           <div className="modal-actions">

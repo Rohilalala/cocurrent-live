@@ -302,3 +302,13 @@ h1.title { margin: 0; }
 }
 .card-foot.end { flex-wrap: wrap; }
 .card-foot.end button { white-space: nowrap; }
+
+/* ------------------------------------------------------------ pairing a device */
+.pair-preview { margin-top: 12px; }
+.pair-preview h2, .pair-done h2 { margin: 0; font-size: 15px; font-weight: 600; }
+h2:focus { outline: none; }
+.pair-preview .facts { padding: 0; }
+.pair-preview .facts dd { overflow-wrap: anywhere; }
+.pair-preview .notice, .pair-done .notice { margin: 0; }
+a.btn-dark { height: 31px; }
+.pick-links { display: flex; flex-wrap: wrap; gap: 10px; }

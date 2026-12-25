@@ -1069,3 +1069,37 @@ export interface PilotProposalResult {
   /** On publish: null while every PM note reaches every session. Absent from older servers. */
   readonly sessionNotes?: PilotSessionNotes | null;
 }
+
+/* ------------------------------------------------------------- device names */
+
+export const PILOT_DEVICE_NAME_CHARS = 120;
+
+/**
+ * What a device name may not hold: control characters (NUL included), line and paragraph
+ * separators, lone surrogates, and formatting characters that show as nothing but move or hide
+ * the text around them (bidirectional controls, zero-width characters, blank fillers). The name is
+ * typed by whoever asks to be paired and read by the person deciding whether to approve it.
+ */
+const UNSHOWABLE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]/gu;
+/** Something a person can see: not a space, a mark on nothing, or a blank Braille cell. */
+const VISIBLE = /[^\p{White_Space}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/** Why `name` can't be a device name, or null. */
+export function deviceNameProblem(name: string): string | null {
+  UNSHOWABLE.lastIndex = 0;
+  if (UNSHOWABLE.test(name))
+    return "deviceName holds a control or invisible formatting character; use plain text";
+  return VISIBLE.test(name) ? null : "deviceName has no visible character";
+}
+
+/** A name built from a user and folder name, made acceptable: what can't be shown is dropped. */
+export function cleanDeviceName(name: string): string {
+  const cleaned = name.replace(UNSHOWABLE, "").trim();
+  // Cut by code point, so no character is halved.
+  let short = "";
+  for (const c of cleaned) {
+    if (short.length + c.length > PILOT_DEVICE_NAME_CHARS) break;
+    short += c;
+  }
+  return VISIBLE.test(short) ? short : "device";
+}

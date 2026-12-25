@@ -5,6 +5,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { ApiError, newSession } from "../src/api.js";
 import { Members } from "../src/pages/Members.js";
 import { Overview } from "../src/pages/Overview.js";
+import { Room } from "../src/pages/Room.js";
+import { Rooms } from "../src/pages/Rooms.js";
 import { SignIn } from "../src/pages/SignIn.js";
 import { sessionControl, type Session } from "../src/session.js";
 import { CommandPalette } from "../src/shell/CommandPalette.js";
@@ -182,7 +184,7 @@ const answer = (status: number) =>
       json: () =>
         Promise.resolve(
           status === 200
-            ? { ok: true, data: {} }
+            ? { ok: true, data: { user: { id: "u1" } } }
             : { ok: false, error: { code: "UNAUTHENTICATED" } },
         ),
     }),
@@ -299,5 +301,84 @@ describe("the focus ring can be seen", () => {
       const ratio = (luminance(token(surface)) + 0.05) / (luminance(token("focus")) + 0.05);
       expect([surface, ratio >= 3]).toEqual([surface, true]);
     }
+  });
+});
+
+describe("green means a pass and nothing else", () => {
+  const GREEN = 'fill="#9fdb52"';
+
+  test("a room with people working is not marked like a passing one", () => {
+    vi.mocked(useApi).mockReturnValue(
+      ready({
+        canCreate: false,
+        rooms: [
+          {
+            id: "r",
+            roomId: "ws.r",
+            title: "Checkout",
+            state: "open",
+            working: 2,
+            specRevision: 1,
+            createdAt: "2026-11-20",
+          },
+        ],
+      }),
+    );
+    const page = html(createElement(Rooms, { projectId: "p" }));
+    expect(page).not.toContain(GREEN);
+    expect(page).toContain('fill="var(--info-mark)"');
+    expect(page).toContain("2 sessions working");
+  });
+
+  test("a step a session calls done is not a passing check", () => {
+    vi.mocked(useApi).mockReturnValue(
+      ready({
+        room: {
+          id: "r",
+          title: "Checkout",
+          state: "open",
+          specRevision: 1,
+          createdAt: "2026-11-20",
+        },
+        participants: [],
+        plan: [{ stepId: "s", title: "Write it", owner: "x", state: "done" }],
+        handoffs: [],
+        verification: { state: "complete_failed", reasons: [], candidate: null },
+      }),
+    );
+    expect(html(createElement(Room, { projectId: "p", roomId: "r" }))).not.toContain(GREEN);
+  });
+
+  test("an overview that lists only some rooms never says all passed, and says there are more", () => {
+    const overview = (summary: string, more: boolean) => {
+      vi.mocked(useApi).mockReturnValue(
+        ready({
+          project: { id: "p", name: "Pilot", company: { id: "c", name: "Acme" } },
+          role: "pm",
+          isApprover: false,
+          approver: null,
+          activeRevision: null,
+          collections: [],
+          attention: {
+            awaitingMyDecision: 0,
+            pendingReviews: 0,
+            accessRequests: null,
+            unreadThreads: 0,
+          },
+          health: {
+            summary,
+            more,
+            rooms: [{ id: "r", title: "Checkout", verification: "complete_passed" }],
+          },
+          activity: [],
+        }),
+      );
+      return html(createElement(Overview, { projectId: "p" }));
+    };
+    const some = overview("needs_attention", true);
+    expect(some).toContain("Not every room is shown");
+    expect(some).toContain("See all rooms");
+    expect(some).not.toContain("All checks passed");
+    expect(overview("all_passing", false)).not.toContain("See all rooms");
   });
 });

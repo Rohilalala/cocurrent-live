@@ -271,7 +271,7 @@ export function Review({ projectId, proposalId }: { projectId: string; proposalI
               <li key={`${s.roomId}-${s.person.id}`} className="row static">
                 <span className="row-main">
                   <span className="row-title">
-                    {s.person.name} on {s.device}
+                    {s.person.name} on <bdi>{s.device}</bdi>
                   </span>
                   <span className="row-sub">
                     {s.roomTitle}: {s.taskIds.join(", ")}

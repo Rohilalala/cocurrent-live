@@ -169,5 +169,7 @@ not a view: a route that lists or resolves accounts uses `NOT_DELETED` (`pilot/a
   encapsulated scope with its own error handler must render the thrown `PilotError`
   (`collab/operations.ts`), or the refusal becomes a 500.
 
+- One browser, one cookie, many tabs: the dashboard names the account it shows (`x-cocurrent-account`) and `requireBrowserUser` answers CONFLICT `ACCOUNT_CHANGED`, before anything is written or counted, when the cookie is someone else's. A new way to read the session cookie must go through it. No header, no check.
+
 # Last updated
-2026-12-24
+2026-12-26

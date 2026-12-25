@@ -280,7 +280,7 @@ export function registerCompanyRoutes(app: FastifyInstance, deps: PilotDeps): vo
                 approvedAt: active.approvedAt,
               },
         collections: countsOf(active?.graph ?? null),
-        ...(await overviewPulse(pool, access)),
+        ...(await overviewPulse(pool, access, deps.collab?.verification?.runnerReady() ?? false)),
       });
     },
   );

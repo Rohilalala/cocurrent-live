@@ -239,12 +239,11 @@ replacement impact including removals.
      "$BASE/pilot/v1/device-pairings/<pairingId>"
    ```
 
-3. A signed-in member of that project previews the code, sees the device name
-   and project, and approves it with a signed-in browser session:
+3. A signed-in member of that project opens `$BASE/devices/pair` (the
+   `verificationPath` the server returns and the connector opens), types the
+   code, checks the device name and project, and approves. The page posts
    `POST /pilot/v1/device-pairings/preview`, then
-   `POST /pilot/v1/device-pairings/approve` (API-CONTRACT.md §4.1). The
-   dashboard has no pairing page: `/devices/pair`, the `verificationPath` the
-   server returns and the connector opens, is not a dashboard route. The device
+   `POST /pilot/v1/device-pairings/approve` (API-CONTRACT.md §4.1). The device
    acts as whoever approved it. The browser never receives a credential.
 
 4. The connector's next poll returns `state: "claimed"` with a

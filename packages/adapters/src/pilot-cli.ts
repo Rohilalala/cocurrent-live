@@ -40,6 +40,7 @@ import {
   isTransportExcludedPath,
   transportName,
   validateKnowledgeImport,
+  cleanDeviceName,
 } from "@cocurrent/contracts";
 import {
   deviceIdentity,
@@ -159,8 +160,11 @@ async function commandPair(argv: readonly string[]): Promise<number> {
     flag(argv, "origin") ?? process.env.COCURRENT_PILOT_ORIGIN ?? "http://127.0.0.1:14317";
   const projectId = flag(argv, "project");
   const workspace = canonicalRoot(flag(argv, "workspace") ?? process.cwd());
+  // The default comes from the user and folder names, which may hold anything a file system
+  // allows: it is cleaned, so pairing never fails over a name nobody typed.
   const deviceName =
-    flag(argv, "name") ?? `${process.env.USER ?? "device"}-${path.basename(workspace)}`;
+    flag(argv, "name") ??
+    cleanDeviceName(`${process.env.USER ?? "device"}-${path.basename(workspace)}`);
 
   if (projectId === undefined) {
     err(

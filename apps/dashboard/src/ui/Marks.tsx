@@ -1,4 +1,7 @@
-/* Status marks drawn like the approved sample: a fill with a slightly darker outline. */
+/*
+ * Status marks drawn like the approved sample: a fill with a slightly darker outline. Green is a
+ * pass or an approval, never "somebody is busy": beside a failing room that reads as passing.
+ */
 
 const DOTS = {
   ink: ["#4a4a4a", "#2f2f2f"],
@@ -6,6 +9,7 @@ const DOTS = {
   green: ["#9fdb52", "#72b52f"],
   red: ["#ef6f7f", "#d14e60"],
   grey: ["#dedede", "#a2a2a2"],
+  blue: ["var(--info-mark)", "var(--info-text)"],
 } as const;
 
 export type DotColor = keyof typeof DOTS;
