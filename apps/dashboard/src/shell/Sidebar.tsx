@@ -18,7 +18,7 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import { COLLECTIONS } from "../collections.js";
 import { navigate, pathOf, useRoute, type Route } from "../router.js";
-import { useMe, useSession } from "../session.js";
+import { useMe, useSignOut } from "../session.js";
 import type { Company, ProjectSummary } from "../types.js";
 import { Icon, type IconSvgElement } from "../ui/Icon.js";
 import { Link } from "../ui/Link.js";
@@ -72,8 +72,7 @@ export function Sidebar({
   project: ProjectSummary | null;
 }) {
   const me = useMe();
-  const { signOut } = useSession();
-  const [signOutFailed, setSignOutFailed] = useState(false);
+  const [signOutFailed, signOut] = useSignOut();
   // On a phone the navigation folds behind a Menu button and closes after every move.
   const [menuOpen, setMenuOpen] = useState(false);
   const route = useRoute();
@@ -207,10 +206,7 @@ export function Sidebar({
             className="btn-icon"
             aria-label="Sign out"
             title="Sign out"
-            onClick={() => {
-              setSignOutFailed(false);
-              signOut().catch(() => setSignOutFailed(true));
-            }}
+            onClick={signOut}
           >
             <Icon icon={Logout01Icon} size={17} />
           </button>

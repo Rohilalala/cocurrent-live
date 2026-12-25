@@ -159,7 +159,11 @@ export function People({ company }: { company: Company }) {
                   </span>
                   <span className="kind">{m.role === "admin" ? "Admin" : "Member"}</span>
                   {isAdmin && (
-                    <button className="btn-line caps" onClick={() => setPerson(m)}>
+                    <button
+                      className="btn-line caps"
+                      aria-label={`Edit ${m.user.name}`}
+                      onClick={() => setPerson(m)}
+                    >
                       Edit
                     </button>
                   )}
@@ -620,6 +624,7 @@ function TeamDialog({
                 {isAdmin && (
                   <button
                     className="btn-line caps"
+                    aria-label={`Remove ${m.name} as manager`}
                     disabled={act.busy}
                     onClick={() => void act.run("DELETE", `${url}/managers/${m.id}`)}
                   >
