@@ -1089,8 +1089,8 @@ export const PILOT_DEVICE_NAME_CHARS = 120;
  */
 // ponytail: judged by the neighbours' kind, not by font tables, so a joiner or selector a font
 // ignores between two such characters still passes. Name the pairs if look-alikes ever matter.
-const JOINED =
-  /(?=[\p{L}\p{M}])[\p{scx=Arab}\p{scx=Syrc}\p{scx=Nkoo}\p{scx=Adlm}\p{scx=Rohg}]/u.source;
+const JOINED = /(?=[\p{L}\p{M}])[\p{scx=Arab}\p{scx=Syrc}\p{scx=Nkoo}\p{scx=Adlm}\p{scx=Rohg}]/u
+  .source;
 const VIRAMA = /[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0bcd\u0c4d\u0ccd\u0d4d\u0dca\u1039\u103a\u17d2]/u
   .source;
 const INDIC = /(?=[\p{L}\p{M}])[\u0900-\u0dff\u1000-\u109f\u1780-\u17ff]/u.source;
@@ -1107,8 +1107,9 @@ const DRAWN = [
   `(?<=\\p{sc=Mongolian})[\\u180b-\\u180d\\u180f]`,
 ].join("|");
 /** The three subdivision flags any font draws: a black flag, "gbeng"/"gbsct"/"gbwls" in tags. */
-const FLAG = /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/u
-  .source;
+const FLAG =
+  /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}/u
+    .source;
 const HIDING =
   /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\ufff9-\ufffb\u{13430}-\u{1343f}]/u
     .source;

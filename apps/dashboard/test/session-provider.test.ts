@@ -33,6 +33,8 @@ const switched = () => ctx.session.status === "signedIn" && ctx.session.switched
 const reply = (body: unknown, status = 200) =>
   Promise.resolve(new Response(JSON.stringify(body), { status }));
 
+const go = (_: unknown, __: string, path: string) => (window.location.pathname = path);
+
 /** A tab on a project page, signed in as maya. */
 async function tab() {
   cookie = "maya";
@@ -51,8 +53,10 @@ async function tab() {
     return reply({ ok: true, data });
   });
   const root = await mount(createElement(SessionProvider, null, createElement(Probe)));
-  const go = (_: unknown, __: string, path: string) => (window.location.pathname = path);
-  Object.assign(window, { history: { pushState: go, replaceState: go }, scrollTo: () => undefined });
+  Object.assign(window, {
+    history: { pushState: go, replaceState: go },
+    scrollTo: () => undefined,
+  });
   // From here React schedules as it does in a browser, which is what the order depends on.
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
   await vi.waitFor(() => expect(log).toContain("up maya /p/p"));
