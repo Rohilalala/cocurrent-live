@@ -277,6 +277,11 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
             {problem(retire.error)}
           </p>
         )}
+        {q !== "" && nodes.length === 0 && (
+          <div className="empty-row" role="status">
+            Nothing matches “{filter}”.
+          </div>
+        )}
         <ul className="rows">
           {nodes.map((n) => (
             <li key={n.id} className="row static">
@@ -363,6 +368,7 @@ export function Draft({ projectId, draftId }: { projectId: string; draftId: stri
               {view.canEdit && (
                 <button
                   className="btn-line caps"
+                  aria-label={`Replace text of ${s.path}`}
                   onClick={() => setDoc({ sourceId: s.id, path: s.path, isNew: false })}
                 >
                   Replace text
@@ -545,6 +551,7 @@ export function RecordEditor({
               className="input mono"
               required
               pattern="[a-zA-Z][a-zA-Z0-9._\-]{0,95}"
+              title="Starts with a letter; then letters, digits, dots, dashes or underscores"
               disabled={!editing.isNew}
               value={node.id}
               onChange={(e) => set("id", e.target.value)}
@@ -697,7 +704,7 @@ export function RecordEditor({
               <div key={String(i)} className="relation-row">
                 <select
                   className="input"
-                  aria-label="Relation"
+                  aria-label={`Relation ${String(i + 1)}`}
                   value={ed.type}
                   onChange={(e) => update({ type: e.target.value, to: "" })}
                 >
@@ -709,7 +716,7 @@ export function RecordEditor({
                 </select>
                 <select
                   className="input"
-                  aria-label="Target record"
+                  aria-label={`Target record ${String(i + 1)}`}
                   value={ed.to}
                   onChange={(e) => update({ to: e.target.value })}
                 >
@@ -722,7 +729,7 @@ export function RecordEditor({
                 </select>
                 <input
                   className="input"
-                  aria-label="Why"
+                  aria-label={`Why, relation ${String(i + 1)}`}
                   placeholder="Why"
                   value={ed.rationale}
                   onChange={(e) => update({ rationale: e.target.value })}
@@ -730,7 +737,7 @@ export function RecordEditor({
                 <button
                   type="button"
                   className="btn-icon"
-                  aria-label="Remove relation"
+                  aria-label={`Remove relation ${String(i + 1)}`}
                   onClick={() => setEdges((all) => all.filter((_, j) => j !== i))}
                 >
                   <Icon icon={Delete02Icon} size={16} />

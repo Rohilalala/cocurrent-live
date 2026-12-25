@@ -99,7 +99,11 @@ function Records({
           />
         </label>
       </div>
-      {shown.length === 0 && <div className="empty-row">Nothing matches “{filter}”.</div>}
+      {shown.length === 0 && (
+        <div className="empty-row" role="status">
+          Nothing matches “{filter}”.
+        </div>
+      )}
       <ul className="rows">
         {shown.map((r) => (
           <li key={r.id}>

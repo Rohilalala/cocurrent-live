@@ -20,18 +20,22 @@ export function Empty({
   title,
   children,
   actions,
+  heading = false,
 }: {
   icon?: IconSvgElement;
   title: string;
   children?: ReactNode;
   actions?: ReactNode;
+  /** The whole page is this state: its title is the page's heading. */
+  heading?: boolean;
 }) {
+  const Title = heading ? "h1" : "div";
   return (
     <div className="state">
       <span className="ic">
         <Icon icon={icon} size={20} />
       </span>
-      <div className="title">{title}</div>
+      <Title className="title">{title}</Title>
       {children !== undefined && <div className="text">{children}</div>}
       {actions !== undefined && <div className="actions">{actions}</div>}
     </div>
@@ -111,11 +115,20 @@ export function problem(error: ApiError): string {
   return explain(error).text;
 }
 
-export function ErrorState({ error, onRetry }: { error: ApiError; onRetry?: () => void }) {
+export function ErrorState({
+  error,
+  onRetry,
+  heading = false,
+}: {
+  error: ApiError;
+  onRetry?: () => void;
+  heading?: boolean;
+}) {
   const { title, text, retry } = explain(error);
   return (
     <div role="alert">
       <Empty
+        heading={heading}
         icon={Alert02Icon}
         title={title}
         actions={

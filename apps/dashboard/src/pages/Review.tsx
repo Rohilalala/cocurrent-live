@@ -344,7 +344,7 @@ function ChangeCard({ change: c, projectId }: { change: Change; projectId: strin
         <p className="change-note">Only its relations changed.</p>
       )}
       {c.change !== "retired" && fields.length > 0 && (
-        <table className="diff">
+        <table className="diff" aria-label={`What changes in ${c.title}`}>
           <thead>
             <tr>
               <th scope="col">Field</th>
@@ -418,6 +418,8 @@ export function Decide({
     setPassword("");
     if (done !== undefined) onDone();
   };
+  const wrongPassword =
+    decide.error?.code === "FORBIDDEN" && /password/i.test(decide.error.message);
   return (
     <Dialog
       open
@@ -453,12 +455,14 @@ export function Decide({
             autoComplete="current-password"
             required
             autoFocus
+            aria-invalid={wrongPassword || undefined}
+            aria-describedby={wrongPassword ? "decide-problem" : undefined}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
         </div>
         {decide.error !== null && (
-          <p className="error-text" role="alert">
+          <p id="decide-problem" className="error-text" role="alert">
             {problem(decide.error)}
           </p>
         )}

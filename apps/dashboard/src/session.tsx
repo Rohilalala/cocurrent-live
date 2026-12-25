@@ -6,7 +6,8 @@ import type { Me, ProjectSummary } from "./types.js";
 export type Session =
   | { readonly status: "loading" }
   | { readonly status: "error"; readonly error: ApiError }
-  | { readonly status: "signedOut" }
+  /** `ended`: the server dropped a session this page was using; the person did not sign out. */
+  | { readonly status: "signedOut"; readonly ended?: true }
   | { readonly status: "signedIn"; readonly me: Me };
 
 interface SessionApi {
@@ -34,6 +35,13 @@ export function sessionControl(show: (session: Session) => void) {
     signedIn = session.status === "signedIn";
     show(session);
   };
+  // Said once signed out: without it, work in progress just vanishes into a sign-in form. A
+  // second refusal for the same session keeps the notice.
+  let ended = false;
+  const drop = () => {
+    ended ||= signedIn;
+    set(ended ? { status: "signedOut", ended } : { status: "signedOut" });
+  };
   const refresh = async () => {
     const mine = ++turn;
     try {
@@ -51,30 +59,32 @@ export function sessionControl(show: (session: Session) => void) {
       if (mine !== turn) return;
       const error = e instanceof ApiError ? e : new ApiError("NETWORK", "", 0);
       // A re-read that fails for any other reason keeps the person signed in: no error page for a blip.
-      if (error.code === "UNAUTHENTICATED") set({ status: "signedOut" });
+      if (error.code === "UNAUTHENTICATED") drop();
       else if (!signedIn) set({ status: "error", error });
     }
   };
-  const end = () => {
+  const end = (left: () => void) => {
     turn += 1;
     newSession();
-    set({ status: "signedOut" });
+    left();
     applyTheme("system");
   };
   return {
     refresh,
     signIn: async (username: string, password: string) => {
       await api("/auth/login", { method: "POST", body: { username, password } });
+      ended = false;
       newSession();
       await refresh();
     },
     // A failed sign-out is reported, never shown as success: the cookie would still be valid.
     signOut: async () => {
       await api("/auth/logout", { method: "POST", body: {} });
-      end();
+      ended = false;
+      end(() => set({ status: "signedOut" }));
     },
     /** The server said the session is gone. */
-    signedOut: end,
+    signedOut: () => end(drop),
     /** Re-read who is signed in, while someone is: memberships and roles change elsewhere. */
     recheck: () => (signedIn ? refresh() : Promise.resolve()),
     /** The provider is gone. */
@@ -130,4 +140,17 @@ export function useProject(projectId: string): ProjectSummary | null {
     if (p !== undefined) return p;
   }
   return null;
+}
+
+/** Sign out, and whether it failed: a page must say so, because the cookie still works. */
+export function useSignOut(): readonly [boolean, () => void] {
+  const { signOut } = useSession();
+  const [failed, setFailed] = useState(false);
+  return [
+    failed,
+    () => {
+      setFailed(false);
+      signOut().catch(() => setFailed(true));
+    },
+  ];
 }

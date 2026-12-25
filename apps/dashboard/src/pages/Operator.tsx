@@ -8,7 +8,7 @@ import {
 import { useCallback, useState, type FormEvent } from "react";
 import { api } from "../api.js";
 import { day, plural } from "../format.js";
-import { useMe, useSession } from "../session.js";
+import { useMe, useSignOut } from "../session.js";
 import { useTitle } from "../shell/Header.js";
 import type { OperatorCompany, OperatorUser } from "../types.js";
 import { useAction, useApi } from "../useApi.js";
@@ -26,7 +26,7 @@ const MIN_PASSWORD = 12;
  */
 export function Operator() {
   useTitle("Operator console");
-  const { signOut } = useSession();
+  const [signOutFailed, signOut] = useSignOut();
   const companies = useApi<{ companies: OperatorCompany[] }>("/operator/companies");
   const users = useApi<{ users: OperatorUser[] }>("/operator/users");
   const [dialog, setDialog] = useState<
@@ -48,10 +48,15 @@ export function Operator() {
       <div className="narrow console">
         <div className="pick-top">
           <Brand />
-          <button className="btn-line caps" onClick={() => void signOut().catch(() => undefined)}>
+          <button className="btn-line caps" onClick={signOut}>
             Sign out <Icon icon={Logout01Icon} size={14} />
           </button>
         </div>
+        {signOutFailed && (
+          <p className="error-text" role="alert">
+            Couldn't sign out. Try again.
+          </p>
+        )}
         <h1 className="lead-title">Operator console</h1>
         <p className="lead-text">
           Companies and accounts. Company projects and their context aren't visible here.
@@ -96,6 +101,7 @@ export function Operator() {
                     </span>
                     <button
                       className="btn-line caps"
+                      aria-label={`Restore admin for ${c.name}`}
                       onClick={() => setDialog({ kind: "restore", company: c })}
                     >
                       Restore admin
@@ -144,6 +150,7 @@ export function Operator() {
                   {u.disabled && <span className="tag danger">Disabled</span>}
                   <button
                     className="btn-line caps"
+                    aria-label={`Manage ${u.name}`}
                     onClick={() => setDialog({ kind: "manage", user: u })}
                   >
                     Manage
@@ -319,6 +326,7 @@ function NewAccount({ onClose, onDone }: { onClose: () => void; onDone: () => vo
               required
               autoComplete="off"
               pattern="[a-zA-Z0-9._\-]{3,64}"
+              title="3 to 64 letters, digits, dots, dashes or underscores"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
